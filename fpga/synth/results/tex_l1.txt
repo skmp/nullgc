@@ -5,10 +5,10 @@ tools: Yosys 0.52 , sv2v v0.0.13
 alm: 3567
 ff: 2873
 m10k: 48
-mlab: 0
+mlab: 0 cells , 0 LABs (alm w/ whole LABs : 3567)
 dsp: 0
 luts: alut6 1439 , alut5 1299 , alut4 913 , alut3 1503 , alut2 232 , not 20 , arith 287
 mul: 9x9 0 , 18x18 0 , 27x27 0
 levels: 10.0
-fmax: 37.0 MHz (nextpnr-mistral , approximate model)
-pnr: routed , harness 729 in + 685 out bits , dsps as logic : 6377 comb (half alms) , 4287 ff
+fmax: 69.3 MHz (nextpnr-mistral , approximate model , the median of 3 seeds)
+pnr: routed , harness 729 in + 685 out bits , dsps as logic : 6377 comb (half alms) , 4287 ff , seeds 2-4 : 70.5 69.3 32.8 MHz

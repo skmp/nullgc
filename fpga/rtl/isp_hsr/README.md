@@ -62,11 +62,11 @@ flush words and a prim's first block move from flops (`ct_go`, `dq_go`), and the
   rounds for `BATCH_MAX` closes and the z forwards), random input and output stalls (30 %); the z RAM samples
   the plane as a read issues; the PE: every quad w/ a mask bit of a PEZ span retires 0 - 200 clocks after the
   span left (tsp_att .. the PE), one a clock; the last quad of a `last_prim` span bumps `pez_rn`; a z access
-  while a quad is out fails. The model's isp
-  w/ the span hook (and `mdl_isp_flush` at the flush words) vs the DUT: every span, the z plane at the end of the
-  tile. 3634 tiles, 76222 prims, 255138 spans, 4502 flushes that closed a batch, 4091 loads mid tile.
+  while a quad is out fails. The model's isp w/ the span hook (and `mdl_isp_flush` at the flush words) vs the
+  DUT: every span, the z plane at the end of the tile. `TYW` 5 (tiles of ty 16). At the merge: 3575 tiles, 76722
+  prims, 244640 spans, 4471 flushes that closed a batch, 3889 loads mid tile, 6044 late-z drains.
 - `isp_hsr_lat2`: the same w/ `ZR_LAT` 2, `ZR_IN` 0 (the forwards in front of the compare), `BATCH_MAX` 5,
-  `TYW` 5 (tiles of ty 16), 500 rounds.
+  `TYW` 4 (no ty 16), 500 rounds.
 - `isp_hsr_unit`: `sim_unit.ngv` (ngc_unit gx_golden) tile by tile, each tile's prims and states re-run through
   the model's isp and the DUT (state slots loaded mid tile, least recently used; the cp's pin rule: when all 4
   slots are pinned by the open batch, a flush word and `mdl_isp_flush`): 487 tiles, 413 slot loads, 6 flushes,
@@ -85,7 +85,9 @@ passed 20) / the golden):
 | no z forward but the newest (`ZR_IN` 1) | 40 | - | 0 |
 | no z forward but the newest (`ZR_IN` 0) | - | 16 | 0 |
 | no late-z drain | 365 | 117 | 3457 |
-| drain w/o the PEZ prims out (`pez_em != pez_rn`) | see the integration note | | |
+| drain w/o the PE's count (`pez_em != pez_rn`) (at the merge, 300 / 300 rounds) | 313 | 118 | - |
+| `pez_em` on every PEZ span, not its `last_prim` one (at the merge, 300 / 300 rounds) | 20 | 20 | - |
+| drain w/o `pez_n` (the PEZ prims w/ spans queued) (at the merge, 300 / 300 rounds) | 160 | 40 | - |
 | EARLY ignored for the fog bits | 88 | 28 | 130 |
 | `BATCH_MAX` off by one | 194 | 393 | 0 |
 | touched bits not cleared | 66 | 141 | 4195 |

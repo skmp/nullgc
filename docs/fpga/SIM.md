@@ -49,12 +49,16 @@ ctests (Verilator found only):
 CI: no job was added. The existing jobs don't install Verilator, so they skip the bench. A job could be added later
 as follows, on ubuntu-24.04:
 
-1. `apt install verilator` (5.020 there; only 5.014 has been tested).
+1. `apt install verilator` (5.020 there; 5.014 and 5.032 have been tested).
 2. Configure with `-DNGC_WERROR=ON`.
-3. Build `crl_sim ngc_unit nullGC_headless`.
+3. Build everything (the `full` sim ctests record their vectors w/ `nullGC_headless` and `ngc_unit`).
 4. Run `ctest -L sim`; the program tests need the homebrew bins submodule.
 
-That costs about one more gcc build. It has not been tried on GitHub, so it isn't in `ci.yml`.
+That costs about one more gcc build plus verilating about 40 benches. It was looked at again when wave 1 merged
+(r0, section 6) and still left out: 5.020 is untested here, and the lint ctests fail on any Verilator warning,
+whose set moves between versions, so a job pinned to apt's 5.020 would be the first run of that version and could
+go red on main for reasons that aren't the RTL's. A job wants 5.032 (a newer runner image, or a cached build from
+source) first.
 
 ## 2. How the bench splits the work
 
@@ -199,7 +203,31 @@ them DUT tiles).
 A first try at the dst-alpha bug flipped bit 0 and was not caught. Bit 0 is dropped by every EFB
 format (RGBA6 keeps bits 7-2), so that "bug" does not change any output.
 
-## 5. Next steps for the bench
+## 5. The r0 module benches
+
+Each r0 module (docs/fpga/RTL.md 6, 7) has its own lockstep bench in `fpga/sim/<key>/`, run against the model
+function it must match bit for bit, with random stalls on every stream, plus a planted bug table in the module's
+README. At the wave 1 merge (`skmp/rtl-r0`, RTL.md 13) `ctest -L sim` is 93 tests, all passing (19 s at `-j6`,
+Verilator 5.032, gcc 15, `-DNGC_WERROR=ON`):
+
+| Module | ctests | What |
+|---|---|---|
+| common | `common_skid`, `common_sdp` (+ lint) | the skid buffer and the simple dual port RAM |
+| isp_raster | `isp_raster`, `_full_rate`, `_l5`, `_l1` (`PR_LAT` 5 / 1), `_unit`, `_cube_tex`, `_3D_Light1` (+ 3 lint) | `mdl_walk_*` on setup fuzz triangles and raw prims, the golden tiles; first block latency pinned (`--lat`) |
+| isp_hsr | `isp_hsr`, `isp_hsr_lat2` (`ZR_LAT` 2, `ZR_IN` 0, `TYW` 4), `isp_hsr_unit` (+ 2 lint) | the model's isp per tile (spans, z plane), flushes, mid tile state loads, the late-z drain against a PE model that retires PEZ quads 0-200 clocks late |
+| tsp_att | `tsp_att_s1`-`s3`, `_s90`, `_d1`, `_d1_s90`, `_d4n2`, `_d4n2_s90`, `_xr` (random reset), `_dl` (the divide lane, every 22-bit q), `_unit`, `_cube_tex`, `_3D_Light1` (+ 5 lint) | `mdl_att_start` / `mdl_att_quad` / `mdl_rcp21`, quads and coordinates in order |
+| tex_addr | `tex_addr`, `_nostall`, `_stall`, `_p1`, `_cr20` (+ 3 lint) | the fetch plan and the tap words vs `mdl_tex_pick` / `mdl_tex_taps` / `ind_px`, level build waits and the indirect rate pinned |
+| tex_l1 | `tex_l1_s1`-`s4`, `_rate`, `_directed`, `_cube_tex`, `_fbo`, `_3D_sample3` (+ lint) | a reference 32 KB 2-way cache on `mdl_tex_line`, a DDR3 model w/ random latency, invalidates and copies; traces: fills equal the model's misses |
+| tex_filt | `tex_filt`, `_nostall`, `_tdp`, `_p1`, `_fifo`, `_m2`, `_tap` (+ 6 lint; `tex_filt_c2_lint` expects its `$error`) | `mdl_tex_dec` / `mdl_tex_sample` on random lines and maps, GUEST_FWD 0 swaps, itx |
+| tev | `tev_fuzz`, `tev_fuzz4`, `tev_rate`, `tev_rate4` (+ 2 lint) | `mdl_tev_shade` on random states, edge value compares, `LANES` 2 and 4, the rate (2n / n clocks a quad) |
+| pe | `pe_fuzz`, `_stall`, `_nostall`, `pe_sim_fuzz`, `pe_sim_unit`, `_cube_tex`, `_fbo`, `_3D_Light1`, `_240p_menu` (+ 2 lint) | `mdl_pe_px` and the late z, the store / BEGIN / SWAP protocol, sim_main's vectors w/ crl_pe4 in place of crl_tpe |
+
+The `full` ones record their vectors at test time (`ngc_unit gx_golden`, `nullGC_headless`). At the merge the
+late-z drain changed to a count (RTL.md 4.5): isp_hsr's bench retires a PEZ prim with its `last_prim` quad and
+bumps the PE's `pez_rn`; dropping the count compare, counting every PEZ span or dropping `pez_n` fail it (313 /
+20 / 160 failures in 300 rounds, isp_hsr's README).
+
+## 6. Next steps for the bench
 
 The r0 modules and their per-module benches (`fpga/sim/<key>/`, `crl_bench`, `tb.h`) are in [RTL.md](RTL.md).
 

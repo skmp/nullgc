@@ -7,21 +7,21 @@ nextpnr-mistral's approximate model, not a sign-off (RTL.md 9).
 
 | Module | Wave | ALM used / budget | M10K | DSP | FF | LUT levels | fmax (nextpnr) | Status | What |
 |---|---|---|---|---|---|---|---|---|---|
-| isp_raster | 1 | (1500) | (0) | (5) | - | - | - | - | isp : edges and z of a 4x2 block a clock |
-| isp_hsr | 1 | 1617 / 2600 | 22 / 36 | 0 / 0 | 3033 | 8.0 | 85.7 | ok | isp : depth test , tag buffer , batches , cutter , spans |
-| tsp_att | 1 | (4200) | (12) | (12) | - | - | - | - | tsp : span to quads , attributes , texcoord divide |
-| tex_addr | 1 | 3285 / 2800 | 29 / 29 | 0 / 0 | 3178 | 9.0 | 76.3 | over (alm) | texture : fetch plan , indirect chain , lod , level , wrap , texel lines |
-| tex_l1 | 1 | (2600) | (52) | (0) | - | - | - | - | texture : 32 KB 2-way l1 , 8 banks , miss queue , ddr3 reads |
-| tex_filt | 1 | (3400) | (34) | (0) | - | - | - | - | texture : decode , tlut , bilinear , trilinear |
-| tev | 1 | (3100) | (18) | (0) | - | - | - | - | tev : 4 lanes , a stage a clock , bump , z texture , alpha test |
-| pe | 1 | (5800) | (24) | (0) | - | - | - | - | pe : 4 lanes , tile buffers , late z , blend , dither , format |
+| isp_raster | 1 | 1461 / 1500 | 0 / 0 | 5 / 5 | 2488 | 8.7 | 63.9 | ok | isp : edges and z of a 4x2 block a clock |
+| isp_hsr | 1 | 1602 / 2600 | 23 / 36 | 0 / 0 | 3026 | 7.0 | 97.8 | ok | isp : depth test , tag buffer , batches , cutter , spans |
+| tsp_att | 1 | 4023 / 4200 | 71 / 72 | 13 / 13 | 7385 | 8.0 | 62.9 | ok | tsp : span to quads , attributes , texcoord divide |
+| tex_addr | 1 | 3262 / 2800 | 30 / 30 | 0 / 0 | 3164 | 9.0 | 45.3 | over (alm) | texture : fetch plan , indirect chain , lod , level , wrap , texel lines |
+| tex_l1 | 1 | 3567 / 2600 | 48 / 52 | 0 / 0 | 2873 | 10.0 | 69.3 | over (alm) | texture : 32 KB 2-way l1 , 8 banks , miss queue , ddr3 reads |
+| tex_filt | 1 | 3914 / 3400 | 32 / 34 | 0 / 0 | 3560 | 8.0 | 86.8 | over (alm) | texture : decode , tlut , bilinear , trilinear |
+| tev | 1 | 3083 / 3100 | 16 / 18 | 0 / 0 | 2875 | 7.3 | 42.0 | ok | tev : LANES 2 (4 is the plan's rate , over : an owner decision) , a stage a clock , bump , z texture , alpha test |
+| pe | 1 | 5265 / 5800 | 24 / 24 | 0 / 0 | 3204 | 7.4 | 83.4 | ok | pe : 4 lanes , tile buffers , late z , blend , dither , format |
 | fog | 2 | (700) | (1) | (0) | - | - | - | - | fog factor , a quad a clock |
 | copy | 2 | (2000) | (4) | (0) | - | - | - | - | efb copies , clears |
 | cp | 2 | (3000) | (70) | (0) | - | - | - | - | command ring , segments , tile sequencer , setup and state stores |
 | mem | 2 | (1000) | (8) | (0) | - | - | - | - | ddr3 arbiter , avalon masters , tile load / store |
 | board | 2 | (2800) | (16) | (0) | - | - | - | - | reserve : hps bridges , vi scan out , audio , regs (polly2-de10nano) |
-| **total** | | **34517** | **265** | **17** | | | | | |
+| **total** | | **35677** | **343** | **18** | | | | | |
 
-- ALM: 34517 of 41910, 82.4% (limit 85%)
-- M10K: 265 of 553, 47.9% (limit 85%)
-- DSP: 17 of 112, 15.2% (limit 85%)
+- ALM: 35677 of 41910, 85.1% (limit 85%)
+- M10K: 343 of 553, 62.0% (limit 85%)
+- DSP: 18 of 112, 16.1% (limit 85%)
