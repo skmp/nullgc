@@ -19,6 +19,10 @@ static INLINE void tb_rst(V*, u8, long)
 {
 }
 
+//the args a tb's context takes (+verilator+rand+reset+2 for a model built w/ --x-initial unique) , when set
+static int tb_argc;
+static char** tb_argv;
+
 template<class V>
 struct tb
 {
@@ -28,6 +32,8 @@ struct tb
 	tb()
 	{
 		ctx = new VerilatedContext;
+		if (tb_argc)
+			ctx->commandArgs(tb_argc, tb_argv);
 		v = new V(ctx);
 		v->clk = 0;
 		tb_rst(v, 1, 0);

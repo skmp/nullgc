@@ -499,7 +499,7 @@ int main(int argc, char** argv)
 	tb_rng r(A.seed);
 	T = &t;
 	R = &r;
-	mdl_fz_seed(A.seed);
+	mdl_fz_seed(0x9E3779B97F4A7C15ull ^ A.seed);
 	if (path)
 		return gold(path);
 	fuzz();

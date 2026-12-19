@@ -872,12 +872,12 @@ u32 mdl_fuzz(u32 iters, u32 seed, bool verbose)
 	return fails;
 }
 
-//isp_raster exports : the setup fuzz's random triangles (rtri , rthin) for the isp_raster bench (fpga/sim/isp_raster)
-void mdl_fz_seed(u32 seed)
+//isp_raster / tsp_att exports (fpga/sim/isp_raster , fpga/sim/tsp_att ; mdl_isp_raster.h , mdl_tsp_att.h) : the
+//setup fuzz's random triangles (rtri , rthin)
+void mdl_fz_seed(u64 s)
 {
-	rs = 0x9E3779B97F4A7C15ull ^ seed;
+	rs = s ? s : 1;
 }
-
 void mdl_fz_tri(gx_tri* t, gx_rs* r)
 {
 	rtri(t, r);

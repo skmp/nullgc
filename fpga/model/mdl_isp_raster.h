@@ -3,5 +3,5 @@
 #pragma once
 #include "mdl.h"
 
-void mdl_fz_seed(u32 seed);
+void mdl_fz_seed(u64 s);
 void mdl_fz_tri(gx_tri* t, gx_rs* r);
