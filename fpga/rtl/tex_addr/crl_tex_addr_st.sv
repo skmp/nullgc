@@ -4,10 +4,11 @@
 // the 8 maps (MODE0/1, IMAGE0-3) and BP_FIELD_MODE for the requests.
 //
 // A TEX word marks its map dirty; crl_tex_addr_lvl rebuilds a dirty map's record and level table in the background
-// and a request waits while its map is dirty or being built (the caller keeps the record where it reads it). The
-// level table is two M10K banks, even and odd levels (256 x 66 each: slot, map, level >> 1), so a request's l0 and
-// l1 = l0 + 1 are read in one clock.
-// All reads but the level table's are asynchronous (MLAB); the level table's are registered (lv_re).
+// (the map a request waits for first) and a request waits while its map is dirty or being built (the caller keeps
+// the record where it reads it). The level table is two M10K banks, even and odd levels (256 x 66 each: slot, map,
+// level >> 1), so a request's l0 and l1 = l0 + 1 are read in one clock.
+// Reads: TEV_ORDER, IND_CMD, the matrices and the TEX words from M10K (registered: the address a clock ahead), the
+// level table registered (lv_re), the per slot words asynchronous (flip-flops, MLAB).
 module crl_tex_addr_st
   import crl_tex_addr_pkg::*;
 #(
@@ -26,16 +27,18 @@ module crl_tex_addr_st
   output logic [23:0] ps_iref,
   output logic [15:0] ps_isc0,
   output logic [15:0] ps_isc1,
-  input  logic [5:0]  ss_a,       // slot, stage
+  input  logic [5:0]  ss_a,       // slot, stage (ss_ord, ss_ic a clock later)
   output logic [6:0]  ss_ord,     // map, coord, tex
   output logic [20:0] ss_ic,
-  input  logic [3:0]  mx_a,       // slot, matrix
+  input  logic [3:0]  mx_a,       // slot, matrix (mx_d a clock later)
   output logic [71:0] mx_d,       // its 3 words
   // the requests: a map's record as the builder writes it, the dirty maps and the one being built
   output logic        rec_v,
   output logic [4:0]  rec_i,
   output map_t        rec_d,
   output logic [31:0] dirty,
+  input  logic        want_v,     // a request waits for map want_i: built next
+  input  logic [4:0]  want_i,
   output logic        b_busy,
   output logic [3:0]  fld,        // BP_FIELD_MODE bit 0 of each slot
   input  logic        lv_re,
@@ -56,9 +59,10 @@ module crl_tex_addr_st
   logic [2:0]  gm_ni [4];
   logic [23:0] iref [4];
   logic [15:0] isc0 [4], isc1 [4];
-  (* ramstyle = "MLAB" *) logic [6:0]  ord_e [32], ord_o [32];
-  (* ramstyle = "MLAB" *) logic [20:0] icmd [64];
-  (* ramstyle = "MLAB" *) logic [23:0] mtx0 [16], mtx1 [16], mtx2 [16];
+  // M10K, the reads registered (32 deep where 16 are used: an M10K for yosys too)
+  (* ramstyle = "M10K" *) logic [13:0] ord [32];   // TEV_ORDER: odd stage, even stage
+  (* ramstyle = "M10K" *) logic [20:0] icmd [64];
+  (* ramstyle = "M10K" *) logic [23:0] mtx0 [32], mtx1 [32], mtx2 [32];
 
   // IND_MTX 0x06 + 3 mi + mc
   logic [1:0]  mi, mc;
@@ -84,15 +88,12 @@ module crl_tex_addr_st
       if (ba == 8'h25) isc0[bp_slot] <= bd[15:0];
       if (ba == 8'h26) isc1[bp_slot] <= bd[15:0];
       if (ba == 8'h27) iref[bp_slot] <= bd;
-      if (ba[7:3] == 5'b00101) begin
-        ord_e[{bp_slot, ba[2:0]}] <= bd[6:0];
-        ord_o[{bp_slot, ba[2:0]}] <= bd[18:12];
-      end
+      if (ba[7:3] == 5'b00101) ord[{bp_slot, ba[2:0]}] <= {bd[18:12], bd[6:0]};
       if (ba[7:4] == 4'h1) icmd[{bp_slot, ba[3:0]}] <= bd[20:0];
       if (ba >= 8'h06 && ba <= 8'h0E) begin
-        if (mc == 2'd0) mtx0[{bp_slot, mi}] <= bd;
-        if (mc == 2'd1) mtx1[{bp_slot, mi}] <= bd;
-        if (mc == 2'd2) mtx2[{bp_slot, mi}] <= bd;
+        if (mc == 2'd0) mtx0[{1'b0, bp_slot, mi}] <= bd;
+        if (mc == 2'd1) mtx1[{1'b0, bp_slot, mi}] <= bd;
+        if (mc == 2'd2) mtx2[{1'b0, bp_slot, mi}] <= bd;
       end
     end
   end
@@ -101,9 +102,15 @@ module crl_tex_addr_st
   assign ps_iref = iref[ps_slot];
   assign ps_isc0 = isc0[ps_slot];
   assign ps_isc1 = isc1[ps_slot];
-  assign ss_ord  = ss_a[0] ? ord_o[ss_a[5:1]] : ord_e[ss_a[5:1]];
-  assign ss_ic   = icmd[ss_a];
-  assign mx_d    = {mtx2[mx_a], mtx1[mx_a], mtx0[mx_a]};
+  logic [13:0] ordd;
+  logic        odd;
+  always_ff @(posedge clk) begin
+    ordd  <= ord[ss_a[5:1]];
+    odd   <= ss_a[0];
+    ss_ic <= icmd[ss_a];
+    mx_d  <= {mtx2[{1'b0, mx_a}], mtx1[{1'b0, mx_a}], mtx0[{1'b0, mx_a}]};
+  end
+  assign ss_ord = odd ? ordd[13:7] : ordd[6:0];
 
   // ------------------------------------------------------------------------------------------------ the maps
   // BP_TX(r, m) = r + (m & 3) + (m >> 2) * 0x20: 0x80-0x9B, 0xA0-0xBB; r = (address >> 2) & 7
@@ -114,38 +121,25 @@ module crl_tex_addr_st
   assign tr = ba[4:2];
   assign ti = {bp_slot, ba[5], ba[1:0]};
 
-  (* ramstyle = "MLAB" *) logic [16:0] tm0 [32];
-  (* ramstyle = "MLAB" *) logic [15:0] tm1 [32];
-  (* ramstyle = "MLAB" *) logic [11:0] ti0l [32], ti0h [32];
-  (* ramstyle = "MLAB" *) logic [10:0] ti3l [32];
-  (* ramstyle = "MLAB" *) logic [9:0]  ti3h [32];
-  (* ramstyle = "MLAB" *) logic [18:0] ti1 [32];
-  (* ramstyle = "MLAB" *) logic [17:0] ti2 [32];
+  // the TEX words: one M10K, a word an entry (slot, map, word), read by the builder a word a clock
+  (* ramstyle = "M10K" *) logic [23:0] txw [256];
   logic [3:0]  field;
+  logic [4:0]  b_idx;
+  logic [2:0]  b_wa;
+  logic [23:0] b_tw;
   always_ff @(posedge clk) begin
-    if (tx) begin
-      if (tr == 3'd0) tm0[ti] <= bd[16:0];
-      if (tr == 3'd1) tm1[ti] <= bd[15:0];
-      if (tr == 3'd2) begin
-        ti0l[ti] <= bd[11:0];
-        ti0h[ti] <= bd[23:12];
-      end
-      if (tr == 3'd3) ti1[ti] <= {bd[21], bd[17:0]};
-      if (tr == 3'd4) ti2[ti] <= bd[17:0];
-      if (tr == 3'd5) begin
-        ti3l[ti] <= bd[10:0];
-        ti3h[ti] <= bd[20:11];
-      end
-    end
+    if (tx) txw[{ti, tr}] <= bd;
+    b_tw <= txw[{b_idx, b_wa}];
     if (w && ba == 8'h68) field[bp_slot] <= bd[0];
     if (rst) field <= '0;
   end
   assign fld = field;
 
-  // dirty maps; the builder takes the lowest one (a word for it while it builds marks it dirty again), picked a
-  // clock ahead (b_pv, b_gi: a bit only goes away when the builder takes it, and then it is busy for 14 clocks)
+  // dirty maps; the builder takes the one a request waits for, else the lowest one (a word for it while it builds
+  // marks it dirty again), picked a clock ahead (b_pv, b_gi: a bit only goes away when the builder takes it, and
+  // then it is busy for 14 clocks)
   logic        b_go, b_pv, lw_v;
-  logic [4:0]  b_gi, b_idx;
+  logic [4:0]  b_gi;
   logic [3:0]  lw_l;
   lvl_t        lw_d;
   assign rec_i = b_idx;
@@ -153,25 +147,19 @@ module crl_tex_addr_st
     b_pv <= dirty != '0;
     for (int i = 31; i >= 0; i--)
       if (dirty[i]) b_gi <= 5'(i);
+    if (want_v && dirty[want_i]) b_gi <= want_i;
     if (rst) b_pv <= 1'b0;
   end
   assign b_go = !b_busy && b_pv;
   always_ff @(posedge clk) begin
     if (b_go) dirty[b_gi] <= 1'b0;
-    if (tx && tr != 3'd6) dirty[ti] <= 1'b1;
+    if (tx) dirty[ti] <= 1'b1;
     if (rst) dirty <= '0;
   end
 
-  // the builder reads the words of the map it builds (the address a mux: these stay MLABs, as ramstyle says for
-  // Quartus; yosys would move a bare address register into an M10K, and so a memory read only into registers
-  // that is wider than 15 bits: IMAGE0 and IMAGE3 are kept in halves); IMAGE1 keeps bits 0-17 and 21, IMAGE3 0-20
-  logic [4:0] b_ra;
-  assign b_ra = b_busy ? b_idx : 5'd0;
   crl_tex_addr_lvl #(.RAM_SZ(RAM_SZ)) u_lvl (
-    .clk(clk), .rst(rst), .go(b_go), .gi(b_gi), .idx(b_idx), .m0(tm0[b_ra]), .m1(tm1[b_ra]),
-    .i0({ti0h[b_ra], ti0l[b_ra]}), .i1({ti1[b_ra][18], 3'd0, ti1[b_ra][17:0]}), .i2(ti2[b_ra]),
-    .i3({3'd0, ti3h[b_ra], ti3l[b_ra]}), .busy(b_busy), .lw_v(lw_v), .lw_l(lw_l), .lw_d(lw_d), .rec_v(rec_v),
-    .rec_d(rec_d)
+    .clk(clk), .rst(rst), .go(b_go), .gi(b_gi), .idx(b_idx), .wa(b_wa), .tw(b_tw), .busy(b_busy), .lw_v(lw_v),
+    .lw_l(lw_l), .lw_d(lw_d), .rec_v(rec_v), .rec_d(rec_d)
   );
 
   // the level table: even and odd banks

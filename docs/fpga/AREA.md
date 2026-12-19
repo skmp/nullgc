@@ -10,7 +10,7 @@ nextpnr-mistral's approximate model, not a sign-off (RTL.md 9).
 | isp_raster | 1 | (1500) | (0) | (5) | - | - | - | - | isp : edges and z of a 4x2 block a clock |
 | isp_hsr | 1 | (2600) | (36) | (0) | - | - | - | - | isp : depth test , tag buffer , batches , cutter , spans |
 | tsp_att | 1 | (4200) | (12) | (12) | - | - | - | - | tsp : span to quads , attributes , texcoord divide |
-| tex_addr | 1 | (2800) | (4) | (0) | - | - | - | - | texture : fetch plan , indirect chain , lod , level , wrap , texel lines |
+| tex_addr | 1 | 3285 / 2800 | 29 / 29 | 0 / 0 | 3178 | 9.0 | 76.3 | over (alm) | texture : fetch plan , indirect chain , lod , level , wrap , texel lines |
 | tex_l1 | 1 | (2600) | (52) | (0) | - | - | - | - | texture : 32 KB 2-way l1 , 8 banks , miss queue , ddr3 reads |
 | tex_filt | 1 | (3400) | (34) | (0) | - | - | - | - | texture : decode , tlut , bilinear , trilinear |
 | tev | 1 | (3100) | (18) | (0) | - | - | - | - | tev : 4 lanes , a stage a clock , bump , z texture , alpha test |
@@ -20,8 +20,8 @@ nextpnr-mistral's approximate model, not a sign-off (RTL.md 9).
 | cp | 2 | (3000) | (70) | (0) | - | - | - | - | command ring , segments , tile sequencer , setup and state stores |
 | mem | 2 | (1000) | (8) | (0) | - | - | - | - | ddr3 arbiter , avalon masters , tile load / store |
 | board | 2 | (2800) | (16) | (0) | - | - | - | - | reserve : hps bridges , vi scan out , audio , regs (polly2-de10nano) |
-| **total** | | **35500** | **279** | **17** | | | | | |
+| **total** | | **35985** | **304** | **17** | | | | | |
 
-- ALM: 35500 of 41910, 84.7% (limit 85%)
-- M10K: 279 of 553, 50.5% (limit 85%)
+- ALM: 35985 of 41910, 85.9% (limit 85%)
+- M10K: 304 of 553, 55.0% (limit 85%)
 - DSP: 17 of 112, 15.2% (limit 85%)

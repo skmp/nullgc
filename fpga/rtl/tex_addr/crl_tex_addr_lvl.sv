@@ -1,7 +1,8 @@
 // crl_tex_addr_lvl: a map's state and level table from its TEX words (mdl_tex_setup, bit exact): the map fields,
 // nlev, keep, and for every level below nlev its line address(es), size, blocks a row and whether it is inside ram.
-// Runs when a map's words changed (crl_tex_addr_st's dirty bits), in the background: the words read once, then a
-// level at a time (its product a bit a clock, the adds in registered steps), 14 clocks a level, 5 more a map.
+// Runs when a map's words changed (crl_tex_addr_st's dirty bits), in the background: the 6 words read once, a word a
+// clock (an M10K, the read registered), then a level at a time (its product a bit a clock, the adds in registered
+// steps), 14 clocks a level, 11 more a map.
 //
 // In line units (bytes >> 5, every size and base is a multiple of 32): ram levels are chained (I4 .. RGBA8: rows
 // max(bw >> l, 1) blocks apart, levels past top2 + 1 and 3 at the base) or follow each other (CI, CMPR), tmem levels
@@ -18,13 +19,9 @@ module crl_tex_addr_lvl
   input  logic        rst,
   input  logic        go,
   input  logic [4:0]  gi,
-  output logic [4:0]  idx,    // the map being built: its words are read at idx while busy (m0 .. i3)
-  input  logic [16:0] m0,
-  input  logic [15:0] m1,
-  input  logic [23:0] i0,
-  input  logic [21:0] i1,
-  input  logic [17:0] i2,
-  input  logic [23:0] i3,
+  output logic [4:0]  idx,    // the map being built
+  output logic [2:0]  wa,     // its word read (MODE0, MODE1, IMAGE0 .. 3), tw a clock later
+  input  logic [23:0] tw,
   output logic        busy,
   output logic        lw_v,   // a level's entry (the words are read while busy)
   output logic [3:0]  lw_l,
@@ -38,8 +35,10 @@ module crl_tex_addr_lvl
   st_t st;
 
   // ------------------------------------------------------------------------------------------------ fields
-  // the words are read once (S_RD) into registers; the record's mode fields again at S_REC
+  // the words are read once (S_RD, a word a clock) into registers
   logic [23:0] r0;           // IMAGE0
+  logic [16:0] rm0;          // MODE0
+  logic [15:0] rm1;          // MODE1
   logic        tm;
   logic [20:0] a0;           // ram base (lines: pa & MDL_PA_MASK >> 5)
   logic [5:0]  cec;          // IMAGE1 / IMAGE2 bits 15-17
@@ -134,20 +133,35 @@ module crl_tex_addr_lvl
       S_IDLE:
         if (go) begin
           idx <= gi;
+          wa  <= '0;
           st  <= S_RD;
         end
       S_RD: begin
-        r0  <= i0;
-        tm  <= i1[21];
-        a0  <= i3[20:0];
-        cec <= {i2[17:15], i1[17:15]};
-        ta  <= i1[14:0];
-        tb  <= i2[14:0];
-        mip <= m0[6:5];
-        ml  <= 5'((9'(m1[15:8]) + 9'd15) >> 4);
-        st  <= S_PRE;
+        // word wa - 1 arrives
+        wa <= wa + 3'd1;
+        case (wa)
+          3'd1: rm0 <= tw[16:0];
+          3'd2: rm1 <= tw[15:0];
+          3'd3: r0 <= tw;
+          3'd4: begin
+            tm      <= tw[21];
+            cec[2:0] <= tw[17:15];
+            ta      <= tw[14:0];
+          end
+          3'd5: begin
+            cec[5:3] <= tw[17:15];
+            tb       <= tw[14:0];
+          end
+          3'd6: begin
+            a0 <= tw[20:0];
+            st <= S_PRE;
+          end
+          default: ;
+        endcase
       end
       S_PRE: begin
+        mip   <= rm0[6:5];
+        ml    <= 5'((9'(rm1[15:8]) + 9'd15) >> 4);
         i_top <= msb11(w | h);
         i_lwl <= ctz9(bw);
         i_lhl <= ctz9(bh);
@@ -219,7 +233,7 @@ module crl_tex_addr_lvl
         l   <= l + 4'd1;
         st  <= l + 4'd1 == nlev ? S_REC : S_L1;
       end
-      // the record, while the words are still this map's (registered), written at S_WR
+      // the record, written at S_WR
       S_REC:   st <= S_WR;
       default: st <= S_IDLE;
     endcase
@@ -231,14 +245,14 @@ module crl_tex_addr_lvl
   // the map record (written with rec_v): the fields as mdl_tex_setup decodes them
   always_ff @(posedge clk)
     if (st == S_REC) begin
-      rec_d.ws     <= m0[1:0];
-      rec_d.wt     <= m0[3:2];
-      rec_d.mag    <= m0[4];
-      rec_d.min    <= m0[7:5];
-      rec_d.diag   <= m0[8];
-      rec_d.bias   <= m0[16:9];
-      rec_d.minlod <= m1[7:0];
-      rec_d.maxlod <= m1[15:8];
+      rec_d.ws     <= rm0[1:0];
+      rec_d.wt     <= rm0[3:2];
+      rec_d.mag    <= rm0[4];
+      rec_d.min    <= rm0[7:5];
+      rec_d.diag   <= rm0[8];
+      rec_d.bias   <= rm0[16:9];
+      rec_d.minlod <= rm1[7:0];
+      rec_d.maxlod <= rm1[15:8];
       rec_d.fmt    <= fmt;
       rec_d.tm     <= tm;
       rec_d.nlev   <= nlev;

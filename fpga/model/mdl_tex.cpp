@@ -535,27 +535,45 @@ static INLINE u32 lerp(u32 a, u32 b, u32 f, u32 n)
 	return cutu(a + (u32)(cuts((s32)mul(MU_TEX, (s32)(b - a), 9, f, -(s32)n), n + 8) >> n), 8);
 }
 
-//one filtered texel at level l0 + k (s , t level 0 coords , s17.6)
-static void texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4])
+//the texels of a pixel at level l0 + k (s , t level 0 coords , s17.6) : x[0] y[0] and , linear , x[1] y[1] and the
+//weights (nearest : x[1] = x[0] , y[1] = y[0] , weights 0)
+static INLINE void taps(const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 x[2], u32 y[2], u32* fu, u32* fv)
 {
 	u32 l = l0 + k, w = mp->l[l].w, h = mp->l[l].h;
-	u8 p[4][4];
 	if (!lin)
 	{
-		fetch(m, mp, l, wrap(s >> (l + TX_FRAC), w, mp->wrap_s), wrap(t >> (l + TX_FRAC), h, mp->wrap_t), p[0]);
-		for (u32 c = 0; c < 4; c++)
-			out[c] = p[0][c];
+		x[0] = x[1] = wrap(s >> (l + TX_FRAC), w, mp->wrap_s);
+		y[0] = y[1] = wrap(t >> (l + TX_FRAC), h, mp->wrap_t);
+		*fu = *fv = 0;
 		return;
 	}
 	s32 u = k ? lin_next(s, l0, mp->l[l0].w, mp->wrap_s) : lin_pos(s, l);
 	s32 v = k ? lin_next(t, l0, mp->l[l0].h, mp->wrap_t) : lin_pos(t, l);
-	u32 fu = u & 63, fv = v & 63;
-	u32 x0 = wrap(u >> 6, w, mp->wrap_s), x1 = wrap1(u >> 6, x0, w, mp->wrap_s);
-	u32 y0 = wrap(v >> 6, h, mp->wrap_t), y1 = wrap1(v >> 6, y0, h, mp->wrap_t);
-	fetch(m, mp, l, x0, y0, p[0]);
-	fetch(m, mp, l, x1, y0, p[1]);
-	fetch(m, mp, l, x0, y1, p[2]);
-	fetch(m, mp, l, x1, y1, p[3]);
+	*fu = u & 63;
+	*fv = v & 63;
+	x[0] = wrap(u >> 6, w, mp->wrap_s);
+	x[1] = wrap1(u >> 6, x[0], w, mp->wrap_s);
+	y[0] = wrap(v >> 6, h, mp->wrap_t);
+	y[1] = wrap1(v >> 6, y[0], h, mp->wrap_t);
+}
+
+//one filtered texel at level l0 + k (s , t level 0 coords , s17.6)
+static void texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4])
+{
+	u32 l = l0 + k, x[2], y[2], fu, fv;
+	u8 p[4][4];
+	taps(mp, l0, k, s, t, lin, x, y, &fu, &fv);
+	if (!lin)
+	{
+		fetch(m, mp, l, x[0], y[0], p[0]);
+		for (u32 c = 0; c < 4; c++)
+			out[c] = p[0][c];
+		return;
+	}
+	fetch(m, mp, l, x[0], y[0], p[0]);
+	fetch(m, mp, l, x[1], y[0], p[1]);
+	fetch(m, mp, l, x[0], y[1], p[2]);
+	fetch(m, mp, l, x[1], y[1], p[3]);
 	for (u32 c = 0; c < 4; c++)
 		out[c] = lerp(lerp(p[0][c], p[1][c], fu, 6), lerp(p[2][c], p[3][c], fu, 6), fv, 6);
 }
@@ -622,6 +640,10 @@ s32 mdl_tex_lin_next(s32 s, u32 l, u32 n, u32 mode)
 u32 mdl_tex_lerp(u32 a, u32 b, u32 f, u32 n)
 {
 	return lerp(a, b, f, n);
+}
+void mdl_tex_taps(const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 x[2], u32 y[2], u32* fu, u32* fv)
+{
+	taps(mp, l0, k, s, t, lin, x, y, fu, fv);
 }
 void mdl_tex_texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4])
 {

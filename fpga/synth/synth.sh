@@ -5,12 +5,14 @@
 #    --pnr           also place and route it w/ nextpnr-mistral in a register harness (harness.py) : routability ,
 #                    an approximate fmax
 #    --save          write fpga/synth/results/<key>.txt (else only the scratch dir)
+#    --hier          per module area only (-noflatten : hier.txt , the estimate a module) , no result
 #    -o dir          scratch dir (default $NGC_SYNTH_OUT/<key> , else /tmp/ngc-synth-$USER/<key>)
 #  sv2v (SV2V , PATH) turns the sv into verilog 2005 for yosys . yosys synth_intel_alm -family cyclonev -noiopad
 #  -noclkbuf . products go to dsp blocks only in modules marked (* multstyle = "dsp" *) (the divide , the plane
 #  starts) ; every other product is turned into logic (booth) , the owner's rule (8 bit-ish lerps in alms) . the
 #  result : ALM estimate , FF , M10K , MLAB , DSP blocks , lut levels (depth.py) and , w/ --pnr , nextpnr's fmax (an
 #  approximate timing model , RTL.md 9) . results/<key>.txt is what the ledger (ledger.py -> docs/fpga/AREA.md) sums .
+#  nextpnr's placer seed is NGC_PNR_SEED (default 1 : the results) ; its routed fmax moves w/ the seed .
 #  every job runs w/ nice , a memory cap (NGC_SYNTH_MEM kB of address space , default 6 GB) and at most 2 at a time
 #  on this host (flock on NGC_SYNTH_LOCK.0 / .1) , since several agents share it
 set -e
@@ -19,12 +21,14 @@ root=$(cd "$here/../.." && pwd)
 params=()
 pnr=0
 save=0
+hier=0
 out=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-P) params+=("$2"); shift 2 ;;
 	--pnr) pnr=1; shift ;;
 	--save) save=1; shift ;;
+	--hier) hier=1; shift ;;
 	-o) out=$2; shift 2 ;;
 	-*) echo "synth.sh: unknown option $1" >&2; exit 2 ;;
 	*) break ;;
@@ -78,21 +82,37 @@ else
 fi
 cp=
 for p in "${params[@]}"; do cp="$cp chparam -set ${p%%=*} ${p#*=} $top;"; done
+nf=
+[ $hier = 1 ] && nf=-noflatten
 cat > s.ys <<EOF
 $rd
 $cp
-synth_intel_alm -family cyclonev -noiopad -noclkbuf -top $top -run begin:coarse
+synth_intel_alm -family cyclonev -noiopad -noclkbuf $nf -top $top -run begin:coarse
 proc
 opt_expr
 opt_clean
 wreduce
 booth A:multstyle=dsp %n
-synth_intel_alm -family cyclonev -noiopad -noclkbuf -top $top -run coarse:
+synth_intel_alm -family cyclonev -noiopad -noclkbuf $nf -top $top -run coarse:
 tee -q -o stat.txt stat
 tee -q -o stat.json stat -json
 write_json dut.json
 EOF
 run yosys -q -l yosys.log s.ys > /dev/null
+if [ $hier = 1 ]; then
+	#the estimate of each module (its own cells , not its children's) : as below w/o the ff floor
+	python3 - > hier.txt <<'EOF'
+import json
+for n, m in json.load(open('stat.json'))['modules'].items():
+	d = m.get('num_cells_by_type', {})
+	g = lambda k: d.get('MISTRAL_' + k, 0)
+	sm = sum(g(k) for k in 'ALUT5 ALUT4 ALUT3 ALUT2 NOT'.split())
+	alm = g('ALUT6') + (sm + 1) // 2 + (g('ALUT_ARITH') + 1) // 2 + (g('MLAB') + 1) // 2
+	print('%-40s alm %5d  ff %5d  arith %5d  mlab %5d  m10k %3d' % (n.lstrip('\\'), alm, g('FF'), g('ALUT_ARITH'), g('MLAB'), g('M10K')))
+EOF
+	cat hier.txt
+	exit 0
+fi
 lv=$(run python3 "$here/depth.py" dut.json "$top")
 read -r a6 a5 a4 a3 a2 an aa ff m10k mlab m9 m18 m27 < <(python3 - "$top" <<'EOF'
 import json, sys
@@ -138,7 +158,7 @@ EOF
 			echo 'set_location_assignment PIN_W24 -to ld'
 			echo 'set_location_assignment PIN_W15 -to so'
 		} > h.qsf
-		if run "$pnrbin" --device 5CSEBA6U23I7 --json h.json --qsf h.qsf --freq 100 --threads 2 --seed 1 \
+		if run "$pnrbin" --device 5CSEBA6U23I7 --json h.json --qsf h.qsf --freq 100 --threads 2 --seed ${NGC_PNR_SEED:-1} \
 			--timing-allow-fail --report pnr.json > pnr.log 2>&1; then
 			read -r fmax comb pff < <(python3 - <<'EOF'
 import json

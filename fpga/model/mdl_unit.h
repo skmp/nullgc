@@ -24,5 +24,7 @@ u32 mdl_tex_lerp(u32 a, u32 b, u32 f, u32 n);
 //texel (x , y) of level l -> its lines , then its colour out of the line bytes (guest order)
 void mdl_tex_addr(const mdl_map* mp, u32 l, u32 x, u32 y, mdl_taddr* o);
 void mdl_tex_dec(const mdl* m, const mdl_map* mp, const mdl_taddr* ta, u32 x, u32 y, const u8* line, const u8* d2, u8 o[4]);
+//the texels of a pixel at level l0 + k as texel() takes them (x[0] y[0] , linear x[1] y[1] and the 6 bit weights)
+void mdl_tex_taps(const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 x[2], u32 y[2], u32* fu, u32* fv);
 //one filtered texel of level l0 + k (s , t level 0 coordinates , s17.6) , through the model's line cache
 void mdl_tex_texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4]);

@@ -2,7 +2,8 @@
 // exact), 5 stages under a common enable (en); the word's fields come from crl_tex_addr at each stage.
 //   A: the level-0 coordinate (s17.6: st >> 1) at the word's level: lin_pos, or lin_next for trilinear's second
 //      level w/ the mirror halving, as one subtract: (h - 32), (h - 64) >> 1, (h - 63) >> 1; nearest h >> 6 or 7.
-//      The caller shifts (s, t come as st >> 1 >> l0)
+//      The caller shifts (s, t come as st >> 1 >> l0 = h: its low 18 bits, and whether the bits above are 0 or < 0;
+//      the subtract is on the low 18 bits, the rest only decides the sign and > 1023)
 //   B: the wrap of the first and second texel (mdl_tex_wrap / wrap1, 11 bits, clamp's + 1 before the saturation)
 //   C: the block row times the blocks a row (one 8 x 9 product a pixel, in logic)
 //   D: the second row's product (the first's, +- the blocks a row, or 0: the second texel is the first's
@@ -16,8 +17,8 @@ module crl_tex_addr_px
   input  logic        clk,
   input  logic        en,
   // A: the word entering
-  input  logic [23:0] s,      // st >> 1 >> l0
-  input  logic [23:0] t,
+  input  logic [19:0] s,      // st >> 1 >> l0 = h: {h < 0, h >> 18 == 0, h[17:0]}
+  input  logic [19:0] t,
   input  logic        pv,
   input  logic [1:0]  px,
   input  logic        k,
@@ -49,19 +50,20 @@ module crl_tex_addr_px
   output tpp_t        o
 );
   // ------------------------------------------------------------------------------------------------ A
-  // the texel index (< 0; > 1023; 11 low bits) and the weight
-  function automatic logic [18:0] pos(input logic signed [23:0] h, input logic fk, input logic fln,
+  // the texel index (< 0; > 1023; 11 low bits) and the weight: v = h - sub, u = v or v >> 1. h = H 2^18 + h[17:0],
+  // v = H 2^18 + L (L = h[17:0] - sub, -64 .. 2^18 - 1): H < 0 is v < 0, H > 0 is v > 2^17 - 64, H 0 is v = L
+  function automatic logic [18:0] pos(input logic [19:0] h, input logic fk, input logic fln,
                                       input logic [1:0] mode, input logic [10:0] n0);
-    logic signed [25:0] v, u;
-    logic signed [19:0] i;
-    logic [10:0]        hi6;
-    logic [6:0]         sub;
-    hi6 = 11'(h >>> 6);
-    sub = !fln ? 7'd0 : !fk ? 7'd32 : mode == 2'd2 && (hi6 & n0) != 11'd0 ? 7'd63 : 7'd64;
-    v   = 26'(h) - 26'(sub);
-    u   = fk ? v >>> 1 : v;
-    i   = 20'(u >>> 6);
-    return {i[19], !i[19] && i[18:10] != '0, i[10:0], fln ? u[5:0] : 6'd0};
+    logic [18:0] l;
+    logic [16:0] u;
+    logic        neg, big;
+    logic [6:0]  sub;
+    sub = !fln ? 7'd0 : !fk ? 7'd32 : mode == 2'd2 && (h[16:6] & n0) != 11'd0 ? 7'd63 : 7'd64;
+    l   = {1'b0, h[17:0]} - 19'(sub);
+    u   = fk ? l[17:1] : l[16:0];
+    neg = h[19] || (h[18] && l[18]);
+    big = !neg && (!h[18] || l[17] || (!fk && l[16]));
+    return {neg, big, u[16:6], fln ? u[5:0] : 6'd0};
   endfunction
 
   logic [18:0] q_s, q_t;

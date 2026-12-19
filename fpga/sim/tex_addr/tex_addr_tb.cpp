@@ -107,7 +107,7 @@ static void mk_words(req* r, const mdl_map* mp)
 	for (u32 gi = 0; gi < gs.size(); gi++)
 		for (u32 k = 0; k <= (f ? 1u : 0u); k++)
 		{
-			u32 l = l0 + k, wd = mp->l[l].w, ht = mp->l[l].h;
+			u32 l = l0 + k;
 			w.mok = 1;
 			w.k = k;
 			w.lv = l;
@@ -129,24 +129,9 @@ static void mk_words(req* r, const mdl_map* mp)
 				p->pv = r->mask >> p->px & 1;
 				if (!p->pv || !w.ok)
 					continue;
-				s32 s = r->st[p->px][0] >> 1, t = r->st[p->px][1] >> 1;
+				//the texels as the model's texel() takes them , st >> 1 as mdl_tex_sample passes it
 				u32 x[2], y[2];
-				if (!lin)
-				{
-					x[0] = x[1] = mdl_tex_wrap(s >> (l + 6), wd, mp->wrap_s);
-					y[0] = y[1] = mdl_tex_wrap(t >> (l + 6), ht, mp->wrap_t);
-				}
-				else
-				{
-					s32 u = k ? mdl_tex_lin_next(s, l0, mp->l[l0].w, mp->wrap_s) : mdl_tex_lin_pos(s, l);
-					s32 v = k ? mdl_tex_lin_next(t, l0, mp->l[l0].h, mp->wrap_t) : mdl_tex_lin_pos(t, l);
-					p->fu = (u32)u & 63;
-					p->fv = (u32)v & 63;
-					x[0] = mdl_tex_wrap(u >> 6, wd, mp->wrap_s);
-					x[1] = mdl_tex_wrap1(u >> 6, x[0], wd, mp->wrap_s);
-					y[0] = mdl_tex_wrap(v >> 6, ht, mp->wrap_t);
-					y[1] = mdl_tex_wrap1(v >> 6, y[0], ht, mp->wrap_t);
-				}
+				mdl_tex_taps(mp, l0, k, r->st[p->px][0] >> 1, r->st[p->px][1] >> 1, lin, x, y, &p->fu, &p->fv);
 				for (u32 j = 0; j < 4; j++)
 				{
 					mdl_taddr ta;
@@ -206,11 +191,34 @@ static void gen_map(gx_snap* st, u32 n)
 	u32 tm = rn(3) == 0;
 	u32 pa = rn(8) ? rn(TA_RAM) & ~31u : rn(2) ? TA_RAM - (rn(64) << 5)
 	                                           : rnd() & 0x3FFFFE0;
+	u32 ce = rn(4) ? 0 : rnd() & 0x1F8000, co = rn(4) ? 0 : rnd() & 0x38000;
+	u32 adv = rn(8);
+	if (adv == 0)
+	{
+		//the keep bit's edges : chained levels whose address wraps past 2^26 (the model's huge end) , cache regions
+		//as large as they go (the cap's compare) , mipmapped
+		pa = (0x4000000u - (rn(rn(2) ? 0x8000 : 0x400) << 5)) & 0x3FFFFE0;
+		fmt = rn(7);
+		tm = 0;
+		m0 = (m0 & ~0xE0u) | (rn(2) ? 6 : 5) << 5;
+		hi = rn(2) ? 0xFF : hi;
+		ce = (u32)(3 + rn(3)) << 15;
+		co = (u32)(3 + rn(3)) << 15;
+	}
+	else if (adv == 1)
+	{
+		//sizes at the ends , the last levels at ram's end (inside or just past it)
+		w = rn(2) ? 1024 : 1 + rn(4);
+		h = rn(2) ? 1024 : 1 + rn(4);
+		pa = rn(2) ? TA_RAM - (rn(4096) << 5) : rn(2) ? 0x3FFFFE0 - (rn(64) << 5)
+		                                              : 0;
+		m0 = rn(2) ? (m0 & ~0xE0u) | (rn(2) ? 6 : 5) << 5 : m0;
+	}
 	st->bp[BP_TX(BP_TX_MODE0, n)] = m0;
 	st->bp[BP_TX(BP_TX_MODE1, n)] = lo | hi << 8;
 	st->bp[BP_TX(BP_TX_IMAGE0, n)] = (w - 1) | (h - 1) << 10 | fmt << 20;
-	st->bp[BP_TX(BP_TX_IMAGE1, n)] = rn(0x8000) | tm << 21 | (rn(4) ? 0 : rnd() & 0x1F8000);
-	st->bp[BP_TX(BP_TX_IMAGE2, n)] = rn(0x8000) | (rn(4) ? 0 : rnd() & 0x38000);
+	st->bp[BP_TX(BP_TX_IMAGE1, n)] = rn(0x8000) | tm << 21 | ce;
+	st->bp[BP_TX(BP_TX_IMAGE2, n)] = rn(0x8000) | co;
 	st->bp[BP_TX(BP_TX_IMAGE3, n)] = pa >> 5;
 	st->bp[BP_TX(BP_TX_TLUT, n)] = rn(0x400) | rn(4) << 10;
 }
@@ -248,8 +256,21 @@ static void gen_tev(gx_snap* st)
 //a quad's coordinate : smooth (a quad over some lod) , random (as fuzz_tev) , extremes
 static void gen_tc(s32 c[4][2])
 {
-	u32 k = rn(8);
-	if (k < 4)
+	u32 k = rn(9);
+	if (k == 8)
+	{
+		//a smooth quad just around a multiple of 2^17 .. 2^24 (crl_tex_addr_px takes st >> 1 >> l as its low 18 bits
+		//and the sign / zero of the rest)
+		s32 sc = 1 << rn(12), b[2];
+		for (u32 j = 0; j < 2; j++)
+			b[j] = (s32)((rn(64) - 32) << (17 + rn(8))) + (s32)rn(1024) - 512;
+		for (u32 i = 0; i < 4; i++)
+		{
+			c[i][0] = cuts(b[0] + (s32)(i & 1) * sc, 25);
+			c[i][1] = cuts(b[1] + (s32)(i >> 1) * sc, 25);
+		}
+	}
+	else if (k < 4)
 	{
 		s32 sc = rn(4) ? 1 << rn(13) : (s32)rn(1 << 20);
 		s32 bs = (s32)rn(1 << 17) - (1 << 16), bt = (s32)rn(1 << 17) - (1 << 16);
@@ -352,6 +373,13 @@ int main(int argc, char** argv)
 	std::deque<u64> crq;//credits due
 	u32 fail = 0, quads = 0, nreq = 0, nind = 0, nwords = 0, ntri = 0, nlin = 0, nbad = 0, ntm = 0, nnop = 0, loads = 0;
 	u32 cr_hold = 0, gap = 0;
+	//a request's wait for its map's levels : the build under way , then its own (crl_tex_addr_lvl : 11 + 14 a level ,
+	//11 levels at most) , w/ the map a request waits for built next
+	u32 bwait = 0, bwmax = 0;
+	const u32 bwlim = 2 * (11 + 14 * 11) + 8;
+	//the indirect chain : steps , and the clocks it holds steps (issuing or draining) w/o a stop for a request that
+	//can't leave
+	u64 csteps = 0, cbusy = 0;
 	u64 last_prog = 0;
 #define err(...)                                         \
 	do                                                   \
@@ -527,6 +555,16 @@ int main(int argc, char** argv)
 		bool rq_f = rp->crl_tex_addr__DOT__rq_v && rp->crl_tex_addr__DOT__rq_take;
 		bool tp_f = v->tp_v && v->tp_rdy;
 		bool rel = rp->crl_tex_addr__DOT__u_plan__DOT__rel;
+		csteps += rp->crl_tex_addr__DOT__u_plan__DOT__s_go;
+		cbusy += rp->crl_tex_addr__DOT__u_plan__DOT__en && (rp->crl_tex_addr__DOT__u_plan__DOT__f_n || rp->crl_tex_addr__DOT__u_plan__DOT__s_go);
+		if (rp->crl_tex_addr__DOT__rq_v && rp->crl_tex_addr__DOT__busy0)
+		{
+			if (++bwait == bwlim)
+				err("a request waits %u clocks for its map's levels", bwlim);
+			bwmax = std::max(bwmax, bwait);
+		}
+		else
+			bwait = 0;
 		//the request
 		if (rq_f)
 		{
@@ -708,8 +746,13 @@ int main(int argc, char** argv)
 	}
 	if (!exp.empty() || !tq.empty())
 		err("%u requests not made , %u not done", (u32)exp.size(), (u32)tq.size());
-	printf("tex_addr: %u quads (%u w/o a mask) , %u state loads , %u requests (%u indirect) , %u words (%u bilinear , %u trilinear second , %u tmem , %u bad) , %llu clocks : %u failures\n",
-	       quads, nnop, loads, nreq, nind, nwords, nlin, ntri, ntm, nbad, (unsigned long long)t.clk, fail);
+	//a chain step is 9 clocks when the next one is ready (its components overlap the last one's drain) ; a lone step ,
+	//or one waiting for its indirect texels , more : about 11.5 on these quads (13 + 1 w/o the overlap)
+	if (csteps > 1000 && cbusy > csteps * 25 / 2)
+		err("the chain takes %.2f clocks a step", (double)cbusy / csteps);
+	printf("tex_addr: %u quads (%u w/o a mask) , %u state loads , %u requests (%u indirect) , %u words (%u bilinear , %u trilinear second , %u tmem , %u bad) , %llu clocks , level wait <= %u , %llu chain steps %.2f clocks a step : %u failures\n",
+	       quads, nnop, loads, nreq, nind, nwords, nlin, ntri, ntm, nbad, (unsigned long long)t.clk, bwmax, (unsigned long long)csteps,
+	       csteps ? (double)cbusy / csteps : 0.0, fail);
 	mdl_term(m);
 	delete m;
 	return fail != 0;

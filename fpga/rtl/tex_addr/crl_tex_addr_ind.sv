@@ -1,10 +1,10 @@
 // crl_tex_addr_ind: the indirect offset of one texcoord component of one pixel, mdl_tev.cpp ind_px's d and b (bit
 // exact): the 3 offsets from the indirect texel (9 bits signed: >> by the format, the bias bits add 1 or -128), the
 // matrix row (3 products 11 x 9 signed, sum cut to 21 bits) or a dynamic matrix (the coordinate s8.2 x one offset,
-// cut to 19 bits), scaled by 2^(e - 20) (floor), low 25 bits; plus b, the coordinate after the IND_CMD wrap (16 - w
-// bits, or 0), plus the previous stage's coordinate (pv, 0 unless IND_CMD adds it): the new coordinate, cut to 25
-// bits. Also an indirect fetch's coordinate (tc >> IND_SCALE, through the same shifter). One component a clock, 4
-// clocks.
+// which fits the 19 bits the model cuts it to), scaled by 2^(e - 20) (floor), low 25 bits; plus b, the coordinate
+// after the IND_CMD wrap (16 - w bits, or 0), plus the previous stage's coordinate (pv, 0 unless IND_CMD adds it):
+// the new coordinate, cut to 25 bits. Also an indirect fetch's coordinate (tc >> IND_SCALE, through the same
+// shifter). One component a clock, 4 clocks; en stops it.
 // Products in logic (docs/fpga/RTL.md 3.6).
 (* multstyle = "logic" *)
 module crl_tex_addr_ind (
@@ -55,19 +55,15 @@ module crl_tex_addr_ind (
   logic signed [20:0] s3;
   logic [24:0]        b1, b2, b3, s4;
   logic [4:0]         e1, e2, a3;
-  logic               k1, k2, z1, z2, z3, n1, n2, n3;
+  logic               z1, z2, z3, n1, n2, n3;
 
   // X4: v 2^(e - 20): (v << 11) >>> (31 - e), the low 25 bits, + b; the indirect fetch's (tc << 11) >>> (sc + 11)
   // in the same shifter (e1 holds sc, b1 tc there; a3 the shift, made in X3)
   logic signed [35:0] sx0, sx;
-  (* keep *) logic signed [20:0] s01;   // two adds in carry chains (a 3-input sum becomes a LUT tree in yosys)
   logic signed [20:0] sm;
-  logic signed [18:0] sd;
   assign sx0 = n3 ? {b3, 11'd0} : {{4{s3[20]}}, s3, 11'd0};
   assign sx  = sx0 >>> a3;
-  assign s01 = 21'(p2[0]) + 21'(p2[1]);
-  assign sm  = s01 + 21'(p2[2]);
-  assign sd  = sm[18:0];
+  assign sm  = 21'(p2[0]) + 21'(p2[1]) + 21'(p2[2]);
 
   always_ff @(posedge clk)
     if (en) begin
@@ -78,21 +74,20 @@ module crl_tex_addr_ind (
       b1 <= ind ? tc : b + pv;
       e1 <= ind ? {1'b0, sc} : ie;
       n1 <= ind;
-      k1 <= kind == 2'd0;
       z1 <= (mid == 2'd0 || kind == 2'd3) && !ind;
-      // X2: the products
+      // X2: the products (a dynamic matrix's one product, s8.2 x an offset of -128 .. 255, always fits the 19 bits
+      // ind_px cuts it to)
       v2 <= v1;
       t2 <= t1;
       for (int j = 0; j < 3; j++) p2[j] <= m1[j] * o1[j];
       b2 <= b1;
       e2 <= e1;
       n2 <= n1;
-      k2 <= k1;
       z2 <= z1;
-      // X3: the sum, cut to 21 (matrix) or 19 (dynamic) bits
+      // X3: the sum (21 bits)
       v3 <= v2;
       t3 <= t2;
-      s3 <= k2 ? sm : 21'(sd);
+      s3 <= sm;
       b3 <= b2;
       a3 <= n2 ? e2 + 5'd11 : 5'd31 - e2;
       n3 <= n2;
