@@ -739,3 +739,9 @@ double mdl_tex_time(mdl* m, double t_front, double* t_issue)
 	*t_issue = t;
 	return ready;
 }
+
+//tex_l1 exports (docs/fpga/RTL.md 6.5) : a line through the model's cache , as a texel fetch reads it
+void mdl_tex_line(mdl* m, bool tm, u32 a, u8 out[32], bool keep)
+{
+	line_rd(m, tm, a, out, keep);
+}

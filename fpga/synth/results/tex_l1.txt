@@ -1,0 +1,14 @@
+key: tex_l1
+top: crl_tex_l1
+files: fpga/rtl/common/crl_sdp.sv fpga/rtl/tex_l1/crl_tex_l1_fifo.sv fpga/rtl/tex_l1/crl_tex_l1_tag.sv fpga/rtl/tex_l1/crl_tex_l1_fill.sv fpga/rtl/tex_l1/crl_tex_l1_data.sv fpga/rtl/tex_l1/crl_tex_l1.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 3321
+ff: 2510
+m10k: 48
+mlab: 0
+dsp: 0
+luts: alut6 1507 , alut5 989 , alut4 950 , alut3 1193 , alut2 227 , not 27 , arith 242
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 11.0
+fmax: 48.6 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 729 in + 685 out bits , dsps as logic : 5790 comb (half alms) , 3924 ff
