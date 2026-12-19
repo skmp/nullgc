@@ -530,7 +530,7 @@ exactly `zquad(q, o.z, m)` in `sw_pe_quad()`, reading and writing the same z buf
 
 The ISP and the PE share the z buffer under one rule: **before the ISP does a z access (ISPZ prim, batch or
 not), the PE must have retired every span of every earlier PEZ prim of the tile** (counter of outstanding PEZ
-spans == 0; the RTL counts their quads, RTL.md 4.5). Consecutive PEZ prims need no drain (the PE is in order); ISP z accesses before a PEZ prim need
+spans == 0; the RTL counts the PEZ prims emitted and retired, RTL.md 4.5). Consecutive PEZ prims need no drain (the PE is in order); ISP z accesses before a PEZ prim need
 none either (the ISP is ahead in prim order). This is the only ISP/PE feedback; there is no punch-through loop
 back into the ISP.
 

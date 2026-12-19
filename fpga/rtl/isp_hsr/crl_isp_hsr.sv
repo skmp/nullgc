@@ -9,7 +9,7 @@
 //   s0  the input skid's head (crl_skid: rb_rdy is a flop). A prim's first block chooses its tag buffer place
 //       (join the open batch: same key {FMT, WMASK}, under BATCH_MAX; else fresh: the next buffer, once the cutter
 //       is done with it) and waits for the late-z drain (an ISPZ prim: no ordered PEZ prim's span left in the
-//       queue, and every PEZ quad of the spans that left retired by the PE, pez_ret); it waits until the blocks
+//       queue, and every PEZ prim whose last span left retired by the PE, pez_rn == pez_em); it waits until the blocks
 //       ahead are no tag prim's (a prim's npx is known when its last block is in sW), and moves a clock after. An
 //       eot waits for the pipe to empty, closes the open batch (eot on its last span) or queues an eot marker, and
 //       toggles zb. A flush (mdl_isp_flush) waits for the pipe to empty and closes the open batch. Both move a
@@ -55,7 +55,7 @@ module crl_isp_hsr
   input  logic [31:0]  bp_d,
   input  logic [31:0]  st_isp,
   input  logic [23:0]  st_wmask,
-  input  logic         pez_ret,  // the PE wrote a PEZ quad's z (a pulse a quad, in quad order)
+  input  logic [9:0]   pez_rn,   // the PE's count of PEZ prims retired (their last quad's z written), mod 1024
   // span stream (RTL.md 4.4)
   output logic         sp_v,
   input  logic         sp_rdy,
@@ -139,9 +139,7 @@ module crl_isp_hsr
   logic [1:0][TW-1:0] d_tile;
   logic [TW-1:0]   ep_tile;
   logic [7:0]      pez_n;
-  logic [11:0]     pez_q;
-  logic [15:0]     pez_qb;
-  logic [4:0]      pez_nq;
+  logic [9:0]      pez_em;
   logic [15:0]     rm_acc, rm_cur;
   logic [4:0]      cr_b;
 
@@ -167,13 +165,6 @@ module crl_isp_hsr
   logic       ev, pez_inc, key_eq, join_, fresh, free, busy_tc, busy_any, hold, cut_act;
   logic       done_v, done_b, ep_take, sp_pop;
 
-  // the quads of a PEZ span out (tsp_att sends a quad word for each quad w/ a mask bit; the PE returns pez_ret for
-  // each): its quad bits a clock after the pop (pez_qb), their count into pez_q the clock after
-  always_comb begin
-    pez_nq = '0;
-    for (int q = 0; q < 16; q++) pez_nq = pez_nq + 5'(pez_qb[q]);
-  end
-
   assign rm_cur  = (w.first ? 16'd0 : rm_acc) | (w_rows != '0 ? 16'd1 << w.r : 16'd0);
   // the prim has pixels through the block in sW
   assign ne      = (!w.first && ne_run) || w_rows != '0;
@@ -195,8 +186,9 @@ module crl_isp_hsr
   end
   // a first block's place is chosen a clock before it moves (dq_*): nothing ahead of it can change the state in
   // between (no tag prim's block is in s1 .. sW)
-  // the late-z drain (COMMANDS.md 6.4): no ordered PEZ prim w/ spans in the queue, no PEZ quad out unretired
-  assign hold   = busy_tc || (s0_ispz && (pez_n != '0 || pez_qb != '0 || pez_q != '0)) || (fresh && !free);
+  // the late-z drain (COMMANDS.md 6.4): no ordered PEZ prim w/ spans in the queue, every PEZ prim emitted (its
+  // last_prim span popped, pez_em) retired by the PE (pez_rn: its last quad's z written; both mod 1024)
+  assign hold   = busy_tc || (s0_ispz && (pez_n != '0 || pez_em != pez_rn)) || (fresh && !free);
   assign s0_adv = s0_v && (s0_ctl ? ct_go : !s0_first || dq_go);
 
   // an eot / flush moves a clock after its condition holds (nothing it waits for can undo it while it waits in s0)
@@ -223,14 +215,12 @@ module crl_isp_hsr
       ep    <= 1'b0;
       zb    <= 1'b0;
       pez_n <= '0;
-      pez_q  <= '0;
-      pez_qb <= '0;
+      pez_em <= '0;
     end else begin
       if (done_v) cl[done_b] <= 1'b0;
       if (ep_take) ep <= 1'b0;
       pez_n <= pez_n + (pez_inc ? 8'd1 : 8'd0) - (sp_pop && sp_pez && sp_lastp ? 8'd1 : 8'd0);
-      for (int q = 0; q < 16; q++) pez_qb[q] <= sp_pop && sp_pez && |{sp_mask[2 * q +: 2], sp_mask[32 + 2 * q +: 2]};
-      pez_q <= pez_q + 12'(pez_nq) - (pez_ret ? 12'd1 : 12'd0);
+      if (sp_pop && sp_pez && sp_lastp) pez_em <= pez_em + 10'd1;
       if (ev) begin
         if (!w.fr) cnt <= cnt + 6'd1;
         else begin

@@ -24,7 +24,7 @@ order) and the z plane.
   `TYW` bits; `rb_flush` on a word of its own closes the open batch (`mdl_isp_flush`).
 - state port (4.2): `bp_v && bp_h` loads `st_isp` / `st_wmask` into slot `bp_slot`. The slot is read as a block is
   taken: a load applies to the blocks taken after it, not to the one taken in its clock.
-- `pez_ret` (4.5): a pulse a quad of a PEZ span, the clock the PE writes its z.
+- `pez_rn` (4.5): the PE's count of PEZ prims retired (their last quad's z written), mod 1024.
 - span stream (4.4) `sp_*` (tsp_att's names: `sp_r`, `sp_lastb`, `sp_lastp`), plus `sp_fm` (the fog bits, bit
   qx * 4 + i of the row).
 - z port (4.5): `zb` (the plane, toggles at each eot), `zr_re` / `zr_a` (r * 8 + bx), `zr_d` `ZR_LAT` clocks
@@ -39,8 +39,8 @@ starts from flops; the PE's M10K output sees a 3:1 mux); with 0 the forwards are
 a clock; a prim's first block costs a bubble; a tag prim's first block waits until the tag prim ahead left sW
 (no tag forwarding, the batch decision needs its pixel count): one-block tag prims run at one per 4 + L clocks
 (6 by default; the model's `isp_prim_clk` is 4, isp_raster takes about 6 a small prim). An ISPZ prim waits for the
-late-z drain (no ordered PEZ prim w/ spans queued, every PEZ quad sent retired: `pez_q` counts the quads w/ a
-mask bit of the PEZ spans popped, `pez_ret` takes one back). The cutter issues a span a clock (a row with spans of
+late-z drain (no ordered PEZ prim w/ spans queued, and `pez_em`, the PEZ prims whose `last_prim` span was
+popped, equal to the PE's `pez_rn`). The cutter issues a span a clock (a row with spans of
 k prims k clocks, an empty row none); a batch's cut overlaps the next batch's fill in the other place. The random
 bench w/o stalls on either side runs 0.82 blocks a clock (tile order, flushes and late-z waits of up to 200
 clocks included).
@@ -61,7 +61,8 @@ flush words and a prim's first block move from flops (`ct_go`, `dq_go`), and the
   a block's handshake, flush words, 1 - 6 tiles, up to 64 prims, random z planes, batch heavy and dense NOSHADE
   rounds for `BATCH_MAX` closes and the z forwards), random input and output stalls (30 %); the z RAM samples
   the plane as a read issues; the PE: every quad w/ a mask bit of a PEZ span retires 0 - 200 clocks after the
-  span left (tsp_att .. the PE), one a clock, w/ `pez_ret`, and a z access while one is out fails. The model's isp
+  span left (tsp_att .. the PE), one a clock; the last quad of a `last_prim` span bumps `pez_rn`; a z access
+  while a quad is out fails. The model's isp
   w/ the span hook (and `mdl_isp_flush` at the flush words) vs the DUT: every span, the z plane at the end of the
   tile. 3634 tiles, 76222 prims, 255138 spans, 4502 flushes that closed a batch, 4091 loads mid tile.
 - `isp_hsr_lat2`: the same w/ `ZR_LAT` 2, `ZR_IN` 0 (the forwards in front of the compare), `BATCH_MAX` 5,
@@ -84,9 +85,7 @@ passed 20) / the golden):
 | no z forward but the newest (`ZR_IN` 1) | 40 | - | 0 |
 | no z forward but the newest (`ZR_IN` 0) | - | 16 | 0 |
 | no late-z drain | 365 | 117 | 3457 |
-| drain w/o the PEZ quads out (`pez_q`, `pez_qb`) | 343 | 118 | 3488 |
-| drain w/o the quad bits in flight (`pez_qb`) | 38 | 93 | 27 |
-| PEZ quad count of one pixel row | 20 | 20 | 321 |
+| drain w/o the PEZ prims out (`pez_em != pez_rn`) | see the integration note | | |
 | EARLY ignored for the fog bits | 88 | 28 | 130 |
 | `BATCH_MAX` off by one | 194 | 393 | 0 |
 | touched bits not cleared | 66 | 141 | 4195 |

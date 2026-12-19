@@ -5,8 +5,9 @@
 //last span , last_prim on an ordered prim's last , eot on the tile's last or on an empty span of its own) , and the
 //z plane at the eot . the dut's z port is a c ram w/ ZR_LAT clocks of latency that samples the plane as the read
 //issues (a write in that clock not seen , RTL.md 3.4) . the pe : every quad w/ a mask bit of a pez span the bench
-//took retires after a random delay (tsp_att , tev , fog , the pe's stages : up to 200 clocks) , one a clock , w/ a
-//pez_ret pulse ; a z access while one is out fails (the late z drain) . state slot loads come in stream order ,
+//took retires after a random delay (tsp_att , tev , fog , the pe's stages : up to 200 clocks) , one a clock ; the
+//last quad of a last_prim span bumps pez_rn (the pe's count of pez prims retired , RTL.md 4.5) ; a z access while a
+//quad is out fails (the late z drain) . state slot loads come in stream order ,
 //between blocks or in the clock of a block's handshake (a load applies to the blocks taken after it) , mid tile ;
 //flush words (mdl_isp_flush) at random places . random stalls on every stream : blocks come w/ gaps , spans w/ back
 //pressure
@@ -286,7 +287,8 @@ struct dut
 	std::deque<rd> rq;//reads in flight : clocks left , the words
 	u32 zd[8];
 	u32 kg;//tiles since reset (zb parity)
-	std::deque<u64> pq;//when each pez quad out retires
+	std::deque<std::pair<u64, bool>> pq;//when each pez quad out retires , the last of its prim
+	u32 rn;//pez_rn
 	u32 stall;
 };
 
@@ -325,10 +327,15 @@ static void states(dut* d, const u32* isp, const u32* wm)
 	v->bp_h = 0;
 }
 
-//the pe retires a pez quad a clock (pez_ret) once its time came
+//the pe retires a pez quad a clock once its time came ; a prim's last quad bumps pez_rn after its edge
 static bool pez_due(dut* d)
 {
-	return !d->pq.empty() && d->pq.front() <= d->t->clk;
+	return !d->pq.empty() && d->pq.front().first <= d->t->clk;
+}
+static void pez_pop(dut* d)
+{
+	d->rn = (d->rn + d->pq.front().second) & 0x3FF;
+	d->pq.pop_front();
 }
 
 //runs tiles to their eot spans : tile k's blocks go once tile k - 2's eot span left (its z buffer is free) . false :
@@ -405,7 +412,7 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 		v->rb_flush = hw.fl;
 		v->sp_rdy = !R->pct(d->stall);
 		bool ret = pez_due(d);
-		v->pez_ret = ret;
+		v->pez_rn = d->rn;
 		set192(v->zr_d, d->zd);
 		v->eval();
 		bool in = hold && v->rb_rdy;
@@ -415,7 +422,7 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 		u32 zra = v->zr_a, zb = v->zb, zwm = v->zw_m, zwa = v->zw_a, zw[8];
 		for (u32 l = 0; l < 8; l++)
 			zw[l] = get24(v->zw_d, l);
-		//a quad whose pez_ret is this clock is written at this edge : out still
+		//a quad that retires this clock is written at this edge : out still
 		if ((zre || zwm) && !d->pq.empty())
 			fail("tile %zu : z access w/ %zu pez quads out (late z drain)", cur, d->pq.size());
 		espan g;
@@ -455,7 +462,7 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 			if (zwm >> l & 1)
 				d->zp[zb][((zwa >> 3) * 2 + (l >> 2)) * 32 + (zwa & 7) * 4 + (l & 3)] = zw[l];
 		if (ret)
-			d->pq.pop_front();
+			pez_pop(d);
 		if (in)
 		{
 			hold = false;
@@ -467,6 +474,8 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 			n_spans++;
 			//its quads w/ a mask bit through tsp_att .. the pe , in order , a clock apart at least
 			if (g.pez)
+			{
+				u32 nq = 0;
 				for (u32 q = 0; q < 16; q++)
 					if ((g.mask >> (q * 2) & 3) || (g.mask >> (32 + q * 2) & 3))
 					{
@@ -474,10 +483,19 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 						if (R->pct(10))
 							lat = 200;
 						u64 at = d->t->clk + R->u32n(lat);
-						if (!d->pq.empty() && d->pq.back() >= at)
-							at = d->pq.back() + 1;
-						d->pq.push_back(at);
+						if (!d->pq.empty() && d->pq.back().first >= at)
+							at = d->pq.back().first + 1;
+						d->pq.push_back(std::make_pair(at, false));
+						nq++;
 					}
+				//last_prim rides on the span's last quad word (tsp_att : an empty span is one quad word)
+				if (g.lp)
+				{
+					if (!nq)
+						d->pq.push_back(std::make_pair(d->pq.empty() ? d->t->clk + 1 : d->pq.back().first + 1, false));
+					d->pq.back().second = true;
+				}
+			}
 			rtile* t = &ts[cur];
 			u32 tf = tfield(t->tile);
 			if (t->got >= t->exp.size())
@@ -525,12 +543,12 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 	while (!d->pq.empty())
 	{
 		bool ret = pez_due(d);
-		v->pez_ret = ret;
+		v->pez_rn = d->rn;
 		d->t->tick();
 		if (ret)
-			d->pq.pop_front();
+			pez_pop(d);
 	}
-	v->pez_ret = 0;
+	v->pez_rn = d->rn;
 	return true;
 }
 
@@ -926,6 +944,7 @@ int main(int argc, char** argv)
 	d.t = new tb<Vcrl_isp_hsr>;
 	d.zr_lat = ZR_LAT;
 	d.kg = 0;
+	d.rn = 0;
 	d.stall = gpath ? 10 : a.stall;
 	if (gpath)
 	{
