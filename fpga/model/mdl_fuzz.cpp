@@ -871,3 +871,15 @@ u32 mdl_fuzz(u32 iters, u32 seed, bool verbose)
 	gc_term();
 	return fails;
 }
+
+//tsp_att exports (fpga/sim/tsp_att , mdl_tsp_att.h) : the setup fuzz's triangles
+void mdl_fz_seed(u64 s)
+{
+	rs = s ? s : 1;
+}
+void mdl_fz_tri(gx_tri* t, gx_rs* r)
+{
+	rtri(t, r);
+	if (!rn(3))
+		rthin(t, r);
+}

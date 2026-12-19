@@ -1,0 +1,14 @@
+key: tsp_att
+top: crl_tsp_att
+files: fpga/rtl/common/crl_fifo.sv fpga/rtl/tsp_att/crl_tsp_att_pkg.sv fpga/rtl/tsp_att/crl_tsp_att_smul.sv fpga/rtl/tsp_att/crl_tsp_att_div.sv fpga/rtl/tsp_att/crl_tsp_att_start.sv fpga/rtl/tsp_att/crl_tsp_att_quad.sv fpga/rtl/tsp_att/crl_tsp_att_dl.sv fpga/rtl/tsp_att/crl_tsp_att_tc.sv fpga/rtl/tsp_att/crl_tsp_att.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 4143
+ff: 7811
+m10k: 12
+mlab: 1369
+dsp: 8
+luts: alut6 242 , alut5 1543 , alut4 408 , alut3 1579 , alut2 213 , not 42 , arith 2645
+mul: 9x9 0 , 18x18 4 , 27x27 6
+levels: 8.0
+fmax: 64.4 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 320 in + 768 out bits , dsps as logic : 13555 comb (half alms) , 8899 ff
