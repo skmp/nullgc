@@ -41,7 +41,7 @@ function(crl_bench name)
 	if(NOT B_LINT)
 		set(B_LINT ${name}_lint)
 	endif()
-	add_test(NAME ${B_LINT} COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} --top-module ${B_TOP} ${rtl}
+	add_test(NAME ${B_LINT} COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} ${B_VARGS} --top-module ${B_TOP} ${rtl}
 		WORKING_DIRECTORY ${CRL_RTL})
 	set_tests_properties(${B_LINT} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120)
 endfunction()

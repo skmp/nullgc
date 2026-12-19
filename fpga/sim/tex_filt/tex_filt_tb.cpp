@@ -5,9 +5,11 @@
 //  map : random maps from random TEX words (as mdl_fuzz's texture rounds) over random ram / tmem , random quads :
 //        the bench is tex_addr + tex_l1 (mdl_tex_pick , lin_pos / lin_next , wrap / wrap1 , mdl_tex_addr , the line
 //        bytes) and every request is compared w/ mdl_tex_sample
-//requests go in tex_addr's shapes : pixels 2 a word (or 1) , either pipe , levels k-major or pixel-major , indirect
-//ones checked on itx too . random gaps on the input , random back pressure on the output (w/ the output fifo) . the TLUT and the state
-//words change between rounds (drained) . CI14X2 isn't supported (r0) : skipped . the TLUT holds 4096 entries , the
+//requests go in tex_l1's word shapes : pixels 2 a word (or 1) , either pipe , levels k-major or pixel-major , rgba8
+//words twice (hi 0 the ar groups , 1 the gb ones) , guest ram groups byte reversed (GUEST_FWD 0 , COMMANDS.md 3.3)
+//or not , a round each ; indirect ones checked on itx too (its own order) . random gaps on the input , random back
+//pressure on the output (w/ the output fifo) . the TLUT and the state words change between rounds (drained) ; after
+//the last round nothing more may come out . CI14X2 isn't supported (r0) : skipped . the TLUT holds 4096 entries , the
 //palette lines of tmem alias every 4096 (what the cp writes on tl_a)
 #include "mdl.h"
 #include "mdl_unit.h"
@@ -50,8 +52,8 @@ static u32 wget(const VlWide<N>& w, u32 pos, u32 wd)
 
 struct tap
 {
-	u64 g0, g1;
-	u32 n, bx, by;
+	u64 g0, g1;//rgba8 : the ar group , the gb group
+	u32 n;
 };
 struct pxw
 {
@@ -62,7 +64,7 @@ struct pxw
 struct word
 {
 	u32 slot, map, fmt, f;
-	bool tm, ok, lin, k, last, ind;
+	bool tm, ok, lin, k, last, ind, hi;
 	pxw p[TF_PIPES];
 };
 struct expw
@@ -71,6 +73,11 @@ struct expw
 	u8 c[4][4];
 	u32 req, fmt, kind;
 };
+//a group as tex_l1 returns a guest ram one w/ GUEST_FWD 0 : group 3 - g of the reversed line , i.e. the bytes reversed
+static u64 rev8(u64 v)
+{
+	return __builtin_bswap64(v);
+}
 //one pixel of one level , before packing
 struct item
 {
@@ -88,7 +95,7 @@ static u32 blk_hl(u32 f)
 	return f == 0 || f == 8 || f == 14 ? 3 : 2;
 }
 //the 8 byte group of the line that holds texel n (tex_l1's choice)
-static u32 grp_of(u32 fmt, u32 n, u32 bx, u32 by)
+static u32 grp_of(u32 fmt, u32 n)
 {
 	switch (fmt)
 	{
@@ -100,7 +107,7 @@ static u32 grp_of(u32 fmt, u32 n, u32 bx, u32 by)
 	case 9:
 		return n >> 3;
 	case 14:
-		return (by >> 2) * 2 + (bx >> 2);
+		return (n >> 5 & 1) * 2 + (n >> 2 & 1);
 	default:
 		return (n >> 2) & 7;
 	}
@@ -122,8 +129,9 @@ struct bench
 	u16 tlut[4096];
 	u32 tst[4][8];//BP_TX_TLUT of each slot's map
 	std::deque<word> in;
-	std::deque<expw> ex;
-	u32 fails = 0, reqs = 0, words = 0, outs = 0, itxs = 0;
+	std::deque<expw> ex, exi;//texel words , itx words
+	bool fwd = true;//GUEST_FWD
+	u32 fails = 0, reqs = 0, words = 0, outs = 0, itxs = 0, revs = 0;
 	u64 cov[2][16] = {}, nz[2][16] = {}, tri = 0, two = 0;//requests by round kind and format , w/ a texel != 0 ; mip ; ci w/ both pipes
 	bench(const tb_args& aa) : r(aa.seed), a(aa)
 	{
@@ -149,6 +157,7 @@ struct bench
 		v->tl_we = 0;
 		v->bp_v = 0;
 		v->o_rdy = 1;
+		v->guest_fwd = fwd;
 	}
 	//the TLUT : all of it or a few entries ; tmem's palette lines w/ the entry 16 times (a tlut load) , 4 aliases
 	void tlut_set(bool all)
@@ -243,6 +252,13 @@ struct bench
 				memcpy(p.t, o[i].t, sizeof(p.t));
 			}
 			in.push_back(w);
+			if (h.fmt == 6)
+			{
+				//rgba8 : the gb word , the same payload
+				in.back().hi = false;
+				w.hi = true;
+				in.push_back(w);
+			}
 		}
 		if (in.size() == n0)
 		{
@@ -252,9 +268,17 @@ struct bench
 			w.ok = true;
 			for (u32 p = 0; p < TF_PIPES; p++)
 				w.p[p].v = false;
+			w.hi = false;
 			in.push_back(w);
+			if (h.fmt == 6)
+			{
+				w.hi = true;
+				in.push_back(w);
+			}
 		}
 		in.back().last = true;
+		if (h.fmt == 6)
+			in[in.size() - 2].last = true;
 		for (size_t i = n0; i < in.size(); i++)
 		{
 			u32 np = 0;
@@ -273,11 +297,11 @@ struct bench
 					x.pi = r.u32n(4);
 					x.fu = r.u32n(64), x.fv = r.u32n(64);
 					for (u32 j = 0; j < 4; j++)
-						x.t[j] = { r.next(), r.next(), r.u32n(64), r.u32n(8), r.u32n(8) };
+						x.t[j] = { r.next(), r.next(), r.u32n(64) };
 				}
 				else if (!in[i].lin)
 					for (u32 j = 1; j < 4; j++)
-						x.t[j] = { r.next(), r.next(), r.u32n(64), r.u32n(8), r.u32n(8) };
+						x.t[j] = { r.next(), r.next(), r.u32n(64) };
 			}
 	}
 	u32 rw()//a weight , the ends often
@@ -343,8 +367,8 @@ struct bench
 					ta.n = ta.by << wl | ta.bx;
 					ta.tm = h.tm;
 					ta.ok = x.ok;
-					u32 g = grp_of(h.fmt, ta.n, ta.bx, ta.by);
-					x.t[j] = { grp(l, g), grp(l2, g), ta.n, ta.bx, ta.by };
+					u32 g = grp_of(h.fmt, ta.n);
+					x.t[j] = { grp(l, g), grp(l2, g), ta.n };
 					if (x.ok)
 						mdl_tex_dec(m, &mp, &ta, ta.bx, ta.by, l, l2, p[j]);
 					else
@@ -359,6 +383,8 @@ struct bench
 		}
 		pack(it, h, r.pct(50));
 		ex.push_back(e);
+		if (e.ind)
+			exi.push_back(e);
 		reqs++;
 	}
 	//map round : one map , requests of random quads , the bench as tex_addr + tex_l1
@@ -456,8 +482,8 @@ struct bench
 						if (ta.two)
 							memcpy(l2b, ta.tm ? &m->tmem[ta.a2 & MDL_TMEM_MASK & ~31u] : &m->ram[ta.a2 & ~31u], 32);
 					}
-					u32 g = grp_of(mp->fmt, ta.n, ta.bx, ta.by);
-					it1.t[j] = { grp(l1b, g), grp(l2b, g), ta.n, ta.bx, ta.by };
+					u32 g = grp_of(mp->fmt, ta.n);
+					it1.t[j] = { grp(l1b, g), grp(l2b, g), ta.n };
 				}
 				it.push_back(it1);
 			}
@@ -471,12 +497,15 @@ struct bench
 		e.kind = 1;
 		mdl_tex_sample(m, mp, c, mask, e.c);
 		ex.push_back(e);
+		if (e.ind)
+			exi.push_back(e);
 		reqs++;
 	}
 	void drive(const word& w)
 	{
 		auto* v = t.v;
 		v->i_v = 1;
+		v->i_hi = w.hi;
 		v->i_slot = w.slot;
 		v->i_map = w.map;
 		v->i_fmt = w.fmt;
@@ -497,11 +526,9 @@ struct bench
 			for (u32 j = 0; j < 4; j++)
 			{
 				u32 q = p * 4 + j;
-				wset(v->i_g0, q * 64, 64, x.t[j].g0);
-				wset(v->i_g1, q * 64, 64, x.t[j].g1);
+				u64 g = w.hi ? x.t[j].g1 : x.t[j].g0;
+				wset(v->i_g, q * 64, 64, fwd || w.tm ? g : rev8(g));
 				wset(v->i_n, q * 6, 6, x.t[j].n);
-				wset(v->i_bx, q * 3, 3, x.t[j].bx);
-				wset(v->i_by, q * 3, 3, x.t[j].by);
 			}
 		}
 	}
@@ -509,7 +536,7 @@ struct bench
 	void run()
 	{
 		u32 quiet = 0;
-		while (!in.empty() || !ex.empty())
+		while (!in.empty() || !ex.empty() || !exi.empty())
 		{
 			idle();
 			auto* v = t.v;
@@ -543,14 +570,6 @@ struct bench
 					for (u32 i = 0; i < 4; i++)
 						for (u32 c = 0; c < 4; c++)
 							bad |= wget(v->o_d, i * 32 + c * 8, 8) != e.c[i][c];
-					if (v->itx_v != e.ind)
-						bad = true;
-					if (e.ind)
-					{
-						itxs++;
-						for (u32 i = 0; i < 4; i++)
-							bad |= wget(v->itx_d, i * 24, 8) != e.c[i][3] || wget(v->itx_d, i * 24 + 8, 8) != e.c[i][2] || wget(v->itx_d, i * 24 + 16, 8) != e.c[i][1];
-					}
 					if (bad && fails++ < 10)
 					{
 						printf("tex_filt: request %u (%s , fmt %u) ind %u/%u :", e.req, e.kind ? "map" : "dec", e.fmt, (u32)v->o_ind, (u32)e.ind);
@@ -560,25 +579,65 @@ struct bench
 					}
 				}
 			}
-			else if (v->itx_v && fails++ < 10)
-				printf("tex_filt: itx w/o a texel word\n");
+			itx_chk();
 			t.tick();
 			if (took)
 			{
 				in.pop_front();
 				words++;
 			}
-			quiet = took || got ? 0 : quiet + 1;
+			quiet = took || got || v->itx_v ? 0 : quiet + 1;
 			if (quiet > 2000)
 			{
 				printf("tex_filt: stuck , %zu words in , %zu requests out left\n", in.size(), ex.size());
 				fails++;
 				in.clear();
 				ex.clear();
+				exi.clear();
 				break;
 			}
 		}
 		idle();
+	}
+	//itx : the indirect requests in order , 4 pixels of {a , b , g} , a high (the bytes ind_px reads , it[3] it[2] it[1])
+	void itx_chk()
+	{
+		auto* v = t.v;
+		if (!v->itx_v)
+			return;
+		if (exi.empty())
+		{
+			if (fails++ < 10)
+				printf("tex_filt: itx w/o an indirect request\n");
+			return;
+		}
+		expw e = exi.front();
+		exi.pop_front();
+		itxs++;
+		bool bad = false;
+		for (u32 i = 0; i < 4; i++)
+			bad |= wget(v->itx_d, i * 24, 8) != e.c[i][1] || wget(v->itx_d, i * 24 + 8, 8) != e.c[i][2] || wget(v->itx_d, i * 24 + 16, 8) != e.c[i][3];
+		if (bad && fails++ < 10)
+		{
+			printf("tex_filt: itx of request %u :", e.req);
+			for (u32 i = 0; i < 4; i++)
+				printf(" %06x/%02x%02x%02x", wget(v->itx_d, i * 24, 24), e.c[i][3], e.c[i][2], e.c[i][1]);
+			printf("\n");
+		}
+	}
+	//the end : every itx came , and nothing more comes out
+	void drain()
+	{
+		for (u32 i = 0; i < 64; i++)
+		{
+			idle();
+			t.v->eval();
+			if ((t.v->o_v || t.v->itx_v) && fails++ < 10)
+				printf("tex_filt: output after the last request (o_v %u , itx_v %u)\n", (u32)t.v->o_v, (u32)t.v->itx_v);
+			t.tick();
+		}
+		if (!exi.empty() && fails++ < 10)
+			printf("tex_filt: %zu itx words missing\n", exi.size());
 	}
 };
 
@@ -600,6 +659,8 @@ int main(int argc, char** argv)
 		u32 slot = b.r.u32n(4);
 		if (b.r.pct(10))
 			b.state_set(slot);
+		b.fwd = b.r.pct(50);
+		b.revs += !b.fwd;
 		if (it & 1)
 		{
 			gx_snap st;
@@ -625,7 +686,9 @@ int main(int argc, char** argv)
 					printf(" %u:%llu(%llu)", f, (unsigned long long)b.cov[k][f], (unsigned long long)b.nz[k][f]);
 			printf("\n");
 		}
-	printf("tex_filt: %llu mip requests , %llu bilinear ci words w/ two pixels\n", (unsigned long long)b.tri, (unsigned long long)b.two);
+	b.drain();
+	printf("tex_filt: %u rounds w/ reversed ram groups , ", b.revs);
+	printf("%llu mip requests , %llu bilinear ci words w/ two pixels\n", (unsigned long long)b.tri, (unsigned long long)b.two);
 	printf("tex_filt: %u rounds , %u requests , %u words , %u out , %u itx , %llu clocks , seed %u , stall %u : %u failures\n", rounds, b.reqs,
 	       b.words, b.outs, b.itxs, (unsigned long long)b.t.clk, a.seed, a.stall, b.fails);
 	return b.fails != 0;

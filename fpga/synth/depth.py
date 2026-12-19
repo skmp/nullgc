@@ -10,10 +10,18 @@ W = {'MISTRAL_NOT': 1.0, 'MISTRAL_BUF': 0.0, 'MISTRAL_MUL9X9': 5.0, 'MISTRAL_MUL
 SEQ = ('MISTRAL_FF', 'MISTRAL_M10K')
 
 
+#the top , or the module yosys marks top (chparam renames it : $paramod\<top>\<p>=<v>)
+def topmod(d, top):
+	ms = d['modules']
+	if top in ms:
+		return ms[top]
+	return next(v for v in ms.values() if int(v.get('attributes', {}).get('top', '0'), 2))
+
+
 def main():
 	d = json.load(open(sys.argv[1]))
 	top = sys.argv[2]
-	m = d['modules'][top]
+	m = topmod(d, top)
 	drv = {}#net bit -> (cell , port)
 	for n, c in m['cells'].items():
 		for p, bits in c['connections'].items():
