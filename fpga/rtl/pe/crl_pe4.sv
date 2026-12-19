@@ -4,7 +4,9 @@
 // fpga/model/mdl_tsp.cpp; crl_pe.sv is the one-pixel reference.
 //
 // In: the PE input (RTL.md 4.8): a quad (qx, r) of the render tile, its mask after the alpha test, rgba (r low) and z
-// of each pixel i (x = 2 qx + (i & 1), y = 2 r + (i >> 1)), the fog factor (0..256), pez, eot. The state port (4.2):
+// of each pixel i (x = 2 qx + (i & 1), y = 2 r + (i >> 1)), the fog factor (0..256), pez, lp (the last quad of the
+// prim: last_prim of its last span, on the span's last quad; a quad the alpha test empties still comes), eot. The
+// state port (4.2):
 // BP 0x40 ZMODE, 0x41 BLEND, 0x42 CONST_ALPHA, 0x43 PE_CTRL, 0xF2 FOG_COLOR and the header's WMASK (bp_h), per state
 // slot (4, read by the quad's slot as it is taken; the cp writes a slot no quad in flight uses). Tile commands (tc_*):
 // BEGIN clears the other buffer's dirty bits and fills its planes tc_cc / tc_zc with tc_cv / tc_zv (256 clocks, busy);
@@ -15,18 +17,24 @@
 //   F   the quad as taken, its state slot's registers; the fog products (fog colour - s) f
 //   A   s + the fog products' bits 15-8 + bit 7. The quad leaves A with its tile buffer reads (colour, and z when pez)
 //       unless a quad in B, C, S or D writes one of its pixels
-//   B   the reads; late z (z written at the end of B); decode; the blend factors
-//   C   the products s sf, d df; the logic op (or copy) from its truth table
+//   B   the reads; late z; decode; the blend factors
+//   C   z written (registered in B: the compare does not reach the bank's address / write mux); the products s sf,
+//       d df; the logic op (or copy) from its truth table
 //   S   their sum, saturated, or the logic op; dst alpha
 //   D   dither, encode, WMASK merge; the colour written at the end of D
 // A quad with a pixel that a quad in B, C, S or D writes waits in A (1 to 4 clocks): a pixel's blend takes 4 stages
-// (crl_pe does it in one at 27 LUT levels), so the next quad on that pixel needs its result. z is written in B, so
-// the wait covers it too.
+// (crl_pe does it in one at 27 LUT levels), so the next quad on that pixel needs its result. z is written in C, so
+// the wait covers it too. A hot pixel takes a quad every 5 clocks; fpga/sim/pe's pe_sim prints what a back to back
+// input would wait on the vectors (RTL.md 6.8).
 //
 // The reads see the writes of earlier clocks only (no forward): a quad in D writes before the next one leaves A.
-// The z port (4.5) reads / writes buffer zb for isp_hsr, the other buffer at any time; the render buffer not while
-// pez_busy (a pez quad in F, A or B), which the late-z drain (COMMANDS.md 6.4) ensures. tb_* reads / writes
-// the other buffer (4.9), 128 bits a clock, TB_LAT 2; tb_cw / tb_zw are its dirty bits.
+// The z port (4.5) reads / writes buffer zb for isp_hsr. The late-z drain (COMMANDS.md 6.4): pez_rn counts the PEZ
+// prims retired (their lp quad's z written, at the end of C), mod 1024; isp_hsr counts the PEZ prims it emits and
+// uses the render buffer's z only when the two are equal (the prims in tsp_att, the tev's quad fifo and here are
+// all counted). The other buffer is the cp's to sequence: store reads, BEGIN, the load, then isp_hsr's tile; uses
+// that overlap (the z port during a z clear or a tb z access, tb during a clear) are protocol errors, which the
+// simulation asserts (no grant: the buffer muxes give the pe, then the clear, priority). tb_* reads / writes the
+// other buffer (4.9), 128 bits a clock, TB_LAT 2; tb_cw / tb_zw are its dirty bits.
 // After polly2-rtl polly2-core/rtl/tsp/tsp_blend.sv (factor select, then the products) and r8 rtl/v1/tsp/p2_pp_blend.sv
 // (the read as a point enters, the write after; its P10 forward is this module's wait, the blend being 4 stages).
 (* multstyle = "logic" *)
@@ -49,6 +57,7 @@ module crl_pe4
   input  logic [95:0]       in_z,     // pixel i at [24 i +: 24]
   input  logic [8:0]        in_f,
   input  logic              in_pez,
+  input  logic              in_lp,
   input  logic              in_eot,
   // the state port
   input  logic              bp_v,
@@ -74,7 +83,7 @@ module crl_pe4
   input  logic [7:0]        zw_m,
   input  logic [6:0]        zw_a,
   input  logic [7:0][23:0]  zw_d,
-  output logic              pez_busy,
+  output logic [9:0]        pez_rn,   // PEZ prims retired, mod 1024
   // the other buffer
   input  logic              tb_re,
   input  logic              tb_we,
@@ -85,6 +94,7 @@ module crl_pe4
   output logic              tb_cw,
   output logic              tb_zw
 );
+  // LANES is the quad: the pe input is a quad a word (RTL.md 4.8); other widths are not built
   if (LANES != 4) begin : g_lanes
     $error("crl_pe4: LANES 4 only (a quad a clock)");
   end
@@ -121,7 +131,7 @@ module crl_pe4
   } st_t;
 
   // ------------------------------------------------------------------------------------------------ F
-  logic             f_v, f_pez, f_adv, held, take;
+  logic             f_v, f_pez, f_lp, f_adv, held, take;
   logic [7:0]       f_k;               // r, qx
   logic [3:0]       f_m;
   logic [3:0][31:0] f_c;
@@ -181,6 +191,7 @@ module crl_pe4
       f_k   <= {in_r, in_qx};
       f_f   <= in_f;
       f_pez <= in_pez;
+      f_lp  <= in_pez && in_lp;
       f_m <= i_m;
       f_c <= i_c;
       f_z <= i_z;
@@ -215,7 +226,7 @@ module crl_pe4
       end
 
   // ------------------------------------------------------------------------------------------------ A
-  logic                 a_pez;
+  logic                 a_pez, a_lp;
   logic [3:0][31:0]     a_c;
   logic [3:0][2:0][8:0] a_fp;
   logic [3:0][23:0]     a_z;
@@ -225,6 +236,7 @@ module crl_pe4
       a_k   <= f_k;
       a_m   <= f_m;
       a_pez <= f_pez;
+      a_lp  <= f_lp;
       a_c   <= f_c;
       a_fp  <= f_fp;
       a_z   <= f_z;
@@ -277,7 +289,7 @@ module crl_pe4
   crl_pe4_buf u_buf (
     .clk(clk), .rb(rb),
     .pc_re(a_adv), .pc_ra(pc_ra), .pc_rd(pc_rd), .pc_we(pc_we), .pc_wa(pc_wa), .pc_wd(pc_wd),
-    .pz_re(a_adv && a_pez), .pz_ra({a_k[7:4], a_k[3:1]}), .pz_rd(pz_rd), .pz_we(pz_we), .pz_wa({b_k[7:4], b_k[3:1]}),
+    .pz_re(a_adv && a_pez), .pz_ra({a_k[7:4], a_k[3:1]}), .pz_rd(pz_rd), .pz_we(pz_we), .pz_wa(c_za),
     .pz_wd(pz_wd),
     .zb(zb), .zr_re(zr_re), .zr_a(zr_a), .zr_d(zr_d), .zw_m(zw_m), .zw_a(zw_a), .zw_d(zw_d),
     .tb_re(tb_re), .tb_we(tb_we), .tb_z(tb_z), .tb_a(tb_a), .tb_wd(tb_wd), .tb_rd(tb_rd),
@@ -285,7 +297,7 @@ module crl_pe4
   );
 
   // ------------------------------------------------------------------------------------------------ B
-  logic             b_pez;
+  logic             b_pez, b_lp;
   logic [3:0][31:0] b_s;
   logic [3:0][23:0] b_z;
   st_t              b_st;
@@ -298,6 +310,7 @@ module crl_pe4
       b_k   <= a_k;
       b_m   <= a_m;
       b_pez <= a_pez;
+      b_lp  <= a_lp;
       b_s   <= a_s;
       b_z   <= a_z;
       b_st  <= a_st;
@@ -310,9 +323,12 @@ module crl_pe4
   logic [3:0]           b_zp, b_pm;
   logic [3:0][31:0]     b_d;
   logic [3:0][3:0][8:0] b_sfa, b_dfa;
+  // z of lane k in bank zk (4.5), the quad's lanes in 4 of the 8 banks
+  logic [7:0]       b_zbe;
+  logic [7:0][23:0] b_zbd;
   always_comb begin
-    pz_we = '0;
-    pz_wd = '0;
+    b_zbe = '0;
+    b_zbd = '0;
     for (int k = 0; k < 4; k++) begin
       logic [2:0] zk;
       zk       = {1'(k >> 1) ^ b_k[0], b_k[0], 1'(k & 1)};
@@ -321,8 +337,8 @@ module crl_pe4
       b_zp[k]  = ztest(b_st.zf, b_z[k], b_dz[k]);
       b_zwe[k] = b_v && b_pez && b_m[k] && b_zp[k] && b_st.zu;
       b_pm[k]  = b_m[k] && (!b_pez || b_zp[k]);
-      pz_we[zk] = b_zwe[k];
-      pz_wd[zk] = b_z[k];
+      b_zbe[zk] = b_zwe[k];
+      b_zbd[zk] = b_z[k];
       b_d[k]   = dec(b_st.fmt, b_dw[k]);
       for (int c = 0; c < 4; c++) begin
         b_sfa[k][c] = bfac(b_st.sf, b_d[k][8 * c +: 8], b_s[k][31:24], b_d[k][31:24]);
@@ -336,7 +352,12 @@ module crl_pe4
   logic [3:0][3:0][8:0] c_sfa, c_dfa;
   logic [3:0][23:0]     c_dw;
   st_t                  c_st;
+  logic [6:0]           c_za;
+  logic                 c_rt;
   always_ff @(posedge clk) begin
+    pz_we <= b_zbe;     // control, but only read with c_v: b_zbe has b_v in it
+    pz_wd <= b_zbd;
+    c_za  <= {b_k[7:4], b_k[3:1]};
     c_k   <= b_k;
     c_pm  <= b_pm;
     c_s   <= b_s;
@@ -345,8 +366,14 @@ module crl_pe4
     c_dfa <= b_dfa;
     c_dw  <= b_dw;
     c_st  <= b_st;
-    if (rst) c_v <= 1'b0;
-    else c_v <= b_v;
+    if (rst) begin
+      c_v   <= 1'b0;
+      c_rt  <= 1'b0;
+      pz_we <= '0;
+    end else begin
+      c_v   <= b_v;
+      c_rt  <= b_v && b_lp;
+    end
   end
 
   // blend: the products s sf, d df (a factor 256 has its other bits 0); the logic op (or s) bit by bit from its truth
@@ -394,14 +421,13 @@ module crl_pe4
   logic [3:0][31:0]     d_o;
   logic [3:0][23:0]     d_dw;
   st_t                  d_st;
-  logic                 d_f1, d_f2;
+  logic                 d_f2;
   always_ff @(posedge clk) begin
     d_k   <= s_k;
     d_pm  <= s_pm;
     d_o   <= s_o;
     d_dw  <= s_dw;
     d_st  <= s_st;
-    d_f1  <= s_st.fmt == 3'd1;
     d_f2  <= s_st.fmt == 3'd2;
     if (rst) d_v <= 1'b0;
     else d_v <= s_v;
@@ -428,9 +454,7 @@ module crl_pe4
         end
         t[c] = o[c] + {{4{e[3]}}, e};
       end
-      if (d_f1) nv = {t[0][7:2], t[1][7:2], t[2][7:2], o[3][7:2]};
-      else if (d_f2) nv = {8'd0, t[0][7:3], t[1][7:2], t[2][7:3]};
-      else nv = {o[0], o[1], o[2]};
+      nv = enc(d_st.fmt, {o[3], t[2], t[1], t[0]});
       d_wd[k]  = (d_dw[k] & ~d_st.wm) | (nv & d_st.wm);
       d_we[k]  = d_v && d_pm[k];
       pc_we[k] = d_we[k];
@@ -439,41 +463,33 @@ module crl_pe4
     end
 
   // ------------------------------------------------------------------------------------------------ tiles
-  logic       clr, cw0, cw1, zw0, zw1, empty, cdirty, zdirty;
+  logic       clr, cw0, cw1, zw0, zw1, empty, zdirty;
   logic [7:0] ccnt;
-  assign empty    = !f_v && !a_v && !b_v && !c_v && !s_v && !d_v;
-  assign tc_rdy   = !clr && (!tc_swap || (held && empty));
-  assign busy     = clr;
-  assign cl_a     = ccnt;
-  assign pez_busy = (f_v && f_pez) || (a_v && a_pez) || (b_v && b_pez);
-  assign cdirty   = |d_we;
-  assign tb_cw    = rb ? cw0 : cw1;
-  assign tb_zw    = rb ? zw0 : zw1;
+  assign empty  = !f_v && !a_v && !b_v && !c_v && !s_v && !d_v;
+  assign tc_rdy = !clr && (!tc_swap || (held && empty));
+  assign busy   = clr;
+  assign cl_a   = ccnt;
+  assign zdirty = |pz_we;
+  assign tb_cw  = rb ? cw0 : cw1;
+  assign tb_zw  = rb ? zw0 : zw1;
 
   always_ff @(posedge clk) begin
     if (rst) begin
-      rb   <= 1'b0;
-      held <= 1'b1;
-      clr  <= 1'b0;
-      cl_c <= 1'b0;
-      cl_z <= 1'b0;
-      ccnt <= '0;
-      cw0  <= 1'b0;
-      cw1  <= 1'b0;
-      zw0  <= 1'b0;
-      zw1  <= 1'b0;
-      zdirty <= 1'b0;
+      rb     <= 1'b0;
+      held   <= 1'b1;
+      clr    <= 1'b0;
+      cl_c   <= 1'b0;
+      cl_z   <= 1'b0;
+      ccnt   <= '0;
+      cw0    <= 1'b0;
+      cw1    <= 1'b0;
+      zw0    <= 1'b0;
+      zw1    <= 1'b0;
+      pez_rn <= '0;
     end else begin
-      // z written: a clock late (the quad is in C then, no SWAP yet)
-      zdirty <= |b_zwe;
       if (take && in_eot) held <= 1'b1;
-      // dirty bits: the pe's writes go to the render buffer, the z port's to buffer zb
-      if (cdirty) begin
-        if (rb) cw1 <= 1'b1;
-        else cw0 <= 1'b1;
-      end
-      if ((zdirty && !rb) || (|zw_m && !zb)) zw0 <= 1'b1;
-      if ((zdirty && rb) || (|zw_m && zb)) zw1 <= 1'b1;
+      // a PEZ prim retires as its lp quad's z is written (the end of C)
+      if (c_rt) pez_rn <= pez_rn + 1'b1;
       if (clr) begin
         ccnt <= ccnt + 1'b1;
         if (ccnt == 8'hFF) begin
@@ -502,6 +518,30 @@ module crl_pe4
           cl_zv <= tc_zv;
         end
       end
+      // dirty bits, after BEGIN's (a write in its clock stays dirty): the pe's writes go to the render buffer (no
+      // SWAP while a quad is in flight), the z port's to buffer zb
+      if (|d_we) begin
+        if (rb) cw1 <= 1'b1;
+        else cw0 <= 1'b1;
+      end
+      if ((zdirty && !rb) || (|zw_m && !zb)) zw0 <= 1'b1;
+      if ((zdirty && rb) || (|zw_m && zb)) zw1 <= 1'b1;
     end
   end
+
+`ifndef SYNTHESIS
+  // the protocol (RTL.md 4.5, 4.9): what the buffer muxes would silently drop
+  logic zp;
+  assign zp = zr_re || |zw_m;
+  always_ff @(posedge clk)
+    if (!rst) begin
+      if (zp && zb == rb && ((f_v && f_pez) || (a_v && a_pez) || (b_v && b_pez) || (c_v && |pz_we)))
+        $error("crl_pe4: z port on the render buffer with a PEZ quad in flight (the late-z drain)");
+      if (zp && zb != rb && clr && cl_z) $error("crl_pe4: z port on the other buffer during its z clear");
+      if (zp && zb != rb && (tb_re || tb_we) && tb_z) $error("crl_pe4: z port and tb z in one clock");
+      if (clr && (tb_we || tb_re)) $error("crl_pe4: tb during a clear");
+      if (tc_v && tc_rdy && !tc_swap && (zp && zb != rb || tb_we))
+        $error("crl_pe4: the other buffer used in the clock of BEGIN (before its load: not isp_hsr's yet)");
+    end
+`endif
 endmodule

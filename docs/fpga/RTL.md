@@ -203,8 +203,13 @@ in every bank:
 | `zw_m`, `zw_a`, `zw_d` | 8, 7, 8 x 24 | write the pixels of `zw_m` |
 
 isp_hsr forwards its own writes (a read issued while a write to the same block is in flight). The late-z drain
-(COMMANDS.md 6.4) guarantees that isp_hsr and the PE never use the z plane in the same clock; the PE grants the
-port to isp_hsr only while no PEZ span of the tile is outstanding (`pez_busy` from the PE).
+(COMMANDS.md 6.4) guarantees that isp_hsr and the PE never use the z plane in the same clock. The PE cannot see
+the PEZ quads still in tsp_att or the TEV's quad FIFO, so the drain is a pair of counters: isp_hsr counts the
+ordered PEZ prims it emits (their `last_prim` span), the PE counts those it retired, `pez_rn` (10 bits, mod 1024:
+the PEZ prims between the two are far fewer), as the prim's last quad (`lp`, 4.8) has written its z; isp_hsr
+does a z access on the render buffer only when the two are equal. There is no grant: the buffer gives the PE
+priority, and the simulation asserts every overlap (crl_pe4). The other buffer is the cp's to sequence (4.9):
+isp_hsr uses it for the next tile only after its BEGIN and load.
 
 ### 4.6 Quad stream (tsp_att -> tev, fog, pe)
 
@@ -216,6 +221,7 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
 | `qx`, `r`, `tile` | 4, 4, 9 | quad (qx, r) of tile `tile` (EFB x = 32 tx + 2 qx + (i & 1), for the fog) |
 | `m`, `fm`, `sm` | 4, 4, 4 | the span's mask, the fog coverage (COMMANDS.md 6.6), the sample mask: `fm` when fog is on and the state has a z texture op, else `m` (`q.mask` of `mdl_tsp_span`; tsp_att reads the fog type and z texture op from the state port) |
 | `pez`, `eot`, `last_prim` | 1 each | span flags |
+| `lq` | 1 | the last quad of its span (with `last_prim` and `pez`: the PE's `lp`, the late-z retire) |
 | `z` | 4 x 24 | |
 | `zf` | 6 x 24 | `gx_fz_set`'s six values (`gx_fog_z` picks one in the fog unit) |
 | `clr` | 2 x 4 x 4 x 8 | colour channels as the model (0-255) |
@@ -253,13 +259,21 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
 ### 4.8 PE input (tev + fog -> pe)
 
 A quad a word: `prim`, `slot`, `qx`, `r`, the mask after the alpha test, colours 4 x 32 (r low), z 4 x 24 (after
-z texturing), the fog factor (9 bits, 0..256, 0 without fog), `pez`, `eot`. The PE does the rest
+z texturing), the fog factor (9 bits, 0..256, 0 without fog), `pez`, `lp` (`last_prim && lq`: the last quad of
+the prim; it comes even when the alpha test empties it), `eot`. The PE does the rest
 (`mdl_tsp_span`'s late-z part and `mdl_pe_px`).
 
 ### 4.9 Tile buffer and memory ports (pe <-> mem, copy)
 
 The PE owns the two tile buffers. The other buffer's port: `tb_*` 128 bits (4 words) a clock, read for the store
-and written for the load, plus a clear of either plane to a value (pending clears, COMMANDS.md 9.2). Memory
+and written for the load, plus a clear of either plane to a value (pending clears, COMMANDS.md 9.2).
+crl_pe4's tile commands (`tc_*`, from the cp's tile sequencer): BEGIN clears the other buffer's dirty bits and
+fills the planes it names with a value (whole 24-bit words, 256 clocks, `busy`; a partial CMASK clear is the
+loader's); SWAP makes the other buffer the render buffer, taken once the render tile's `eot` quad has been
+written (the input holds from `eot` to SWAP: a bubble of the 6 stages, about 1.4% of a 512-clock tile). The
+store is `tb` reads (`TB_LAT` 2, `tb_cw` / `tb_zw` the dirty bits); there is no store command. After reset the
+render buffer is free: the first tile is a BEGIN, its load, then SWAP. On the other buffer the cp keeps the order
+store, BEGIN, load, then isp_hsr's z port; an overlap is a protocol error (asserted in simulation, 4.5). Memory
 masters to `mem` are Avalon-MM-like: `m_rd`, `m_wr`, `m_a` (byte address, 32), `m_n` (burst, 16-byte beats),
 `m_wd` 128, `m_be` 16, `m_wait`; `m_rv`, `m_rd_d` 128 in order.
 
@@ -355,7 +369,7 @@ batch rules, the cutter and the span queue.
 - **Model:** `mdl_isp_prim`'s per pixel part and its batch path, `close_batch`, `emit`, `mdl_isp_tile_begin` /
   `mdl_isp_tile_end` / `mdl_isp_flush` (`mdl_isp.cpp`); COMMANDS.md 6.2-6.5.
 - **In:** the block stream (4.3); the state port for `st_isp` (ISPZ, Z16, ZUPD, ZFUNC, LINES, EARLY, BATCH,
-  NOSHADE, PEZ, FMT) and `st_wmask` (the batch key); `pez_busy` from the PE.
+  NOSHADE, PEZ, FMT) and `st_wmask` (the batch key); `pez_rn` from the PE (4.5).
 - **Out:** the span stream (4.4); the z port (4.5).
 - **How:** z: read the block's 8 words, compare 8 lanes (`mdl_ztest` with z16 masking), write the passing,
   field-masked lanes when ZUPD; forward a block written in the previous clocks. The fog coverage `frows` as the
@@ -368,7 +382,7 @@ batch rules, the cutter and the span queue.
   costs max(1, its spans) clocks as the model's `cut_clk`: a buffer is 16 M10K of 40 bits (4 tags of 10 bits),
   addressed by r, written a block at a time with per-tag byte enables (or any layout with the same read rate).
   Laid out like the z plane (8 banks by block) a row would take 8 clocks and a batch at least 128. Span queue with pixel credits (`SPANQ_PX` 512). The late-z drain: before the
-  first z access of an ISPZ prim, wait for `pez_busy` low.
+  first z access of an ISPZ prim, wait until its count of PEZ prims emitted equals `pez_rn`.
 - **Params:** `BATCH_MAX` 32, `SPANQ_PX` 512, `ZR_LAT` 1. **Latency:** a block a clock in; a span a clock out.
 - **Budget:** 2,600 ALM, 36 M10K (tag buffers 2 x 16, span queue 4), 0 DSP.
 - **Tests:** a bench that runs the model's ISP on a tile (`m->prims`, `m->tb_z`, `mdl_isp_tile_begin`,
@@ -524,15 +538,22 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
   `mdl_efb_enc`; the existing `crl_pe` is the one-pixel reference RTL (combinational, 29 MHz in section 9).
 - **In:** the PE input (4.8); the state port (PE group, WMASK); the tile sequencer's commands (begin tile with
   pending clears, swap, store) from the cp.
-- **Out:** the z port to isp_hsr (4.5) and `pez_busy`; the other buffer's load / store port (4.9).
+- **Out:** the z port to isp_hsr (4.5) and `pez_rn`; the other buffer's load / store port (4.9).
 - **How:** 4 lanes (a quad a clock), split into at least 3 stages (decode / factors, products, sums and encode);
   a read-modify-write of the colour (and z for PEZ) with forwarding over every stage in flight (polly2 r8 P10),
-  so back-to-back quads on one pixel never stall. Colour plane in 4 banks by (x + 2 (y & 1)) & 3 at y * 8 +
+  so back-to-back quads on one pixel never stall. **r0 deviation (crl_pe4):** no forward. The blend takes 4
+  stages at 100 MHz (crl_pe's one stage is 27 LUT levels), so a forward cannot hide it; a quad with a pixel that
+  a quad in flight writes waits in A, and a hot pixel takes a quad every 5 clocks. Measured back to back (a quad
+  offered every clock, `pe_sim`'s summary): `sim_unit` 0.03% of the clocks wait, 3D_Light1 0.84%, cube_tex, fbo,
+  240p_menu 0; the fuzz's hot spots 35%. It binds only for ordered (blended) prims of fewer than 4 quads stacked
+  on one quad (batch winners are one a pixel), and such prims cost at least 6 clocks of ISP start each (12).
+  A forward of D's word into B would make it 4 clocks. Colour plane in 4 banks by (x + 2 (y & 1)) & 3 at y * 8 +
   (x >> 2), so that both a quad and 4 pixels of a row (a 16-byte beat of the DDR3 tile, COMMANDS.md 3.2) are one
   word of every bank: (x & 1, y & 1) banks would put a beat in 2 banks and halve the load / store rate. z in 8
   banks by (x & 3, y & 1) (4.5). Clears at bank width. Products in logic; the fog blend as one product a channel
   (`s + ((c - s) f + 128 >> 8)`, the same bits as `crl_pe`'s two).
-- **Params:** `LANES` 4. **Latency:** about 5; a quad a clock.
+- **Params:** `LANES` 4 (the quad of the PE input: no other value is built). **Latency:** 6 stages; a quad a
+  clock.
 - **Budget:** 5,800 ALM, 24 M10K, 0 DSP.
 - **Tests:** the existing `crl_sim` flow with this DUT behind the hooks (`tile_begin`, `pe_px`, `tile_end`, and
   `isp_z` through the z port): `sim_unit` and the program vectors, 0 mismatches; a fuzz like `sim_fuzz` with
@@ -711,4 +732,7 @@ measurement, and all of them want the profiler (`gx_prf`) run on Rayman 3 before
 - **Copies.** An XFB copy of 640 x 448 is 287 k pixels: 1.4 ms at 2 px a clock, 8.6% of a 60 Hz frame, on top of
   the fill; it reads the stored tiles from DDR3 (COMMANDS.md 15.6 fuses it into the tile store).
 - **ISP start.** A prim reference costs at least 6 clocks (its 22 record words, 6.1).
+- **PE hot pixel.** crl_pe4 has no forward: a quad on a pixel that a quad in flight writes waits, a quad every
+  5 clocks on one pixel (6.8). The vectors lose under 1% back to back; stacked tiny blended prims (particles)
+  are where it shows, and those are ISP-start bound first.
 

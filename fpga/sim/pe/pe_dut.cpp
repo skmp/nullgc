@@ -5,10 +5,13 @@
 //  BP , WMASK    the state port : each new state goes to the next of the 4 slots (a copy of the last one , then the
 //                changed words) , so quads in flight keep theirs
 //  ZISP          the isp's depth test through the z port (zb the render buffer) , as isp_hsr would do it : wait for
-//                !pez_busy , read the 4x2 block , test in c , write the pixel w/ its mask bit
-//  PX            pixels of one quad (same quad , pez , fog factor , state ; a pixel not in it yet) make one quad word
+//                the late-z drain (pez_rn == the PEZ prims sent) , read the 4x2 block , test in c , write the pixel
+//                w/ its mask bit
+//  PX            pixels of one quad (same quad , pez , fog factor , state ; a pixel not in it yet) make one quad word ,
+//                a PEZ quad a prim (lp)
 //  END           an eot word , SWAP , then the tile read back w/ tb_* (TB_LAT 2) and the dirty bits
-//random gaps on the input (NGC_PE_STALL % , default 25) ; the summary prints the clocks , quads and stalls
+//random gaps on the input (NGC_PE_STALL % , default 25) ; the summary prints the clocks , quads and stalls , and what
+//the quads would wait back to back (a quad a clock offered , 5 clocks between quads on one pixel : RTL.md 6.8)
 #include "sim.h"
 #include "Vcrl_pe4.h"
 #include "verilated.h"
@@ -19,6 +22,9 @@ struct dut
 	VerilatedContext* ctx;
 	Vcrl_pe4* v;
 	u64 clk, ops[16], quads, waits;
+	u32 pez_sent;
+	//back to back : the clock each pixel's last quad left A , this tile's quads , the clock the next one leaves
+	u64 b2b_px[1024], b2b_t, b2b_q, b2b_w;
 	u32 rs, stall;
 	//state : the shadow of the pe group , the slot in use , a new slot being written
 	u32 bp[5], wm, slot;
@@ -99,8 +105,12 @@ dut* dut_new()
 void dut_free(dut* d)
 {
 	if (d->quads)
+	{
 		printf("pe_dut: %llu clocks , %llu quads , %llu clocks a quad waited (a pixel in flight)\n", (unsigned long long)d->clk,
 		       (unsigned long long)d->quads, (unsigned long long)d->waits);
+		printf("pe_dut: back to back : %llu quads in %llu clocks , %llu waited (%.2f %%)\n", (unsigned long long)d->b2b_q,
+		       (unsigned long long)d->b2b_t, (unsigned long long)d->b2b_w, d->b2b_t ? 100.0 * d->b2b_w / d->b2b_t : 0.0);
+	}
 	d->v->final();
 	delete d->v;
 	delete d->ctx;
@@ -122,6 +132,21 @@ static void bp_write(dut* d, u32 h, u32 w)
 //a quad word on the input , random gaps before it
 static void push_quad(dut* d, u32 qx, u32 r, u32 m, const u32* c, const u32* z, u32 f, bool pez, bool eot)
 {
+	//back to back : the quad leaves A 5 clocks after the last quad on any of its pixels (written at the end of D)
+	u64 t = d->b2b_t;
+	for (u32 i = 0; i < 4; i++)
+		if (m >> i & 1)
+		{
+			u64 l = d->b2b_px[(r * 2 + (i >> 1)) * 32 + qx * 2 + (i & 1)];
+			if (l && l + 4 > t)
+				t = l + 4;
+		}
+	d->b2b_w += t - d->b2b_t;
+	for (u32 i = 0; i < 4; i++)
+		if (m >> i & 1)
+			d->b2b_px[(r * 2 + (i >> 1)) * 32 + qx * 2 + (i & 1)] = t + 1;
+	d->b2b_t = t + 1;
+	d->b2b_q++;
 	if (d->stall && rnd(d) % 100 < d->stall)
 		for (u32 n = 1 + rnd(d) % 3; n; n--)
 			tick(d);
@@ -139,7 +164,9 @@ static void push_quad(dut* d, u32 qx, u32 r, u32 m, const u32* c, const u32* z, 
 	}
 	v->in_f = f;
 	v->in_pez = pez;
+	v->in_lp = pez;
 	v->in_eot = eot;
+	d->pez_sent += pez;
 	v->eval();
 	while (!v->in_rdy)
 	{
@@ -186,6 +213,7 @@ static void swap(dut* d)
 	}
 	tile_cmd(d, true);
 	d->need_eot = true;
+	memset(d->b2b_px, 0, sizeof(d->b2b_px));
 }
 
 //the FILL words (the planes not cleared) through tb_* , then the tile becomes the render tile
@@ -292,7 +320,7 @@ void dut_push(dut* d, const dut_cmd* c)
 		u32 k = c->w[0] & 1023, x = k & 31, y = k >> 5;
 		u32 z = c->w[0] >> 10 | (c->w[1] & 3) << 22, func = c->w[1] >> 2 & 7;
 		bool upd = c->w[1] >> 5 & 1, z16 = c->w[1] >> 6 & 1;
-		while (v->pez_busy)
+		while ((u32)v->pez_rn != (d->pez_sent & 1023))
 			tick(d);
 		u32 bank = (x & 3) + 4 * (y & 1), a = (y >> 1) * 8 + (x >> 2);
 		v->zb = v->rb;
