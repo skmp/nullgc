@@ -530,7 +530,7 @@ exactly `zquad(q, o.z, m)` in `sw_pe_quad()`, reading and writing the same z buf
 
 The ISP and the PE share the z buffer under one rule: **before the ISP does a z access (ISPZ prim, batch or
 not), the PE must have retired every span of every earlier PEZ prim of the tile** (counter of outstanding PEZ
-spans == 0). Consecutive PEZ prims need no drain (the PE is in order); ISP z accesses before a PEZ prim need
+spans == 0; the RTL counts their quads, RTL.md 4.5). Consecutive PEZ prims need no drain (the PE is in order); ISP z accesses before a PEZ prim need
 none either (the ISP is ahead in prim order). This is the only ISP/PE feedback; there is no punch-through loop
 back into the ISP.
 
@@ -547,8 +547,10 @@ back into the ISP.
 | 77 | last span of the prim (ordered prims; lets the setup store unpin early) |
 | 141-78 | fog coverage: bits (qx * 4 + i) are the 4 pixels of quad (qx, r), see 6.6. Only used with fog |
 
-Flags ride on items (polly2 r8 2.3); the only item with an empty mask is an end-of-tile marker for a tile
-whose last prim produced no span. The span queue counts pixels, not items, for its credit (polly2 r8 pixel
+Flags ride on items (polly2 r8 2.3); the only item with an empty mask is an end-of-tile marker, for a tile
+whose last span did not close it (the tile ends on an ordered, NOSHADE or empty prim, after a flush, or has no
+span). The ISP does not hold the last span back to put the flag on it: an ISPZ prim's late-z drain could then wait
+for a PEZ span that waits for a later span. The span queue counts pixels, not items, for its credit (polly2 r8 pixel
 credits).
 
 ### 6.6 TSP and PE: per quad
