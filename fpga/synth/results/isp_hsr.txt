@@ -1,0 +1,14 @@
+key: isp_hsr
+top: crl_isp_hsr
+files: fpga/rtl/isp_hsr/crl_isp_hsr_pkg.sv fpga/rtl/common/crl_skid.sv fpga/rtl/isp_hsr/crl_isp_hsr_ram.sv fpga/rtl/isp_hsr/crl_isp_hsr_zl.sv fpga/rtl/isp_hsr/crl_isp_hsr_tbuf.sv fpga/rtl/isp_hsr/crl_isp_hsr_cut.sv fpga/rtl/isp_hsr/crl_isp_hsr_spq.sv fpga/rtl/isp_hsr/crl_isp_hsr.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 1515
+ff: 2489
+m10k: 22
+mlab: 87
+dsp: 0
+luts: alut6 180 , alut5 516 , alut4 439 , alut3 959 , alut2 366 , not 11 , arith 289
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 7.1
+fmax: 91.2 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 515 in + 371 out bits , dsps as logic : 3231 comb (half alms) , 3375 ff
