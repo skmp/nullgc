@@ -9,3 +9,7 @@ add_test(NAME tev_rate COMMAND tev_tb --rate 2)
 add_test(NAME tev_rate4 COMMAND tev_tb4 --rate 4)
 set_tests_properties(tev_fuzz tev_fuzz4 tev_rate tev_rate4 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
                      PASS_REGULAR_EXPRESSION "crl_tev: .* : 0 failures")
+#random initial registers and inputs
+crl_bench(tev_xr TOP crl_tev LINT tev_xr_lint RTL ${tev_rtl} SRCS tev_tb.cpp VARGS --x-initial unique)
+add_test(NAME tev_xr COMMAND tev_xr --iters 10000 --seed 2 +verilator+rand+reset+2 +verilator+seed+2)
+set_tests_properties(tev_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "crl_tev: .* : 0 failures")

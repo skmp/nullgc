@@ -29,7 +29,8 @@
 module crl_tev #(
   parameter int LANES = 2,
   parameter int QLG   = 6,
-  parameter int TLG   = 5
+  parameter int TLG   = 5,
+  parameter int TYW   = 5   // tile y bits (RTL.md 4.3 , as isp_raster's)
 ) (
   input  logic          clk,
   input  logic          rst,
@@ -44,7 +45,7 @@ module crl_tev #(
   input  logic [1:0]    q_slot,
   input  logic [3:0]    q_qx,
   input  logic [3:0]    q_r,
-  input  logic [8:0]    q_tile,
+  input  logic [4+TYW:0] q_tile,
   input  logic [3:0]    q_m,
   input  logic [3:0]    q_fm,
   input  logic [3:0]    q_sm,
@@ -66,7 +67,7 @@ module crl_tev #(
   output logic [1:0]    o_slot,
   output logic [3:0]    o_qx,
   output logic [3:0]    o_r,
-  output logic [8:0]    o_tile,
+  output logic [4+TYW:0] o_tile,
   output logic [3:0]    o_mask,
   output logic          o_pez,
   output logic          o_eot,
@@ -202,7 +203,9 @@ module crl_tev #(
   // by fm) , else zf[GX_FZ_FLOOR] (the z texture's add)
   // LANES 2: a row a half (colours and z of its 2 pixels) , written in 2 clocks while the word waits on the port (q_rdy
   // only in the second: a quad every 2 clocks , the TEV's own rate)
-  localparam int ZW = LANES * 24 + 24 + 6 + 2 + 4 + 4 + 9 + 4 + 4 + 3, CW = LANES * 64, QA = QLG + H - 1;
+  localparam int ZW = LANES * 24 + 24 + 6 + 2 + 4 + 4 + 5 + TYW + 4 + 4 + 3, CW = LANES * 64, QA = QLG + H - 1;
+  // the quad word under the z: prim slot qx r tile m sm pez eot lp
+  localparam int MT = 32 + TYW;
   logic [QLG:0] q_wp, q_ap, q_rp;
   logic         q_push, q_sp, q_ph, q_we, q_hw;
   logic [QA-1:0] q_wa;
@@ -711,7 +714,7 @@ module crl_tev #(
   logic [LANES-1:0][24:0] s6_zq;
   logic [23:0]            s6_zx;
   logic                   s6_za;
-  logic [35:0]        s6_mt;
+  logic [MT-1:0]      s6_mt;
   always_ff @(posedge clk) begin
     if (rst) begin
       s5_v <= 1'b0;
@@ -737,7 +740,7 @@ module crl_tev #(
       s6_zq   <= zq5;
       s6_zx   <= zx5;
       s6_za   <= za5;
-      s6_mt   <= f_zm[35:0];
+      s6_mt   <= f_zm[MT-1:0];
     end
   end
 
@@ -778,7 +781,7 @@ module crl_tev #(
   logic [23:0]                s7_zx;
   logic                       s7_v, s7_h, s7_za;
   logic [4:0]                 s7_pl;
-  logic [35:0]            s7_mt;
+  logic [MT-1:0]          s7_mt;
   always_ff @(posedge clk) begin
     if (rst) s7_v <= 1'b0;
     else if (en) begin
@@ -799,7 +802,7 @@ module crl_tev #(
   // the alpha test , the fog's z ; LANES 2: the first half waits in acc for the second
   logic [1:0]  m_slot;
   logic [3:0]  m_m, m_sm;
-  assign m_slot = s7_mt[29:28];
+  assign m_slot = s7_mt[MT-7:MT-8];
   assign m_m    = s7_mt[10:7];
   assign m_sm   = s7_mt[6:3];
   logic [23:0] at;
@@ -855,7 +858,7 @@ module crl_tev #(
     if (rst) o_v <= 1'b0;
     else if (en) begin
       o_v <= s7_v && h_ok;
-      {o_prim, o_slot, o_qx, o_r, o_tile} <= s7_mt[35:11];
+      {o_prim, o_slot, o_qx, o_r, o_tile} <= s7_mt[MT-1:11];
       o_mask                              <= m_m & m_sm & okq;
       {o_pez, o_eot, o_lp}                <= s7_mt[2:0];
       o_c                                 <= cq;

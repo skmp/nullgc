@@ -10,5 +10,5 @@ dsp: 0
 luts: alut6 1439 , alut5 1299 , alut4 913 , alut3 1503 , alut2 232 , not 20 , arith 287
 mul: 9x9 0 , 18x18 0 , 27x27 0
 levels: 10.0
-fmax: 69.3 MHz (nextpnr-mistral , approximate model , the median of 3 seeds)
-pnr: routed , harness 729 in + 685 out bits , dsps as logic : 6377 comb (half alms) , 4287 ff , seeds 2-4 : 70.5 69.3 32.8 MHz
+fmax: 55.0 MHz (nextpnr-mistral , approximate model , the median of 4 routed seeds of 4)
+pnr: routed , harness 729 in + 685 out bits , dsps as logic : 6377 comb (half alms) , 4287 ff , seeds 1-4 : 40.7 70.5 69.3 32.8 MHz

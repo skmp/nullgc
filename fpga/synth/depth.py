@@ -2,7 +2,8 @@
 #logic depth of a mapped netlist (yosys json after synth_intel_alm , flattened) : the longest register to register
 #path in lut levels . a lut (or not) is 1 , a carry chain bit 1/16 (a 16 bit adder is one more level) , a dsp block
 #5 (combinational 9x9 .. 27x27 , yosys maps no dsp registers) , m10k reads are registered (a start) , mlab reads are
-#combinational (1) . a proxy for fmax , calibrated in docs/fpga/RTL.md section 9
+#combinational (1) . a proxy for fmax , calibrated in docs/fpga/RTL.md section 9 . --per : the worst path by the top's
+#instance (u_<unit>) of its end , for the fit top (the merged netlist maps deeper than each module alone)
 import json, sys
 from collections import defaultdict
 
@@ -19,8 +20,10 @@ def topmod(d, top):
 
 
 def main():
-	d = json.load(open(sys.argv[1]))
-	top = sys.argv[2]
+	a = [x for x in sys.argv[1:] if x != '--per']
+	per = len(a) != len(sys.argv) - 1
+	d = json.load(open(a[0]))
+	top = a[1]
 	m = topmod(d, top)
 	drv = {}#net bit -> (cell , port)
 	for n, c in m['cells'].items():
@@ -76,13 +79,20 @@ def main():
 				continue
 			for b in bits:
 				if b in drv:
-					ends.append(arr(*drv[b]))
+					ends.append((arr(*drv[b]), n))
 	for p, v in m['ports'].items():
 		if v['direction'] == 'output':
 			for b in v['bits']:
 				if b in drv:
-					ends.append(arr(*drv[b]))
-	print('%.1f' % (max(ends) if ends else 0.0))
+					ends.append((arr(*drv[b]), p))
+	if per:
+		u = {}
+		for l, n in ends:
+			k = n.split('.')[0] if n.startswith('u_') else 'ports'
+			u[k] = max(u.get(k, 0.0), l)
+		print(' , '.join('%s %.1f' % (k, u[k]) for k in sorted(u, key=lambda k: -u[k])))
+		return
+	print('%.1f' % (max(l for l, _ in ends) if ends else 0.0))
 
 
 main()

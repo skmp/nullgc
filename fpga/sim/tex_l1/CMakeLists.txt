@@ -35,3 +35,12 @@ foreach(c "opengx/cube_tex/cube_tex|1" "opengx/fbo/fbo|0" "grrlib/3D_sample3/3D_
 			PASS_REGULAR_EXPRESSION "tex_l1 trace: .* : 0 failures")
 	endif()
 endforeach()
+#random initial registers and inputs
+crl_bench(tex_l1_xr TOP crl_tex_l1 LINT tex_l1_xr_lint
+	RTL common/crl_sdp.sv tex_l1/crl_tex_l1_fifo.sv tex_l1/crl_tex_l1_tag.sv tex_l1/crl_tex_l1_fill.sv
+	tex_l1/crl_tex_l1_data.sv tex_l1/crl_tex_l1.sv
+	SRCS tex_l1_tb.cpp VARGS --x-initial unique)
+add_test(NAME tex_l1_xr COMMAND tex_l1_xr --iters 10000 --seed 2 +verilator+rand+reset+2 +verilator+seed+2)
+add_test(NAME tex_l1_xr_directed COMMAND tex_l1_xr --directed --seed 5 +verilator+rand+reset+2 +verilator+seed+5)
+set_tests_properties(tex_l1_xr tex_l1_xr_directed PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "tex_l1[a-z ]*: .* 0 failures")

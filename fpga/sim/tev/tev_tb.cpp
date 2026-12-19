@@ -187,9 +187,18 @@ static u32 wget(const VlWide<N>& w, u32 bit, u32 n)
 //the clocks between out words 15 and k - 1 of k quads (the steady state , the out words come in bursts of the 4 contexts) vs lanes' issue rate (h n , h = 4 / lanes) . textured
 //quads of many stages are bound by the texel FIFO (its words are held from the quad's admission to its retire) : printed
 //, not checked
+//the inputs at rest through the reset (a random initial state , tev_xr)
+static void rest(Vcrl_tev* v)
+{
+	v->bp_v = 0;
+	v->q_v = 0;
+	v->tx_v = 0;
+	v->o_rdy = 0;
+}
+
 static int rate(u32 lanes)
 {
-	tb<Vcrl_tev> t;
+	tb<Vcrl_tev> t(rest);
 	tb_rng r(1);
 	g_r = &r;
 	auto* v = t.v;
@@ -264,7 +273,7 @@ int main(int argc, char** argv)
 	tb_args a;
 	if (!tb_parse(&a, argc, argv))
 		return 2;
-	tb<Vcrl_tev> t;
+	tb<Vcrl_tev> t(rest);
 	tb_rng r(a.seed);
 	g_r = &r;
 	auto* v = t.v;
@@ -344,7 +353,7 @@ int main(int argc, char** argv)
 				break;
 			quad e;
 			memset(&e, 0, sizeof(e));
-			e.prim = rn(64), e.slot = s, e.qx = rn(16), e.r = rn(16), e.tile = rn(512);
+			e.prim = rn(64), e.slot = s, e.qx = rn(16), e.r = rn(16), e.tile = rn(1024);
 			e.pez = rn(2), e.eot = rn(2), e.lp = rn(2);
 			e.m = rn(8) ? 1 + rn(15) : 0;
 			e.fm = e.m | rn(16);

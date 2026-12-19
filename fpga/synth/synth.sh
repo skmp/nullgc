@@ -4,7 +4,7 @@
 #    -P name=value   a top parameter (repeat)
 #    --pnr           also place and route it w/ nextpnr-mistral in a register harness (harness.py) : routability ,
 #                    an approximate fmax
-#    --seeds n       place and route w/ the placer seeds NGC_PNR_SEED .. +n-1 (default 1-n) , the fmax their median (its spread is large , RTL.md 9.1)
+#    --seeds n       place and route w/ the placer seeds NGC_PNR_SEED .. +n-1 (default 1-n) , the fmax the median of those that route (its spread is large , RTL.md 9.1)
 #    --save          write fpga/synth/results/<key>.txt (else only the scratch dir)
 #    --hier          per module counts (no flatten , each module's alm estimate ; no levels , no pnr)
 #    -o dir          scratch dir (default $NGC_SYNTH_OUT/<key> , else /tmp/ngc-synth-$USER/<key>)
@@ -18,7 +18,8 @@
 #  nextpnr's placer seed is NGC_PNR_SEED (default 1 : the results) ; its routed fmax moves w/ the seed .
 #  every job runs w/ nice , a memory cap (NGC_SYNTH_MEM kB of address space , default 6 GB) and at most 2 at a time
 #  on this host (flock on NGC_SYNTH_LOCK.0 / .1) , since several agents share it . NGC_PNR_SEED : nextpnr's seed
-#  (default 1 ; its fmax moves w/ placement)
+#  (default 1 ; its fmax moves w/ placement) . NGC_PNR_TIMEOUT : minutes a seed may take (default none ; past it the
+#  pnr line says so) . a crl_fit top (fit/fit.sh) also gets each unit's worst lut levels in the merged netlist
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -113,6 +114,8 @@ if [ $hier = 1 ]; then
 	exit 0
 fi
 lv=$(run python3 "$here/depth.py" dut.json "$top")
+lvu=
+[ "$top" != crl_fit ] || lvu=$(run python3 "$here/depth.py" --per dut.json "$top")
 read -r a6 a5 a4 a3 a2 an aa ff m10k mlab m9 m18 m27 < <(python3 - "$top" <<'EOF'
 import json, sys
 d = json.load(open('stat.json'))['design']['num_cells_by_type']
@@ -165,24 +168,46 @@ EOF
 			echo 'set_location_assignment PIN_W24 -to ld'
 			echo 'set_location_assignment PIN_W15 -to so'
 		} > h.qsf
-		#the first seed (NGC_PNR_SEED , default 1) in pnr.log / pnr.json , the others in pnr_s<n>.*
+		#the first seed (NGC_PNR_SEED , default 1) in pnr.log / pnr.json , the others in pnr_s<n>.* . an ERROR (no
+		#placement) or a timeout ends the run ; a crash (router2 asserts on some seeds) is run once more , then that
+		#seed counts as "crash" and the median is of the seeds that routed (the pnr line lists every seed)
 		ok=1
 		fs=
+		fl=
+		nr=0
 		s0=${NGC_PNR_SEED:-1}
+		to=()
+		[ -z "$NGC_PNR_TIMEOUT" ] || to=(timeout "${NGC_PNR_TIMEOUT}m")
 		for sd in $(seq "$s0" $((s0 + seeds - 1))); do
 			sf=
 			[ "$sd" = "$s0" ] || sf=_s$sd
-			if ! run "$pnrbin" --device 5CSEBA6U23I7 --json h.json --qsf h.qsf --freq 100 --threads 2 --seed "$sd" \
-				--timing-allow-fail --report pnr$sf.json > pnr$sf.log 2>&1; then
+			for try in 1 2; do
+				rc=0
+				run "${to[@]}" "$pnrbin" --device 5CSEBA6U23I7 --json h.json --qsf h.qsf --freq 100 --threads 2 --seed "$sd" \
+					--timing-allow-fail --report pnr$sf.json > pnr$sf.log 2>&1 || rc=$?
+				[ $rc != 0 ] && [ $rc != 124 ] && ! grep -q ERROR pnr$sf.log || break
+				[ $try = 2 ] || mv pnr$sf.log pnr$sf.crash.log
+			done
+			if [ $rc = 0 ]; then
+				fs="$fs pnr$sf.json"
+				fl="$fl $(python3 -c 'import json,sys; a=[v["achieved"] for v in json.load(open(sys.argv[1]))["fmax"].values()]; print("%.1f" % (min(a) if a else 0.0))' pnr$sf.json)"
+				nr=$((nr + 1))
+			elif [ $rc = 124 ] || grep -q ERROR pnr$sf.log; then
 				ok=0
-				pnrs="failed : $(grep -m1 ERROR pnr$sf.log || tail -1 pnr$sf.log)"
+				pnrs="failed : $(grep -m1 ERROR pnr$sf.log || echo "no result in $NGC_PNR_TIMEOUT min (seed $sd , timeout)")"
+				read -r hi ho < h.txt
+				#the device's use as nextpnr reports it before placing
+				pu=$(sed -n 's/^Info:[[:space:]]*MISTRAL_COMB:[[:space:]]*\([0-9]*\)\/[[:space:]]*\([0-9]*\)[[:space:]]*\([0-9]*\)%.*/\1 \/ \2 comb (\3 %)/p' pnr$sf.log | head -n 1)
+				pnrs="$pnrs , harness $hi in + $ho out bits${pu:+ , $pu}"
 				break
+			else
+				fl="$fl crash"
 			fi
-			fs="$fs pnr$sf.json"
 		done
+		[ $ok = 0 ] || [ $nr != 0 ] || { ok=0; pnrs="failed : every seed crashed twice (pnr*.log)"; }
 		if [ $ok = 1 ]; then
-			#fmax : the median of the seeds' (each the slowest clock's)
-			read -r fmax comb pff fl < <(python3 - $fs <<'EOF'
+			#fmax : the median of the routed seeds' (each the slowest clock's ; an even count : the mean of the middle two)
+			read -r fmax comb pff < <(python3 - $fs <<'EOF'
 import json, sys
 f = []
 for p in sys.argv[1:]:
@@ -190,12 +215,13 @@ for p in sys.argv[1:]:
 	f.append(min(a) if a else 0.0)
 u = json.load(open(sys.argv[1]))['utilization']
 s = sorted(f)
-print('%.1f' % s[len(s) // 2] if f else '-', u['MISTRAL_COMB']['used'], u['MISTRAL_FF']['used'], ' '.join('%.1f' % x for x in f))
+n = len(s)
+print('%.1f' % ((s[(n - 1) // 2] + s[n // 2]) / 2), u['MISTRAL_COMB']['used'], u['MISTRAL_FF']['used'])
 EOF
 )
 			read -r hi ho < h.txt
 			pnrs="routed , harness $hi in + $ho out bits , dsps as logic : $comb comb (half alms) , $pff ff"
-			[ "$seeds" = 1 ] || pnrs="$pnrs , seeds $s0-$((s0 + seeds - 1)) : $fl MHz"
+			[ "$seeds" = 1 ] || pnrs="$pnrs , seeds $s0-$((s0 + seeds - 1)) :$fl MHz"
 		fi
 	fi
 fi
@@ -214,7 +240,8 @@ res=$out/result.txt
 	echo "luts: alut6 $a6 , alut5 $a5 , alut4 $a4 , alut3 $a3 , alut2 $a2 , not $an , arith $aa"
 	echo "mul: 9x9 $m9 , 18x18 $m18 , 27x27 $m27"
 	echo "levels: $lv"
-	echo "fmax: $fmax${fmax:+ MHz (nextpnr-mistral , approximate model$([ "$seeds" = 1 ] || echo " , the median of $seeds seeds"))}"
+	[ -z "$lvu" ] || echo "levels by unit: $lvu"
+	echo "fmax: $fmax${fmax:+ MHz (nextpnr-mistral , approximate model$([ "$seeds" = 1 ] || echo " , the median of $nr routed seeds of $seeds"))}"
 	echo "pnr: $pnrs"
 } > "$res"
 cat "$res"

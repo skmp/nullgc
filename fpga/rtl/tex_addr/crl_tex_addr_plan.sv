@@ -291,7 +291,7 @@ module crl_tex_addr_plan #(
   logic [20:0]        x_ic;
   logic [3:0]         x_sc;
   crl_tex_addr_ind u_ind (
-    .clk(clk), .en(en), .i_v(x_v1), .i_tag(x_c1), .tc(x_tc), .it(x_it), .mrow(x_mrow), .ie(x_ie), .ic(x_ic),
+    .clk(clk), .rst(rst), .en(en), .i_v(x_v1), .i_tag(x_c1), .tc(x_tc), .it(x_it), .mrow(x_mrow), .ie(x_ie), .ic(x_ic),
     .r(x_c1[0]), .ind(x_ind), .sc(x_sc), .pv(x_pv), .o_v(i_ov), .o_tag(i_otag), .o_s(i_os)
   );
   // the previous stage's coordinate (the first stage's is 0), read before this step writes it

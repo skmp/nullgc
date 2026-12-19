@@ -9,6 +9,7 @@
 (* multstyle = "logic" *)
 module crl_tex_addr_ind (
   input  logic               clk,
+  input  logic               rst,
   input  logic               en,
   input  logic               i_v,
   input  logic [2:0]         i_tag,
@@ -67,7 +68,6 @@ module crl_tex_addr_ind (
 
   always_ff @(posedge clk)
     if (en) begin
-      v1 <= i_v;
       t1 <= i_tag;
       o1 <= o;
       m1 <= m;
@@ -77,7 +77,6 @@ module crl_tex_addr_ind (
       z1 <= (mid == 2'd0 || kind == 2'd3) && !ind;
       // X2: the products (a dynamic matrix's one product, s8.2 x an offset of -128 .. 255, always fits the 19 bits
       // ind_px cuts it to)
-      v2 <= v1;
       t2 <= t1;
       for (int j = 0; j < 3; j++) p2[j] <= m1[j] * o1[j];
       b2 <= b1;
@@ -85,7 +84,6 @@ module crl_tex_addr_ind (
       n2 <= n1;
       z2 <= z1;
       // X3: the sum (21 bits)
-      v3 <= v2;
       t3 <= t2;
       s3 <= sm;
       b3 <= b2;
@@ -93,9 +91,21 @@ module crl_tex_addr_ind (
       n3 <= n2;
       z3 <= z2;
       // X4: the scale
-      v4 <= v3;
       t4 <= t3;
       s4 <= n3 ? sx[24:0] : b3 + (z3 ? 25'd0 : sx[24:0]);
+    end
+  // the valids are control (RTL.md 3.1): reset whatever en
+  always_ff @(posedge clk)
+    if (rst) begin
+      v1 <= 1'b0;
+      v2 <= 1'b0;
+      v3 <= 1'b0;
+      v4 <= 1'b0;
+    end else if (en) begin
+      v1 <= i_v;
+      v2 <= v1;
+      v3 <= v2;
+      v4 <= v3;
     end
   assign o_v   = v4;
   assign o_tag = t4;

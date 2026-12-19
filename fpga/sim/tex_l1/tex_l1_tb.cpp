@@ -775,24 +775,28 @@ static int run_directed(u32 seed)
 	}
 	u32 n = 0;
 	//stale : read (kept) , copy over it , a hit (stale , old bytes) , kind 4 , a read (new bytes) ; also w/ a second line
-	//of the set read between
-	for (u32 k = 0; k < 4; k++)
+	//of the set read between , w/ the stale hits not kept (keep cleared , the line stays stale : kind 4 still drops it)
+	//and w/ a second stale hit (a hit keeps the stale bit)
+	for (u32 k = 0; k < 16; k++)
 	{
 		u32 x = 0x1234 + k * 0x40;
+		bool sk = !(k & 4);
 		b.send(line_word(x, true, k & 1 ? 0x03 : 0x01));
 		b.drain();
 		scribble(b, false, x * 32, 32);
 		b.inval(3, x * 32, x * 32 + 32);
-		b.send(line_word(x, true, 0x01));
+		b.send(line_word(x, sk, 0x01));
 		if (k & 2)
 			b.send(line_word(x + 512, false, 0x01));
+		if (k & 8)
+			b.send(line_word(x, sk, 0x01));
 		b.drain();
 		b.inval(4, 0, 0);
 		b.send(line_word(x, true, 0x01));
 		b.drain();
 		n++;
 	}
-	if (b.n_stale < 4)
+	if (b.n_stale < 24)
 		b.bad("no stale reads");
 	//ranges : lines c - 5 .. c + 6 cached (kept or not) , a copy over [lo , hi) , the lines read again
 	static const s32 dl[] = { -33, -32, -31, -1, 0, 1, 31, 32 };
@@ -940,6 +944,11 @@ int main(int argc, char** argv)
 			rate = true;
 		else if (!strcmp(argv[i], "--directed"))
 			dir = true;
+		else if (!strncmp(argv[i], "+verilator+", 11))
+		{
+			tb_argc = argc;
+			tb_argv = argv;
+		}
 		else
 		{
 			fprintf(stderr, "usage: %s [--iters n] [--seed s] [--stall pct] [--trace file.ngv [--fwd 0|1]] [--rate] [--directed] [-v]\n", argv[0]);

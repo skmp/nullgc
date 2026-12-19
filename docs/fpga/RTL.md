@@ -79,7 +79,12 @@ nextpnr-mistral with the calibration of section 9.
 ### 3.1 Clock and reset
 
 One clock, `clk`, 100 MHz, for the whole renderer (the F2SDRAM port runs on it too, as polly2's `clk_100m`).
-`rst` is synchronous and active high. Only control state is reset; data paths are not.
+`rst` is synchronous and active high. Only control state is reset; data paths are not. Control state is every
+valid bit, pointer, counter and state register, pipeline valids included, and it is reset whatever the unit's
+enable (`en`, a hold): a valid that only moves under `en` still clears under `rst`. Reset is at least 4 clocks
+(the benches' `tb.h`); inputs are don't care while `rst` is high, and a stream's valid must be low (or a real
+word) from the first clock after it. Nothing may depend on a register's power-up value: the `_xr` benches (SIM.md
+5) start every register and input random (Verilator `--x-initial unique`) and must give the same bits.
 
 ### 3.2 Streams
 
@@ -477,8 +482,8 @@ The TSP's front: span -> quads, the attributes of every quad, texcoords with the
   TCA, 0-2 colours, 0-8 coordinates) and random spans over them; every quad's z, zf, clr and tc of all 4 pixels
   against `mdl_att_quad`. The fuzz's `mdl_ms.div` counts show the second pass is reached. Golden: spans taken
   from the model with the `span` hook on the program vectors.
-- **polly2:** `setup/tsp_setup_stream.sv` (plane setup streamed), `tsp/stage_interp.sv` and
-  `tsp/span_expander.sv`, `fp/fp_rcp_fast.sv` (the reciprocal; r0's is the integer `mdl_rcp21`).
+- **polly2:** `setup/tsp_setup_stream.sv` (plane setup streamed), `fp/fp_rcp_fast.sv` (the reciprocal; r0's is
+  the integer `mdl_rcp21`); the plan's `tsp/stage_interp.sv` and `tsp/span_expander.sv` are not sources (10).
 
 ### 6.4 tex_addr (wave 1)
 
@@ -517,7 +522,8 @@ Texture requests and addresses: the fetch plan, the quad's LOD, filter and level
   pick against the functions above. Random TEV and indirect states (as `mdl_fuzz`'s TEV rounds): run
   `mdl_tev_shade` with a recording sampler that returns random indirect texels, feed the DUT the same texels on
   `itx`, and compare every request (order, map, 4 x 2 coordinates, mask) with the sampler calls.
-- **polly2:** `tsp/tex/tex_addr_pp.sv`, `tex_uvmap.sv`, `tsp_miplevel.sv`, `tex_add_mip.sv`.
+- **polly2:** `tsp/tex/tex_addr_pp.sv`; the plan's `tex_uvmap.sv`, `tsp_miplevel.sv`, `tex_add_mip.sv` are not
+  sources (10).
 
 ### 6.5 tex_l1 (wave 1)
 
@@ -529,8 +535,15 @@ from DDR3. Not GameCube exact (CACHES.md 6); the data it returns must equal memo
   `a2`): a kept stale line is seen or not by what the set evicted, so the RTL's cache state is the model's too.
   Exact when an RGBA8 word's sets hold `a` lines only or `a2` lines only (guest RAM: `a2 = a + 1`, the `a` lines
   of a map level one parity), or each tap's `a2` is in its `a`'s set and no two `a` lines share one (TMEM with the
-  odd base a multiple of 16 KB from the even one, the usual halves); other TMEM RGBA8 words get memory's bytes
-  but may leave a different LRU state. A word with two lines in one set runs without dedup (each tap a tag op).
+  odd base a multiple of 16 KB from the even one, the usual halves). **Not exact** for other TMEM RGBA8 words
+  (an `a2` line of a tap in the set of an `a` line of a later tap): the RTL updates a set's LRU in pass order
+  (every `a` line, then every `a2`), the model tap by tap, so the set can keep a different line. The word's
+  own bytes are memory's either way (TMEM lines are never kept), but if the line one cache keeps and the other
+  evicted is a kept RAM line that a later EFB copy marks stale, one returns the old bytes and the other memory's:
+  **texel data can differ from the model.** The bench's reference runs in pass order and does not generate
+  these words. A fix is a tap by tap pass for such a word (a set compare of each `a2` against the later taps'
+  `a`, 28 9-bit compares at 8 taps, and the halves' groups gathered across interleaved rounds) or the model in
+  pass order; open item 5 (13). A word with two lines in one set runs without dedup (each tap a tag op).
 - **In:** taps (4.7, with the map's `keep` bit); invalidate (`inv_v`, `inv_kind`, `inv_lo`, `inv_hi` exactly as
   `mdl_tc_drop`'s 5 kinds: RAM lines, TMEM lines, all, a RAM range that drops the lines without `keep` and marks
   the kept ones stale (an EFB copy), the stale lines (an XFB copy)); the memory master (4.9) for fills.
@@ -558,10 +571,14 @@ from DDR3. Not GameCube exact (CACHES.md 6); the data it returns must equal memo
   RGBA8 pairs, TMEM taps, random `keep`) and random invalidates of every kind; every group against the line's
   bytes as the model's rules give them (memory at fill time, kept across a range invalidate when `keep`), order
   kept, no deadlock with the queue full, `NFILL` respected, the model in its own order. Directed: a stale line hit
-  then dropped by kind 4, range ends at every place. The rate on hits (`--rate`). Taps and invalidates (every kind,
+  (kept, or not kept: the hit clears `keep` and the line stays stale) once or twice, then dropped by kind 4, range
+  ends at every place; the random stream rarely reads a stale line twice or a stale line w/o `keep`, so a stale
+  bit cleared on a hit (5 failures) and kind 4 dropping only kept stale lines (9) are caught by `--directed`
+  only. `tex_l1_xr`: random initial registers. The rate on hits (`--rate`). Taps and invalidates (every kind,
   the copies' ranges, `mdl_hooks.tc_drop`) recorded from the model on cube_tex, fbo and 3D_sample3: the fills
   equal the model's 2-way 32 KB misses one for one.
-- **polly2:** `tsp/tex/tex_cache_4p_1c.sv`, `tex_fetch4_ob.sv` (the walker over a request queue), `tex_mem.sv`.
+- **polly2:** `tsp/tex/tex_cache_4p_1c.sv`, `tex_fetch4_ob.sv` (the walker over a request queue); the plan's
+  `tex_mem.sv` is not a source (10).
 
 ### 6.6 tex_filt (wave 1)
 
@@ -604,7 +621,8 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   configuration per slot in MLAB / M10K (3.4); the colour registers per quad in flight; products in logic
   (`(* multstyle = "logic" *)`: the lerp 8 x 8); the bump alpha from the indirect texels (`ind_px`'s `bump`).
   No coordinates: tex_addr makes every request (4.7). Credits: the texel FIFO's free words (at least 20).
-- **Params:** `LANES` 4, `QFIFO` 64 (quads waiting for texels: covers the miss latency).
+- **Params:** `LANES` 2 as built (the plan's 4: below), `QLG` 6 (a 64 quad FIFO, covers the miss latency), `TLG` 5,
+  `TYW` 5 (the tile's y bits, 4.6: `q_tile` / `o_tile` are `5 + TYW` bits as tsp_att's).
 - **Budget:** 3,100 ALM, 18 M10K (quad FIFO 64 x about 530 bits, 14; texel FIFO 4), 0 DSP.
 - **Tests:** random TEV states (all registers, 1-16 stages, 0-4 indirect stages, z texture, alpha tests) and
   random quads, against `mdl_tev_shade` (colour, z, zf, mask); the bench's sampler records the texels it gives
@@ -630,7 +648,7 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   2n clocks, flat quads too (the quad FIFO takes one every 2 clocks), half 0's results wait for half 1 in t7.
   `tev_rate` / `tev_rate4` pin it (2n / n clocks a quad, no stalls). `LANES` 4 is a quad a stage a clock but
   measures 5,301 estimated ALMs (`results/tev_l4.txt`), 2,201 over the 3,100 budget, and the 85% total
-  has 123 to spare. So the plan's rate (section 1, CACHES.md 10) and the fit cannot both be had:
+  is already over (13; AREA.md). So the plan's rate (section 1, CACHES.md 10) and the fit cannot both be had:
   - `LANES` 2 (as built): fits the budget's units; the flat path is 2 px/clk, and CACHES.md 10 without the
     flat path is 104-110% of a 60 Hz frame on Rayman 3's mean, 124% worst, before the stage counts (section 12).
   - `LANES` 4: the rate; 2,201 ALMs from other units or the board reserve, and its fmax
@@ -647,17 +665,18 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
 - **Rules** (4.2): a state slot's last word at least 3 clocks before a quad of that slot and no word while one
   is in the TEV (its quad FIFO included); a colour register word holds the pipe a clock (it uses the register
   file's write port). No skid: the output is a register, the pipe holds on `!o_v || o_rdy`.
-- **Area** (`fpga/synth/results/tev.txt`, LANES 2): 3,071 ALM estimated (3,348 with the MLABs as whole
-  LABs, 9.1: 58 LABs), 2,875 FF, 16 M10K (the quad and texel FIFOs, the stage ops), 606 MLAB cells, 0 DSP,
-  7.3 levels. The flow's estimate meets the 3,100 budget; with whole LABs it is over by 248 (the small
-  per slot and per context arrays as registers instead measured no better). LANES 4 (`results/tev_l4.txt`):
+- **Area** (`fpga/synth/results/tev.txt`, LANES 2, with the 10 bit tile): 3,079 ALM estimated (3,356 with the
+  MLABs as whole LABs, 9.1: 58 LABs, the ledger's number), 2,878 FF, 16 M10K (the quad and texel FIFOs, the
+  stage ops), 606 MLAB cells, 0 DSP, 8.0 levels. Over the 3,100 budget by 256 with whole LABs (the small per
+  slot and per context arrays as registers instead measured no better). LANES 4 (`results/tev_l4.txt`):
   5,301, 4,330 FF, 20 M10K, 8.0 levels.
-- **fmax** (nextpnr-mistral, its approximate model, 9.1): LANES 2 80.6 MHz, the median of the seeds 1-3 (42.0,
-  82.0, 80.6: seed 1's router fought overuse for 1,278 iterations); the first netlist gave 83.2, 75.9, 88.9,
-  77.9, 32.8 with the seeds 1-5 (median 77.9). Both sit at the 80 MHz rule (9.2), so 100 MHz in Quartus is not
-  shown; the critical paths are 70-90% routing (t6's sum and clamp, t5's product). The deepest logic is 7.3
-  levels (8.0 before: the plan length now takes 2 clocks, the credits a register more, t6's clamp picks bits of
-  the sum). LANES 4: 35.4 MHz, one seed (2,680 router iterations).
+- **fmax** (nextpnr-mistral, its approximate model, 9.1): LANES 2 81.4 MHz, the median of the seeds 1-3 (70.1,
+  81.4, 83.5; `results/tev.txt`). The same RTL with a 9 bit tile gave 80.3, 42.0, 38.4 (median 42.0) and the
+  branch's netlist 42.0, 82.0, 80.6: one bit of FIFO width moves the median by 40 MHz, so the seeds' spread, not
+  the RTL, sets this number. It sits at the 80 MHz rule (9.2) at best, so 100 MHz in Quartus is not shown; the
+  critical paths are 70-90% routing (t6's sum and clamp, t5's product). The deepest logic is 8.0 levels alone,
+  10 in the fit's merged netlist (13: two combinational MLAB reads in one clock, `u_qm` then `sl_n`, 9.1).
+  LANES 4: 35.4 MHz, one seed (2,680 router iterations).
 - **Tests:** `tev_fuzz` (LANES 2) and `tev_fuzz4` (LANES 4), 40,000 quads each: random states (every
   register, 1-16 stages, 0-4 indirect stages, konst, swaps, bump, z texture, alpha tests that kill), slots
   reloaded while the others run, texels with random gaps against the credits, random back pressure; edge values
@@ -665,7 +684,8 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   third of the shaped stages a compare of any width, a quarter of the states one compare stage straight to the
   output (the 16 / 24 bit compares' cascade needs b and g equal and r not); every out word against
   `mdl_tev_shade` (mask, colours of the covered pixels, z, the fog's z), the credits against the texels and
-  never above the FIFO's 32; 0 failures (seeds 1-3, `--stall` 0 and 70 too). `tev_rate` / `tev_rate4`: the
+  never above the FIFO's 32; 0 failures (seeds 1-3, `--stall` 0 and 70 too). The tile is drawn over all 10
+  bits. `tev_xr`: random initial registers and inputs (SIM.md 5). `tev_rate` / `tev_rate4`: the
   issue rate, flat and textured, 1-16 stages.
 - **Planted bugs** (this bench, 20,000 quads, failures LANES 2 / 4; the first bench's 12 are in d8312b7's
   RTL.md): 16 bit compare reads 24 bits 744 / 1425; the 24 bit compare's cascade from g alone 130 / 70; its ==
@@ -711,8 +731,8 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
   `isp_z` through the z port): `sim_unit` and the program vectors, 0 mismatches; a fuzz like `sim_fuzz` with
   quads (random states and quads against `mdl_pe_px`, many quads on one pixel back to back, random stalls), and
   SIM.md 4's planted bugs.
-- **polly2:** `tsp/tsp_blend.sv` (2-stage blend, 125 MHz in Quartus), `buffers/color_tile_buffer.sv`,
-  `peel_tile_buffer.sv`; r8's P10 forward.
+- **polly2:** `tsp/tsp_blend.sv` (2-stage blend, 125 MHz in Quartus), `buffers/color_tile_buffer.sv`; r8's
+  `rtl/v1/tsp/p2_pp_blend.sv` and P10 forward; the plan's `peel_tile_buffer.sv` is not a source (10).
 
 ### 6.9 Wave 2
 
@@ -810,13 +830,19 @@ any warning, which moves between Verilator versions).
   also puts 4 deep arrays in MLABs. The line gives the LABs (20 cells with the same addresses and write enable a
   LAB) and the estimate with them in place of the half ALM a cell. The estimate's half an ALM a cell is
   optimistic, so an MLAB heavy module reads this line too (the TEV: +277). Not calibrated (polly2's MLAB
-  buffers are M10K in Quartus); the budgets and the ledger stay in the estimate's units.
+  buffers are M10K in Quartus). The ledger (AREA.md) sums this number, the conservative one, and gives the
+  half-ALM total under it.
 - **fmax spread:** nextpnr-mistral's fmax moves with the placer's seed by more than most changes do: the first
   TEV netlist gave 83.2, 75.9, 88.9, 77.9 and 32.8 MHz with the seeds 1-5 (the last a router that fought
   overuse for 1,734 iterations, against 65 for seed 1: 28 ns of routing, 2.3 ns of logic). A module near the
   80 MHz rule quotes the median of several seeds (`--seeds`).
 - **LUT levels** (`depth.py`): the longest register to register path, a LUT 1, a carry bit 1/16 (a 16-bit adder
-  is one level more), a DSP block 5, an MLAB read 1.
+  is one level more), a DSP block 5, an MLAB read 1. Optimistic in two ways the calibration (9.2) does not
+  cover, since its polly2 stages have neither: an M10K read is a path start (level 0), but `crl_sdp` has no
+  output register, so the block's clock-to-out (slower than a flip-flop's) comes before the logic after it; and
+  a combinational MLAB read counts 1 even when two are chained in a clock (the TEV's `u_qm` then `sl_n`). And a
+  module alone maps shallower than in the merged netlist: in the fit top the same RTL is 1-3 levels deeper
+  (`depth.py --per`, the fit's `levels by unit:` line, 13). The 8 level rule is checked on the module's own run.
 - **fmax:** nextpnr-mistral has a timing model, approximate: cell delays from a Cyclone V corner of another part
   ("1.1V 100C timing corner of sx120f", `mistral/delay.cc`) and routing delays from Mistral's analogue simulation
   of the routing nodes; it is not Quartus' model and does not know the DSP blocks (nextpnr-mistral has no DSP
@@ -850,8 +876,10 @@ The Quartus numbers are polly2's own claims (commit messages; its standalone tim
   pipelines them.
 - Soft products: an 8x8 product in logic is 112-121 yosys LUT cells (about 56-62 estimated ALMs, booth or not)
   against about 23 ALMs in Quartus (the owner's number): the estimate over-counts logic products about 2.5x. The
-  whole of polly2 `main` (45.7k estimated, `nullgc-build/synth/full_peel`) fits the 41,910-ALM device in Quartus,
-  so the estimate is at least 9% high on a whole design.
+  whole of polly2 `main` fits the 41,910-ALM device in Quartus and estimates 45.7k (46.3k by `synth.sh`'s
+  formula on the same stat file), but that run (`nullgc-build/synth/run.sh`) is another flow: not flattened,
+  booth only on 6 modules, the other products in DSP, no M10K rules (its 3,137 MLAB cells at half an ALM). So
+  it is weak support that the estimate is high on a whole design, not a calibration of `synth.sh`'s number.
 
 ### 9.3 The whole-core fit (`fpga/synth/fit`)
 
@@ -873,16 +901,19 @@ Results in `fpga/synth/results/fit.txt`, `fit_stub.txt` (the ledger does not rea
 |---|---|---|
 | isp_raster | `isp/isp_primitive_iterator_pf.sv`, `isp/isp_raster_line.sv` (main) | record prefetch, overlapped prim start, lanes of edge tests |
 | isp_hsr | `buffers/taginvw_tile_buffer.sv`, `isp/isp_depth_cmp_lp.sv`, `spanner/spanner_v2.sv` (main); pixel credits and flags on items (r8) | tag buffer with fast invalidate, lane compare, span cutting |
-| tsp_att | `setup/tsp_setup_stream.sv`, `tsp/stage_interp.sv`, `tsp/span_expander.sv` (main) | streamed plane setup, quad expansion |
-| tex_addr | `tsp/tex/tex_addr_pp.sv`, `tex_uvmap.sv`, `tsp_miplevel.sv` (main) | pipelined address and mip level |
-| tex_l1 | `tsp/tex/tex_cache_4p_1c.sv`, `tex_fetch4_ob.sv`, `tex_mem.sv` (main) | the request queue walker, misses issued at once, in-order results |
+| tsp_att | `setup/tsp_setup_stream.sv`, `fp/fp_rcp_fast.sv` (main) | streamed plane setup, the reciprocal's table guess + Newton step |
+| tex_addr | `tsp/tex/tex_addr_pp.sv` (main) | pipelined address |
+| tex_l1 | `tsp/tex/tex_cache_4p_1c.sv`, `tex_fetch4_ob.sv` (main) | the request queue walker, misses issued at once, in-order results, the pre-cache FIFO |
 | tex_filt | `tsp/tex/tex_decode.sv`, `tex_filter.sv` (main) | decode and filter structure |
 | tev | `tsp/color_combiner.sv`, `tsp/tsp_shade_v2_pp.sv` (main) | combiner lanes, skid-buffered shade pipe |
-| pe | `tsp/tsp_blend.sv`, `buffers/color_tile_buffer.sv`, `peel_tile_buffer.sv` (main); the P10 forward (r8) | 2-stage blend, banked tile buffers, forwarding |
+| pe | `tsp/tsp_blend.sv`, `buffers/color_tile_buffer.sv` (main); `rtl/v1/tsp/p2_pp_blend.sv`, the P10 forward (r8) | 2-stage blend, banked tile buffers, forwarding |
 | mem, board | `mister/sysmem.sv`, `f2sdram_safe_terminator.sv`, `polly2-de10nano/rtl/*` (main); clock options (r7/dual-peeling-4) | the F2SDRAM port, HPS bridge, scan out, audio |
 
 polly2 is a PowerVR2 renderer in floats; r0 is GX in the integers of COMMANDS.md 6.8. The structure carries over,
-the arithmetic does not.
+the arithmetic does not. The table lists the sources a file of r0 derives from, each credited by an `after
+polly2-rtl <path>` line in that file. The plan (and the module sections' **polly2** lines) also named
+`tsp/stage_interp.sv`, `tsp/span_expander.sv`, `tex_uvmap.sv`, `tsp_miplevel.sv`, `tex_add_mip.sv`, `tex_mem.sv`
+and `peel_tile_buffer.sv` as references; no r0 file credits them, so they are not listed as sources.
 
 ## 11. Working in parallel
 
@@ -938,8 +969,9 @@ measurement, and all of them want the profiler (`gx_prf`) run on Rayman 3 before
 ## 13. Wave 1 status (merged on `skmp/rtl-r0`)
 
 The eight wave 1 branches were built, reviewed and fixed on their own branches, then merged here. The numbers
-below are from the merged tree's flow (`synth.sh --pnr --seeds 3 --save`, `ledger.py` -> AREA.md); every fmax is
-nextpnr-mistral's approximate model (9.1), the median of 3 placer seeds, never Quartus. The module sections (6.x)
+below are from the merged tree's flow (`synth.sh --pnr --seeds 3 --save`, `ledger.py` -> AREA.md) after the
+review fixes (below); every fmax is nextpnr-mistral's approximate model (9.1), the median of the placer seeds
+that routed (3, tex_l1 4; an even count the mean of the middle two), never Quartus. The module sections (6.x)
 keep their branch's numbers; where they differ, these are the merged ones.
 
 | Module | ALM / budget | whole LABs | M10K / budget | DSP | LUT levels | fmax median (seeds) | Defaults that differ from the plan |
@@ -947,20 +979,24 @@ keep their branch's numbers; where they differ, these are the merged ones.
 | isp_raster | 1,461 / 1,500 | 1,486 | 0 / 0 | 5 / 5 | 8.7 | 63.9 (63.9, 60.8, 66.3) * | first block `PR_LAT` + 14 clocks (12 planned) |
 | isp_hsr | 1,602 / 2,600 | 1,608 | 23 / 36 | 0 / 0 | 7.0 | 97.8 (73.0, 97.8, 97.8) | `TYW` 5 (161-bit span queue: 23 M10K, was 22) |
 | tsp_att | 4,023 / 4,200 | 4,038 | 71 / 72 | 13 / 13 | 8.0 | 62.9 (58.5, 62.9, 67.4) * | `DIV` 2, `NCOL` 1 |
-| tex_addr | 3,262 / 2,800 | 3,306 | 30 / 30 | 0 / 0 | 9.0 | 45.3 (70.4, 42.6, 45.3) | indirect chain 9 clocks a step (4 planned), latency 12 |
-| tex_l1 | 3,567 / 2,600 | 3,567 | 48 / 52 | 0 / 0 | 10.0 | 69.3 (seeds 2-4: 70.5, 69.3, 32.8) ** | `NFILL` 8, hit latency 9, RGBA8 as two words |
+| tex_addr | 3,248 / 2,800 | 3,292 | 30 / 30 | 0 / 0 | 9.0 | 70.9 (45.7, 70.9, 72.6) | indirect chain 9 clocks a step (4 planned), latency 12 |
+| tex_l1 | 3,567 / 2,600 | 3,567 | 48 / 52 | 0 / 0 | 10.0 | 55.0 (40.7, 70.5, 69.3, 32.8) ** | `NFILL` 8, hit latency 9, RGBA8 as two words |
 | tex_filt | 3,914 / 3,400 | 3,919 | 32 / 34 | 0 / 0 | 8.0 | 86.8 (86.5, 86.8, 89.9) | `PIPES` 2, `MIPL` 1, TLUT 4 simple dual port copies, latency 10 |
-| tev | 3,083 / 3,100 | 3,360 | 16 / 18 | 0 / 0 | 7.3 | 42.0 (80.3, 42.0, 38.4) | `LANES` 2 (4 planned: 6.7, 12) |
+| tev | 3,079 / 3,100 | 3,356 | 16 / 18 | 0 / 0 | 8.0 | 81.4 (70.1, 81.4, 83.5) | `LANES` 2 (4 planned: 6.7, 12) |
 | pe | 5,265 / 5,800 | 5,307 | 24 / 24 | 0 / 0 | 7.4 | 83.4 (82.9, 83.4, 85.5) | no forward: a hot pixel waits (6.8) |
-| **wave 1** | **26,177 / 26,000** | 26,591 | 244 / 266 | 18 / 18 | | | |
+| **wave 1** | 26,159 / 26,000 | **26,573** | 244 / 266 | 18 / 18 | | | |
 
 \* the DSP products placed as logic (nextpnr-mistral has no DSP bels); with the `syn/` stand-ins isp_raster's
-own paths routed at 79.7 MHz on its branch. \*\* seed 1 hit a router2 assertion (`cursor_fwd == dst_wire_idx`).
-The spread between seeds (tev 80.3 against 38.4, tex_addr 70.4 against 42.6) is larger than most RTL changes
+own paths routed at 79.7 MHz on its branch. \*\* seed 1 is not repeatable: one run hit a router2 assertion
+(`cursor_fwd == dst_wire_idx`), others routed at 37.0 and 40.7 MHz (`--threads 2`); `synth.sh` now runs a crashed
+seed once more and counts it as `crash` if it fails again (the first merge quoted 69.3, the median of seeds 2-4
+only, which left the slow seed out). The spread between seeds (tex_l1 70.5 against 32.8, tex_addr 72.6 against
+45.7; the TEV's median moved from 42.0 to 81.4 with one bit more of FIFO width) is larger than most RTL changes
 move it: these are routing detours in a congested corner, not logic depth, and need a Quartus run to settle.
 
-**Tests.** `-DNGC_WERROR=ON` RelWithDebInfo build (as CI) clean; `ctest -L sim` 93 / 93, `-L unit` 87 / 87,
-`-L fpga` (without gx_study) 109 / 109; `scripts/format_check.sh` clean. (A Release build stops on a gcc 15
+**Tests.** `-DNGC_WERROR=ON` RelWithDebInfo build (as CI) clean; at the merge `ctest -L sim` 93 / 93, `-L unit`
+87 / 87, `-L fpga` (without gx_study) 109 / 109; after the review fixes `-L sim` 112 / 112, `-L unit` 106 / 106, `-L fpga` (without gx_study) 128 / 128;
+`scripts/format_check.sh` clean. (A Release build stops on a gcc 15
 `-Wstringop-overflow` in `tests/gx_xf_test.cpp:829`, a file this branch does not touch: the same on main.)
 
 **What the merge changed** (beyond the module branches):
@@ -977,6 +1013,26 @@ move it: these are routing detours in a congested corner, not logic depth, and n
 - **Flow:** `synth.sh` has the union of the branches' options (`--hier`, the `ramstyle` M10K rules, `--seeds`
   from `NGC_PNR_SEED`, `-P` on the harness, the `mlab:` line); every module was synthesized again with it, so the
   ledger is one flow's numbers (tex_addr maps one more memory to M10K: budget 29 -> 30).
+
+**Review fixes** (after the merge):
+
+- **TEV tile width:** `crl_tev` had a 9 bit `q_tile` / `o_tile` against tsp_att's `5 + TYW` = 10; it takes `TYW`
+  (5) now, the bench draws all 10 bits, and `glue_lint` (SIM.md 5) wires tsp_att -> tev -> pe port to port so a
+  width one unit changes alone fails lint (the old TEV gives two WIDTHTRUNC warnings there).
+- **Reset:** `crl_tex_addr_ind`'s valid pipe had no reset (3.1): a reset of 4 clocks or fewer with a stale valid
+  shifted pixel 3's coordinates a request for the rest of the run. Reset now, whatever `en`. Every bench has an
+  `_xr` build (random initial registers and inputs, SIM.md 5); isp_hsr, pe and tev needed only their benches to
+  drive the valids low before the reset. 3.1 states the reset rules.
+- **tex_l1 bench:** the directed stale cases also hit a stale line without `keep` and twice before the kind 4
+  drop: a kind 4 that drops only kept stale lines (9 failures) and a hit that clears the stale bit (every later word)
+  fail it; the random fuzz still misses both. 6.5 now says what is not exact (open item 5).
+- **Flow:** `synth.sh` takes the median of the seeds that route (a crash runs again, then counts as `crash`), the
+  mean of the middle two for an even count, `NGC_PNR_TIMEOUT` (minutes a seed), and writes a failed run's device
+  use; `depth.py --per` gives each unit's worst levels in the fit (`levels by unit:`); the ledger sums the
+  whole-LAB ALMs (9.1). `results/fit.txt` / `fit_stub.txt` are flow output again (they had hand-written `pnr:`
+  lines).
+- **Docs:** 10's table lists only what r0 files credit; 9.1 / 9.2 the depth and calibration limits; 6.7 the
+  merged TEV numbers.
 
 **Whole-core fit** (9.3): `crl_fit`, the eight modules with registered ports, is 25,951 estimated ALMs (61.9% of
 41,910), 28,575 FF, 244 M10K (44%), 18 DSP blocks (16%), 1,467 MLAB cells (115 LABs: 26,367 with whole LABs),

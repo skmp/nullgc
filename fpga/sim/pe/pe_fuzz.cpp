@@ -85,7 +85,16 @@ int main(int argc, char** argv)
 	tb_args a;
 	if (!tb_parse(&a, argc, argv))
 		return 2;
-	tb<Vcrl_pe4> t;
+	//the inputs at rest through the reset (a random initial state , pe_fuzz_xr)
+	tb<Vcrl_pe4> t([](Vcrl_pe4* v) {
+		v->in_v = 0;
+		v->bp_v = 0;
+		v->tc_v = 0;
+		v->zr_re = 0;
+		v->zw_m = 0;
+		v->tb_re = 0;
+		v->tb_we = 0;
+	});
 	Vcrl_pe4* v = t.v;
 	tb_rng r(a.seed);
 	mdl* m = new mdl();

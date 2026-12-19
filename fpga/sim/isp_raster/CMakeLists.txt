@@ -35,3 +35,8 @@ foreach(e "cube_tex|opengx/cube_tex/cube_tex.dol|31|20:2" "3D_Light1|grrlib/3D_L
 			PASS_REGULAR_EXPRESSION "isp_raster gold .* : 0 failures")
 	endif()
 endforeach()
+#random initial registers and inputs
+crl_bench(isp_raster_xr TOP crl_isp_raster LINT isp_raster_xr_lint RTL ${isp_raster_rtl} SRCS isp_raster_tb.cpp
+	VARGS --x-initial unique)
+add_test(NAME isp_raster_xr COMMAND isp_raster_xr --iters 30000 --stall 30 --seed 2 --lat 16 +verilator+rand+reset+2 +verilator+seed+2)
+set_tests_properties(isp_raster_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "isp_raster: .* : 0 failures")

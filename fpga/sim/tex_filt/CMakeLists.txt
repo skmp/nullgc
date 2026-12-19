@@ -30,3 +30,7 @@ add_test(NAME tex_filt_c2_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS
 	${tf_rtl} WORKING_DIRECTORY ${CRL_RTL})
 set_tests_properties(tex_filt_c2_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120
 	PASS_REGULAR_EXPRESSION "TLUT_COPIES x TLUT_PORTS must be >= 4")
+#random initial registers and inputs
+crl_bench(tex_filt_xr TOP crl_tex_filt LINT tex_filt_xr_lint RTL ${tf_rtl} SRCS tex_filt_tb.cpp VARGS --x-initial unique)
+add_test(NAME tex_filt_xr COMMAND tex_filt_xr --iters 5000 --seed 2 +verilator+rand+reset+2 +verilator+seed+2)
+set_tests_properties(tex_filt_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "tex_filt: .* : 0 failures")

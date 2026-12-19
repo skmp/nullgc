@@ -941,7 +941,12 @@ int main(int argc, char** argv)
 	dut d;
 	memset(d.zp, 0, sizeof(d.zp));
 	memset(d.zd, 0, sizeof(d.zd));
-	d.t = new tb<Vcrl_isp_hsr>;
+	//the inputs at rest through the reset (a random initial state , isp_hsr_xr)
+	d.t = new tb<Vcrl_isp_hsr>([](Vcrl_isp_hsr* v) {
+		v->rb_v = 0;
+		v->bp_v = 0;
+		v->sp_rdy = 0;
+	});
 	d.zr_lat = ZR_LAT;
 	d.kg = 0;
 	d.rn = 0;

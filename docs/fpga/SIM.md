@@ -207,20 +207,30 @@ format (RGBA6 keeps bits 7-2), so that "bug" does not change any output.
 
 Each r0 module (docs/fpga/RTL.md 6, 7) has its own lockstep bench in `fpga/sim/<key>/`, run against the model
 function it must match bit for bit, with random stalls on every stream, plus a planted bug table in the module's
-README. At the wave 1 merge (`skmp/rtl-r0`, RTL.md 13) `ctest -L sim` is 93 tests, all passing (19 s at `-j6`,
-Verilator 5.032, gcc 15, `-DNGC_WERROR=ON`):
+README. At the wave 1 merge (`skmp/rtl-r0`, RTL.md 13) `ctest -L sim` was 93 tests; with the review's random
+reset benches and `glue_lint` it is 112, all passing (Verilator 5.032, gcc 15, `-DNGC_WERROR=ON`):
 
 | Module | ctests | What |
 |---|---|---|
 | common | `common_skid`, `common_sdp` (+ lint) | the skid buffer and the simple dual port RAM |
-| isp_raster | `isp_raster`, `_full_rate`, `_l5`, `_l1` (`PR_LAT` 5 / 1), `_unit`, `_cube_tex`, `_3D_Light1` (+ 3 lint) | `mdl_walk_*` on setup fuzz triangles and raw prims, the golden tiles; first block latency pinned (`--lat`) |
-| isp_hsr | `isp_hsr`, `isp_hsr_lat2` (`ZR_LAT` 2, `ZR_IN` 0, `TYW` 4), `isp_hsr_unit` (+ 2 lint) | the model's isp per tile (spans, z plane), flushes, mid tile state loads, the late-z drain against a PE model that retires PEZ quads 0-200 clocks late |
+| isp_raster | `isp_raster`, `_full_rate`, `_l5`, `_l1` (`PR_LAT` 5 / 1), `_xr`, `_unit`, `_cube_tex`, `_3D_Light1` (+ 3 lint) | `mdl_walk_*` on setup fuzz triangles and raw prims, the golden tiles; first block latency pinned (`--lat`) |
+| isp_hsr | `isp_hsr`, `isp_hsr_lat2` (`ZR_LAT` 2, `ZR_IN` 0, `TYW` 4), `isp_hsr_xr`, `isp_hsr_unit` (+ 3 lint) | the model's isp per tile (spans, z plane), flushes, mid tile state loads, the late-z drain against a PE model that retires PEZ quads 0-200 clocks late |
 | tsp_att | `tsp_att_s1`-`s3`, `_s90`, `_d1`, `_d1_s90`, `_d4n2`, `_d4n2_s90`, `_xr` (random reset), `_dl` (the divide lane, every 22-bit q), `_unit`, `_cube_tex`, `_3D_Light1` (+ 5 lint) | `mdl_att_start` / `mdl_att_quad` / `mdl_rcp21`, quads and coordinates in order |
-| tex_addr | `tex_addr`, `_nostall`, `_stall`, `_p1`, `_cr20` (+ 3 lint) | the fetch plan and the tap words vs `mdl_tex_pick` / `mdl_tex_taps` / `ind_px`, level build waits and the indirect rate pinned |
-| tex_l1 | `tex_l1_s1`-`s4`, `_rate`, `_directed`, `_cube_tex`, `_fbo`, `_3D_sample3` (+ lint) | a reference 32 KB 2-way cache on `mdl_tex_line`, a DDR3 model w/ random latency, invalidates and copies; traces: fills equal the model's misses |
-| tex_filt | `tex_filt`, `_nostall`, `_tdp`, `_p1`, `_fifo`, `_m2`, `_tap` (+ 6 lint; `tex_filt_c2_lint` expects its `$error`) | `mdl_tex_dec` / `mdl_tex_sample` on random lines and maps, GUEST_FWD 0 swaps, itx |
-| tev | `tev_fuzz`, `tev_fuzz4`, `tev_rate`, `tev_rate4` (+ 2 lint) | `mdl_tev_shade` on random states, edge value compares, `LANES` 2 and 4, the rate (2n / n clocks a quad) |
-| pe | `pe_fuzz`, `_stall`, `_nostall`, `pe_sim_fuzz`, `pe_sim_unit`, `_cube_tex`, `_fbo`, `_3D_Light1`, `_240p_menu` (+ 2 lint) | `mdl_pe_px` and the late z, the store / BEGIN / SWAP protocol, sim_main's vectors w/ crl_pe4 in place of crl_tpe |
+| tex_addr | `tex_addr`, `_nostall`, `_stall`, `_p1`, `_cr20`, `_xr_s1` `_s2` `_s5` (+ 4 lint) | the fetch plan and the tap words vs `mdl_tex_pick` / `mdl_tex_taps` / `ind_px`, level build waits and the indirect rate pinned |
+| tex_l1 | `tex_l1_s1`-`s4`, `_rate`, `_directed`, `_xr`, `_xr_directed`, `_cube_tex`, `_fbo`, `_3D_sample3` (+ 2 lint) | a reference 32 KB 2-way cache on `mdl_tex_line`, a DDR3 model w/ random latency, invalidates and copies; traces: fills equal the model's misses |
+| tex_filt | `tex_filt`, `_nostall`, `_tdp`, `_p1`, `_fifo`, `_m2`, `_xr`, `_tap` (+ 7 lint; `tex_filt_c2_lint` expects its `$error`) | `mdl_tex_dec` / `mdl_tex_sample` on random lines and maps, GUEST_FWD 0 swaps, itx |
+| tev | `tev_fuzz`, `tev_fuzz4`, `tev_rate`, `tev_rate4`, `tev_xr` (+ 3 lint) | `mdl_tev_shade` on random states, edge value compares, `LANES` 2 and 4, the rate (2n / n clocks a quad) |
+| pe | `pe_fuzz`, `_stall`, `_nostall`, `pe_fuzz_xr_s1` `_s2`, `pe_sim_fuzz`, `pe_sim_unit`, `_cube_tex`, `_fbo`, `_3D_Light1`, `_240p_menu` (+ 2 lint) | `mdl_pe_px` and the late z, the store / BEGIN / SWAP protocol, sim_main's vectors w/ crl_pe4 in place of crl_tpe |
+
+| glue | `glue_lint` | tsp_att -> tev -> pe wired port to port at the defaults (`fpga/sim/glue`), lint only: a stream field whose width one unit changes alone is a warning (crl_fit sets the units side by side and would not see it) |
+
+`_xr`: the bench built with `--x-initial unique` and run with `+verilator+rand+reset+2 +verilator+seed+<n>`
+(every register and every input random at power up, `tb.h` parses the `+verilator+` arguments): the 4 clock
+reset must clear all control state (RTL.md 3.1). A bench drives its streams' valids low before the reset (the
+`tb` constructor's init, `tb<V> t(init)`): isp_hsr, pe_fuzz and tev failed from random inputs the bench had not
+driven yet, not from the RTL. tex_addr failed from the RTL (`crl_tex_addr_ind`'s valids had no reset: a stale
+`o_v` after a short reset shifted pixel 3's coordinate a request for the rest of the run; 8191 / 6043 / 6432
+failures on seeds 1 / 2 / 5 without the fix).
 
 The `full` ones record their vectors at test time (`ngc_unit gx_golden`, `nullGC_headless`). At the merge the
 late-z drain changed to a count (RTL.md 4.5): isp_hsr's bench retires a PEZ prim with its `last_prim` quad and

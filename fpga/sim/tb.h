@@ -29,12 +29,18 @@ struct tb
 	VerilatedContext* ctx;
 	V* v;
 	u64 clk;
-	tb()
+	tb() : tb([](V*) {})
+	{
+	}
+	//init : the bench's inputs at rest (valids low) before the reset , for a model w/ random initial inputs
+	template<class F>
+	explicit tb(F init)
 	{
 		ctx = new VerilatedContext;
 		if (tb_argc)
 			ctx->commandArgs(tb_argc, tb_argv);
 		v = new V(ctx);
+		init(v);
 		v->clk = 0;
 		tb_rst(v, 1, 0);
 		v->eval();
@@ -103,9 +109,15 @@ static INLINE bool tb_parse(tb_args* a, int argc, char** argv)
 			a->seed = (u32)strtoul(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--stall"))
 			a->stall = (u32)strtoul(argv[++i], 0, 0);
+		//+verilator+rand+reset+2 +verilator+seed+n : random initial registers (a model built w/ --x-initial unique)
+		else if (!strncmp(argv[i], "+verilator+", 11))
+		{
+			tb_argc = argc;
+			tb_argv = argv;
+		}
 		else
 		{
-			fprintf(stderr, "usage: %s [--iters n] [--seed s] [--stall pct] [-v]\n", argv[0]);
+			fprintf(stderr, "usage: %s [--iters n] [--seed s] [--stall pct] [-v] [+verilator+...]\n", argv[0]);
 			return false;
 		}
 	}
