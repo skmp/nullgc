@@ -1,0 +1,14 @@
+key: crl_pe
+top: crl_pe
+files: fpga/rtl/pe/crl_pe.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 1476
+ff: 0
+m10k: 0
+mlab: 0
+dsp: 0
+luts: alut6 386 , alut5 811 , alut4 462 , alut3 371 , alut2 252 , not 0 , arith 284
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 27.2
+fmax: 29.3 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 142 in + 24 out bits , dsps as logic : 2603 comb (half alms) , 166 ff

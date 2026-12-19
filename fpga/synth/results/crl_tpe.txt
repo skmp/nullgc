@@ -1,0 +1,14 @@
+key: crl_tpe
+top: crl_tpe
+files: fpga/rtl/common/crl_fifo.sv fpga/rtl/pe/crl_pe.sv fpga/rtl/pe/crl_tpe.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 1809
+ff: 367
+m10k: 9
+mlab: 0
+dsp: 0
+luts: alut6 439 , alut5 861 , alut4 589 , alut3 551 , alut2 366 , not 2 , arith 369
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 28.0
+fmax: 28.2 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 98 in + 36 out bits , dsps as logic : 3109 comb (half alms) , 501 ff

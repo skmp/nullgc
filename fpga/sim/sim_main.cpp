@@ -1,5 +1,5 @@
 //crl_sim file.ngv [-q] [-v] : runs golden vectors (docs/fpga/GOLDEN.md) through the c model of the tile engine
-//(docs/fpga/MODEL.md) w/ the dut (rtl/crl_tpe.sv) as its tile buffer and pe : every tile the model runs is loaded
+//(docs/fpga/MODEL.md) w/ the dut (fpga/rtl/pe/crl_tpe.sv) as its tile buffer and pe : every tile the model runs is loaded
 //into the dut (FILL , or BEGIN w/ a clear for pending tiles) , every isp depth test and every shaded pixel is sent
 //to it , and at the tile's end the dut's store replaces the model's tile buffer . the tiles the model then stores ,
 //copies and checks are the dut's : the golden checks (gx_model's) test the dut end to end ; the dut's tile is also
@@ -126,7 +126,7 @@ static void hk_tile_end(mdl* m)
 	m->tb_zw = (st >> 1) & 1;
 }
 
-static mdl_hooks hooks = { hk_tile_begin, hk_isp_z, hk_pe_px, hk_tile_end };
+static mdl_hooks hooks = { hk_tile_begin, hk_isp_z, hk_pe_px, hk_tile_end, 0 };
 
 static void usage()
 {

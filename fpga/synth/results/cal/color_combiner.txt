@@ -1,0 +1,14 @@
+key: cal_color_combiner
+top: color_combiner
+files: polly2-rtl main : polly2-core/rtl/tsp/color_combiner.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 481
+ff: 411
+m10k: 0
+mlab: 0
+dsp: 0
+luts: alut6 40 , alut5 292 , alut4 144 , alut3 88 , alut2 81 , not 1 , arith 275
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 6.3
+fmax: 90.5 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 102 in + 33 out bits , dsps as logic : 940 comb (half alms) , 538 ff

@@ -1,0 +1,14 @@
+key: cal_tex_filter
+top: tex_filter
+files: polly2-rtl main : polly2-core/rtl/tsp/tex/tex_filter.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 1107
+ff: 744
+m10k: 0
+mlab: 0
+dsp: 0
+luts: alut6 103 , alut5 717 , alut4 289 , alut3 171 , alut2 212 , not 9 , arith 610
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 7.9
+fmax: 85.8 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 148 in + 33 out bits , dsps as logic : 2145 comb (half alms) , 925 ff

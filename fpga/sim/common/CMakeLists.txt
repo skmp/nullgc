@@ -1,0 +1,7 @@
+#fpga/rtl/common : the shared stream and ram pieces . also the template a module's bench dir follows (RTL.md 7)
+crl_bench(common_skid TOP crl_skid RTL common/crl_skid.sv SRCS skid_tb.cpp VARGS -GW=24)
+add_test(NAME common_skid COMMAND common_skid --iters 20000 --stall 40)
+set_tests_properties(common_skid PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120 PASS_REGULAR_EXPRESSION "common_skid: .* 0 failures")
+crl_bench(common_sdp TOP crl_sdp RTL common/crl_sdp.sv SRCS sdp_tb.cpp VARGS -GW=24 -GD=512)
+add_test(NAME common_sdp COMMAND common_sdp --iters 20000)
+set_tests_properties(common_sdp PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120 PASS_REGULAR_EXPRESSION "common_sdp: .* 0 failures")

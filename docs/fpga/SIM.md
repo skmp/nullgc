@@ -21,7 +21,8 @@ The flow works on every vector we record. Nothing here has been synthesized or r
 ## 1. Building and running
 
 The bench is built only when CMake finds Verilator (`find_package(verilator)`; tested with 5.014 at
-`/usr/local/bin/verilator`) and only in host builds (not cross builds). Without Verilator, configure prints
+`/usr/local/bin/verilator` and 5.032 from apt) and only in host builds (not cross builds). Without Verilator,
+configure prints
 `fpga/sim : verilator not found , the bench is not built` and nothing else changes.
 
     cmake -S . -B build -DNGC_WERROR=ON && cmake --build build -j8 --target crl_sim
@@ -40,7 +41,7 @@ ctests (Verilator found only):
 
 | Test | Labels | What it runs |
 |---|---|---|
-| `sim_lint` | unit;fpga;sim | Verilator lint of `rtl/`, which fails on any warning |
+| `sim_lint` | unit;fpga;sim | Verilator lint of the DUT's RTL (`fpga/rtl/`), which fails on any warning |
 | `sim_fuzz` | unit;fpga;sim | `crl_sim --fuzz 3000`: random tiles, states and ops against the model's PE; 0 failures required |
 | `sim_unit` | unit;fpga;sim | the `gx_golden` unit vectors (tests/gx_golden_test.cpp) through model + DUT |
 | `sim_cube_tex`, `sim_fbo`, `sim_3D_Light1`, `sim_240p_menu` | full;fpga;sim | records 2 frames of the program, then `crl_sim`; 0 mismatches required |
@@ -65,8 +66,9 @@ That costs about one more gcc build. It has not been tried on GitHub, so it isn'
                        v
                    golden checks (tiles after each segment, copies, peeks, final tiles), on what the DUT stored
 
-The C model has four hooks (`mdl_hooks` in `fpga/model/mdl.h`, `m->hk`, zero when unused, which is how `gx_model`
-runs). Each one is called at a point where the model touches its tile buffer:
+The C model has five hooks (`mdl_hooks` in `fpga/model/mdl.h`, `m->hk`, zero when unused, which is how `gx_model`
+runs). The first four are called where the model touches its tile buffer, `span` where the ISP hands a span to the
+TSP:
 
 | Hook | Where | The bench sends |
 |---|---|---|
@@ -74,6 +76,7 @@ runs). Each one is called at a point where the model touches its tile buffer:
 | `isp_z` | `mdl_isp_prim`, every covered pixel of an ISPZ prim | ZISP: the DUT does the ISP's depth test and update itself |
 | `pe_px` | `mdl_tsp_span`, every pixel that survived the alpha test | the PE group (raw BP words) and WMASK when the prim's state changed, then PX: TEV colour, z, fog factor, PEZ |
 | `tile_end` | `run_segment`, before the store | END. The DUT's 2048 words and dirty bits are compared with the model's, then **replace** them |
+| `span` | `emit` in `mdl_isp.cpp`, every span the ISP sends | (crl_sim: unused.) A module bench takes the spans; returning true keeps the model's TSP from running (docs/fpga/RTL.md 6.2) |
 
 The model computes its own tile buffer as before. At `tile_end` the bench compares it with the DUT's tile (this
 shows where a difference started), then overwrites it with the DUT's tile and dirty bits. From then on, every
@@ -92,13 +95,13 @@ pixel at a time. The pixels of a quad are different words, so the result is the 
 What stays in C for now: the fog factor (`mdl_fog_factor`, which the TSP computes; the DUT does only the blend with
 the fog colour), the alpha test, the tile sequencer's store decision and ZDEAD, the copy unit, and the aperture.
 
-## 3. The DUT (rtl/)
+## 3. The DUT (fpga/rtl/)
 
 | File | Module | What |
 |---|---|---|
-| `crl_fifo.sv` | `crl_fifo` | show-ahead FIFO, 16 x 96 bits (MLAB) |
-| `crl_pe.sv` | `crl_pe` | the PE colour path for one pixel, combinational (`mdl_pe_px` of the model) |
-| `crl_tpe.sv` | `crl_tpe` | top: FIFO, the op decoder, PE state registers, tile buffer RAMs, stage B, clear and store sequencers |
+| `common/crl_fifo.sv` | `crl_fifo` | show-ahead FIFO, 16 x 96 bits (MLAB) |
+| `pe/crl_pe.sv` | `crl_pe` | the PE colour path for one pixel, combinational (`mdl_pe_px` of the model) |
+| `pe/crl_tpe.sv` | `crl_tpe` | top: FIFO, the op decoder, PE state registers, tile buffer RAMs, stage B, clear and store sequencers |
 
 Interface: `cmd_v`, `cmd_rdy` and `cmd[95:0]`; the store port `st_v`, `st_last` and `st_d[31:0]`; `busy`. An op is a
 96-bit word with its opcode in bits 92-95:
@@ -197,6 +200,8 @@ A first try at the dst-alpha bug flipped bit 0 and was not caught. Bit 0 is drop
 format (RGBA6 keeps bits 7-2), so that "bug" does not change any output.
 
 ## 5. Next steps for the bench
+
+The r0 modules and their per-module benches (`fpga/sim/<key>/`, `crl_bench`, `tb.h`) are in [RTL.md](RTL.md).
 
 - Add a VCD/FST trace option (`verilate(... TRACE)`, off by default).
 - Add RTL for the next stages: the ISP, which would take the ZISP traffic and the coverage from the model, and

@@ -1,4 +1,4 @@
-//the dut (rtl/crl_tpe.sv) under verilator : one clock a tick , commands pushed through the valid / ready handshake ,
+//the dut (fpga/rtl/pe/crl_tpe.sv) under verilator : one clock a tick , commands pushed through the valid / ready handshake ,
 //the store port read back after END
 #include "sim.h"
 #include "Vcrl_tpe.h"

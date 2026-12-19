@@ -12,23 +12,42 @@ if(NOT verilator_FOUND)
 endif()
 message(STATUS "fpga/sim : verilator ${verilator_VERSION}")
 
-set(crl_rtl rtl/crl_fifo.sv rtl/crl_pe.sv rtl/crl_tpe.sv)
-add_executable(crl_sim sim.h sim_main.cpp sim_dut.cpp sim_fuzz.cpp)
-target_link_libraries(crl_sim PRIVATE fpga_model)
-target_include_directories(crl_sim PRIVATE ${CMAKE_SOURCE_DIR}/fpga/model)
-verilate(crl_sim SOURCES ${crl_rtl} TOP_MODULE crl_tpe PREFIX Vcrl_tpe
-	VERILATOR_ARGS -Wall -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM --x-assign fast --x-initial fast)
-#verilator's runtime and the verilated c++ are not ours : no warnings for them (ours keep -Wall / -Werror)
-get_target_property(crl_srcs crl_sim SOURCES)
-foreach(f ${crl_srcs})
-	if(NOT f MATCHES "^sim")
-		set_source_files_properties(${f} TARGET_DIRECTORY crl_sim PROPERTIES COMPILE_OPTIONS -w)
+#the rtl lives in fpga/rtl/<unit>/ (docs/fpga/RTL.md 7) . crl_bench(name TOP top RTL unit/file.sv ... SRCS bench.cpp ...
+#[LINT test] [VARGS verilator args]) : a verilated bench linked w/ the c model (fpga/model) and tb.h , plus its rtl lint
+#ctest (<name>_lint unless LINT , labels unit;fpga;sim) , which fails on any warning . the verilator flags are
+#polly2-rtl's : UNUSEDSIGNAL and UNUSEDPARAM off , since bp words carry bits a unit doesn't use
+set(CRL_RTL ${CMAKE_SOURCE_DIR}/fpga/rtl)
+set(CRL_VFLAGS -Wall -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM)
+function(crl_bench name)
+	cmake_parse_arguments(B "" "TOP;LINT" "RTL;SRCS;VARGS" ${ARGN})
+	set(rtl)
+	foreach(f ${B_RTL})
+		list(APPEND rtl ${CRL_RTL}/${f})
+	endforeach()
+	add_executable(${name} ${B_SRCS})
+	target_link_libraries(${name} PRIVATE fpga_model)
+	target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/fpga/model ${CMAKE_SOURCE_DIR}/fpga/sim)
+	#verilator's headers as system headers : their warnings aren't ours (5.032's trip -Wsign-compare)
+	target_include_directories(${name} SYSTEM PRIVATE ${VERILATOR_ROOT}/include ${VERILATOR_ROOT}/include/vltstd)
+	verilate(${name} SOURCES ${rtl} TOP_MODULE ${B_TOP} PREFIX V${B_TOP}
+		VERILATOR_ARGS ${CRL_VFLAGS} --x-assign fast --x-initial fast ${B_VARGS})
+	#verilator's runtime and the verilated c++ are not ours : no warnings for them (ours keep -Wall / -Werror)
+	get_target_property(srcs ${name} SOURCES)
+	foreach(f ${srcs})
+		if(NOT f IN_LIST B_SRCS)
+			set_source_files_properties(${f} TARGET_DIRECTORY ${name} PROPERTIES COMPILE_OPTIONS -w)
+		endif()
+	endforeach()
+	if(NOT B_LINT)
+		set(B_LINT ${name}_lint)
 	endif()
-endforeach()
-#rtl lint (verilator -Wall) , fails on any warning
-add_test(NAME sim_lint COMMAND ${VERILATOR_BIN} --lint-only -Wall -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM --top-module crl_tpe ${crl_rtl}
-	WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(sim_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120)
+	add_test(NAME ${B_LINT} COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} --top-module ${B_TOP} ${rtl}
+		WORKING_DIRECTORY ${CRL_RTL})
+	set_tests_properties(${B_LINT} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120)
+endfunction()
+
+crl_bench(crl_sim TOP crl_tpe LINT sim_lint RTL common/crl_fifo.sv pe/crl_pe.sv pe/crl_tpe.sv
+	SRCS sim.h sim_main.cpp sim_dut.cpp sim_fuzz.cpp)
 
 #random ops vs the model's pe
 add_test(NAME sim_fuzz COMMAND crl_sim --fuzz 3000)
@@ -60,5 +79,13 @@ foreach(e ${sim_progs})
 			$<TARGET_FILE:nullGC_headless> ${nf} ${CMAKE_CURRENT_BINARY_DIR}/sim_${t}.ngv ${fr} ${NGC_HB}/${dol} $<TARGET_FILE:crl_sim>)
 		set_tests_properties(sim_${t} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 600
 			PASS_REGULAR_EXPRESSION "crl_sim: .* : 0 mismatches" FAIL_REGULAR_EXPRESSION "crl_sim: [^\n]* : [1-9][0-9]* mismatches")
+	endif()
+endforeach()
+
+#the module benches : every fpga/sim/<unit>/CMakeLists.txt , so module branches add theirs w/o touching a shared list
+file(GLOB crl_units LIST_DIRECTORIES true CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*)
+foreach(d ${crl_units})
+	if(IS_DIRECTORY ${d} AND EXISTS ${d}/CMakeLists.txt)
+		add_subdirectory(${d})
 	endif()
 endforeach()

@@ -1,0 +1,14 @@
+key: cal_f2s
+top: f2sdram_safe_terminator
+files: polly2-rtl main : mister/f2sdram_safe_terminator.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 91
+ff: 96
+m10k: 0
+mlab: 0
+dsp: 0
+luts: alut6 9 , alut5 14 , alut4 14 , alut3 84 , alut2 16 , not 2 , arith 34
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 5.2
+fmax: 
+pnr: not run

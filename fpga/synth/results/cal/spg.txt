@@ -1,0 +1,14 @@
+key: cal_spg
+top: spg
+files: polly2-rtl main : polly2-de10nano/rtl/spg.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 2172
+ff: 606
+m10k: 0
+mlab: 2048
+dsp: 0
+luts: alut6 67 , alut5 704 , alut4 844 , alut3 140 , alut2 93 , not 10 , arith 369
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 9.2
+fmax: 
+pnr: not run

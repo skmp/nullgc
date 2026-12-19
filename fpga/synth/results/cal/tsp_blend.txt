@@ -1,0 +1,14 @@
+key: cal_tsp_blend
+top: tsp_blend
+files: polly2-rtl main : polly2-core/rtl/tsp/tsp_blend.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 613
+ff: 129
+m10k: 0
+mlab: 0
+dsp: 0
+luts: alut6 128 , alut5 420 , alut4 132 , alut3 133 , alut2 76 , not 2 , arith 205
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 7.8
+fmax: 79.8 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 79 in + 33 out bits , dsps as logic : 1097 comb (half alms) , 241 ff
