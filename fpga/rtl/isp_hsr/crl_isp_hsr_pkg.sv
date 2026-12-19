@@ -1,5 +1,5 @@
 // crl_isp_hsr_pkg: the types shared by the isp_hsr parts (docs/fpga/RTL.md 6.2). A block in the depth pipeline:
-// the block stream's fields (RTL.md 4.3), the prim's ISP word decoded, and the tag buffer place the fill stage chose
+// the block stream's fields (RTL.md 4.3; the tile apart, crl_isp_hsr's t_cur), the prim's ISP word decoded, and the tag buffer place the fill stage chose
 // for its prim (buffer, batch index, fresh / joined).
 package crl_isp_hsr_pkg;
   // the ISP word's bits (GV_ISP_*, src/gc/gx/sw/sw_gold_fmt.h)
@@ -9,7 +9,6 @@ package crl_isp_hsr_pkg;
   typedef struct packed {
     logic [5:0]  prim;
     logic [1:0]  slot;
-    logic [8:0]  tile;
     logic [3:0]  r;
     logic [2:0]  bx;
     logic [7:0]  m;

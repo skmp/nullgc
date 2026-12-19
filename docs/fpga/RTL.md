@@ -166,7 +166,11 @@ the registers it needs for each of the `STATE_SLOTS` (4) slots, decoded or raw:
 | `bp_d` | 32 | address << 24 \| value, as crl_tpe's BP op; 0xE0-0xE7 carry bit 23 (konst or colour register) |
 | `st_isp`, `st_wmask` | 32, 24 | the state header's ISP word and WMASK (COMMANDS.md 5.5), with `bp_v` and a header flag `bp_h` |
 
-Every prim or span word carries its state slot (`slot` 2 bits). A unit's bench writes a random `gx_snap`'s words
+Every prim or span word carries its state slot (`slot` 2 bits). A load is ordered with the words of the stream a
+unit reads the slot from: isp_hsr reads a block's slot as the block is taken (`rb_v && rb_rdy`), so a load applies
+to the blocks taken after it, not to the one taken in its clock. The cp reloads a slot once no word of its old state
+is in any unit; when every slot is pinned by prims of the open batch it closes the batch first (a `flush` word, 4.3,
+`mdl_isp_flush`). A unit's bench writes a random `gx_snap`'s words
 through this port and runs the model's setup (`mdl_tex_setup`, `mdl_tev_setup`, `mdl_pe_setup`, `gx_fog_setup`)
 on the same snapshot.
 
@@ -178,17 +182,21 @@ One 4x2 block a word: pixels x = 4 bx + (i & 3), y = 2 r + (i >> 2), i = 0..7 (t
 |---|---|---|
 | `prim` | 6 | setup slot |
 | `slot` | 2 | state slot |
-| `tile` | 9 | tx (bits 0-4), ty (bits 5-8) of the tile, from `pf_tile` |
+| `tile` | `TW` | tx (bits 0-4), ty (bits 5 up) of the tile, from `pf_tile`; `TW` = 5 + `TYW`, `TYW` 4 (5 for ty 16, EFB lines 512-527) |
 | `r`, `bx` | 4, 3 | quad row, block column in the tile |
 | `m` | 8 | inside the 3 edges and the bbox (`mdl_walk_row` with the bbox applied) |
 | `z` | 8 x 24 | `mdl_walk_row`'s z of each pixel (clamped), whether covered or not |
 | `first`, `last` | 1, 1 | first / last block of the prim in this tile; a prim with no pixel sends one word with `m` 0 and both set |
 | `eot` | 1 | end of the tile's list (on a word of its own, `m` 0) |
+| `flush` | 1 | close the open batch (`mdl_isp_flush`: the cp needs a state slot the open batch pins); a word of its own, `m` 0, in order with the prims |
+
+Port names `rb_*` (isp_raster's outputs, isp_hsr's inputs).
 
 ### 4.4 Span stream (isp_hsr -> tsp_att)
 
-COMMANDS.md 6.5's span item (142 bits) plus `slot` (2) and `tile` (9, as 4.3; tsp_att needs the tile origin for
-`mdl_att_start`, the fog unit the EFB x). Spans come in the order the PE must apply them.
+COMMANDS.md 6.5's span item (142 bits) plus `slot` (2) and `tile` (`TW`, as 4.3; tsp_att needs the tile origin for
+`mdl_att_start`, the fog unit the EFB x). Spans come in the order the PE must apply them. Ports `sp_prim`, `sp_r`,
+`sp_mask`, `sp_pez`, `sp_lastb`, `sp_eot`, `sp_lastp`, `sp_fm`, `sp_slot`, `sp_tile`.
 
 ### 4.5 Z port (isp_hsr <-> pe's tile buffer)
 
@@ -202,9 +210,16 @@ in every bank:
 | `zr_d` | 8 x 24 | `ZR_LAT` (default 1) clocks later |
 | `zw_m`, `zw_a`, `zw_d` | 8, 7, 8 x 24 | write the pixels of `zw_m` |
 
-isp_hsr forwards its own writes (a read issued while a write to the same block is in flight). The late-z drain
-(COMMANDS.md 6.4) guarantees that isp_hsr and the PE never use the z plane in the same clock; the PE grants the
-port to isp_hsr only while no PEZ span of the tile is outstanding (`pez_busy` from the PE).
+| `pez_ret` | 1 | from the PE: the clock it writes the z of a quad of a PEZ span (a pulse a quad, in order) |
+
+A read samples the word as it issues (3.4: not a write of its clock). isp_hsr forwards its own writes (a read
+issued while a write to the same block is in flight) and registers `zr_d` (`ZR_IN` 1) with the forwards merged in
+front of that register, so the tile buffer's M10K output and its buffer mux see only a 3:1 mux before a flop. The
+late-z drain (COMMANDS.md 6.4) guarantees that isp_hsr and the PE never use the z plane in the same clock:
+tsp_att sends a quad word for every quad of a span with a mask bit (the TEV and fog keep every word), the PE pulses
+`pez_ret` for each one of a PEZ span as it writes its z (crl_pe4: a pez quad in B), and isp_hsr starts no z access
+of an ISPZ prim while an ordered PEZ prim has spans in its queue or a PEZ quad it sent is not retired. (A level
+from the PE alone cannot do this: the quads in tsp_att, the TEV and fog are not in the PE yet.)
 
 ### 4.6 Quad stream (tsp_att -> tev, fog, pe)
 
@@ -355,7 +370,7 @@ batch rules, the cutter and the span queue.
 - **Model:** `mdl_isp_prim`'s per pixel part and its batch path, `close_batch`, `emit`, `mdl_isp_tile_begin` /
   `mdl_isp_tile_end` / `mdl_isp_flush` (`mdl_isp.cpp`); COMMANDS.md 6.2-6.5.
 - **In:** the block stream (4.3); the state port for `st_isp` (ISPZ, Z16, ZUPD, ZFUNC, LINES, EARLY, BATCH,
-  NOSHADE, PEZ, FMT) and `st_wmask` (the batch key); `pez_busy` from the PE.
+  NOSHADE, PEZ, FMT) and `st_wmask` (the batch key); `pez_ret` from the PE.
 - **Out:** the span stream (4.4); the z port (4.5).
 - **How:** z: read the block's 8 words, compare 8 lanes (`mdl_ztest` with z16 masking), write the passing,
   field-masked lanes when ZUPD; forward a block written in the previous clocks. The fog coverage `frows` as the
@@ -367,9 +382,18 @@ batch rules, the cutter and the span queue.
   the next batch fills the other. The cutter reads a quad row's 64 tags (and fog bits) in one clock, so a row
   costs max(1, its spans) clocks as the model's `cut_clk`: a buffer is 16 M10K of 40 bits (4 tags of 10 bits),
   addressed by r, written a block at a time with per-tag byte enables (or any layout with the same read rate).
-  Laid out like the z plane (8 banks by block) a row would take 8 clocks and a batch at least 128. Span queue with pixel credits (`SPANQ_PX` 512). The late-z drain: before the
-  first z access of an ISPZ prim, wait for `pez_busy` low.
-- **Params:** `BATCH_MAX` 32, `SPANQ_PX` 512, `ZR_LAT` 1. **Latency:** a block a clock in; a span a clock out.
+  Laid out like the z plane (8 banks by block) a row would take 8 clocks and a batch at least 128. Span queue with
+  pixel credits (`SPANQ_PX` 512). The late-z drain: before the first z access of an ISPZ prim, no ordered PEZ
+  prim's span left in the queue and every PEZ quad sent retired (`pez_ret`, 4.5). A `flush` word closes the open
+  batch as `mdl_isp_flush`.
+- **Params:** `BATCH_MAX` 32 (1-32, checked), `SPANQ_PX` 512, `ZR_LAT` 1, `ZR_IN` 1 (0 or 1), `TYW` 4.
+  **Latency:** a block a clock in; a span a clock out.
+- **As built** (fpga/rtl/isp_hsr/README.md): the span queue frees a span's pixel credits as it leaves the queue,
+  not when the TSP is done with it as the model's `emit` (values unchanged; `SPANQ_PX` bounds the queue only and
+  the model's `P_ISP_STALL` is not the hardware's). A tile that does not end on a batch close ends with an empty
+  `eot` span (COMMANDS.md 6.5). A tag prim (batch or ordered) whose first block follows another tag prim's waits
+  until that one leaves sW: one-block tag prims run at one per 4 + `ZR_LAT` + `ZR_IN` clocks (6 by default),
+  against the model's `isp_prim_clk` 4 (isp_raster takes about 6 a small prim).
 - **Budget:** 2,600 ALM, 36 M10K (tag buffers 2 x 16, span queue 4), 0 DSP.
 - **Tests:** a bench that runs the model's ISP on a tile (`m->prims`, `m->tb_z`, `mdl_isp_tile_begin`,
   `mdl_isp_prim`, `mdl_isp_tile_end`) with the new `span` hook (`mdl_hooks::span`, which takes the spans and
@@ -524,7 +548,7 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
   `mdl_efb_enc`; the existing `crl_pe` is the one-pixel reference RTL (combinational, 29 MHz in section 9).
 - **In:** the PE input (4.8); the state port (PE group, WMASK); the tile sequencer's commands (begin tile with
   pending clears, swap, store) from the cp.
-- **Out:** the z port to isp_hsr (4.5) and `pez_busy`; the other buffer's load / store port (4.9).
+- **Out:** the z port to isp_hsr (4.5) and `pez_ret`; the other buffer's load / store port (4.9).
 - **How:** 4 lanes (a quad a clock), split into at least 3 stages (decode / factors, products, sums and encode);
   a read-modify-write of the colour (and z for PEZ) with forwarding over every stage in flight (polly2 r8 P10),
   so back-to-back quads on one pixel never stall. Colour plane in 4 banks by (x + 2 (y & 1)) & 3 at y * 8 +

@@ -3,9 +3,13 @@
 //isp_raster would send (mdl_walk_* , the bbox cut , RTL.md 4.3) . every span is compared (prim , slot , tile , row ,
 //mask , the fog bits of the quads w/ a mask bit , pez) in order , the flags by their rule (last_batch on a batch's
 //last span , last_prim on an ordered prim's last , eot on the tile's last or on an empty span of its own) , and the
-//z plane at the eot . the dut's z port is a c ram w/ ZR_LAT clocks of latency ; pez_busy covers the pez spans the
-//bench took until it retires them (random delay) , and a z access while one is out fails (the late z drain) .
-//random stalls on every stream : blocks come w/ gaps , spans w/ back pressure
+//z plane at the eot . the dut's z port is a c ram w/ ZR_LAT clocks of latency that samples the plane as the read
+//issues (a write in that clock not seen , RTL.md 3.4) . the pe : every quad w/ a mask bit of a pez span the bench
+//took retires after a random delay (tsp_att , tev , fog , the pe's stages : up to 200 clocks) , one a clock , w/ a
+//pez_ret pulse ; a z access while one is out fails (the late z drain) . state slot loads come in stream order ,
+//between blocks or in the clock of a block's handshake (a load applies to the blocks taken after it) , mid tile ;
+//flush words (mdl_isp_flush) at random places . random stalls on every stream : blocks come w/ gaps , spans w/ back
+//pressure
 //  hsr_tb [--iters n] [--seed s] [--stall p] [-v]   random rounds (states , tiles of up to 64 prims)
 //  hsr_tb --gold file.ngv                           every tile of a golden vector (its prims and isp words)
 #include "tb.h"
@@ -20,12 +24,15 @@
 #ifndef BATCH_MAX
 #define BATCH_MAX 32
 #endif
+#ifndef TYW
+#define TYW 4
+#endif
 
-//a block , or a state slot load (st : isp , wm into slot , once s0 is empty)
+//a block , a flush , or a state slot load (st : isp , wm into slot)
 struct word
 {
 	u32 prim, slot, tile, r, bx, m, z[8];
-	bool first, last, eot, st;
+	bool first, last, eot, fl, st;
 	u32 isp, wm;
 };
 struct espan
@@ -57,6 +64,8 @@ enum
 	CV_EOT0,
 	CV_PEZ,
 	CV_DRAIN,
+	CV_FLUSH,
+	CV_LOAD,
 	CV_N
 };
 static u64 cv[CV_N], cvz[8];
@@ -111,15 +120,24 @@ static u64 qmask(u64 mask)
 	return q;
 }
 
-//runs the model's isp on t (m->prims set) , fills t->exp and t->zf . slots : the dut state slot of every prim
-static void model_tile(mdl* m, rtile* t, const std::vector<u32>& slots)
+//runs the model's isp on t (m->prims set) , fills t->exp and t->zf . slots : the dut state slot of every prim , fl :
+//a flush before prim i (fl[np] : before the eot)
+static void model_tile(mdl* m, rtile* t, const std::vector<u32>& slots, const std::vector<bool>& fl)
 {
 	ms.clear();
 	m->tile = t->tile;
 	memcpy(m->tb_z, t->z0, sizeof(t->z0));
 	mdl_isp_tile_begin(m);
-	for (u32 i = 0; i < m->prims.size(); i++)
-		mdl_isp_prim(m, i);
+	for (u32 i = 0; i <= m->prims.size(); i++)
+	{
+		if (fl[i])
+		{
+			cv[CV_FLUSH] += !m->batch.empty();
+			mdl_isp_flush(m);
+		}
+		if (i < m->prims.size())
+			mdl_isp_prim(m, i);
+	}
 	in_end = true;
 	mdl_isp_tile_end(m);
 	in_end = false;
@@ -178,19 +196,18 @@ static void model_tile(mdl* m, rtile* t, const std::vector<u32>& slots)
 
 static void cov()
 {
-	printf("hsr_tb: coverage : %llu batches closed at BATCH_MAX , %llu last_batch , %llu last_prim , %llu eot on a span , %llu eot alone , %llu pez spans , %llu drains , zfunc",
+	printf("hsr_tb: coverage : %llu batches closed at BATCH_MAX , %llu last_batch , %llu last_prim , %llu eot on a span , %llu eot alone , %llu pez spans , %llu drains , %llu flushes closing a batch , %llu state loads mid tile , zfunc",
 	       (unsigned long long)cv[CV_MAX], (unsigned long long)cv[CV_LB], (unsigned long long)cv[CV_LP], (unsigned long long)cv[CV_EOT], (unsigned long long)cv[CV_EOT0],
-	       (unsigned long long)cv[CV_PEZ], (unsigned long long)cv[CV_DRAIN]);
+	       (unsigned long long)cv[CV_PEZ], (unsigned long long)cv[CV_DRAIN], (unsigned long long)cv[CV_FLUSH], (unsigned long long)cv[CV_LOAD]);
 	for (u32 i = 0; i < 8; i++)
 		printf(" %llu", (unsigned long long)cvz[i]);
 	printf("\n");
 }
 
-//the block stream's tile (RTL.md 4.3) : tx bits 0-4 , ty bits 5-8 . ty 16 (efb lines 512 - 527) doesn't fit : the
-//field wraps (an open point of the spec , docs/fpga/RTL.md 6.2)
+//the block stream's tile (RTL.md 4.3) : tx bits 0-4 , ty above (TYW bits : ty 16 , efb lines 512 - 527 , needs 5)
 static u32 tfield(u32 t)
 {
-	return ((t / MDL_TX) << 5 | (t % MDL_TX)) & 0x1FF;
+	return ((t / MDL_TX) << 5 | (t % MDL_TX)) & ((1u << (5 + TYW)) - 1);
 }
 
 //the blocks isp_raster sends for prim i (RTL.md 4.3) : blocks of the bbox x tile , m 0 ones skipped when skip
@@ -262,11 +279,14 @@ struct dut
 	tb<Vcrl_isp_hsr>* t;
 	u32 zr_lat;
 	u32 zp[2][1024];//the z plane of either buffer
-	std::deque<std::pair<u32, u32>> rq;//reads in flight : clocks left , address
+	struct rd
+	{
+		u32 n, z[8];
+	};
+	std::deque<rd> rq;//reads in flight : clocks left , the words
 	u32 zd[8];
 	u32 kg;//tiles since reset (zb parity)
-	u32 pez_out;
-	std::deque<u64> pez_ret;//when each pez span retires
+	std::deque<u64> pq;//when each pez quad out retires
 	u32 stall;
 };
 
@@ -305,6 +325,12 @@ static void states(dut* d, const u32* isp, const u32* wm)
 	v->bp_h = 0;
 }
 
+//the pe retires a pez quad a clock (pez_ret) once its time came
+static bool pez_due(dut* d)
+{
+	return !d->pq.empty() && d->pq.front() <= d->t->clk;
+}
+
 //runs tiles to their eot spans : tile k's blocks go once tile k - 2's eot span left (its z buffer is free) . false :
 //no progress (a deadlock)
 static bool drive(dut* d, std::vector<rtile>& ts)
@@ -331,21 +357,18 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 			memcpy(d->zp[kgs[open] & 1], ts[open].z0, sizeof(ts[open].z0));
 			open++;
 		}
-		//the next word ; a state load waits for s0 to empty (the words before it decoded their slots)
+		//the next word ; a state load once the word before it is taken or in its handshake clock (rb_rdy is a flop)
 		v->bp_v = 0;
 		v->bp_h = 0;
-		if (!hold && fed < open && wi < ts[fed].w.size() && ts[fed].w[wi].st)
+		if ((!hold || v->rb_rdy) && fed < open && wi < ts[fed].w.size() && ts[fed].w[wi].st)
 		{
-			if (!d->t->v->rootp->crl_isp_hsr__DOT__s0_v)
-			{
-				const word& sw = ts[fed].w[wi++];
-				v->bp_v = 1;
-				v->bp_h = 1;
-				v->bp_slot = sw.slot;
-				v->bp_d = 0;
-				v->st_isp = sw.isp;
-				v->st_wmask = sw.wm;
-			}
+			const word& sw = ts[fed].w[wi++];
+			v->bp_v = 1;
+			v->bp_h = 1;
+			v->bp_slot = sw.slot;
+			v->bp_d = 0;
+			v->st_isp = sw.isp;
+			v->st_wmask = sw.wm;
 		}
 		else if (!hold && fed < open && !R->pct(d->stall))
 		{
@@ -368,30 +391,33 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 				}
 			}
 		}
-		v->blk_v = hold;
-		v->blk_prim = hw.prim;
-		v->blk_slot = hw.slot;
-		v->blk_tile = hw.tile;
-		v->blk_r = hw.r;
-		v->blk_bx = hw.bx;
-		v->blk_m = hw.m;
-		set192(v->blk_z, hw.z);
-		v->blk_first = hw.first;
-		v->blk_last = hw.last;
-		v->blk_eot = hw.eot;
+		v->rb_v = hold;
+		v->rb_prim = hw.prim;
+		v->rb_slot = hw.slot;
+		v->rb_tile = hw.tile;
+		v->rb_r = hw.r;
+		v->rb_bx = hw.bx;
+		v->rb_m = hw.m;
+		set192(v->rb_z, hw.z);
+		v->rb_first = hw.first;
+		v->rb_last = hw.last;
+		v->rb_eot = hw.eot;
+		v->rb_flush = hw.fl;
 		v->sp_rdy = !R->pct(d->stall);
-		v->pez_busy = d->pez_out > 0;
+		bool ret = pez_due(d);
+		v->pez_ret = ret;
 		set192(v->zr_d, d->zd);
 		v->eval();
-		bool in = hold && v->blk_rdy;
+		bool in = hold && v->rb_rdy;
 		bool out = v->sp_v && v->sp_rdy;
 		//the z port , sampled before the edge
 		bool zre = v->zr_re;
 		u32 zra = v->zr_a, zb = v->zb, zwm = v->zw_m, zwa = v->zw_a, zw[8];
 		for (u32 l = 0; l < 8; l++)
 			zw[l] = get24(v->zw_d, l);
-		if ((zre || zwm) && d->pez_out)
-			fail("tile %zu : z access w/ %u pez spans out (late z drain)", cur, d->pez_out);
+		//a quad whose pez_ret is this clock is written at this edge : out still
+		if ((zre || zwm) && !d->pq.empty())
+			fail("tile %zu : z access w/ %zu pez quads out (late z drain)", cur, d->pq.size());
 		espan g;
 		memset(&g, 0, sizeof(g));
 		u32 gtile = 0;
@@ -399,37 +425,37 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 		{
 			g.prim = v->sp_prim;
 			g.slot = v->sp_slot;
-			g.row = v->sp_row;
+			g.row = v->sp_r;
 			g.mask = v->sp_mask;
 			g.fm = v->sp_fm;
 			g.pez = v->sp_pez;
-			g.lb = v->sp_last_batch;
+			g.lb = v->sp_lastb;
 			g.eot = v->sp_eot;
-			g.lp = v->sp_last_prim;
+			g.lp = v->sp_lastp;
 			gtile = v->sp_tile;
 		}
 		d->t->tick();
-		//the ram : the read sees the plane before this edge's write
+		//the ram : the read samples the plane as it issues , before this edge's write ; the data ZR_LAT clocks later
 		if (zre)
-			d->rq.push_back(std::make_pair(d->zr_lat, zra));
-		for (auto& q : d->rq)
-			q.first--;
-		if (!d->rq.empty() && d->rq.front().first == 0)
 		{
-			u32 a = d->rq.front().second;
+			dut::rd q;
+			q.n = d->zr_lat;
 			for (u32 l = 0; l < 8; l++)
-				d->zd[l] = d->zp[zb][((a >> 3) * 2 + (l >> 2)) * 32 + (a & 7) * 4 + (l & 3)];
+				q.z[l] = d->zp[zb][((zra >> 3) * 2 + (l >> 2)) * 32 + (zra & 7) * 4 + (l & 3)];
+			d->rq.push_back(q);
+		}
+		for (auto& q : d->rq)
+			q.n--;
+		if (!d->rq.empty() && d->rq.front().n == 0)
+		{
+			memcpy(d->zd, d->rq.front().z, sizeof(d->zd));
 			d->rq.pop_front();
 		}
 		for (u32 l = 0; l < 8; l++)
 			if (zwm >> l & 1)
 				d->zp[zb][((zwa >> 3) * 2 + (l >> 2)) * 32 + (zwa & 7) * 4 + (l & 3)] = zw[l];
-		//pez spans retire
-		while (!d->pez_ret.empty() && d->pez_ret.front() <= d->t->clk)
-		{
-			d->pez_ret.pop_front();
-			d->pez_out--;
-		}
+		if (ret)
+			d->pq.pop_front();
 		if (in)
 		{
 			hold = false;
@@ -439,14 +465,19 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 		{
 			idle = 0;
 			n_spans++;
+			//its quads w/ a mask bit through tsp_att .. the pe , in order , a clock apart at least
 			if (g.pez)
-			{
-				d->pez_out++;
-				u64 at = d->t->clk + R->u32n(R->pct(50) ? 2 : 40);
-				if (!d->pez_ret.empty() && d->pez_ret.back() > at)
-					at = d->pez_ret.back();
-				d->pez_ret.push_back(at);
-			}
+				for (u32 q = 0; q < 16; q++)
+					if ((g.mask >> (q * 2) & 3) || (g.mask >> (32 + q * 2) & 3))
+					{
+						u32 lat = R->pct(50) ? 8 : 40;
+						if (R->pct(10))
+							lat = 200;
+						u64 at = d->t->clk + R->u32n(lat);
+						if (!d->pq.empty() && d->pq.back() >= at)
+							at = d->pq.back() + 1;
+						d->pq.push_back(at);
+					}
 			rtile* t = &ts[cur];
 			u32 tf = tfield(t->tile);
 			if (t->got >= t->exp.size())
@@ -488,19 +519,18 @@ static bool drive(dut* d, std::vector<rtile>& ts)
 		}
 	}
 	d->kg += (u32)ts.size();
-	//pez spans out drain before the next round's state words
-	while (d->pez_out)
+	//the pez quads out retire
+	v->rb_v = 0;
+	v->bp_v = 0;
+	while (!d->pq.empty())
 	{
-		v->blk_v = 0;
-		v->pez_busy = 1;
+		bool ret = pez_due(d);
+		v->pez_ret = ret;
 		d->t->tick();
-		while (!d->pez_ret.empty() && d->pez_ret.front() <= d->t->clk)
-		{
-			d->pez_ret.pop_front();
-			d->pez_out--;
-		}
+		if (ret)
+			d->pq.pop_front();
 	}
-	v->pez_busy = 0;
+	v->pez_ret = 0;
 	return true;
 }
 
@@ -609,15 +639,33 @@ static void rprim(rtile* t, std::vector<gx_prim>& ps, gx_prim* p, bool near)
 	}
 }
 
+static const u32 wms[] = { 0xFFFFFF, 0xFFFFFF, 0xFFFF00, 0x00FFFF };
+static u32 rwm()
+{
+	return rn(4) ? wms[rn(4)] : (u32)R->next() & 0xFFFFFF;
+}
+
+//a flush word
+static void flush_w(rtile* t)
+{
+	word w;
+	memset(&w, 0, sizeof(w));
+	w.fl = true;
+	w.tile = tfield(t->tile);
+	t->w.push_back(w);
+}
+
 static void round_(dut* d, mdl* m, u32 nt)
 {
 	static mdl_state st[4];
+	static std::deque<mdl_state> more;//states loaded mid tile
+	mdl_state* cur[4];
 	u32 isp[4], wm[4];
-	static const u32 wms[] = { 0xFFFFFF, 0xFFFFFF, 0xFFFF00, 0x00FFFF };
+	more.clear();
 	for (u32 s = 0; s < 4; s++)
 	{
 		isp[s] = risp();
-		wm[s] = rn(4) ? wms[rn(4)] : (u32)R->next() & 0xFFFFFF;
+		wm[s] = rwm();
 		//now and then two slots w/ the same key : batches across slots
 		if (s && !rn(3))
 		{
@@ -642,11 +690,13 @@ static void round_(dut* d, mdl* m, u32 nt)
 		st[0].isp = isp[0];
 	}
 	states(d, isp, wm);
+	for (u32 s = 0; s < 4; s++)
+		cur[s] = &st[s];
 	std::vector<rtile> ts(nt);
 	for (u32 k = 0; k < nt; k++)
 	{
 		rtile* t = &ts[k];
-		t->tile = rn(MDL_TX) + MDL_TX * rn(16);
+		t->tile = rn(MDL_TX) + MDL_TX * rn(TYW > 4 ? MDL_TILES / MDL_TX : 16);
 		u32 zk = rn(4), zc = rn(1 << 24);
 		for (u32 i = 0; i < 1024; i++)
 			t->z0[i] = zk == 0 ? 0xFFFFFF : zk == 1   ? zc
@@ -655,10 +705,37 @@ static void round_(dut* d, mdl* m, u32 nt)
 		u32 np = heavy ? 33 + rn(32) : 1 + (rn(4) ? rn(16) : rn(64));
 		std::vector<gx_prim> ps;
 		std::vector<u32> slots;
+		std::vector<bool> fl(np + 1, false);
 		m->prims.clear();
 		bool skip = rn(2);
-		for (u32 i = 0; i < np; i++)
+		for (u32 i = 0; i <= np; i++)
 		{
+			//flushes (a batch closed early) , mid tile state loads (in stream order : the blocks before it keep the
+			//old state)
+			if (!rn(12))
+			{
+				fl[i] = true;
+				flush_w(t);
+			}
+			if (i == np)
+				break;
+			if (!dense && !heavy && !rn(8))
+			{
+				u32 s = rn(4);
+				more.push_back(mdl_state());
+				mdl_state* ns = &more.back();
+				ns->isp = risp();
+				ns->wmask = rn(2) ? cur[s]->wmask : rwm();
+				cur[s] = ns;
+				word w;
+				memset(&w, 0, sizeof(w));
+				w.st = true;
+				w.slot = s;
+				w.isp = ns->isp;
+				w.wm = ns->wmask;
+				t->w.push_back(w);
+				cv[CV_LOAD]++;
+			}
 			mdl_prim pr;
 			rprim(t, ps, &pr.p, dense && rn(3));
 			ps.push_back(pr.p);
@@ -670,12 +747,12 @@ static void round_(dut* d, mdl* m, u32 nt)
 				s = 0;
 			if (dense)
 				s = rn(2) ? 1 : rn(4);
-			pr.s = &st[s];
+			pr.s = cur[s];
 			slots.push_back(s);
 			m->prims.push_back(pr);
 			blocks(t, &pr.p, i, s, skip);
 		}
-		model_tile(m, t, slots);
+		model_tile(m, t, slots, fl);
 	}
 	drive(d, ts);
 }
@@ -692,8 +769,11 @@ static void gk_pe_px(mdl*, const mdl_state*, u32, u32, const u8*, u32, u32, bool
 {
 }
 //the tile's prims w/ their isp words and wmasks (from the state records) ; the 4 dut slots hold the most recent ones ,
-//a new one loads the least recently used slot between two prims (mid tile , as the cp would when a slot frees)
-static u32 gs_isp[4], gs_wm[4], gs_use[4], gs_clk;
+//a new one loads the least recently used slot between two prims (mid tile , as the cp would when a slot frees) . the
+//cp's pin rule (mdl_cmd.cpp state_get) : a slot a prim of the open batch uses is pinned ; when all 4 are , the cp
+//flushes (mdl_isp_flush , a flush word) . GM runs the tile prim by prim to know the open batch , then model_tile runs
+//it again for the spans
+static u32 gs_isp[4], gs_wm[4], gs_use[4], gs_clk, g_flush;
 static void gk_tile_end(mdl* m)
 {
 	static std::vector<mdl_state> st;
@@ -703,7 +783,12 @@ static void gk_tile_end(mdl* m)
 	t->tile = m->tile;
 	memcpy(t->z0, g_z0, sizeof(g_z0));
 	GM->prims.clear();
+	GM->tile = m->tile;
+	memcpy(GM->tb_z, g_z0, sizeof(g_z0));
+	mdl_isp_tile_begin(GM);
+	u64 cmax = cv[CV_MAX];
 	st.assign(m->prims.size() + 1, mdl_state());
+	std::vector<bool> fl(m->prims.size() + 1, false);
 	for (u32 i = 0; i < m->prims.size(); i++)
 	{
 		gold_state gs;
@@ -717,9 +802,20 @@ static void gk_tile_end(mdl* m)
 			s++;
 		if (s == 4)
 		{
-			s = 0;
-			for (u32 k = 1; k < 4; k++)
-				if (gs_use[k] < gs_use[s])
+			bool pin[4] = {};
+			for (u32 b : GM->batch)
+				pin[slots[b]] = true;
+			if (pin[0] && pin[1] && pin[2] && pin[3])
+			{
+				mdl_isp_flush(GM);
+				fl[i] = true;
+				flush_w(t);
+				g_flush++;
+				memset(pin, 0, sizeof(pin));
+			}
+			s = 4;
+			for (u32 k = 0; k < 4; k++)
+				if (!pin[k] && (s == 4 || gs_use[k] < gs_use[s]))
 					s = k;
 			gs_isp[s] = gs.isp;
 			gs_wm[s] = gs.wmask;
@@ -739,9 +835,11 @@ static void gk_tile_end(mdl* m)
 		mdl_prim pr = m->prims[i];
 		pr.s = &st[i];
 		GM->prims.push_back(pr);
+		mdl_isp_prim(GM, i);
 		blocks(t, &pr.p, i, s, (i & 1) != 0);
 	}
-	model_tile(GM, t, slots);
+	cv[CV_MAX] = cmax;
+	model_tile(GM, t, slots, fl);
 	drive(GD, ts);
 	g_tiles++;
 }
@@ -792,7 +890,7 @@ static int gold(const char* path, dut* d)
 	if (m->err)
 		fail("model error %u : %s", m->err, m->errs);
 	cov();
-	printf("hsr_tb gold: %s : %u tiles , %u state slot loads , %u spans : %u failures\n", path, g_tiles, g_loads, n_spans, fails);
+	printf("hsr_tb gold: %s : %u tiles , %u state slot loads , %u flushes (all 4 slots pinned) , %u spans : %u failures\n", path, g_tiles, g_loads, g_flush, n_spans, fails);
 	return fails != 0 || !g_tiles;
 }
 
@@ -828,7 +926,6 @@ int main(int argc, char** argv)
 	d.t = new tb<Vcrl_isp_hsr>;
 	d.zr_lat = ZR_LAT;
 	d.kg = 0;
-	d.pez_out = 0;
 	d.stall = gpath ? 10 : a.stall;
 	if (gpath)
 	{

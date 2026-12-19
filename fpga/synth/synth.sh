@@ -12,7 +12,8 @@
 #  result : ALM estimate , FF , M10K , MLAB , DSP blocks , lut levels (depth.py) and , w/ --pnr , nextpnr's fmax (an
 #  approximate timing model , RTL.md 9) . results/<key>.txt is what the ledger (ledger.py -> docs/fpga/AREA.md) sums .
 #  every job runs w/ nice , a memory cap (NGC_SYNTH_MEM kB of address space , default 6 GB) and at most 2 at a time
-#  on this host (flock on NGC_SYNTH_LOCK.0 / .1) , since several agents share it
+#  on this host (flock on NGC_SYNTH_LOCK.0 / .1) , since several agents share it . NGC_PNR_SEED : nextpnr's seed
+#  (default 1 ; its fmax moves w/ placement)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -138,7 +139,7 @@ EOF
 			echo 'set_location_assignment PIN_W24 -to ld'
 			echo 'set_location_assignment PIN_W15 -to so'
 		} > h.qsf
-		if run "$pnrbin" --device 5CSEBA6U23I7 --json h.json --qsf h.qsf --freq 100 --threads 2 --seed 1 \
+		if run "$pnrbin" --device 5CSEBA6U23I7 --json h.json --qsf h.qsf --freq 100 --threads 2 --seed "${NGC_PNR_SEED:-1}" \
 			--timing-allow-fail --report pnr.json > pnr.log 2>&1; then
 			read -r fmax comb pff < <(python3 - <<'EOF'
 import json

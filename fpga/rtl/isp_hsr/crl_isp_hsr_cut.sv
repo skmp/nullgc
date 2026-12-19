@@ -11,7 +11,9 @@
 //   k3  span word, pixel count -> span queue (empty spans dropped)
 // Issues only with room in the queue, so k1 - k3 never stall.
 // after polly2-rtl polly2-core/rtl/spanner/spanner_v2.sv (spans from the tag buffer, an engine of its own)
-module crl_isp_hsr_cut (
+module crl_isp_hsr_cut #(
+  parameter int TW = 9
+) (
   input  logic            clk,
   input  logic            rst,
   // rm table: at a prim's end, {slot, prim, row mask} of index rw_i in buffer rw_b
@@ -27,13 +29,13 @@ module crl_isp_hsr_cut (
   input  logic [1:0]      d_ord,
   input  logic [1:0]      d_pez,
   input  logic [1:0]      d_eot,
-  input  logic [1:0][8:0] d_tile,
+  input  logic [1:0][TW-1:0] d_tile,
   output logic            done_v,
   output logic            done_b,
   output logic            act,
   // eot marker
   input  logic            ep,
-  input  logic [8:0]      ep_tile,
+  input  logic [TW-1:0]   ep_tile,
   output logic            ep_take,
   // tag buffer
   output logic            c_re,
@@ -44,7 +46,7 @@ module crl_isp_hsr_cut (
   // span queue
   input  logic            room,
   output logic            push,
-  output logic [159:0]    sd
+  output logic [150+TW:0] sd
 );
   // ------------------------------------------------------------------------------------------------ k0
   logic [23:0] rmt [64];
@@ -54,7 +56,7 @@ module crl_isp_hsr_cut (
   logic [15:0] rem, rn;  // rn: rem w/o its lowest bit
   logic [5:0]  pr;
   logic [1:0]  sl;
-  logic [8:0]  tile;
+  logic [TW-1:0] tile;
   logic [3:0]  r;
 
   always_ff @(posedge clk)
@@ -110,7 +112,7 @@ module crl_isp_hsr_cut (
   logic [4:0] b_1;
   logic [5:0] pr1;
   logic [1:0] sl1;
-  logic [8:0] tile1;
+  logic [TW-1:0] tile1;
 
   always_ff @(posedge clk) begin
     if (rst) v1 <= 1'b0;
@@ -136,7 +138,7 @@ module crl_isp_hsr_cut (
   logic [4:0]  b_2;
   logic [5:0]  pr2;
   logic [1:0]  sl2;
-  logic [8:0]  tile2;
+  logic [TW-1:0] tile2;
   logic [3:0]  r2;
   logic [63:0] mt, fm;
 
@@ -160,7 +162,7 @@ module crl_isp_hsr_cut (
   logic        v3, lb3, lp3, eot3, pez3;
   logic [5:0]  pr3;
   logic [1:0]  sl3;
-  logic [8:0]  tile3;
+  logic [TW-1:0] tile3;
   logic [3:0]  r3;
   logic [63:0] mt3, fm3;
   logic [6:0]  px;

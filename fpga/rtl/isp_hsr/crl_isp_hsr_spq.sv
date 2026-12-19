@@ -1,23 +1,25 @@
-// crl_isp_hsr_spq: the span queue (COMMANDS.md 6.5), 2^LG spans of 160 bits in M10K (4 x 40 bits wide), in order.
-// The word's top 7 bits are its pixel count: the queue counts the pixels it holds (polly2 r8's pixel credits) and
-// gives room while it holds fewer than PX pixels and more than 8 free words (the cutter has up to 4 spans in
-// flight behind its issue). The output is a register (o_v / o_d never depend on o_rdy); a span a clock in and out, 2
-// clocks from push to o_v.
+// crl_isp_hsr_spq: the span queue (COMMANDS.md 6.5), 2^LG spans of W bits in M10K (160 at TYW 4: 4 x 40 bits
+// wide), in order. The word's top 7 bits are its pixel count: the queue counts the pixels it holds (polly2 r8's pixel
+// credits, but freed as a span leaves the queue, not when the TSP is done w/ it as the model's emit: PX bounds the
+// queue only, the units after it bound their own) and gives room while it holds fewer than PX pixels and more than 8
+// free words (the cutter has up to 4 spans in flight behind its issue). The output is a register (o_v / o_d never
+// depend on o_rdy); a span a clock in and out, 2 clocks from push to o_v.
 module crl_isp_hsr_spq #(
+  parameter int W  = 160,
   parameter int LG = 8,
   parameter int PX = 512
 ) (
   input  logic         clk,
   input  logic         rst,
   input  logic         push,
-  input  logic [159:0] d,
+  input  logic [W-1:0] d,
   output logic         room,
   output logic         o_v,
   input  logic         o_rdy,
-  output logic [159:0] o_d
+  output logic [W-1:0] o_d
 );
   logic [LG:0]    wp, rp, n;
-  logic [159:0]   q;
+  logic [W-1:0]   q;
   logic           q_v, re, take, pop;
   logic [LG+1:0]  px;
   logic [6:0]     a_px, r_px;
@@ -27,7 +29,7 @@ module crl_isp_hsr_spq #(
   assign re   = wp != rp && (!q_v || take);
   assign n    = wp - rp;
 
-  crl_isp_hsr_ram #(.W(160), .D(1 << LG)) u_m (
+  crl_isp_hsr_ram #(.W(W), .D(1 << LG)) u_m (
     .clk(clk), .we(push), .wa(wp[LG-1:0]), .wd(d), .re(re), .ra(rp[LG-1:0]), .rd(q));
 
   always_ff @(posedge clk) begin
@@ -47,8 +49,8 @@ module crl_isp_hsr_spq #(
       if (take) o_v <= 1'b1;
       else if (pop) o_v <= 1'b0;
       // the pixel count a clock late (registered counts in and out)
-      a_px <= push ? d[159:153] : '0;
-      r_px <= pop ? o_d[159:153] : '0;
+      a_px <= push ? d[W-1:W-7] : '0;
+      r_px <= pop ? o_d[W-1:W-7] : '0;
       px   <= px + (LG + 2)'(a_px) - (LG + 2)'(r_px);
       // a clock late, and the cutter has up to 4 spans behind its issue: 8 words of slack (the pixels are a soft
       // limit, a few spans over it)
