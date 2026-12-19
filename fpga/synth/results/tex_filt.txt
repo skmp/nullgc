@@ -1,0 +1,14 @@
+key: tex_filt
+top: crl_tex_filt
+files: fpga/rtl/common/crl_sdp.sv fpga/rtl/common/crl_fifo.sv fpga/rtl/tex_filt/crl_tex_filt_pkg.sv fpga/rtl/tex_filt/crl_tex_filt_dec.sv fpga/rtl/tex_filt/crl_tex_filt_dec2.sv fpga/rtl/tex_filt/crl_tex_filt_tlut.sv fpga/rtl/tex_filt/crl_tex_filt_bil.sv fpga/rtl/tex_filt/crl_tex_filt.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 3948
+ff: 4018
+m10k: 32
+mlab: 10
+dsp: 0
+luts: alut6 741 , alut5 1975 , alut4 1101 , alut3 1277 , alut2 275 , not 6 , arith 1770
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 8.0
+fmax: 81.7 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 1237 in + 228 out bits , dsps as logic : 7361 comb (half alms) , 5481 ff

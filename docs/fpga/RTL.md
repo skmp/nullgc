@@ -492,6 +492,10 @@ Texel decode and filtering: every format, the TLUT, bilinear and trilinear.
 - **Tests:** random groups and maps (every format, TLUT format and content, TMEM maps) and random weights;
   every texel against `mdl_tex_dec`, every pixel against `mdl_tex_texel` and the mip blend.
 - **polly2:** `tsp/tex/tex_decode.sv`, `tex_filter.sv` (the bilinear, calibrated in section 9).
+- **Built** (`fpga/rtl/tex_filt/README.md`): 3,948 estimated ALMs (548 over: 8 decoders with CMPR at full rate
+  and the mip blend, which the budget did not count), 32 M10K, 8.0 levels, 81.7 MHz in nextpnr-mistral; latency
+  10; TLUT 4 simple dual port copies (bilinear CI at one pipe a clock), `TLUT_PORTS` 2 for the plan's true dual
+  port; no output FIFO by default (`FLG`).
 
 ### 6.7 tev (wave 1)
 
