@@ -1,0 +1,14 @@
+key: isp_raster
+top: crl_isp_raster
+files: fpga/rtl/isp_raster/crl_isp_raster_div.sv fpga/rtl/isp_raster/crl_isp_raster_mul.sv fpga/rtl/isp_raster/crl_isp_raster.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 1472
+ff: 2480
+m10k: 0
+mlab: 427
+dsp: 5
+luts: alut6 74 , alut5 248 , alut4 176 , alut3 76 , alut2 246 , not 94 , arith 1527
+mul: 9x9 0 , 18x18 6 , 27x27 2
+levels: 7.7
+fmax: 62.2 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 149 in + 242 out bits , dsps as logic : 6483 comb (half alms) , 2871 ff
