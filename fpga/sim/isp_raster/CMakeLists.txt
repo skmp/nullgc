@@ -1,13 +1,17 @@
-#isp_raster (docs/fpga/RTL.md 6.1) : crl_isp_raster vs the model's walker . the bench's dut has 5 tile y bits (tile row 16 ,
-#y 512-527) ; a second build w/ a setup store latency of 5
+#isp_raster (docs/fpga/RTL.md 6.1) : crl_isp_raster vs the model's walker , at its default parameters (5 tile y bits ,
+#ty 0 .. 16) ; builds w/ a setup store latency of 5 and of 1 (the least)
 set(isp_raster_rtl isp_raster/crl_isp_raster_div.sv isp_raster/crl_isp_raster_mul.sv isp_raster/crl_isp_raster.sv)
-crl_bench(isp_raster TOP crl_isp_raster RTL ${isp_raster_rtl} SRCS isp_raster_tb.cpp VARGS -GTYW=5)
-crl_bench(isp_raster_l5 TOP crl_isp_raster LINT isp_raster_l5_lint RTL ${isp_raster_rtl} SRCS isp_raster_tb.cpp VARGS -GTYW=5 -GPR_LAT=5)
+crl_bench(isp_raster TOP crl_isp_raster RTL ${isp_raster_rtl} SRCS isp_raster_tb.cpp)
+crl_bench(isp_raster_l5 TOP crl_isp_raster LINT isp_raster_l5_lint RTL ${isp_raster_rtl} SRCS isp_raster_tb.cpp VARGS -GPR_LAT=5)
 target_compile_definitions(isp_raster_l5 PRIVATE PR_LAT=5)
-add_test(NAME isp_raster COMMAND isp_raster --iters 20000 --stall 30)
-add_test(NAME isp_raster_full_rate COMMAND isp_raster --iters 20000 --stall 0 --seed 2)
-add_test(NAME isp_raster_l5 COMMAND isp_raster_l5 --iters 10000 --stall 50 --seed 3)
-set_tests_properties(isp_raster isp_raster_full_rate isp_raster_l5 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+crl_bench(isp_raster_l1 TOP crl_isp_raster LINT isp_raster_l1_lint RTL ${isp_raster_rtl} SRCS isp_raster_tb.cpp VARGS -GPR_LAT=1)
+target_compile_definitions(isp_raster_l1 PRIVATE PR_LAT=1)
+#--lat : the first block PR_LAT + 14 clocks after a ref w/ nothing in flight (README)
+add_test(NAME isp_raster COMMAND isp_raster --iters 150000 --stall 30 --lat 16)
+add_test(NAME isp_raster_full_rate COMMAND isp_raster --iters 150000 --stall 0 --seed 2 --lat 16)
+add_test(NAME isp_raster_l5 COMMAND isp_raster_l5 --iters 100000 --stall 50 --seed 3 --lat 19)
+add_test(NAME isp_raster_l1 COMMAND isp_raster_l1 --iters 100000 --stall 20 --seed 4 --lat 15)
+set_tests_properties(isp_raster isp_raster_full_rate isp_raster_l5 isp_raster_l1 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
 	PASS_REGULAR_EXPRESSION "isp_raster: .* : 0 failures")
 
 #the golden unit test's vectors (tests/gx_golden_test.cpp) : every tile's prims

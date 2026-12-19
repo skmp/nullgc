@@ -52,7 +52,7 @@ void mdl_walk_start(mdl_walk* w, const gx_prim* p, s32 X0, s32 y)
 	u32 r[3];
 	for (u32 k = 0; k < 3; k++)
 	{
-		s32 e = p->e[k] - (s32)(p->bias >> k & 1);
+		s64 e = (s64)p->e[k] - (p->bias >> k & 1);//64 bits : e - bias and 11 - e don't wrap at -2^31
 		r[k] = (u32)(e >= 0 ? e / 12 : -((11 - e) / 12));
 		w->dx[k] = (u32)(p->dx[k] / 12);
 		w->dy[k] = (u32)(p->dy[k] / 12);

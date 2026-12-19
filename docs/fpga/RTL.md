@@ -178,16 +178,17 @@ One 4x2 block a word: pixels x = 4 bx + (i & 3), y = 2 r + (i >> 2), i = 0..7 (t
 |---|---|---|
 | `prim` | 6 | setup slot |
 | `slot` | 2 | state slot |
-| `tile` | 9 | tx (bits 0-4), ty (bits 5-8) of the tile, from `pf_tile` |
+| `tile` | 10 | tx (bits 0-4), ty (bits 5-9) of the tile, from `pf_tile` (ty 0-16: 528 EFB lines; `TYW` 5) |
 | `r`, `bx` | 4, 3 | quad row, block column in the tile |
 | `m` | 8 | inside the 3 edges and the bbox (`mdl_walk_row` with the bbox applied) |
 | `z` | 8 x 24 | `mdl_walk_row`'s z of each pixel (clamped), whether covered or not |
 | `first`, `last` | 1, 1 | first / last block of the prim in this tile; a prim with no pixel sends one word with `m` 0 and both set |
 | `eot` | 1 | end of the tile's list (on a word of its own, `m` 0) |
+| `flush` | 1 | close the open batch (`mdl_isp_flush`, the cp freeing a state slot), a word of its own (`m` 0, no `first` / `last` / `eot`), in ref order |
 
 ### 4.4 Span stream (isp_hsr -> tsp_att)
 
-COMMANDS.md 6.5's span item (142 bits) plus `slot` (2) and `tile` (9, as 4.3; tsp_att needs the tile origin for
+COMMANDS.md 6.5's span item (142 bits) plus `slot` (2) and `tile` (10, as 4.3; tsp_att needs the tile origin for
 `mdl_att_start`, the fog unit the EFB x). Spans come in the order the PE must apply them.
 
 ### 4.5 Z port (isp_hsr <-> pe's tile buffer)
@@ -213,7 +214,7 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
 | Field | Bits | What |
 |---|---|---|
 | `prim`, `slot` | 6, 2 | |
-| `qx`, `r`, `tile` | 4, 4, 9 | quad (qx, r) of tile `tile` (EFB x = 32 tx + 2 qx + (i & 1), for the fog) |
+| `qx`, `r`, `tile` | 4, 4, 10 | quad (qx, r) of tile `tile` (EFB x = 32 tx + 2 qx + (i & 1), for the fog) |
 | `m`, `fm`, `sm` | 4, 4, 4 | the span's mask, the fog coverage (COMMANDS.md 6.6), the sample mask: `fm` when fog is on and the state has a z texture op, else `m` (`q.mask` of `mdl_tsp_span`; tsp_att reads the fog type and z texture op from the state port) |
 | `pez`, `eot`, `last_prim` | 1 each | span flags |
 | `z` | 4 x 24 | |
@@ -324,8 +325,8 @@ The ISP's walker: for prim p in tile T, the coverage and z of every 4x2 block of
 
 - **Model:** `mdl_walk_start`, `mdl_walk_row`, `mdl_walk_next` (`mdl_pl.cpp`), which equal `gx_px_edges`,
   `gx_px_in` and `gx_px_z`; the bbox cut of `mdl_isp_prim` (x0 .. x1, y0 .. y1 against the tile).
-- **In:** prim refs `pf_v/rdy`, `pf_prim` (6), `pf_slot` (2), `pf_tile` (9: tx 5, ty 4), `pf_eot`; the setup
-  store port (4.1): words 0-21 (bbox, edges, deltas, bias, flags, z plane).
+- **In:** prim refs `pf_v/rdy`, `pf_prim` (6), `pf_slot` (2), `pf_tile` (10: tx 5, ty 5), `pf_eot`, `pf_flush`
+  (a flush ref, 4.3); the setup store port (4.1): words 0-21 (bbox, edges, deltas, bias, flags, z plane).
 - **Out:** the block stream (4.3).
 - **How:** fetch the record words (6 clocks at 4 words a clock), double buffered so the next prim's fetch and
   start overlap this prim's walk. Start: the two edge products (16 x 11 signed, `p->dx[k] / 12 * ox`) and the z
@@ -335,10 +336,11 @@ The ISP's walker: for prim p in tile T, the coverage and z of every 4x2 block of
   `gx_z_clamp`). Step blocks left to right inside the bbox, quad rows top to bottom. Blocks with `m` 0 may be
   skipped, but a prim always sends its `last`.
 - **Params:** none beyond `PR_LAT`. **Latency:** first block at most 12 clocks after the ref when the record is
-  not prefetched; then a block a clock; at most 2 idle clocks between prims of one tile when the previous prim
-  walked at least 6 blocks (a record is 22 words, 6 clocks of the port, so small prims run at one per 6 clocks;
-  the model's timing says 4, MODEL.md 4). The 9 constant divides by 12 of the start (`(e - bias) / 12`,
-  `dx / 12`, `dy / 12`) are logic, not DSP, and may share one divider over a few clocks.
+  not prefetched (built: PR_LAT + 14, 16 at PR_LAT 2; fpga/rtl/isp_raster/README.md); then a block a clock; at
+  most 2 idle clocks between prims of one tile when the previous prim walked at least 6 blocks (a record is 22
+  words, 6 clocks of the port, so small prims run at one per 6 clocks; the model's timing says 4, MODEL.md 4). The
+  9 constant divides by 12 of the start (`(e - bias) / 12`, `dx / 12`, `dy / 12`) are logic, not DSP, and may
+  share one divider over a few clocks.
 - **Budget:** 1,500 ALM, 0 M10K, 5 DSP.
 - **Tests:** random prims from `mdl_fuzz`'s triangle generator (`mdl_su_prim` on random triangles, slivers,
   huge ones, bias cases) binned to their tiles; for every block, `m` and the 8 z against `mdl_walk_row` (bbox

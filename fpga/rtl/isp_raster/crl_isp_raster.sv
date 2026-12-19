@@ -19,17 +19,21 @@
 //
 // Exact for every record word that setup makes: p->dx[k] / 12 and p->dy[k] / 12 fit 18 bits signed (setup gives 16,
 // COMMANDS.md 6.8; the start products' port width and S2's 21 bit edge sums), and the edges close (the sums of the
-// three dx / 12 and of the three dy / 12 are 0: the third edge's start product is minus the other two's). The
-// divides are exact but for e - bias = -2^31 - 1 (crl_isp_raster_div).
-// Latency: the first block PR_LAT + 14 clocks after a ref when nothing is in flight; a block a clock; a prim
-// whose record is complete starts the clock after the previous prim's last block (no idle clock).
+// three dx / 12 and of the three dy / 12 are 0: the third edge's start product is minus the other two's), and
+// x0 <= x1, y0 <= y1 (setup drops the others). The divides are exact for every e and bias (the model's floor is
+// 64 bits).
+// Latency: the first block PR_LAT + 14 clocks after a ref when nothing is in flight (16 at PR_LAT 2, the plan's 12
+// counts from the ref too: 4 over); a block a clock; a prim whose record is complete starts the clock after the
+// previous prim's last block (no idle clock). PR_LAT >= 1 (a registered ram port).
+// A flush ref (pf_flush, the cp freeing a state slot: mdl_isp_flush) takes no fetch and leaves as a word of its own
+// in ref order: rb_flush, m 0, no first / last / eot, for isp_hsr to close its open batch.
 //
 // z plane, 2^-15 units: the model's pixel is gx_z_clamp(sx46((v << 3 | lo) + o)) and o's low 14 bits are 0, so only
 // v[42:11] + o[45:14] is added (32 bits; lo and the low v bits only carry inside the accumulators). Of the 4
 // offsets, o0 = -o3 and o2 = -o1 before the cut of the low 14 bits: ~o3 + (o3[13:0] == 0) and the same for o1.
 module crl_isp_raster #(
   parameter  int PR_LAT = 2,
-  parameter  int TYW    = 4,  // tile y bits (RTL.md 4.3: 4; ty 16 , the last 16 rows of 528 , needs 5)
+  parameter  int TYW    = 5,  // tile y bits (RTL.md 4.3: ty 0 .. 16 , 528 efb lines)
   localparam int TW     = 5 + TYW
 ) (
   input  logic          clk,
@@ -41,6 +45,7 @@ module crl_isp_raster #(
   input  logic [1:0]    pf_slot,
   input  logic [TW-1:0] pf_tile,  // tx bits 0-4 , ty above
   input  logic          pf_eot,
+  input  logic          pf_flush,  // not w/ pf_eot
   // setup store read port (RTL.md 4.1): pr_d[32 i +: 32] is word 4 pr_q + i , PR_LAT clocks after pr_re
   output logic          pr_re,
   output logic [5:0]    pr_slot,
@@ -58,11 +63,15 @@ module crl_isp_raster #(
   output logic [191:0]  rb_z,
   output logic          rb_first,
   output logic          rb_last,
-  output logic          rb_eot
+  output logic          rb_eot,
+  output logic          rb_flush
 );
   localparam int NE = 4;              // records in the ring
   localparam int A  = PR_LAT;         // token of the first quad's data
   localparam int NJ = PR_LAT + 10;    // tokens
+  if (PR_LAT < 1) begin : g_lat
+    $error("crl_isp_raster: PR_LAT >= 1");
+  end
 
   // ============================================================================================ fetch , records
   logic [1:0] wp, rp;
@@ -72,7 +81,7 @@ module crl_isp_raster #(
   logic [2:0] ic;
   logic       acc, accp;
   assign acc  = pf_v && pf_rdy;
-  assign accp = acc && !pf_eot;
+  assign accp = acc && !pf_eot && !pf_flush;
 
   // the quad issued k-th
   function automatic logic [5:0] ord(input logic [2:0] k);
@@ -139,7 +148,7 @@ module crl_isp_raster #(
   logic [25:0] r_e0 [NE], r_e1 [NE], r_e2 [NE];
   logic [42:0] r_v [NE];
   logic [6:0]  r_s0 [NE];             // bx0 , r0
-  logic        r_emp [NE], r_eot [NE];  // bbox x tile empty , an eot ref
+  logic        r_emp [NE], r_eot [NE], r_fl [NE];  // bbox x tile empty , an eot / flush ref (r_eot set for both)
   logic [TW+7:0] r_id [NE];           // tile , slot , prim
   // const fields (read at rp , the record being walked): one mlab word a record , written at A+7 , read a clock ahead
   // into kc (registered , at rp's next value)
@@ -178,8 +187,8 @@ module crl_isp_raster #(
     x1l = d1 > 31 ? 5'd31 : d1[4:0];
     y0l = f0 < 0 ? 5'd0 : f0[4:0];
     y1l = f1 > 31 ? 5'd31 : f1[4:0];
-    // outside the tile on a side , or x0 > x1 in it
-    emp = (!d0[12] && d0[11:5] != 0) || d1[12] || (!f0[12] && f0[11:5] != 0) || f1[12] || x0l > x1l || y0l > y1l;
+    // outside the tile on a side (x0 <= x1 , y0 <= y1: the cut isn't empty when both ends are in or beyond it)
+    emp = (!d0[12] && d0[11:5] != 0) || d1[12] || (!f0[12] && f0[11:5] != 0) || f1[12];
   end
   always_ff @(posedge clk) begin
     if (tv[A+1]) begin
@@ -303,12 +312,13 @@ module crl_isp_raster #(
     if (tv[A+9]) r_e2[te[A+9]] <= l0 + p01;
     if (acc) begin
       r_id[wp]  <= {pf_tile, pf_slot, pf_prim};
-      r_eot[wp] <= pf_eot;
+      r_eot[wp] <= pf_eot || pf_flush;
+      r_fl[wp]  <= pf_flush;
     end
   end
 
   // ============================================================================================ walk
-  logic          adv, wk, ld, lastp, ceot, cemp, sent;
+  logic          adv, wk, ld, lastp, ceot, cfl, cemp, sent;
   logic [1:0]    ip;
   logic [2:0]    bx;
   logic [3:0]    r;
@@ -367,6 +377,7 @@ module crl_isp_raster #(
       r    <= fl != 2'd0 ? 4'd0 : s0[3:0];
       cemp <= fl[1];
       ceot <= fl[0];
+      cfl  <= r_fl[ip];
     end
     if (rst) begin
       wk   <= 1'b0;
@@ -378,7 +389,7 @@ module crl_isp_raster #(
       else if (fr) wk <= 1'b0;
       for (int e = 0; e < NE; e++) begin
         if (fr && rp == 2'(e)) done[e] <= 1'b0;
-        if ((tv[A+9] && te[A+9] == 2'(e)) || (acc && pf_eot && wp == 2'(e))) done[e] <= 1'b1;
+        if ((tv[A+9] && te[A+9] == 2'(e)) || (acc && !accp && wp == 2'(e))) done[e] <= 1'b1;
       end
     end
   end
@@ -388,7 +399,7 @@ module crl_isp_raster #(
   logic [1:0] rm;
   assign cm = (bx == kc.bb[19:17] ? 4'hF << kc.bb[16:15] : 4'hF) & (bx == kc.bb[14:12] ? 4'hF >> ~kc.bb[11:10] : 4'hF);
   assign rm = {!(r == kc.bb[4:1] && !kc.bb[0]), !(r == kc.bb[9:6] && kc.bb[5])};
-  logic          s1v, s1l, s1e;
+  logic          s1v, s1l, s1e, s1f;
   logic [25:0]   b0 [3], s1dx [3];
   logic [20:0]   b1 [3];  // the low 19 bits of b0 + dy , signed
   logic [42:0]   va, vb;
@@ -402,6 +413,7 @@ module crl_isp_raster #(
       s1v <= wk;
       s1l <= lastp && !ceot;
       s1e <= ceot;
+      s1f <= cfl;
       for (int k = 0; k < 3; k++) begin
         b0[k]   <= ec[k];
         b1[k]   <= {2'd0, ec[k][18:0]} + kdy[k][20:0];
@@ -474,7 +486,8 @@ module crl_isp_raster #(
       rb_z     <= z;
       rb_first <= !sent && !s1e;
       rb_last  <= s1l;
-      rb_eot   <= s1e;
+      rb_eot   <= s1e && !s1f;
+      rb_flush <= s1f;
       if (emit && !s1e) sent <= !s1l;
     end
     if (rst) begin
