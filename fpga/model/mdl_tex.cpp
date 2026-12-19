@@ -162,6 +162,8 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 
 void mdl_tc_drop(mdl* m, u32 kind, u32 lo, u32 hi)
 {
+	if (m->hk && m->hk->tc_drop)
+		m->hk->tc_drop(m, kind, lo, hi);
 	for (mdl_line& l : m->tc)
 	{
 		if (l.tag == ~0u)
@@ -760,4 +762,10 @@ double mdl_tex_time(mdl* m, double t_front, double* t_issue)
 	}
 	*t_issue = t;
 	return ready;
+}
+
+//tex_l1 exports (docs/fpga/RTL.md 6.5) : a line through the model's cache , as a texel fetch reads it
+void mdl_tex_line(mdl* m, bool tm, u32 a, u8 out[32], bool keep)
+{
+	line_rd(m, tm, a, out, keep);
 }

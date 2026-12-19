@@ -489,8 +489,13 @@ Texture requests and addresses: the fetch plan, the quad's LOD, filter and level
 The texture L1: 32 KB, 2-way, 32-byte lines, 8 banks (line address bits 0-2), tags, the miss queue, line fills
 from DDR3. Not GameCube exact (CACHES.md 6); the data it returns must equal memory.
 
-- **Model:** the data of `line_rd` (the 32 bytes of guest RAM or of the TMEM image in DDR3, COMMANDS.md 10.1);
-  the model's cache (`--tex-kb 32 --tex-ways 2`) for hit rates to compare against, not bits.
+- **Model:** the data of `line_rd` (the 32 bytes of guest RAM or of the TMEM image in DDR3, COMMANDS.md 10.1),
+  through the model's cache at `--tex-kb 32 --tex-ways 2` in the model's order (`fetch`: tap by tap, `a` then
+  `a2`): a kept stale line is seen or not by what the set evicted, so the RTL's cache state is the model's too.
+  Exact when an RGBA8 word's sets hold `a` lines only or `a2` lines only (guest RAM: `a2 = a + 1`, the `a` lines
+  of a map level one parity), or each tap's `a2` is in its `a`'s set and no two `a` lines share one (TMEM with the
+  odd base a multiple of 16 KB from the even one, the usual halves); other TMEM RGBA8 words get memory's bytes
+  but may leave a different LRU state. A word with two lines in one set runs without dedup (each tap a tag op).
 - **In:** taps (4.7, with the map's `keep` bit); invalidate (`inv_v`, `inv_kind`, `inv_lo`, `inv_hi` exactly as
   `mdl_tc_drop`'s 5 kinds: RAM lines, TMEM lines, all, a RAM range that drops the lines without `keep` and marks
   the kept ones stale (an EFB copy), the stale lines (an XFB copy)); the memory master (4.9) for fills.
@@ -503,15 +508,24 @@ from DDR3. Not GameCube exact (CACHES.md 6); the data it returns must equal memo
   stale line returns its old bytes, as the model does after a copy over a cached texture (a Wii keeps them).
   Guest byte order (COMMANDS.md 3.3, GUEST_FWD): the line is stored as in DDR3; the RTL's byte swap, if any, is
   in tex_filt.
-- **Params:** `KB` 32, `WAYS` 2, `BANKS` 8, `NFILL` 4, `QD` 32. **Latency:** hits about 4 clocks; a full rate
-  of 2 pixels (8 taps) a clock without bank conflicts.
+- **Params:** `KB` 32, `WAYS` 2, `BANKS` 8, `NFILL` 8 (at least 4: a round can miss 4 lines; 8 since the hit
+  credits come back 2 clocks after a round issues), `QD` 32. **Latency:** hits 9 clocks; a full rate of 2 pixels
+  (8 taps) a clock without bank conflicts (4 tag banks, a hashed bank of the set: 1.3 rounds a 2 x 2 footprint
+  over pitches 1-256; `tex_l1 --rate`).
+- **As built** (the neighbours take these): RGBA8 words come out as two words (`o_hi` 0: the `a` groups, 1: the
+  `a2` groups; tex_filt pairs them, half rate for RGBA8); the tap's `fu`, `fv`, `f`, `bx`, `by` ride in an
+  opaque payload `t_pl` (`PLW` 64, packed by tex_addr, unpacked by tex_filt); `inv_rdy` (an invalidate is taken
+  when the tag side is idle), `idle` (nothing in flight: a copy waits for it before it writes memory, a fill may
+  be reading), `guest_top`, `guest_fwd`, `tmem_base` (the fill addresses, COMMANDS.md 3.3).
 - **Budget:** 2,600 ALM, 52 M10K (data 32, tags 8, tap queue about 280 bits x `QD` and line buffers 12), 0 DSP.
 - **Tests:** a bench with a C DDR3 model (random latency 20-200 clocks, random wait states) over a random image
   that changes between invalidates (as a copy would); random tap streams (a sliding footprint, random strides,
   RGBA8 pairs, TMEM taps, random `keep`) and random invalidates of every kind; every group against the line's
   bytes as the model's rules give them (memory at fill time, kept across a range invalidate when `keep`), order
-  kept, no deadlock with the queue full, `NFILL` respected. Hit rate on a tap
-  trace recorded from the model on `sim_cube_tex.ngv` within a few % of the model's 2-way 32 KB cache.
+  kept, no deadlock with the queue full, `NFILL` respected, the model in its own order. Directed: a stale line hit
+  then dropped by kind 4, range ends at every place. The rate on hits (`--rate`). Taps and invalidates (every kind,
+  the copies' ranges, `mdl_hooks.tc_drop`) recorded from the model on cube_tex, fbo and 3D_sample3: the fills
+  equal the model's 2-way 32 KB misses one for one.
 - **polly2:** `tsp/tex/tex_cache_4p_1c.sv`, `tex_fetch4_ob.sv` (the walker over a request queue), `tex_mem.sv`.
 
 ### 6.6 tex_filt (wave 1)
