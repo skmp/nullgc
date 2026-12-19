@@ -3,7 +3,11 @@
 //sampler makes texels from the coordinates (as mdl_fuzz's tev rounds) and records them in call order : the dut gets
 //those words on its texel port w/ random gaps , against its credits . slots are reloaded while quads of the others
 //run . random back pressure on the output . every out word : mask (m & the model's) , colours (the model's , w/ a
-//sample) , z , the fog's z
+//sample) , z , the fog's z , the credits (a word a pulse , never more than the FIFO) . half the states and quads and
+//most texels take edge values (0 1 127 128 254 255 , the 11 bit ends ; g b from 3) , a third of the shaped stages
+//compare (4 widths evenly) , a quarter of the states are one compare : equal components , which the 16 / 24 bit
+//compares' cascade needs . --rate : the issue rate , no stalls ,
+//back to back quads of 1-16 stages (flat , textured) vs LANES (a quad of n stages every n clocks , 2n w/ LANES 2)
 #include "tb.h"
 #include "Vcrl_tev.h"
 #include "mdl.h"
@@ -22,6 +26,21 @@ static u32 rnd()
 {
 	return (u32)g_r->next();
 }
+//edge values : the 8 bit ends and middles , the 11 bit signed ends
+static const u32 g_ev[] = { 0, 1, 127, 128, 254, 255, 0x3FF, 0x400, 0x7FF };
+static u32 ev8()
+{
+	return g_ev[rn(6)];
+}
+static u32 ev11()
+{
+	return g_ev[rn(9)];
+}
+//g and b from 3 values : the 24 bit compare needs b and g equal and r not (its cascade)
+static u32 ev8c(u32 c)
+{
+	return c == 1 || c == 2 ? g_ev[rn(3) * 2 + 1] : ev8();
+}
 
 //the sampler : texels from the coordinates , recorded
 static std::vector<std::array<u32, 4>> g_rec;
@@ -37,7 +56,8 @@ static void smp(mdl*, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4])
 		u32 h = ((u32)st[p][0] * 0x9E3779B1 ^ (u32)st[p][1] * 0x85EBCA77 ^ map << 28 ^ q) * 0xC2B2AE3D;
 		h ^= h >> 15;
 		for (u32 c = 0; c < 4; c++)
-			out[p][c] = (h >> 30) == 3 ? (u8)(h >> c & 1 ? 255 : 0) : (u8)(h >> (c * 7));
+			out[p][c] = (h >> 30) == 3 ? (u8)(h >> c & 1 ? 255 : 0) : (h >> 29 & 3) >= 1 ? (u8)ev8c(c)
+			                                                                             : (u8)(h >> (c * 7));
 	}
 	std::array<u32, 4> w;
 	for (u32 p = 0; p < 4; p++)
@@ -55,10 +75,12 @@ static void rstate(gx_snap* st)
 	for (u32 i = 0; i < 16; i++)
 		if (rn(2))
 			st->bp[BP_IND_CMD + i] &= rn(2) ? 0 : 0x1FF;
+	bool probe = !rn(4), edge = probe || rn(2);
 	for (u32 i = 0; i < 16; i++)
-		st->tevreg[i >> 3][i & 7] = (rnd() ^ rnd() << 12) & 0x7FFFFF;
+		st->tevreg[i >> 3][i & 7] = !edge ? (rnd() ^ rnd() << 12) & 0x7FFFFF : i & 1 ? ev8c(1) | ev8c(2) << 12
+		                                                                             : ev11() | ev11() << 12;
 	//stages that keep their inputs (random ones saturate to constants) : operands from the texel , the rasterized
-	//colour and the registers , bias and scale mostly 0 , the compare sometimes
+	//colour and the registers , bias and scale mostly 0 , the compare sometimes (its 4 widths evenly)
 	if (rn(4))
 		for (u32 i = 0; i < 16; i++)
 		{
@@ -67,12 +89,12 @@ static void rstate(gx_snap* st)
 			static const u8 ca[] = { 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 14, 12, 13, 15 };
 			static const u8 aa[] = { 4, 5, 0, 1, 2, 3, 6, 7 };
 			u32 op = (rn(3) ? 0 : rn(3)) | rn(2) << 2 | rn(2) << 3 | (rn(3) ? 0 : rn(4)) << 4 | rn(4) << 6;
-			if (!rn(6))
-				op = (op & ~3u) | 3;
+			if (!rn(3))
+				op = (op & ~0x33u) | 3 | rn(4) << 4;
 			u32 cc = (u32)ca[rn(rn(2) ? 4 : 16)] << 12 | (u32)ca[rn(rn(2) ? 4 : 16)] << 8 | (u32)ca[rn(rn(2) ? 6 : 16)] << 4 | (u32)ca[rn(16)] | op << 16;
 			op = (rn(3) ? 0 : rn(3)) | rn(2) << 2 | rn(2) << 3 | (rn(3) ? 0 : rn(4)) << 4 | rn(4) << 6;
-			if (!rn(6))
-				op = (op & ~3u) | 3;
+			if (!rn(3))
+				op = (op & ~0x33u) | 3 | rn(4) << 4;
 			u32 ac = (u32)aa[rn(rn(2) ? 2 : 8)] << 13 | (u32)aa[rn(rn(2) ? 2 : 8)] << 10 | (u32)aa[rn(8)] << 7 | (u32)aa[rn(8)] << 4 | rn(16) | op << 16;
 			st->bp[BP_TEV_COLOR + i * 2] = cc;
 			st->bp[BP_TEV_ALPHA + i * 2] = ac;
@@ -90,6 +112,22 @@ static void rstate(gx_snap* st)
 	//z texture : off half the time
 	if (rn(2))
 		st->bp[BP_ZTEX1] &= ~0xCu;
+	//a quarter : a compare probe , one stage d + (a cmp b ? c : 0) w/ a from the texel or the rasterized colour , b from
+	//c0 or c1 (edge values) , c one , d zero , identity swaps , no indirect , the alpha test passes : the compare's
+	//every width (16 and 24 bits half the time) and its cascade straight to the out word
+	if (probe)
+	{
+		static const u8 ab[] = { 8, 10, 2, 4 };
+		u32 w = rn(2) ? rn(4) : 1 + rn(2);
+		st->bp[BP_GENMODE] = 0;
+		st->bp[BP_IND_CMD] = 0;
+		st->bp[BP_TEV_ORDER] = 1 << 6;
+		st->bp[BP_TEV_COLOR] = (3u | rn(2) << 2 | 1 << 3 | w << 4) << 16 | (u32)ab[rn(2)] << 12 | (u32)ab[2 + rn(2)] << 8 | 12 << 4 | 15;
+		st->bp[BP_TEV_ALPHA] = (3u | rn(2) << 2 | 1 << 3 | rn(4) << 4) << 16 | (4u + rn(2)) << 13 | (4u + rn(2)) << 10 | 6 << 7 | 7 << 4;
+		st->bp[BP_TEV_KSEL] = (st->bp[BP_TEV_KSEL] & ~0xFu) | 1 << 2;
+		st->bp[BP_TEV_KSEL + 1] = (st->bp[BP_TEV_KSEL + 1] & ~0xFu) | 2 | 3 << 2;
+		st->bp[BP_ALPHA_TEST] = 7 << 16 | 7 << 19;
+	}
 }
 
 //the state port's words of a slot : TEVC and TEVK (COMMANDS.md 5.5) , shuffled
@@ -145,8 +183,84 @@ static u32 wget(const VlWide<N>& w, u32 bit, u32 n)
 	return v;
 }
 
+//--rate : back to back quads of slot 0 (n stages , all flat or all textured) , no stalls , texels as the credits allow ;
+//the clocks between out words 15 and k - 1 of k quads (the steady state , the out words come in bursts of the 4 contexts) vs lanes' issue rate (h n , h = 4 / lanes) . textured
+//quads of many stages are bound by the texel FIFO (its words are held from the quad's admission to its retire) : printed
+//, not checked
+static int rate(u32 lanes)
+{
+	tb<Vcrl_tev> t;
+	tb_rng r(1);
+	g_r = &r;
+	auto* v = t.v;
+	const u32 TD = 32, K = 64, H = 4 / lanes;
+	u32 fail = 0;
+	static const u8 ns[] = { 1, 2, 3, 4, 8, 16 };
+	for (u32 tx = 0; tx < 2; tx++)
+		for (u8 n : ns)
+		{
+			gx_snap st;
+			rstate(&st);
+			st.bp[BP_GENMODE] = (u32)(n - 1) << 10;
+			for (u32 i = 0; i < 16; i++)
+				st.bp[BP_IND_CMD + i] = 0;
+			for (u32 i = 0; i < 8; i++)
+				st.bp[BP_TEV_ORDER + i] = tx ? 1u << 6 | 1u << 18 : 0;
+			st.bp[BP_ALPHA_TEST] = 7 << 16 | 7 << 19;
+			st.bp[BP_ZTEX1] = 0;
+			std::vector<u32> w;
+			bp_words(&st, &w);
+			for (u32 x : w)
+			{
+				v->bp_v = 1, v->bp_slot = 0, v->bp_d = x;
+				t.tick();
+			}
+			v->bp_v = 0;
+			for (u32 i = 0; i < 4; i++)
+				t.tick();
+			u32 sent = 0, got = 0, credit = TD, txw = tx ? K * n : 0;
+			u64 t0 = 0, t1 = 0, lim = t.clk + (u64)K * 64 * 4 + 1000;
+			v->o_rdy = 1;
+			v->q_slot = 0, v->q_m = 15, v->q_fm = 15, v->q_sm = 15;
+			for (u32 i = 0; i < 4; i++)
+				v->tx_d[i] = 0;
+			while (got < K && t.clk < lim)
+			{
+				v->q_v = sent < K;
+				v->tx_v = txw && credit;
+				v->eval();
+				bool qi = v->q_v && v->q_rdy, ti = v->tx_v && v->tx_rdy;
+				if (v->o_v)
+				{
+					if (got == 15)
+						t0 = t.clk;
+					t1 = t.clk;
+					got++;
+				}
+				u32 cr = v->tx_cr;
+				t.tick();
+				credit += cr;
+				sent += qi;
+				if (ti)
+					txw--, credit--;
+			}
+			double cpq = got == K ? (double)(t1 - t0) / (K - 16) : 0;
+			bool bad = got < K || (!tx && cpq != (double)(H * n));
+			fail += bad;
+			printf("rate lanes %u %s n %2u : %.2f clocks a quad (%u)%s\n", lanes, tx ? "textured" : "flat    ", n, cpq, H * n,
+			       bad ? " FAIL" : "");
+			for (u32 i = 0; i < 64; i++)
+				t.tick();
+		}
+	printf("crl_tev: rate : %u failures\n", fail);
+	return fail != 0;
+}
+
 int main(int argc, char** argv)
 {
+	for (int i = 1; i + 1 < argc; i++)
+		if (!strcmp(argv[i], "--rate"))
+			return rate((u32)strtoul(argv[i + 1], 0, 0));
 	tb_args a;
 	if (!tb_parse(&a, argc, argv))
 		return 2;
@@ -241,12 +355,14 @@ int main(int argc, char** argv)
 			for (u32 i = 0; i < 6; i++)
 				q.zf[i] = rnd() & 0xFFFFFF;
 			u32 sh = rn(20);
+			bool edge = rn(2);
 			for (u32 p = 0; p < 4; p++)
 			{
 				q.z[p] = rnd() & 0xFFFFFF;
 				for (u32 i = 0; i < 8; i++)
 				{
-					q.clr[i >> 2][p][i & 3] = (s32)(rn(4) ? rn(256) : rn(2) * 255);
+					q.clr[i >> 2][p][i & 3] = (s32)(edge ? ev8c(i & 3) : rn(4) ? rn(256)
+					                                                           : rn(2) * 255);
 					q.tc[i][p][0] = cuts((s32)(rnd() ^ rnd() << 16), 25) >> sh;
 					q.tc[i][p][1] = cuts((s32)(rnd() ^ rnd() << 16), 25) >> sh;
 				}
@@ -347,10 +463,13 @@ int main(int argc, char** argv)
 			}
 			got++;
 		}
-		u32 cr = v->tx_cr ? v->tx_cr_n : 0;
+		//a word a credit pulse (tex_addr counts pulses , RTL.md 4.7)
+		u32 cr = v->tx_cr;
 		t.tick();
 		credit += cr;
 		crsum += cr;
+		if (credit > TD && fail++ < 10)
+			printf("credits %u , more than the FIFO\n", credit);
 		if (qin_t)
 		{
 			qin.pop_front();
@@ -370,9 +489,9 @@ int main(int argc, char** argv)
 		fail++;
 	}
 	//every word given back
-	for (u32 i = 0; i < 40; i++)
+	for (u32 i = 0; i < 2 * TD; i++)
 	{
-		u32 cr = v->tx_cr ? v->tx_cr_n : 0;
+		u32 cr = v->tx_cr;
 		t.tick();
 		crsum += cr;
 	}

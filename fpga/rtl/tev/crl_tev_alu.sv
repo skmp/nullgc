@@ -9,8 +9,10 @@
 // (half): d' +- (l >> 8) = u >> 8 w/ rk 0 , or 255 for a sub (the floor of -P / 256 is minus the ceiling of P / 256) ,
 // then >> 1. The comparator is the sign and the zero of b - a (a > b , a == b); the compare's d + (hit ? c : 0) is the
 // same sum (e = d , c << 8 for P , rk 0 , >> 8). op: BP_TEV_COLOR / ALPHA >> 16: bias 0-1 , sub (the compare's ==) 2 ,
-// clamp 3 , scale (the compare's width) 4-5; bias 3 is the compare. k6: t6's controls, decoded in t5 (crl_tev):
-// {compare (unused here) , clamp , shift (>> 8 7 6 9) , rk}.
+// clamp 3 , scale (the compare's width) 4-5; bias 3 is the compare. op3c / op3a come in w/ the operands' t3 (the
+// alu registers them w/ a, b, c, d); every component keeps its own copy of the controls a stage (t4_o , t5_o , t6_k:
+// t6's {clamp , shift (>> 8 7 6 9) , rk}), kept apart from the other components' and lanes': one copy's fanout
+// to the 6 sums and their shift picks was the critical route (83 MHz in nextpnr-mistral).
 // After polly2-rtl polly2-core/rtl/tsp/color_combiner.sv (the select / delta / product / sum stages).
 (* multstyle = "logic" *)
 module crl_tev_alu (
@@ -20,14 +22,28 @@ module crl_tev_alu (
   input  logic [3:0][7:0]  b,
   input  logic [3:0][7:0]  c,
   input  logic [3:0][10:0] d,
-  input  logic [5:0]       op4c,
-  input  logic [5:0]       op4a,
-  input  logic [5:0]       op5c,
-  input  logic [5:0]       op5a,
-  input  logic [11:0]      k6c,
-  input  logic [11:0]      k6a,
+  input  logic [5:0]       op3c,
+  input  logic [5:0]       op3a,
   output logic [3:0][10:0] res
 );
+  // t6's controls: {clamp , shift (>> 8 7 6 9) , rk (the round , 128 >> scale , scale 3: 255 w/ a sub)} ; the compare
+  // is the sum w/ rk 0 and >> 8
+  function automatic logic [10:0] k6(input logic [5:0] o);
+    return {o[3], o[1:0] == 2'd3 ? 2'd0 : o[5:4],
+            o[5:4] == 2'd0 ? 8'd128 : o[5:4] == 2'd1 ? 8'd64 : o[5:4] == 2'd2 ? 8'd32 : o[2] ? 8'd255 : 8'd0};
+  endfunction
+  // keep on the process: yosys' opt_merge leaves the copies apart (quartus will want preserve on them: on the
+  // registers here it changes yosys' mapping , so not yet)
+  logic [3:0][5:0]  t4_o, t5_o;
+  logic [3:0][10:0] t6_k;
+  for (genvar k = 0; k < 4; k++) begin : g_o
+    (* keep *) always_ff @(posedge clk) if (en) begin
+      t4_o[k] <= k < 3 ? op3c : op3a;
+      t5_o[k] <= t4_o[k];
+      t6_k[k] <= k6(t5_o[k]);
+    end
+  end
+
   // ------------------------------------------------------------------------------------------------ t4
   logic [3:0][8:0]  t5_ba, t5_cp;
   logic [3:0][11:0] t5_e;
@@ -38,7 +54,7 @@ module crl_tev_alu (
       logic [11:0] db;
       logic [12:0] e2;
       logic        neg;
-      o   = k < 3 ? op4c : op4a;
+      o   = t4_o[k];
       // the bias on bits 7 up , none for the compare ; +- a w/ the carry in below bit 0
       db  = {{d[k][10], d[k][10:7]} + (o[1:0] == 2'd1 ? 5'd1 : o[1:0] == 2'd2 ? 5'h1F : 5'd0), d[k][6:0]};
       neg = o[2] && o[1:0] != 2'd3;
@@ -63,7 +79,7 @@ module crl_tev_alu (
     logic g16, e16, g24, e24;
     for (int k = 0; k < 4; k++) begin
       logic [5:0] o;
-      o     = k < 3 ? op5c : op5a;
+      o     = t5_o[k];
       eq[k] = t5_ba[k] == 9'd0;
       gt[k] = o[2] && o[1:0] != 2'd3 ? !t5_ba[k][8] && !eq[k] : t5_ba[k][8];
     end
@@ -74,7 +90,7 @@ module crl_tev_alu (
     for (int k = 0; k < 4; k++) begin
       logic [5:0] o;
       logic       g, e;
-      o = k < 3 ? op5c : op5a;
+      o = t5_o[k];
       case (o[5:4])
         2'd0: begin g = gt[0]; e = eq[0]; end
         2'd1: begin g = g16; e = e16; end
@@ -89,7 +105,7 @@ module crl_tev_alu (
   always_ff @(posedge clk) if (en) begin
     for (int k = 0; k < 4; k++) begin
       logic [5:0] o;
-      o = k < 3 ? op5c : op5a;
+      o = t5_o[k];
       // the compare: e is d , c << 8 in the product's place
       t6_p[k]  <= o[1:0] == 2'd3 ? {2'd0, hit[k] ? t5_c[k] : 8'd0, 8'd0}
                                  : 18'($signed(t5_ba[k]) * $signed({1'b0, t5_cp[k]}));
@@ -98,21 +114,27 @@ module crl_tev_alu (
   end
 
   // ------------------------------------------------------------------------------------------------ t6
+  // v = u >>> sh (sh 6-9) is never formed: its low bits are a 4 way pick of u , and the range checks are ors / ands of
+  // the u bits above them , picked the same way , so the clamp is 2 luts after the sum instead of a shift and a
+  // 12 bit or after it (the critical path)
   always_comb begin
     for (int k = 0; k < 4; k++) begin
-      logic [11:0]        o;
-      logic signed [20:0] u, v;
-      o = k < 3 ? k6c : k6a;
+      logic [10:0]        o;
+      logic signed [20:0] u;
+      logic [10:0]        lo;
+      logic               o8, o10, a10;
+      o = t6_k[k];
       u = {t6_e[k][11], t6_e[k], o[7:0]} + {{3{t6_p[k][17]}}, t6_p[k]};
+      // the shift: >> 8 7 6 9 , v[10:0] = u[sh + 10:sh] , v[19:8] or'd = u[19:sh + 8] , v[19:10] = u[19:sh + 10]
       case (o[9:8])
-        2'd0: v = u >>> 8;
-        2'd1: v = u >>> 7;
-        2'd2: v = u >>> 6;
-        default: v = u >>> 9;
+        2'd0: begin lo = u[18:8]; o8 = |u[19:16]; o10 = |u[19:18]; a10 = &u[19:18]; end
+        2'd1: begin lo = u[17:7]; o8 = |u[19:15]; o10 = |u[19:17]; a10 = &u[19:17]; end
+        2'd2: begin lo = u[16:6]; o8 = |u[19:14]; o10 = |u[19:16]; a10 = &u[19:16]; end
+        default: begin lo = u[19:9]; o8 = |u[19:17]; o10 = u[19]; a10 = u[19]; end
       endcase
       // clamp: 0-255 , else -1024-1023 (v has at most 14 bits)
-      if (o[10]) res[k] = v[20] ? 11'd0 : |v[19:8] ? 11'd255 : {3'd0, v[7:0]};
-      else res[k] = v[20] && !(&v[19:10]) ? 11'h400 : !v[20] && |v[19:10] ? 11'h3FF : v[10:0];
+      if (o[10]) res[k] = u[20] ? 11'd0 : o8 ? 11'd255 : {3'd0, lo[7:0]};
+      else res[k] = u[20] && !a10 ? 11'h400 : !u[20] && o10 ? 11'h3FF : lo;
     end
   end
 endmodule

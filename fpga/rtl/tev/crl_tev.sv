@@ -3,7 +3,8 @@
 // state from mdl_tev_setup; the coordinates are tex_addr's (RTL.md 4.7), the texels come in request order.
 //
 // In: the quad stream (RTL.md 4.6) into a quad FIFO (2^QLG); texels (4.7) into a texel FIFO (2^TLG words), tx_cr gives
-// a word back (tx_cr_n of them) when the quad that read it leaves; the state port (4.2: TEVC and TEVK groups).
+// a word back a pulse (at most one a clock, tex_addr counts pulses) once the quad that read it leaves; the state port
+// (4.2: TEVC and TEVK groups).
 // Out: the PE input (4.8) without the fog factor, plus tile and zf (the fog's z: the z texture's when there is one,
 // else gx_fog_z(zf, fm)). The mask out is m & sm & the alpha test.
 //
@@ -21,8 +22,8 @@
 // the quad before it (n > the stages that one has left), so quads leave in order. The whole pipe holds on en: the
 // output register free and not a colour register write on the state port (it uses the register file's write port).
 //
-// Stall rules: the stream rules of RTL.md 3.2; a state slot's words come at least 2 clocks before a quad of that slot,
-// and not while a quad of that slot is in the TEV.
+// Stall rules: the stream rules of RTL.md 3.2; a state slot's words come at least 3 clocks before a quad of that slot,
+// and not while a quad of that slot is in the TEV (RTL.md 4.2).
 // After polly2-rtl polly2-core/rtl/tsp/tsp_shade_v2_pp.sv (a rigid pipe on one enable).
 (* multstyle = "logic" *)
 module crl_tev #(
@@ -58,7 +59,6 @@ module crl_tev #(
   output logic          tx_rdy,
   input  logic [127:0]  tx_d,
   output logic          tx_cr,
-  output logic [4:0]    tx_cr_n,
   // to the fog and the pe
   output logic          o_v,
   input  logic          o_rdy,
@@ -117,8 +117,9 @@ module crl_tev #(
   logic [4:0]  sl_pl [4];
   logic [23:0] sl_at [4], sl_zb [4];
   logic [1:0]  sl_zfmt [4], sl_zop [4];
-  logic        pv;
-  logic [1:0]  ps;
+  logic        pv, pv2;
+  logic [1:0]  ps, ps2;
+  logic [15:0] pm;
   always_ff @(posedge clk) begin
     if (w_gen) begin
       sl_n1[bs] <= bd[13:10];
@@ -135,14 +136,18 @@ module crl_tev #(
       sl_zfmt[bs] <= bd[1:0];
       sl_zop[bs]  <= bd[3:2] == 2'd3 ? 2'd1 : bd[3:2];
     end
-    // the plan length (tev_fetch_plan) of the slot written the clock before
-    pv <= rst ? 1'b0 : bv;
-    ps <= bs;
-    if (pv) begin
+    // the plan length (tev_fetch_plan) of the slot written the clock before: its textured stages (pm) , then their
+    // count + the indirect stages
+    pv  <= rst ? 1'b0 : bv;
+    ps  <= bs;
+    pv2 <= rst ? 1'b0 : pv;
+    ps2 <= ps;
+    for (int i = 0; i < 16; i++) pm[i] <= sl_tm[ps][i] && 4'(i) <= sl_n1[ps];
+    if (pv2) begin
       logic [4:0] c;
-      c = {2'd0, sl_ni[ps]};
-      for (int i = 0; i < 16; i++) c = c + {4'd0, sl_tm[ps][i] && 4'(i) <= sl_n1[ps]};
-      sl_pl[ps] <= c;
+      c = {2'd0, sl_ni[ps2]};
+      for (int i = 0; i < 16; i++) c = c + {4'd0, pm[i]};
+      sl_pl[ps2] <= c;
     end
   end
 
@@ -606,7 +611,6 @@ module crl_tev #(
   logic [LANES-1:0][3:0][10:0] s4_d;
   logic                        s4_v, s4_last, s4_h;
   logic [1:0]                  s4_ctx, s4_slot, s4_dc, s4_da;
-  logic [5:0]                  s4_opc, s4_opa;
   logic [4:0]                  s4_pl;
   logic [QLG-1:0]              s4_fi;
   logic [LANES-1:0][23:0]      s4_zt;
@@ -620,8 +624,6 @@ module crl_tev #(
       s4_h    <= s3_h;
       s4_fi   <= s3_fi;
       s4_pl   <= s3_pl;
-      s4_opc  <= s3_opc;
-      s4_opa  <= s3_opa;
       s4_dc   <= s3_dc;
       s4_da   <= s3_da;
       for (int l = 0; l < LANES; l++) begin
@@ -666,18 +668,10 @@ module crl_tev #(
 
   // ------------------------------------------------------------------------------------------------ t4-t6: alu
   logic [LANES-1:0][3:0][10:0] res;
-  logic [5:0]                  s5_opc, s5_opa;
-  logic [11:0]                 s6_kc, s6_ka;
-  // t6's controls: {compare (unused: the alu sums it) , clamp , shift (>> 8 7 6 9) , rk (the round , 128 >> scale ,
-  // scale 3: 255 w/ a sub)}
-  function automatic logic [11:0] k6(input logic [5:0] o);
-    return {o[1:0] == 2'd3, o[3], o[1:0] == 2'd3 ? 2'd0 : o[5:4],
-            o[5:4] == 2'd0 ? 8'd128 : o[5:4] == 2'd1 ? 8'd64 : o[5:4] == 2'd2 ? 8'd32 : o[2] ? 8'd255 : 8'd0};
-  endfunction
   for (genvar l = 0; l < LANES; l++) begin : g_alu
     crl_tev_alu u_alu (
-      .clk(clk), .en(en), .a(s4_a[l]), .b(s4_b[l]), .c(s4_c[l]), .d(s4_d[l]), .op4c(s4_opc), .op4a(s4_opa),
-      .op5c(s5_opc), .op5a(s5_opa), .k6c(s6_kc), .k6a(s6_ka), .res(res[l])
+      .clk(clk), .en(en), .a(s4_a[l]), .b(s4_b[l]), .c(s4_c[l]), .d(s4_d[l]), .op3c(s3_opc),
+      .op3a(s3_opa), .res(res[l])
     );
   end
   assign f_re4 = en;
@@ -729,8 +723,6 @@ module crl_tev #(
       s5_last <= s4_last;
       s5_h    <= s4_h;
       s5_pl   <= s4_pl;
-      s5_opc  <= s4_opc;
-      s5_opa  <= s4_opa;
       s5_dc   <= s4_dc;
       s5_da   <= s4_da;
       s5_zt   <= s4_zt;
@@ -739,8 +731,6 @@ module crl_tev #(
       s6_last <= s5_last;
       s6_h    <= s5_h;
       s6_pl   <= s5_pl;
-      s6_kc   <= k6(s5_opc);
-      s6_ka   <= k6(s5_opa);
       s6_dc   <= s5_dc;
       s6_da   <= s5_da;
       s6_zo   <= zo5;
@@ -873,17 +863,23 @@ module crl_tev #(
       o_zf                                <= s7_za ? zm[23:0] : s7_zx;
     end else if (o_rdy) o_v <= 1'b0;
   end
-  // credits and the FIFOs' tails (w/ the quad's last half)
-  logic rt;
+  // credits and the FIFOs' tails (w/ the quad's last half): a retired quad's words (cr_n , a clock later) go to cr_p ,
+  // which gives one back a clock (the FIFO's own tail moves at once: tx_rdy never waits on cr_p)
+  logic         rt;
+  logic [4:0]   cr_n;
+  logic [TLG:0] cr_p;
   assign rt = en && s7_v && h_ok;
   always_ff @(posedge clk) begin
     if (rst) begin
       tx_cr <= 1'b0;
+      cr_n  <= '0;
+      cr_p  <= '0;
       q_rp  <= '0;
       t_rp  <= '0;
     end else begin
-      tx_cr   <= rt;
-      tx_cr_n <= s7_pl;
+      tx_cr <= cr_p != '0;
+      cr_n  <= rt ? s7_pl : 5'd0;
+      cr_p  <= cr_p - {{TLG{1'b0}}, cr_p != '0} + {{(TLG - 4){1'b0}}, cr_n};
       if (rt) begin
         q_rp <= q_rp + 1'b1;
         t_rp <= t_rp + {{(TLG - 4){1'b0}}, s7_pl};

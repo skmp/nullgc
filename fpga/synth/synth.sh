@@ -4,6 +4,7 @@
 #    -P name=value   a top parameter (repeat)
 #    --pnr           also place and route it w/ nextpnr-mistral in a register harness (harness.py) : routability ,
 #                    an approximate fmax
+#    --seeds n       place and route w/ the placer seeds 1-n , the fmax their median (its spread is large , RTL.md 9.1)
 #    --save          write fpga/synth/results/<key>.txt (else only the scratch dir)
 #    -o dir          scratch dir (default $NGC_SYNTH_OUT/<key> , else /tmp/ngc-synth-$USER/<key>)
 #  sv2v (SV2V , PATH) turns the sv into verilog 2005 for yosys . yosys synth_intel_alm -family cyclonev -noiopad
@@ -18,12 +19,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 params=()
 pnr=0
+seeds=1
 save=0
 out=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-P) params+=("$2"); shift 2 ;;
 	--pnr) pnr=1; shift ;;
+	--seeds) seeds=$2; shift 2 ;;
 	--save) save=1; shift ;;
 	-o) out=$2; shift 2 ;;
 	-*) echo "synth.sh: unknown option $1" >&2; exit 2 ;;
@@ -105,8 +108,13 @@ EOF
 #alm estimate (RTL.md 9) : a 6-lut an alm , two smaller luts an alm , two carry bits an alm , an mlab cell (32x1) half ,
 #ff packed w/ the luts
 alm=$(( a6 + (a5 + a4 + a3 + a2 + an + 1) / 2 + (aa + 1) / 2 + (mlab + 1) / 2 ))
+#the mlabs as whole LABs (mlab.py : 10 alms a LAB , 20 cells w/ the same addresses and write enable a LAB) : what a
+#fit takes for them , next to the estimate's half an alm a cell
+labs=$(run python3 "$here/mlab.py" dut.json "$top")
+alml=$(( alm - (mlab + 1) / 2 + 10 * labs ))
 #at least ff / 2 : registers w/o a lut of their own (valid bits , masks , per slot state) still take alms
 [ $alm -ge $(( (ff + 1) / 2 )) ] || alm=$(( (ff + 1) / 2 ))
+[ $alml -ge $(( (ff + 1) / 2 )) ] || alml=$(( (ff + 1) / 2 ))
 dsp=$(( m27 + (m18 + 1) / 2 + (m9 + 2) / 3 ))
 
 fmax=
@@ -115,10 +123,10 @@ if [ $pnr = 1 ]; then
 	if [ -z "$pnrbin" ]; then
 		pnrs="nextpnr-mistral not found"
 	else
-		python3 "$here/harness.py" dut.json "$top" h.v > h.txt
+		#the parameters on the harness' instance (a chparam'd top is renamed , h.v could not name it)
+		python3 "$here/harness.py" dut.json "$top" h.v "${params[@]}" > h.txt
 		cat > h.ys <<EOF
 $rd
-$cp
 read_verilog h.v
 synth_intel_alm -family cyclonev -nodsp -top crl_h -run begin:coarse
 proc
@@ -138,20 +146,36 @@ EOF
 			echo 'set_location_assignment PIN_W24 -to ld'
 			echo 'set_location_assignment PIN_W15 -to so'
 		} > h.qsf
-		if run "$pnrbin" --device 5CSEBA6U23I7 --json h.json --qsf h.qsf --freq 100 --threads 2 --seed 1 \
-			--timing-allow-fail --report pnr.json > pnr.log 2>&1; then
-			read -r fmax comb pff < <(python3 - <<'EOF'
-import json
-r = json.load(open('pnr.json'))
-f = [v['achieved'] for v in r['fmax'].values()]
-u = r['utilization']
-print('%.1f' % min(f) if f else '-', u['MISTRAL_COMB']['used'], u['MISTRAL_FF']['used'])
+		#seed 1 in pnr.log / pnr.json , the others in pnr_s<n>.*
+		ok=1
+		fs=
+		for sd in $(seq 1 "$seeds"); do
+			sf=
+			[ "$sd" = 1 ] || sf=_s$sd
+			if ! run "$pnrbin" --device 5CSEBA6U23I7 --json h.json --qsf h.qsf --freq 100 --threads 2 --seed "$sd" \
+				--timing-allow-fail --report pnr$sf.json > pnr$sf.log 2>&1; then
+				ok=0
+				pnrs="failed : $(grep -m1 ERROR pnr$sf.log || tail -1 pnr$sf.log)"
+				break
+			fi
+			fs="$fs pnr$sf.json"
+		done
+		if [ $ok = 1 ]; then
+			#fmax : the median of the seeds' (each the slowest clock's)
+			read -r fmax comb pff fl < <(python3 - $fs <<'EOF'
+import json, sys
+f = []
+for p in sys.argv[1:]:
+	a = [v['achieved'] for v in json.load(open(p))['fmax'].values()]
+	f.append(min(a) if a else 0.0)
+u = json.load(open(sys.argv[1]))['utilization']
+s = sorted(f)
+print('%.1f' % s[len(s) // 2] if f else '-', u['MISTRAL_COMB']['used'], u['MISTRAL_FF']['used'], ' '.join('%.1f' % x for x in f))
 EOF
 )
 			read -r hi ho < h.txt
 			pnrs="routed , harness $hi in + $ho out bits , dsps as logic : $comb comb (half alms) , $pff ff"
-		else
-			pnrs="failed : $(grep -m1 ERROR pnr.log || tail -1 pnr.log)"
+			[ "$seeds" = 1 ] || pnrs="$pnrs , seeds 1-$seeds : $fl MHz"
 		fi
 	fi
 fi
@@ -165,12 +189,12 @@ res=$out/result.txt
 	echo "alm: $alm"
 	echo "ff: $ff"
 	echo "m10k: $m10k"
-	echo "mlab: $mlab"
+	echo "mlab: $mlab cells , $labs LABs (alm w/ whole LABs : $alml)"
 	echo "dsp: $dsp"
 	echo "luts: alut6 $a6 , alut5 $a5 , alut4 $a4 , alut3 $a3 , alut2 $a2 , not $an , arith $aa"
 	echo "mul: 9x9 $m9 , 18x18 $m18 , 27x27 $m27"
 	echo "levels: $lv"
-	echo "fmax: $fmax${fmax:+ MHz (nextpnr-mistral , approximate model)}"
+	echo "fmax: $fmax${fmax:+ MHz (nextpnr-mistral , approximate model$([ "$seeds" = 1 ] || echo " , the median of $seeds seeds"))}"
 	echo "pnr: $pnrs"
 } > "$res"
 cat "$res"
