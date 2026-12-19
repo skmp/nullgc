@@ -57,6 +57,9 @@ separately a clock for when it would have them. The timing never changes a bit.
 | harness | `gx_model.cpp` | - | reads the vectors (`fpga/common/gold_read`), drives the model, compares, prints |
 | fuzz | `mdl_fuzz.cpp` | - | section 3.3 |
 
+`mdl_unit.h` exports pieces of the units for the RTL module benches (RTL.md 6, 7): the texture unit's LOD, level
+pick, wrap, texel address (`mdl_tex_addr`) and texel decode (`mdl_tex_dec`, which `fetch` is now built from).
+
 Memories the model keeps: guest RAM (guest byte order, as with GUEST_FWD = 1), a sparse DDR3 image for the
 arenas, the 1 MB TMEM image, the EFB tiles in "SDRAM" (340 colour and 340 z tiles of 32-bit words), the
 per-tile pending state, one tile buffer, and the texture cache.

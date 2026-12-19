@@ -1,7 +1,7 @@
 #pragma once
 #include "mdl.h"
 
-//verilator bench (docs/fpga/SIM.md) : the dut (rtl/crl_tpe.sv : command fifo , tile buffer clear / fill / store ,
+//verilator bench (docs/fpga/SIM.md) : the dut (fpga/rtl/pe/crl_tpe.sv : command fifo , tile buffer clear / fill / store ,
 //pe) driven through its op stream . sim_dut.cpp wraps the verilated model , sim_main.cpp runs golden vectors through
 //the c model w/ the dut as its tile buffer and pe , sim_fuzz.cpp drives the dut w/ random ops vs the model's pe
 

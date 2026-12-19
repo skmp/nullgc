@@ -1,0 +1,14 @@
+key: cal_isp_prim_iter
+top: isp_primitive_iterator_pf
+files: polly2-rtl main : polly2-core/rtl/gen/tsp_pkg.sv ../polly2/polly2-core/rtl/isp/isp_primitive_iterator_pf.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 588
+ff: 627
+m10k: 0
+mlab: 418
+dsp: 0
+luts: alut6 28 , alut5 106 , alut4 72 , alut3 240 , alut2 60 , not 10 , arith 214
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 7.2
+fmax: 86.2 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 171 in + 498 out bits , dsps as logic : 1625 comb (half alms) , 1296 ff

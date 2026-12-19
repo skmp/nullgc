@@ -305,6 +305,8 @@ struct mdl_hooks
 	void (*isp_z)(mdl* m, u32 k, u32 z, u32 func, bool upd, bool z16);//isp depth test of tile pixel k
 	void (*pe_px)(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* c, u32 z, u32 f, bool pez);//an alpha test survivor , f fog factor
 	void (*tile_end)(mdl* m);//before the store
+	bool (*span)(mdl* m, const mdl_span* s);//isp -> tsp , true : the bench took it (the tsp doesn't run) . 0 : none
+	void (*tc_drop)(mdl* m, u32 kind, u32 lo, u32 hi);//a line cache invalidate (mdl_tc_drop) . 0 : none
 };
 
 struct mdl

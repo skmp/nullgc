@@ -21,7 +21,8 @@ The flow works on every vector we record. Nothing here has been synthesized or r
 ## 1. Building and running
 
 The bench is built only when CMake finds Verilator (`find_package(verilator)`; tested with 5.014 at
-`/usr/local/bin/verilator`) and only in host builds (not cross builds). Without Verilator, configure prints
+`/usr/local/bin/verilator` and 5.032 from apt) and only in host builds (not cross builds). Without Verilator,
+configure prints
 `fpga/sim : verilator not found , the bench is not built` and nothing else changes.
 
     cmake -S . -B build -DNGC_WERROR=ON && cmake --build build -j8 --target crl_sim
@@ -40,7 +41,7 @@ ctests (Verilator found only):
 
 | Test | Labels | What it runs |
 |---|---|---|
-| `sim_lint` | unit;fpga;sim | Verilator lint of `rtl/`, which fails on any warning |
+| `sim_lint` | unit;fpga;sim | Verilator lint of the DUT's RTL (`fpga/rtl/`), which fails on any warning |
 | `sim_fuzz` | unit;fpga;sim | `crl_sim --fuzz 3000`: random tiles, states and ops against the model's PE; 0 failures required |
 | `sim_unit` | unit;fpga;sim | the `gx_golden` unit vectors (tests/gx_golden_test.cpp) through model + DUT |
 | `sim_cube_tex`, `sim_fbo`, `sim_3D_Light1`, `sim_240p_menu` | full;fpga;sim | records 2 frames of the program, then `crl_sim`; 0 mismatches required |
@@ -48,12 +49,16 @@ ctests (Verilator found only):
 CI: no job was added. The existing jobs don't install Verilator, so they skip the bench. A job could be added later
 as follows, on ubuntu-24.04:
 
-1. `apt install verilator` (5.020 there; only 5.014 has been tested).
+1. `apt install verilator` (5.020 there; 5.014 and 5.032 have been tested).
 2. Configure with `-DNGC_WERROR=ON`.
-3. Build `crl_sim ngc_unit nullGC_headless`.
+3. Build everything (the `full` sim ctests record their vectors w/ `nullGC_headless` and `ngc_unit`).
 4. Run `ctest -L sim`; the program tests need the homebrew bins submodule.
 
-That costs about one more gcc build. It has not been tried on GitHub, so it isn't in `ci.yml`.
+That costs about one more gcc build plus verilating about 40 benches. It was looked at again when wave 1 merged
+(r0, section 6) and still left out: 5.020 is untested here, and the lint ctests fail on any Verilator warning,
+whose set moves between versions, so a job pinned to apt's 5.020 would be the first run of that version and could
+go red on main for reasons that aren't the RTL's. A job wants 5.032 (a newer runner image, or a cached build from
+source) first.
 
 ## 2. How the bench splits the work
 
@@ -65,8 +70,9 @@ That costs about one more gcc build. It has not been tried on GitHub, so it isn'
                        v
                    golden checks (tiles after each segment, copies, peeks, final tiles), on what the DUT stored
 
-The C model has four hooks (`mdl_hooks` in `fpga/model/mdl.h`, `m->hk`, zero when unused, which is how `gx_model`
-runs). Each one is called at a point where the model touches its tile buffer:
+The C model has five hooks (`mdl_hooks` in `fpga/model/mdl.h`, `m->hk`, zero when unused, which is how `gx_model`
+runs). The first four are called where the model touches its tile buffer, `span` where the ISP hands a span to the
+TSP:
 
 | Hook | Where | The bench sends |
 |---|---|---|
@@ -74,6 +80,7 @@ runs). Each one is called at a point where the model touches its tile buffer:
 | `isp_z` | `mdl_isp_prim`, every covered pixel of an ISPZ prim | ZISP: the DUT does the ISP's depth test and update itself |
 | `pe_px` | `mdl_tsp_span`, every pixel that survived the alpha test | the PE group (raw BP words) and WMASK when the prim's state changed, then PX: TEV colour, z, fog factor, PEZ |
 | `tile_end` | `run_segment`, before the store | END. The DUT's 2048 words and dirty bits are compared with the model's, then **replace** them |
+| `span` | `emit` in `mdl_isp.cpp`, every span the ISP sends | (crl_sim: unused.) A module bench takes the spans; returning true keeps the model's TSP from running (docs/fpga/RTL.md 6.2) |
 
 The model computes its own tile buffer as before. At `tile_end` the bench compares it with the DUT's tile (this
 shows where a difference started), then overwrites it with the DUT's tile and dirty bits. From then on, every
@@ -92,13 +99,13 @@ pixel at a time. The pixels of a quad are different words, so the result is the 
 What stays in C for now: the fog factor (`mdl_fog_factor`, which the TSP computes; the DUT does only the blend with
 the fog colour), the alpha test, the tile sequencer's store decision and ZDEAD, the copy unit, and the aperture.
 
-## 3. The DUT (rtl/)
+## 3. The DUT (fpga/rtl/)
 
 | File | Module | What |
 |---|---|---|
-| `crl_fifo.sv` | `crl_fifo` | show-ahead FIFO, 16 x 96 bits (MLAB) |
-| `crl_pe.sv` | `crl_pe` | the PE colour path for one pixel, combinational (`mdl_pe_px` of the model) |
-| `crl_tpe.sv` | `crl_tpe` | top: FIFO, the op decoder, PE state registers, tile buffer RAMs, stage B, clear and store sequencers |
+| `common/crl_fifo.sv` | `crl_fifo` | show-ahead FIFO, 16 x 96 bits (MLAB) |
+| `pe/crl_pe.sv` | `crl_pe` | the PE colour path for one pixel, combinational (`mdl_pe_px` of the model) |
+| `pe/crl_tpe.sv` | `crl_tpe` | top: FIFO, the op decoder, PE state registers, tile buffer RAMs, stage B, clear and store sequencers |
 
 Interface: `cmd_v`, `cmd_rdy` and `cmd[95:0]`; the store port `st_v`, `st_last` and `st_d[31:0]`; `busy`. An op is a
 96-bit word with its opcode in bits 92-95:
@@ -196,7 +203,43 @@ them DUT tiles).
 A first try at the dst-alpha bug flipped bit 0 and was not caught. Bit 0 is dropped by every EFB
 format (RGBA6 keeps bits 7-2), so that "bug" does not change any output.
 
-## 5. Next steps for the bench
+## 5. The r0 module benches
+
+Each r0 module (docs/fpga/RTL.md 6, 7) has its own lockstep bench in `fpga/sim/<key>/`, run against the model
+function it must match bit for bit, with random stalls on every stream, plus a planted bug table in the module's
+README. At the wave 1 merge (`skmp/rtl-r0`, RTL.md 13) `ctest -L sim` was 93 tests; with the review's random
+reset benches and `glue_lint` it is 112, all passing (Verilator 5.032, gcc 15, `-DNGC_WERROR=ON`):
+
+| Module | ctests | What |
+|---|---|---|
+| common | `common_skid`, `common_sdp` (+ lint) | the skid buffer and the simple dual port RAM |
+| isp_raster | `isp_raster`, `_full_rate`, `_l5`, `_l1` (`PR_LAT` 5 / 1), `_xr`, `_unit`, `_cube_tex`, `_3D_Light1` (+ 3 lint) | `mdl_walk_*` on setup fuzz triangles and raw prims, the golden tiles; first block latency pinned (`--lat`) |
+| isp_hsr | `isp_hsr`, `isp_hsr_lat2` (`ZR_LAT` 2, `ZR_IN` 0, `TYW` 4), `isp_hsr_xr`, `isp_hsr_unit` (+ 3 lint) | the model's isp per tile (spans, z plane), flushes, mid tile state loads, the late-z drain against a PE model that retires PEZ quads 0-200 clocks late |
+| tsp_att | `tsp_att_s1`-`s3`, `_s90`, `_d1`, `_d1_s90`, `_d4n2`, `_d4n2_s90`, `_xr` (random reset), `_dl` (the divide lane, every 22-bit q), `_unit`, `_cube_tex`, `_3D_Light1` (+ 5 lint) | `mdl_att_start` / `mdl_att_quad` / `mdl_rcp21`, quads and coordinates in order |
+| tex_addr | `tex_addr`, `_nostall`, `_stall`, `_p1`, `_cr20`, `_xr_s1` `_s2` `_s5` (+ 4 lint) | the fetch plan and the tap words vs `mdl_tex_pick` / `mdl_tex_taps` / `ind_px`, level build waits and the indirect rate pinned |
+| tex_l1 | `tex_l1_s1`-`s4`, `_rate`, `_directed`, `_xr`, `_xr_directed`, `_cube_tex`, `_fbo`, `_3D_sample3` (+ 2 lint) | a reference 32 KB 2-way cache on `mdl_tex_line`, a DDR3 model w/ random latency, invalidates and copies; traces: fills equal the model's misses |
+| tex_filt | `tex_filt`, `_nostall`, `_tdp`, `_p1`, `_fifo`, `_m2`, `_xr`, `_tap` (+ 7 lint; `tex_filt_c2_lint` expects its `$error`) | `mdl_tex_dec` / `mdl_tex_sample` on random lines and maps, GUEST_FWD 0 swaps, itx |
+| tev | `tev_fuzz`, `tev_fuzz4`, `tev_rate`, `tev_rate4`, `tev_xr` (+ 3 lint) | `mdl_tev_shade` on random states, edge value compares, `LANES` 2 and 4, the rate (2n / n clocks a quad) |
+| pe | `pe_fuzz`, `_stall`, `_nostall`, `pe_fuzz_xr_s1` `_s2`, `pe_sim_fuzz`, `pe_sim_unit`, `_cube_tex`, `_fbo`, `_3D_Light1`, `_240p_menu` (+ 2 lint) | `mdl_pe_px` and the late z, the store / BEGIN / SWAP protocol, sim_main's vectors w/ crl_pe4 in place of crl_tpe |
+
+| glue | `glue_lint` | tsp_att -> tev -> pe wired port to port at the defaults (`fpga/sim/glue`), lint only: a stream field whose width one unit changes alone is a warning (crl_fit sets the units side by side and would not see it) |
+
+`_xr`: the bench built with `--x-initial unique` and run with `+verilator+rand+reset+2 +verilator+seed+<n>`
+(every register and every input random at power up, `tb.h` parses the `+verilator+` arguments): the 4 clock
+reset must clear all control state (RTL.md 3.1). A bench drives its streams' valids low before the reset (the
+`tb` constructor's init, `tb<V> t(init)`): isp_hsr, pe_fuzz and tev failed from random inputs the bench had not
+driven yet, not from the RTL. tex_addr failed from the RTL (`crl_tex_addr_ind`'s valids had no reset: a stale
+`o_v` after a short reset shifted pixel 3's coordinate a request for the rest of the run; 8191 / 6043 / 6432
+failures on seeds 1 / 2 / 5 without the fix).
+
+The `full` ones record their vectors at test time (`ngc_unit gx_golden`, `nullGC_headless`). At the merge the
+late-z drain changed to a count (RTL.md 4.5): isp_hsr's bench retires a PEZ prim with its `last_prim` quad and
+bumps the PE's `pez_rn`; dropping the count compare, counting every PEZ span or dropping `pez_n` fail it (313 /
+20 / 160 failures in 300 rounds, isp_hsr's README).
+
+## 6. Next steps for the bench
+
+The r0 modules and their per-module benches (`fpga/sim/<key>/`, `crl_bench`, `tb.h`) are in [RTL.md](RTL.md).
 
 - Add a VCD/FST trace option (`verilate(... TRACE)`, off by default).
 - Add RTL for the next stages: the ISP, which would take the ZISP traffic and the coverage from the model, and

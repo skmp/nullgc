@@ -1,0 +1,14 @@
+key: cal_isp_depth_cmp_lp
+top: isp_depth_cmp_lp
+files: polly2-rtl main : polly2-core/rtl/isp/isp_depth_cmp_lp.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 101
+ff: 0
+m10k: 0
+mlab: 0
+dsp: 0
+luts: alut6 11 , alut5 10 , alut4 34 , alut3 8 , alut2 16 , not 0 , arith 112
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 6.4
+fmax: 120.1 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 183 in + 2 out bits , dsps as logic : 197 comb (half alms) , 185 ff

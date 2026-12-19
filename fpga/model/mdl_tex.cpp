@@ -8,6 +8,7 @@
 //ram lines are tagged by guest pa , tmem lines by tmem offset (space bit 31)
 //the widths are the fewest that keep every texel (COMMANDS.md 6.9)
 #include "mdl.h"
+#include "mdl_unit.h"
 
 //texture formats , tlut formats
 enum
@@ -161,6 +162,8 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 
 void mdl_tc_drop(mdl* m, u32 kind, u32 lo, u32 hi)
 {
+	if (m->hk && m->hk->tc_drop)
+		m->hk->tc_drop(m, kind, lo, hi);
 	for (mdl_line& l : m->tc)
 	{
 		if (l.tag == ~0u)
@@ -336,39 +339,46 @@ static INLINE u32 hw16(const u8* d, u32 n)
 	return (u32)d[n * 2] << 8 | d[n * 2 + 1];
 }
 
-//texel (x , y) of level l (in range) -> r g b a
-static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
+//texel (x , y) of level l (in range) -> its line(s) and its place in the block (the rtl's tex_addr)
+void mdl_tex_addr(const mdl_map* mp, u32 l, u32 x, u32 y, mdl_taddr* o)
 {
 	const mdl_lvl* v = &mp->l[l];
+	memset(o, 0, sizeof(*o));
+	o->ok = v->ok;
 	if (!v->ok)
-	{
-		put(o, 0, 0, 0, 0);
 		return;
-	}
 	u32 f = mp->fmt, wl = blk_wl(f), hl = blk_hl(f);
 	//x y 10 bits , 16 bit block index , 23 bit offset in the texture . a 2^n size needs a shift , no product
 	x = cutu(x, 10);
 	y = cutu(y, 10);
 	u32 bpr = v->p;
 	u32 blk = cutu((bpr & (bpr - 1) ? (u32)mul(MU_TEX, y >> hl, -8, bpr, -9) : (y >> hl) * bpr) + (x >> wl), 16);
-	u32 bx = x & ((1 << wl) - 1), by = y & ((1 << hl) - 1);
-	u32 n = by << wl | bx;
-	u8 d[32], d2[32];
+	o->bx = x & ((1 << wl) - 1);
+	o->by = y & ((1 << hl) - 1);
+	o->n = o->by << wl | o->bx;
+	o->tm = mp->tmem;
+	o->two = f == TF_RGBA8;
 	if (!mp->tmem)
 	{
-		u32 a = (v->a + blk * (f == TF_RGBA8 ? 64 : 32)) & MDL_PA_MASK;
-		line_rd(m, false, a, d, mp->keep);
-		if (f == TF_RGBA8)
-			line_rd(m, false, a + 32, d2, mp->keep);
+		o->a = (v->a + blk * (f == TF_RGBA8 ? 64 : 32)) & MDL_PA_MASK;
+		o->a2 = o->a + 32;
 	}
 	else
 	{
-		line_rd(m, true, (v->a + blk * 32) & MDL_TMEM_MASK, d);
-		if (f == TF_I4 || f == TF_CI4 || f == TF_CMPR)
-			line_4b(d);
-		if (f == TF_RGBA8)
-			line_rd(m, true, (v->b + blk * 32) & MDL_TMEM_MASK, d2);
+		o->a = (v->a + blk * 32) & MDL_TMEM_MASK;
+		o->a2 = (v->b + blk * 32) & MDL_TMEM_MASK;
 	}
+}
+
+//texel (x , y) out of its line bytes d (and rgba8's second line d2) , guest order -> r g b a (the rtl's tex_filt
+//decode) . palettes from m->tmem
+void mdl_tex_dec(const mdl* m, const mdl_map* mp, const mdl_taddr* ta, u32 x, u32 y, const u8* line, const u8* d2, u8 o[4])
+{
+	u32 f = mp->fmt, n = ta->n, bx = ta->bx, by = ta->by;
+	u8 d[32];
+	memcpy(d, line, 32);
+	if (mp->tmem && (f == TF_I4 || f == TF_CI4 || f == TF_CMPR))
+		line_4b(d);
 	u32 t;
 	switch (f)
 	{
@@ -436,6 +446,23 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 		put(o, 0, 0, 0, 0);
 		break;
 	}
+}
+
+//texel (x , y) of level l (in range) -> r g b a , through the line cache
+static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
+{
+	mdl_taddr ta;
+	mdl_tex_addr(mp, l, x, y, &ta);
+	if (!ta.ok)
+	{
+		put(o, 0, 0, 0, 0);
+		return;
+	}
+	u8 d[32], d2[32] = {};
+	line_rd(m, ta.tm, ta.a, d, !ta.tm && mp->keep);
+	if (ta.two)
+		line_rd(m, ta.tm, ta.a2, d2, !ta.tm && mp->keep);
+	mdl_tex_dec(m, mp, &ta, x, y, d, d2, o);
 }
 
 //lod (tex.cpp quad_lod) , 1/32 , biased : the largest |ds| / |dt| , its leading one and the 5 bits under it (a priority
@@ -510,41 +537,53 @@ static INLINE u32 lerp(u32 a, u32 b, u32 f, u32 n)
 	return cutu(a + (u32)(cuts((s32)mul(MU_TEX, (s32)(b - a), 9, f, -(s32)n), n + 8) >> n), 8);
 }
 
-//one filtered texel at level l0 + k (s , t level 0 coords , s17.6)
-static void texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4])
+//the texels of a pixel at level l0 + k (s , t level 0 coords , s17.6) : x[0] y[0] and , linear , x[1] y[1] and the
+//weights (nearest : x[1] = x[0] , y[1] = y[0] , weights 0)
+static INLINE void taps(const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 x[2], u32 y[2], u32* fu, u32* fv)
 {
 	u32 l = l0 + k, w = mp->l[l].w, h = mp->l[l].h;
-	u8 p[4][4];
 	if (!lin)
 	{
-		fetch(m, mp, l, wrap(s >> (l + TX_FRAC), w, mp->wrap_s), wrap(t >> (l + TX_FRAC), h, mp->wrap_t), p[0]);
-		for (u32 c = 0; c < 4; c++)
-			out[c] = p[0][c];
+		x[0] = x[1] = wrap(s >> (l + TX_FRAC), w, mp->wrap_s);
+		y[0] = y[1] = wrap(t >> (l + TX_FRAC), h, mp->wrap_t);
+		*fu = *fv = 0;
 		return;
 	}
 	s32 u = k ? lin_next(s, l0, mp->l[l0].w, mp->wrap_s) : lin_pos(s, l);
 	s32 v = k ? lin_next(t, l0, mp->l[l0].h, mp->wrap_t) : lin_pos(t, l);
-	u32 fu = u & 63, fv = v & 63;
-	u32 x0 = wrap(u >> 6, w, mp->wrap_s), x1 = wrap1(u >> 6, x0, w, mp->wrap_s);
-	u32 y0 = wrap(v >> 6, h, mp->wrap_t), y1 = wrap1(v >> 6, y0, h, mp->wrap_t);
-	fetch(m, mp, l, x0, y0, p[0]);
-	fetch(m, mp, l, x1, y0, p[1]);
-	fetch(m, mp, l, x0, y1, p[2]);
-	fetch(m, mp, l, x1, y1, p[3]);
+	*fu = u & 63;
+	*fv = v & 63;
+	x[0] = wrap(u >> 6, w, mp->wrap_s);
+	x[1] = wrap1(u >> 6, x[0], w, mp->wrap_s);
+	y[0] = wrap(v >> 6, h, mp->wrap_t);
+	y[1] = wrap1(v >> 6, y[0], h, mp->wrap_t);
+}
+
+//one filtered texel at level l0 + k (s , t level 0 coords , s17.6)
+static void texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4])
+{
+	u32 l = l0 + k, x[2], y[2], fu, fv;
+	u8 p[4][4];
+	taps(mp, l0, k, s, t, lin, x, y, &fu, &fv);
+	if (!lin)
+	{
+		fetch(m, mp, l, x[0], y[0], p[0]);
+		for (u32 c = 0; c < 4; c++)
+			out[c] = p[0][c];
+		return;
+	}
+	fetch(m, mp, l, x[0], y[0], p[0]);
+	fetch(m, mp, l, x[1], y[0], p[1]);
+	fetch(m, mp, l, x[0], y[1], p[2]);
+	fetch(m, mp, l, x[1], y[1], p[3]);
 	for (u32 c = 0; c < 4; c++)
 		out[c] = lerp(lerp(p[0][c], p[1][c], fu, 6), lerp(p[2][c], p[3][c], fu, 6), fv, 6);
 }
 
-void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 out[4][4])
+//filter from the biased lod , levels from the clamped one (tex.cpp pick) : linear or not , the level , the next one
+//and the mip fraction (5 bits , 0 : no blend)
+bool mdl_tex_pick(const mdl_map* mp, const s32 st[4][2], u32* pl0, u32* pl1, u32* pf)
 {
-	m->perf[P_TEX_REQ]++;
-	if (!mp->ok)
-	{
-		m->cov[C_TEX_BADFMT]++;
-		memset(out, 0, 16);
-		return;
-	}
-	//filter from the biased lod , levels from the clamped one (tex.cpp pick)
 	s32 lod = quad_lod(mp, st);
 	bool lin = lod < 0 ? mp->mag != 0 : (mp->min & 4) != 0;
 	//min then max (max wins when min > max)
@@ -573,12 +612,63 @@ void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 
 			l1 = l0 + 1;
 		}
 	}
+	*pl0 = l0;
+	*pl1 = l1;
+	*pf = f;
+	return lin;
+}
+
+//the unit's pieces for the rtl benches (mdl_unit.h)
+s32 mdl_tex_lod(const mdl_map* mp, const s32 st[4][2])
+{
+	return quad_lod(mp, st);
+}
+u32 mdl_tex_wrap(s32 i, u32 n, u32 mode)
+{
+	return wrap(i, n, mode);
+}
+u32 mdl_tex_wrap1(s32 i, u32 a, u32 n, u32 mode)
+{
+	return wrap1(i, a, n, mode);
+}
+s32 mdl_tex_lin_pos(s32 s, u32 l)
+{
+	return lin_pos(s, l);
+}
+s32 mdl_tex_lin_next(s32 s, u32 l, u32 n, u32 mode)
+{
+	return lin_next(s, l, n, mode);
+}
+u32 mdl_tex_lerp(u32 a, u32 b, u32 f, u32 n)
+{
+	return lerp(a, b, f, n);
+}
+void mdl_tex_taps(const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 x[2], u32 y[2], u32* fu, u32* fv)
+{
+	taps(mp, l0, k, s, t, lin, x, y, fu, fv);
+}
+void mdl_tex_texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4])
+{
+	texel(m, mp, l0, k, s, t, lin, out);
+}
+
+void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 out[4][4])
+{
+	m->perf[P_TEX_REQ]++;
+	if (!mp->ok)
+	{
+		m->cov[C_TEX_BADFMT]++;
+		memset(out, 0, 16);
+		return;
+	}
+	u32 l0, l1, f;
+	bool lin = mdl_tex_pick(mp, st, &l0, &l1, &f);
 	u64* cv = m->cov;
 	cv[C_TFMT + mp->fmt]++;
 	cv[mp->tmem ? C_TEX_TMEM : C_TEX_RAM]++;
 	cv[lin ? C_TEX_LIN : C_TEX_NEAR]++;
 	cv[C_TEX_TRI] += f != 0;
-	cv[C_TEX_MIPN] += mip == 1 && l0 > 0;
+	cv[C_TEX_MIPN] += (mp->min & 3) == 1 && l0 > 0;
 	for (u32 k = 0; k < 2; k++)
 	{
 		u32 wm = k ? mp->wrap_t : mp->wrap_s, sz = k ? mp->l[0].h : mp->l[0].w;
@@ -672,4 +762,10 @@ double mdl_tex_time(mdl* m, double t_front, double* t_issue)
 	}
 	*t_issue = t;
 	return ready;
+}
+
+//tex_l1 exports (docs/fpga/RTL.md 6.5) : a line through the model's cache , as a texel fetch reads it
+void mdl_tex_line(mdl* m, bool tm, u32 a, u8 out[32], bool keep)
+{
+	line_rd(m, tm, a, out, keep);
 }

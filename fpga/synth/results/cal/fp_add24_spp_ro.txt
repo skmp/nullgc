@@ -1,0 +1,14 @@
+key: cal_fp_add24_spp_ro
+top: fp_add24_spp_ro
+files: polly2-rtl main : polly2-core/rtl/fp/fp_add24_spp_ro.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 359
+ff: 185
+m10k: 0
+mlab: 0
+dsp: 0
+luts: alut6 78 , alut5 133 , alut4 55 , alut3 133 , alut2 55 , not 25 , arith 160
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 11.2
+fmax: 70.1 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 68 in + 33 out bits , dsps as logic : 646 comb (half alms) , 286 ff

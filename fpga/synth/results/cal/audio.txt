@@ -1,0 +1,14 @@
+key: cal_audio
+top: audio_i2s
+files: polly2-rtl main : polly2-de10nano/rtl/audio_i2s.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 1926
+ff: 170
+m10k: 0
+mlab: 2048
+dsp: 0
+luts: alut6 391 , alut5 332 , alut4 534 , alut3 6 , alut2 92 , not 5 , arith 51
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 6.0
+fmax: 
+pnr: not run

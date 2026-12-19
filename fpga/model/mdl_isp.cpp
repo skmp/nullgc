@@ -30,6 +30,9 @@ static void emit(mdl* m, mdl_span* sp, double* t)
 	if (*t > t0)
 		m->perf[P_ISP_STALL] += (u64)(*t - t0);
 	sp->t = *t;
+	//a bench that takes the spans itself (fpga/sim) : the tsp doesn't run
+	if (m->hk && m->hk->span && m->hk->span(m, sp))
+		return;
 	double done = mdl_tsp_span(m, sp);
 	q.push_back(std::make_pair(done, px));
 	m->credit_px += px;
