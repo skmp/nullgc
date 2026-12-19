@@ -248,8 +248,10 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
   previous) are 0; otherwise even a stage that the plan does not call dependent gets a bias offset from the
   matrix. So the TEV sends no requests: dependent stages wait in tex_addr for the quad's indirect texels, which
   tex_filt returns on a port of their own (`itx`, below). The mask of a stage request is `sm`.
-- **Indirect texels** (tex_filt -> tex_addr): `itx` 4 pixels x the 3 bytes `ind_px` reads (a, b, g), for every
-  indirect fetch, in order. They also go to the TEV in the texel stream (it needs them for the bump alpha).
+- **Indirect texels** (tex_filt -> tex_addr): `itx` 4 pixels x the 3 bytes `ind_px` reads, pixel i in bits
+  24i..24i+23 as {a, b, g}: a in bits 23-16 (`it[3]`), b 15-8, g 7-0 (`it[1]`), the top 24 bits of the pixel's
+  texel word; for every indirect fetch, in order. They also go to the TEV in the texel stream (it needs them for
+  the bump alpha).
 - **Taps** (tex_addr -> tex_l1): a word a pixel of a pipe: up to 8 taps (bilinear 4, trilinear 8 over two
   words), each a line address (`tm`, 26-bit pa or tmem offset >> 5), the second line for RGBA8, the texel's block
   place (`n`, `bx`, `by`), plus the pixel's filter weights (`fu`, `fv` 6 bits, mip `f` 5 bits), format and the
@@ -257,9 +259,14 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
   the model. Pixels outside the request's mask get no taps and their texels are 0 (`mdl_tex_sample` skips them);
   a pixel pair of a pipe with no mask bit may be skipped (CACHES.md 10's 2 px/clk counts only the quad rows with
   a covered pixel).
-- **Texel groups** (tex_l1 -> tex_filt): the 8-byte aligned group of the line that holds each tap's texel (two
-  for RGBA8), in tap order, with the tap's fields passed through. 8 bytes cover every format (CMPR's sub-block,
-  the 4-bit formats' TMEM nibble groups).
+- **Texel groups** (tex_l1 -> tex_filt): a word a tap word, in order: the 8-byte aligned group of the line that
+  holds each tap's texel (DDR3 byte order: a guest RAM group read with GUEST_FWD 0 is group 3 - g of the line,
+  its bytes reversed; tex_filt swaps them back), `n` a tap (the texel's index in its block: tex_filt takes bx, by,
+  the CMPR sub-block place and the palette parity from it, so no `bx` / `by`), `fmt`, `tm`; RGBA8 comes as two
+  words with the same payload, `hi` 0 the AR groups, `hi` 1 the GB groups (tex_addr sets `two` on every RGBA8
+  tap word). The payload (tex_l1's `pl`, passed through) is what tex_filt needs a word: `slot` 2, `map` 3, `ok`,
+  `lin`, `k`, `f` 5, `last`, `ind`, and a pipe `pv`, `pi` 2, `fu` 6, `fv` 6: 45 bits at 2 pipes. 8 bytes cover
+  every format (CMPR's sub-block, the 4-bit formats' TMEM nibble groups).
 - **Texels** (tex_filt -> tev): a word a request: 4 pixels x r g b a 8 bits (`mdl_tex_sample`'s out), in request
   order (the fetch plan's, indirect ones included). Flow control by credits: tex_addr issues a request only with
   a free word in the TEV's texel FIFO (and in its own `itx` buffer for an indirect one), so tex_filt never
@@ -541,11 +548,19 @@ Texel decode and filtering: every format, the TLUT, bilinear and trilinear.
 - **How:** decode each tap (8 taps a clock), CI through the TLUT (4096 x 16, `TLUT_COPIES` 4 copies of true dual
   port: 8 reads a clock), lerps `a + ((b - a) f >> 6)` in logic (9 x 6), trilinear `>> 5`; per pixel then per
   request. CI14X2 is not supported (r0, CACHES.md 7): its texels are 0 and the bench skips it.
-- **Params:** `PIPES` 2, `TLUT_COPIES` 4. **Latency:** about 5.
+- **Params:** `PIPES` 2, `TLUT_COPIES` 4. **Latency:** 10 (built; the tev's texel FIFO and tex_addr's credits
+  cover it, a dependent request waits that much longer for its indirect texels).
 - **Budget:** 3,400 ALM, 34 M10K (TLUT 32), 0 DSP.
 - **Tests:** random groups and maps (every format, TLUT format and content, TMEM maps) and random weights;
   every texel against `mdl_tex_dec`, every pixel against `mdl_tex_texel` and the mip blend.
 - **polly2:** `tsp/tex/tex_decode.sv`, `tex_filter.sv` (the bilinear, calibrated in section 9).
+- **Built** (`fpga/rtl/tex_filt/README.md`): 3,896 estimated ALMs (496 over: 8 decoders with CMPR at full rate,
+  the GUEST_FWD 0 byte swap and the mip lane, which the budget did not count; an owner decision, the README lists
+  measured options, e.g. the swap at tex_l1's fill, -221 here), 32 M10K, 8.0 levels, 89.2 MHz in nextpnr-mistral;
+  latency 10; TLUT 4 simple dual port copies (bilinear CI at one pipe a clock), `TLUT_PORTS` 2 for the plan's true
+  dual port; one mip lane (`MIPL` 1, trilinear at 2/3 pixel a clock); no output FIFO by default (`FLG`). r0
+  limits: CI14X2, and the TLUT is its own 4096-entry RAM written by TLUT_LOAD only (a PRELOAD over TMEM's palette
+  half or palette lines >= 4096 differ from the model).
 
 ### 6.7 tev (wave 1)
 

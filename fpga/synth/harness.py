@@ -6,10 +6,18 @@
 import json, sys
 
 
+#the top , or the module yosys marks top (chparam renames it : $paramod\<top>\<p>=<v>)
+def topmod(d, top):
+	ms = d['modules']
+	if top in ms:
+		return ms[top]
+	return next(v for v in ms.values() if int(v.get('attributes', {}).get('top', '0'), 2))
+
+
 def main():
 	d = json.load(open(sys.argv[1]))
 	top = sys.argv[2]
-	m = d['modules'][top]
+	m = topmod(d, top)
 	ins, outs = [], []
 	for n, v in m['ports'].items():
 		w = len(v['bits'])
