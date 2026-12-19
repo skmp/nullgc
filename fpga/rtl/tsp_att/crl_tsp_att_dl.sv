@@ -1,16 +1,17 @@
 // crl_tsp_att_dl: one divide lane of tsp_att, a pixel's texcoord a clock (mdl_att_quad's divide: the leading one of
 // |q|, mdl_rcp21, mul_sr, the shift by tk + e - 30 and gx_tc_wrap; gx_tc_aff for TCA coordinates, 0 for TC0 ones).
 // In: |q| as n (q = the plane value >> 14; ones' complement of a negative q, 0 counts as 1) and neg; s and t (the
-// plane values >> 14; TCA: >> 8, with r = 2^19 the product is s itself); tk of s and t; mode (0 divide, 1 TCA,
-// 2 TC0); two: s or t does not fit 27 bits, so the pixel comes twice (pass 0 the low 26 bits, pass 1 the high 20:
-// mul_sr's second pass through the same 27x27); fin: its last pass. Fixed latency, no stalls: o_* 13 clocks after
-// i_*, for fin entries. A value's name ends in the clock it is seen in (i_* at 0):
+// plane values >> 14; TCA too: with r = 2^19 the product is s itself, and gx_tc_aff's bits k + 8 up are bits 14 up
+// since tk >= 8 , setup.h K' ; the shift is by tk - 6); tk of s and t; mode (0 divide, 1 TCA, 2 TC0). mul_sr's two
+// passes (s of more than 27 bits, slivers) are two products side by side (crl_tsp_att_div): a pixel a clock whatever
+// s and t. Fixed latency, no stalls: o_* 13 clocks after i_*. A value's name ends in the clock
+// it is seen in (i_* at 0):
 //   0 e - 1 (e the bits of n)   1 n's leading byte   2 m = 21 bits of n from its leading one
 //   3 the table (base, slope by m[19:15])   4 slope x m[14:8] (8x7, logic)   5 g   6 m g (21x13, dsp)   7 q g
 //   8 d g (dsp), d = ~(q g)[23:11]   9 r = g << 8 + (d g >> 14)   10 s r, t r (dsp)
-//   11 x = (s r) >> 19, the two passes combined; u   12, 13 the shift by u (tk + e - 1; TCA tk + 29) of x << 29
+//   11 x = (s r) >> 19 = (high r) << 7 + (low r) >> 19; u   12, 13 the shift by u (tk + e - 1; TCA tk + 23) of x << 29
 //   (~x for a negative q)
-// s, t, e and the flags wait in an MLAB delay line from 0 to 9.
+// s, t and the flags wait in a delay line (M10K) from 0 to 9, e and the valid bit in registers.
 // after polly2-rtl polly2-core/rtl/fp/fp_rcp_fast.sv (table guess + one newton step, pipelined); r0's reciprocal is the
 // integer mdl_rcp21.
 (* multstyle = "logic" *)
@@ -18,9 +19,6 @@ module crl_tsp_att_dl (
   input  logic        clk,
   input  logic        rst,
   input  logic        i_v,
-  input  logic        i_pass,
-  input  logic        i_fin,
-  input  logic        i_two,
   input  logic [1:0]  i_mode,
   input  logic        i_neg,
   input  logic [44:0] i_n,
@@ -62,9 +60,6 @@ module crl_tsp_att_dl (
   // ------------------------------------------------------------------------------------------------ the delay line
   typedef struct packed {
     logic       v;
-    logic       pass;
-    logic       fin;
-    logic       two;
     logic [1:0] mode;
     logic       neg;
     logic [5:0] e;  // e - 1
@@ -77,20 +72,27 @@ module crl_tsp_att_dl (
   logic [45:0] s9, t9;
   logic [5:0]  e0;
   logic [3:0]  wp;
-  logic [91+$bits(ctl_t):0] dmem [16];
+  logic [7:0]  vd;
+  logic [5:0]  ep [1:8];
+  (* ramstyle = "M10K" *) logic [91+$bits(ctl_t):0] dmem [16];
 
   assign e0 = lead45(i_n);
-  assign c0 = '{v: i_v, pass: i_pass, fin: i_fin, two: i_two, mode: i_mode, neg: i_neg, e: e0, tks: i_tks, tkt: i_tkt,
-                k: i_k};
+  assign c0 = '{v: i_v, mode: i_mode, neg: i_neg, e: 6'd0, tks: i_tks, tkt: i_tkt, k: i_k};
 
-  // written at 0, read so that c9 / s9 / t9 are the word of 9 clocks before (the read register's reset keeps it out
-  // of M10K: an MLAB and its output register)
+  // written at 0, read so that c9 / s9 / t9 are the word of 9 clocks before (c9.v from vd, c9.e from ep)
   always_ff @(posedge clk) begin
     if (rst) wp <= 4'd0;
     else wp <= wp + 4'd1;
     dmem[wp] <= {c0, i_s, i_t};
-    if (rst) {c9, s9, t9} <= '0;
-    else {c9, s9, t9} <= dmem[wp - 4'd8];
+    {c9, s9, t9} <= dmem[wp - 4'd8];
+    // the valid bits in registers: the memory's words are random until written
+    if (rst) vd <= '0;
+    else vd <= {vd[6:0], i_v};
+    c9.v <= !rst && vd[7];
+    // e from registers too (the leading one is most of 0's depth)
+    ep[1] <= e0;
+    for (int k = 2; k <= 8; k++) ep[k] <= ep[k-1];
+    c9.e <= ep[8];
   end
 
   // ------------------------------------------------------------------------------------------------ mdl_rcp21
@@ -130,42 +132,25 @@ module crl_tsp_att_dl (
   end
 
   // ------------------------------------------------------------------------------------------------ mul_sr
-  // pass 0 of a two pass pixel takes the low 26 bits (unsigned), pass 1 the high 20; one pass: the 27 bits
-  function automatic logic [26:0] sop(input logic [45:0] s, input logic two, input logic pass);
-    if (!two) return s[26:0];
-    if (!pass) return {1'b0, s[25:0]};
-    return 27'($signed(s[45:26]));
-  endfunction
-
-  logic signed [47:0] ps, pt;
+  logic [46:0]        slo, tlo;
+  logic signed [40:0] shi, thi;
   logic [20:0]        rr;
   assign rr = c9.mode == 2'd1 ? 21'h80000 : r9;
 
   crl_tsp_att_div dv (
-    .clk, .qa(m5), .qb(g5), .qp, .da(~qg7[23:11]), .db(g7), .dp, .sa(sop(s9, c9.two, c9.pass)), .sb(rr),
-    .sp(ps), .ta(sop(t9, c9.two, c9.pass)), .tb(rr), .tp(pt)
+    .clk, .qa(m5), .qb(g5), .qp, .da(~qg7[23:11]), .db(g7), .dp, .sa(s9), .ta(t9), .rb(rr), .slo, .shi, .tlo, .thi
   );
 
   logic [47:0] xs, xt;
-  logic [27:0] ls, lt;
   logic [5:0]  us, ut;
   always_ff @(posedge clk) begin
     c10 <= c9;
-    // x = floor(s r / 2^19): one pass, or (high r) << 7 + (low r) >> 19
-    if (c10.two && !c10.pass) begin
-      ls <= ps[46:19];
-      lt <= pt[46:19];
-    end
-    if (!c10.two) begin
-      xs <= 48'(ps >>> 19);
-      xt <= 48'(pt >>> 19);
-    end else if (c10.pass) begin
-      xs <= 48'(ps <<< 7) + {20'd0, ls};
-      xt <= 48'(pt <<< 7) + {20'd0, lt};
-    end
-    // y = ((x << 29) >>> u)[24:0]: divide u = tk + e - 1 (the shift by tk + e - 30), TCA u = tk + 29 (gx_tc_aff)
-    us  <= c10.mode == 2'd1 ? 6'(c10.tks) + 6'd29 : 6'(c10.tks) + c10.e;
-    ut  <= c10.mode == 2'd1 ? 6'(c10.tkt) + 6'd29 : 6'(c10.tkt) + c10.e;
+    // x = floor(s r / 2^19)
+    xs  <= {shi, 7'd0} + {20'd0, slo[46:19]};
+    xt  <= {thi, 7'd0} + {20'd0, tlo[46:19]};
+    // y = ((x << 29) >>> u)[24:0]: divide u = tk + e - 1 (the shift by tk + e - 30), TCA u = tk + 23 (gx_tc_aff)
+    us  <= c10.mode == 2'd1 ? 6'(c10.tks) + 6'd23 : 6'(c10.tks) + c10.e;
+    ut  <= c10.mode == 2'd1 ? 6'(c10.tkt) + 6'd23 : 6'(c10.tkt) + c10.e;
     c11 <= c10;
   end
 
@@ -185,7 +170,7 @@ module crl_tsp_att_dl (
     vt  <= ut[2:0];
     c12 <= c11;
     if (rst) o_v <= 1'b0;
-    else o_v <= c12.v && c12.fin;
+    else o_v <= c12.v;
     o_k <= c12.k;
     o_s <= c12.mode == 2'd2 ? 25'd0 : 25'(ys >> vs);
     o_t <= c12.mode == 2'd2 ? 25'd0 : 25'(yt >> vt);

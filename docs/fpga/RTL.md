@@ -178,7 +178,7 @@ One 4x2 block a word: pixels x = 4 bx + (i & 3), y = 2 r + (i >> 2), i = 0..7 (t
 |---|---|---|
 | `prim` | 6 | setup slot |
 | `slot` | 2 | state slot |
-| `tile` | 9 | tx (bits 0-4), ty (bits 5-8) of the tile, from `pf_tile` |
+| `tile` | 10 | tx (bits 0-4), ty (bits 5-9) of the tile, from `pf_tile` (ty 0-16: 528 EFB lines; `TYW` 5) |
 | `r`, `bx` | 4, 3 | quad row, block column in the tile |
 | `m` | 8 | inside the 3 edges and the bbox (`mdl_walk_row` with the bbox applied) |
 | `z` | 8 x 24 | `mdl_walk_row`'s z of each pixel (clamped), whether covered or not |
@@ -187,7 +187,7 @@ One 4x2 block a word: pixels x = 4 bx + (i & 3), y = 2 r + (i >> 2), i = 0..7 (t
 
 ### 4.4 Span stream (isp_hsr -> tsp_att)
 
-COMMANDS.md 6.5's span item (142 bits) plus `slot` (2) and `tile` (9, as 4.3; tsp_att needs the tile origin for
+COMMANDS.md 6.5's span item (142 bits) plus `slot` (2) and `tile` (10, as 4.3; tsp_att needs the tile origin for
 `mdl_att_start`, the fog unit the EFB x). Spans come in the order the PE must apply them.
 
 ### 4.5 Z port (isp_hsr <-> pe's tile buffer)
@@ -213,7 +213,7 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
 | Field | Bits | What |
 |---|---|---|
 | `prim`, `slot` | 6, 2 | |
-| `qx`, `r`, `tile` | 4, 4, 9 | quad (qx, r) of tile `tile` (EFB x = 32 tx + 2 qx + (i & 1), for the fog) |
+| `qx`, `r`, `tile` | 4, 4, 10 | quad (qx, r) of tile `tile` (EFB x = 32 tx + 2 qx + (i & 1), for the fog) |
 | `m`, `fm`, `sm` | 4, 4, 4 | the span's mask, the fog coverage (COMMANDS.md 6.6), the sample mask: `fm` when fog is on and the state has a z texture op, else `m` (`q.mask` of `mdl_tsp_span`; tsp_att reads the fog type and z texture op from the state port) |
 | `pez`, `eot`, `last_prim` | 1 each | span flags |
 | `z` | 4 x 24 | |
@@ -272,7 +272,7 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
 |---|---|---|---|---|---|
 | isp_raster | 1 | 1,500 | 0 | 5 | edges and z of a 4x2 block a clock; the start products |
 | isp_hsr | 1 | 2,600 | 36 | 0 | depth test, field mask, tag buffer, batches, cutter, spans |
-| tsp_att | 1 | 4,200 | 12 | 12 | span -> quads, z / colours / texcoords, the divide |
+| tsp_att | 1 | 4,200 | 72 | 13 | span -> quads, z / colours / texcoords, the divide |
 | tex_addr | 1 | 2,800 | 4 | 0 | fetch plan, indirect chain, lod, level, wrap, texel lines |
 | tex_l1 | 1 | 2,600 | 52 | 0 | 32 KB 2-way, 8 banks, tags, miss queue, line fills |
 | tex_filt | 1 | 3,400 | 34 | 0 | decode, TLUT (4 copies), bilinear, trilinear |
@@ -283,7 +283,7 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
 | cp | 2 | 3,000 | 70 | 0 | ring, segments, tile sequencer, setup and state stores, per tile state |
 | mem | 2 | 1,000 | 8 | 0 | DDR3 arbiter, Avalon masters, tile load / store |
 | board | 2 | 2,800 | 16 | 0 | reserve: HPS bridges, IRQ, VI scan out, audio, registers |
-| **total** | | **35,500** | **279** | **17** | **84.7%** of 41,910 ALMs, 50% of the M10K, 15% of the DSP blocks |
+| **total** | | **35,500** | **339** | **18** | **84.7%** of 41,910 ALMs, 61% of the M10K, 16% of the DSP blocks |
 
 - pe: 4 lanes of `crl_pe` are 4 x 1,476 (section 9.2); with the fog blend as one product a channel
   (`s + ((c - s) f + 128 >> 8)`, COMMANDS.md 6.9, the same bits) a lane is 1,208 (measured in this flow), so 4
@@ -295,12 +295,13 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
 - The indirect matrix (`ind_px`, 11 x 9 products in logic) moved from tev to tex_addr (4.7): 700 ALMs.
 - M10K by use: tile buffers 24 (colour 2 x 4 banks of 256 x 24, z 2 x 8 banks of 128 x 24), texture L1 32 + tags
   8 + tap queue and line buffers 12, TLUT 32, tag buffers 32 (a quad row of 64 tags in a clock, 6.2) + span queue
-  4, plane store 12, texture level table 4, TEV quad FIFO 14 (64 quads of about 530 bits) + texel FIFO 4, setup
+  4, tsp_att 72 (6.3: its plane stores, queues and the lanes' delay lines are wide and shallow, M10K where MLAB
+  would cost about 1,000 ALMs), texture level table 4, TEV quad FIFO 14 (64 quads of about 530 bits) + texel FIFO 4, setup
   store 56 (4.1) + state store 4 + ring prefetch 4 + per-tile state 1 + spare 5, copy ring 2 + gamma 1 + line 1,
   fog ROMs 1, DDR3 FIFOs 8, VI and audio 16.
 - ALMs are the binding resource and the total has no contingency left at 85%: a module over its budget is paid
   for by another one's measured saving, or by a lane parameter, before it merges.
-- DSP: the ISP start products (5), the TSP start products and two divides a clock (12) (COMMANDS.md 6.8).
+- DSP: the ISP start products (5), the TSP start products and two divides a clock (13) (COMMANDS.md 6.8).
 - `fpga/synth/budget.txt` holds this table; `docs/fpga/AREA.md` is the ledger with the measured numbers.
 
 ## 6. Module specs
@@ -392,19 +393,23 @@ The TSP's front: span -> quads, the attributes of every quad, texcoords with the
   (4.2) for the fog type and the z texture op, which give the sample mask `sm` (4.6).
 - **Out:** the quad stream (4.6) at a quad a clock; the coordinate stream (4.7), a (quad, coordinate) word every
   4 / `DIV` clocks.
-- **How:** at a prim's first span in a tile, `pl_start` / `pl_ofs` / `pl_ofs_t` for every plane (products in a
-  `(* multstyle = "dsp" *)` start unit, shared over several clocks, double buffered against the previous prim).
-  Started planes (value, steps; z 46, colour 30, texcoord 47 bits) in a plane store (M10K / MLAB); the 4 pixel
-  offsets are cheap functions of the slopes (`pl_ofs`, `pl_ofs_t`) and need not be stored.
-  Per quad: `pl_quad` and `pl_px` adders, the clamps. Texcoords: per pixel the 60-bit uncovered value from a
-  covered one (`pl_px` with `c0`), `>> 14`, the leading one, `mdl_rcp21` (32 x 12 table, an 8 x 7, an 18 x 13
-  and a 13 x 13 product), `mul_sr` (27 x 21, the second pass for slivers: one more clock), the shift and
-  `gx_tc_wrap`; `gx_tc_aff` for TCA coordinates. Flat prims (no texcoord) run at a quad a clock.
-- **Params:** `DIV` 2 (divides a clock, pixels of one coordinate), `NCOL` 2, `NTC` 8.
-  **Latency:** quads within 8 clocks of their span; the divide pipeline about 8. **Rate:** a divided coordinate
-  takes 4 / `DIV` clocks a quad whatever its mask (the LOD needs all 4 pixels), where CACHES.md 10's sampler
-  takes one clock a covered quad row: quads with one covered row are divide-bound at `DIV` 2 (section 12).
-- **Budget:** 4,200 ALM, 12 M10K, 12 DSP (start 4-6, divides 2 x 3.5).
+- **How:** at a prim's first span in a tile, `pl_start` / `pl_ofs` / `pl_ofs_t` for every plane, texcoords too
+  (products in a `(* multstyle = "dsp" *)` start unit, a plane every 2 clocks; its jobs overlap: the next prim's
+  record is read while the last one's planes are in its pipe). Started planes in plane stores (M10K: the value,
+  the steps, the offsets). Per quad: `pl_quad` and `pl_px` adders, the clamps. Texcoords: a texcoord front a
+  plane a clock (`ceil(3 / NG)` of them, `NG = 4 / DIV`), per pixel the 60-bit uncovered value from a covered
+  one (`pl_px` with `c0`) as `b' + o[i] - 2^47 M` (one add a pixel), `>> 14`; then a divide lane a pixel a
+  clock: the leading one, `mdl_rcp21` (32 x 12 table, an 8 x 7 in logic, a 21 x 13 and a 13 x 13 product),
+  `mul_sr` as two 27 x 21 products side by side (no second pass), the shift and `gx_tc_wrap`; `gx_tc_aff` for TCA
+  coordinates. Flat prims (no texcoord) run at a quad a clock. Spans issue in order (the pe blends in that order),
+  so a span whose prim is not started yet holds the ones behind it: the start is hidden behind the span queue.
+- **Params:** `DIV` 2 (divides a clock, pixels of one coordinate), `NCOL` 1 (colour lanes of 4 channels: a 2
+  colour prim takes 2 clocks a quad, which the TEV takes anyway: it needs a stage for each colour, 12), `NTC` 8,
+  `TYW` 5. **Latency:** a quad 5 clocks after its issue, about 9 after its span when the prim is started; a
+  coordinate 21. **Rate:** a divided coordinate takes 4 / `DIV` clocks a quad whatever its mask (the LOD needs all
+  4 pixels; 1 at `DIV` 4, 5 at `DIV` 1, whose one front takes 3 clocks for a task's planes), where CACHES.md 10's
+  sampler takes one clock a covered quad row: quads with one covered row are divide-bound at `DIV` 2 (section 12).
+- **Budget:** 4,200 ALM, 72 M10K, 13 DSP (start 1.5, divides 2 x 5.5).
 - **Tests:** random prims (the fuzz generator: perspective, q != 1, slivers that need the second pass, TC0,
   TCA, 0-2 colours, 0-8 coordinates) and random spans over them; every quad's z, zf, clr and tc of all 4 pixels
   against `mdl_att_quad`. The fuzz's `mdl_ms.div` counts show the second pass is reached. Golden: spans taken
@@ -597,7 +602,7 @@ build the benches (SIM.md 1).
 
 ## 8. Synthesis flow (fpga/synth)
 
-    fpga/synth/synth.sh [--pnr] [--save] [-P name=value] <key> <top> <files...>
+    fpga/synth/synth.sh [--pnr] [--save] [--hier] [-P name=value] <key> <top> <files...>
     fpga/synth/ledger.py [--check]
 
 - `synth.sh`: sv2v, then yosys `synth_intel_alm -family cyclonev -noiopad -noclkbuf` (flattened), products to
@@ -605,7 +610,11 @@ build the benches (SIM.md 1).
   (27x27 + 18x18 / 2 + 9x9 / 3) and the LUT levels (`depth.py`). `--pnr` builds a register harness around the
   top (`harness.py`: every input from a shift chain, every output into a loadable shift chain, so every path is
   register to register on 4 pins) and places and routes it with nextpnr-mistral on the 5CSEBA6U23I7: routed or
-  not, and its fmax. `--save` writes `fpga/synth/results/<key>.txt`.
+  not, and its fmax. `--save` writes `fpga/synth/results/<key>.txt`. `--hier` synthesizes w/o flattening and
+  prints each module's counts (`hier.py`, the same estimate; for finding where the ALMs go, not a result).
+- Memories: a memory w/ `(* ramstyle = "M10K" *)` is mapped to M10K whatever its depth (`m10k.txt`, yosys's
+  rules w/o the efficiency floor), so wide shallow stores need not take MLAB (half an ALM a 32x1 cell in the
+  estimate); others as yosys chooses.
 - Host limits: each job runs under `nice`, a 6 GB address-space cap (`NGC_SYNTH_MEM`), and at most 2 at a time
   on the host (`flock` on `NGC_SYNTH_LOCK`.0 / .1, default `/tmp/ngc-synth.lock`). yosys on a wave 1 module
   takes seconds; nextpnr-mistral 10-60 s and 1.3-1.7 GB.
@@ -707,7 +716,8 @@ measurement, and all of them want the profiler (`gx_prf`) run on Rayman 3 before
   `--tev-par 1` for r0's figures. A second stage a clock is about 2,000 more ALMs, which do not fit; the profiler
   should count stages per quad (flat and textured) first.
 - **The divide** at `DIV` 2 takes 2 clocks a divided coordinate a quad even when one quad row is covered
-  (6.3); `DIV` 4 is +7 DSP blocks (which fit) and about 1,000 ALMs (which do not).
+  (6.3); `DIV` 4 (1 clock) is +11 DSP blocks (which fit) and about 1,200 ALMs (2 lanes and a texcoord front, which
+  do not).
 - **Copies.** An XFB copy of 640 x 448 is 287 k pixels: 1.4 ms at 2 px a clock, 8.6% of a 60 Hz frame, on top of
   the fill; it reads the stored tiles from DDR3 (COMMANDS.md 15.6 fuses it into the tile store).
 - **ISP start.** A prim reference costs at least 6 clocks (its 22 record words, 6.1).

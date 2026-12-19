@@ -5,12 +5,14 @@
 //   z (words 16-21: k, sx, sy s64) -> dx, dy, dx + dy, the 4 pixel offsets (bits 45-14), v (43 bits)
 //   colour c, component k (22 + 12 c + 3 k: k, sx, sy s32) -> the same at 27 bits, offsets bits 29-14
 //   tk (46, 47), the shifts of the coordinates
-//   texcoord t, plane j (48 + 18 t + 6 j: s, t, q; TCA coordinates have no q, TC0 ones no planes) -> {sy, sx, k >> 3}
-//     (58, 58, 44 bits) as they are: the texcoord path multiplies them per quad and makes the offsets (pl_ofs_t)
+//   texcoord t, plane j (48 + 18 t + 6 j: s, t, q; TCA coordinates have no q, TC0 ones no planes) -> v (44 bits),
+//     3 sx, 3 sy and their sum mod 2^58 (the steps are their low 44 bits, pl_ofs_t's offsets their bits 57-12)
 // v = k >> 3 + sx 3i + sy 3j: one crl_tsp_att_smul (dsp), sx in one clock, sy in the next. The low 3 bits of k (the
 // planes' lo) never reach an output bit (every offset's low 14 bits are 0), so they are not kept. Each value is
-// written to its store when it is made (steps at m2, offsets at m3, v at m4, a texcoord's word at m0), then the
-// context's meta word (mw_*) and done. One job at a time: 2 clocks a plane + about 10 (header, PR_LAT, pipe).
+// written to its store when it is made (steps at m2, offsets at m3, v and a texcoord's word at m4), then the
+// context's meta word (mw_*) and done. Jobs overlap: the next job's header is read as soon as the last plane's reads
+// are out (the planes in the pipe carry their context, the meta word is taken with the last one), so a job is
+// 2 clocks a plane + about 5 (the header and PR_LAT), its planes' writes done about 6 clocks after its last read.
 // after polly2-rtl polly2-core/rtl/setup/tsp_setup_stream.sv (planes streamed through shared product units, one
 // plane every 2 clocks); the arithmetic is mdl_pl.cpp's integers.
 (* multstyle = "logic" *)
@@ -18,6 +20,7 @@ module crl_tsp_att_start #(
   parameter  int NTC    = 8,
   parameter  int CTX    = 8,
   parameter  int PR_LAT = 2,
+  parameter  int TYW    = 5,
   localparam int CW     = $clog2(CTX),
   localparam int TW     = $clog2(NTC)
 ) (
@@ -28,32 +31,39 @@ module crl_tsp_att_start #(
   output logic          j_rdy,
   input  logic [5:0]    j_prim,
   input  logic [CW-1:0] j_ctx,
-  input  logic [8:0]    j_tile,
+  input  logic [4+TYW:0] j_tile,
   // setup store
   output logic          pr_re,
   output logic [5:0]    pr_slot,
   output logic [5:0]    pr_q,
   input  logic [127:0]  pr_d,
   // z / colour planes: p 0 z, 1 + 4 c + k colour c component k; e {dxy, dy, dx} 43 bits each (colours: the low 27),
-  // o the offsets {o3, o2, o1, o0}, bits 45-14 (colours: the low 16 of each, bits 29-14), v 43 bits (colours 27)
+  // o the offsets {o3, o2, o1, o0}, bits 45-14 (colours: the low 16 of each, bits 29-14), v 43 bits (colours 27);
+  // each w/ its context
   output logic          ew_v,
   output logic          ow_v,
   output logic          vw_v,
   output logic [3:0]    ew_p,
   output logic [3:0]    ow_p,
   output logic [3:0]    vw_p,
-  output logic [CW-1:0] zw_ctx,
+  output logic [CW-1:0] ew_ctx,
+  output logic [CW-1:0] ow_ctx,
+  output logic [CW-1:0] vw_ctx,
   output logic [128:0]  ew_d,
   output logic [127:0]  ow_d,
   output logic [42:0]   vw_d,
-  // texcoord planes: address {ctx, t, j} (j: s t q), {sy, sx, k >> 3}: the slopes 58 bits (12 s mod 2^60), k 44
+  // texcoord planes: address {ctx, t, j} (j: s t q), the steps {3 (sx + sy), 3 sy, 3 sx} mod 2^58 (at m2) and v
+  // (44 bits, at m4)
   output logic          tw_v,
   output logic [CW+TW+1:0] tw_a,
-  output logic [159:0]  tw_d,
-  // the context's meta word {tk_t, tk_s, tca, tc0, ntex, ncol, 3j, 3i}
+  output logic [173:0]  tw_d,
+  output logic          tv_v,
+  output logic [CW+TW+1:0] tv_a,
+  output logic [43:0]   tv_d,
+  // the context's meta word {tk_t, tk_s, tca, tc0, ntex, ncol}
   output logic          mw_v,
   output logic [CW-1:0] mw_ctx,
-  output logic [107:0]  mw_d,
+  output logic [85:0]   mw_d,
   output logic          dn_v,
   output logic [CW-1:0] dn_ctx
 );
@@ -61,18 +71,18 @@ module crl_tsp_att_start #(
 
   // ------------------------------------------------------------------------------------------------ jobs
   logic          jf_v, jf_pop, jf_full;
-  logic [14+CW:0] jf_q;
+  logic [10+TYW+CW:0] jf_q;
 
-  crl_fifo #(.W(15 + CW), .LG(2)) jf (
+  crl_fifo #(.W(11 + TYW + CW), .LG(2)) jf (
     .clk, .rst, .push(j_v && j_rdy), .d({j_prim, j_ctx, j_tile}), .full(jf_full), .pop(jf_pop), .v(jf_v), .q(jf_q)
   );
   assign j_rdy = !jf_full;
 
-  // the job being run
+  // the job being read
   logic          busy;
   logic [5:0]    prim;
   logic [CW-1:0] ctx;
-  logic [8:0]    tile;
+  logic [4+TYW:0] tile;
 
   // header: the flags decoded, 3i 3j
   logic          hdr_ok;
@@ -83,7 +93,7 @@ module crl_tsp_att_start #(
   logic [31:0]   tk_s, tk_t;
 
   // ------------------------------------------------------------------------------------------------ the walker
-  // ws: 0 idle, 1 header q0, 2 header q3, 3 a plane's first quad, 4 its second, 5 waiting for the pipe
+  // ws: 0 idle, 1 header q0, 2 header q3, 3 a plane's first quad, 4 its second
   logic [2:0] ws;
   logic [1:0] pk;
   logic [2:0] pa;
@@ -150,13 +160,14 @@ module crl_tsp_att_start #(
   end
 
   // reads in flight: what each one is (1 q0, 2 q3, 3 a plane's first quad, 4 its second, 5 the second of the job's
-  // last plane), and the plane of the second
+  // last plane), and the plane of the second, its context
   typedef struct packed {
-    logic [2:0] t;
-    logic [1:0] k;
-    logic [2:0] a;
-    logic [1:0] b;
-    logic [1:0] o;
+    logic [2:0]    t;
+    logic [1:0]    k;
+    logic [2:0]    a;
+    logic [1:0]    b;
+    logic [1:0]    o;
+    logic [CW-1:0] c;
   } rtag_t;
   rtag_t rt, rq [PR_LAT];
 
@@ -185,7 +196,7 @@ module crl_tsp_att_start #(
         if (hdr_okd) begin
           pr_re = 1'b1;
           pr_q  = pw[7:2] + 6'd1;
-          rt    = '{t: 3'd4, k: pk, a: pa, b: pb, o: pw[1:0]};
+          rt    = '{t: 3'd4, k: pk, a: pa, b: pb, o: pw[1:0], c: ctx};
           if (rn_end) rt.t = 3'd5;
         end
       default: ;
@@ -215,9 +226,11 @@ module crl_tsp_att_start #(
         3'd3: ws <= 3'd4;
         3'd4:
           if (hdr_okd) begin
-            // the second read of the last plane also ends the job
-            if (rn_end) ws <= 3'd5;
-            else begin
+            // the second read of the last plane also ends the job: the next one's header is read now
+            if (rn_end) begin
+              ws   <= 3'd0;
+              busy <= 1'b0;
+            end else begin
               ws <= 3'd3;
               pk <= rn_k;
               pa <= rn_a;
@@ -225,11 +238,7 @@ module crl_tsp_att_start #(
               pw <= pword(rn_k, rn_a, rn_b);
             end
           end
-        default:
-          if (dn_v) begin
-            ws   <= 3'd0;
-            busy <= 1'b0;
-          end
+        default: ;
       endcase
     end
     if (jf_pop) {prim, ctx, tile} <= jf_q;
@@ -253,13 +262,15 @@ module crl_tsp_att_start #(
   logic [31:0]  pwd [6];
   assign ra  = rq[PR_LAT-1];
   assign win = {pr_d, wa};
-  // the plane's words from offset o (a plane of 6 words is at an even offset: o + n < 8 for every word used)
-  always_comb for (int n = 0; n < 6; n++) pwd[n] = win[3'(32'(ra.o) + n) * 32 +: 32];
+  // the plane's words from offset o (a plane of 6 words is at an even offset: o + n < 8 for every word used; only a
+  // colour plane's 3 words come from an odd one)
+  always_comb
+    for (int n = 0; n < 6; n++) pwd[n] = win[3'(32'(n < 3 ? ra.o : {ra.o[1], 1'b0}) + n) * 32 +: 32];
 
   // header decode
   logic [11:0] ii, jj;
   assign ii = {3'd0, tile[4:0], 4'd0} - pr_d[12:1];
-  assign jj = {4'd0, tile[8:5], 4'd0} - pr_d[44:33];
+  assign jj = {(8 - TYW)'(0), tile[4+TYW:5], 4'd0} - pr_d[44:33];
   always_ff @(posedge clk) begin
     if (rst) hdr_ok <= 1'b0;
     else if (jf_pop) hdr_ok <= 1'b0;
@@ -280,13 +291,17 @@ module crl_tsp_att_start #(
   end
 
   // ------------------------------------------------------------------------------------------------ the plane math
-  // m0: the plane's words (one plane every 2 clocks at most); the stage names are where a value is seen. lst: the
-  // job's last plane, which also writes the meta word and ends the job when it leaves the pipe
+  // m0: the plane's words (one plane every 2 clocks at most) w/ its context, 3i, 3j; the stage names are where a value
+  // is seen. lst: the job's last plane: the meta word is taken w/ it (its header and tk), written and done when it
+  // leaves the pipe. tk comes from its plane's words (the job's header clears it)
   logic          m0_v, m0_lst;
   logic [1:0]    m0_k;
   logic [2:0]    m0_a;
   logic [1:0]    m0_b;
+  logic [CW-1:0] m0_ctx;
+  logic [10:0]   m0_i3, m0_j3;
   logic [63:0]   m0_kk, m0_sx, m0_sy;
+  logic [85:0]   mt;
   always_ff @(posedge clk) begin
     if (rst) m0_v <= 1'b0;
     else m0_v <= ra.t == 3'd4 || ra.t == 3'd5;
@@ -294,6 +309,9 @@ module crl_tsp_att_start #(
     m0_k   <= ra.k;
     m0_a   <= ra.a;
     m0_b   <= ra.b;
+    m0_ctx <= ra.c;
+    m0_i3  <= i3;
+    m0_j3  <= j3;
     if (ra.k == K_C) begin
       m0_kk <= {{32{pwd[0][31]}}, pwd[0]};
       m0_sx <= {{32{pwd[1][31]}}, pwd[1]};
@@ -303,6 +321,14 @@ module crl_tsp_att_start #(
       m0_sx <= {pwd[3], pwd[2]};
       m0_sy <= {pwd[5], pwd[4]};
     end
+    if (ra.t == 3'd2) begin
+      tk_s <= 32'd0;
+      tk_t <= 32'd0;
+    end else if ((ra.t == 3'd4 || ra.t == 3'd5) && ra.k == K_TK) begin
+      tk_s <= pwd[0];
+      tk_t <= pwd[1];
+    end
+    if (m0_v && m0_lst) mt <= {tk_t, tk_s, tca, tc0, ntex, ncol};
   end
 
   // the offsets' x and y: 6 (s & ~(2^c - 1)), c 10 (z) / 11 (colours)
@@ -312,9 +338,9 @@ module crl_tsp_att_start #(
     return {u[43:0], 2'd0} + {u[44:0], 1'b0};
   endfunction
 
-  // plo + phi << 26 , mod 2^43
-  function automatic logic [42:0] comb(input logic signed [37:0] lo, input logic [17:0] hi);
-    return 43'({{6{lo[37]}}, lo}) + {hi[16:0], 26'd0};
+  // plo + phi << 26 , mod 2^44
+  function automatic logic [43:0] comb(input logic signed [37:0] lo, input logic [17:0] hi);
+    return 44'({{6{lo[37]}}, lo}) + {hi, 26'd0};
   endfunction
 
   logic signed [37:0] plo;
@@ -322,14 +348,17 @@ module crl_tsp_att_start #(
   logic               m1_v, m2_v, m3_v, m4_v, m1_lst, m2_lst, m3_lst, m4_lst;
   logic [1:0]         m1_k, m2_k, m3_k, m4_k;
   logic [3:0]         m1_p, m2_p, m3_p, m4_p;
-  logic [42:0]        m1_kk, m2_kk, m1_sy, m1_dx, m1_dy, m2_dx, m2_dy, m2_dxy;
+  logic [4:0]         m1_ab, m2_ab, m3_ab, m4_ab;
+  logic [CW-1:0]      m1_ctx, m2_ctx, m3_ctx, m4_ctx;
+  logic [10:0]        m1_j3;
+  logic [43:0]        m1_kk, m2_kk, m1_sy, m2_px, m3_vv, m3_py, m4_vv;
+  logic [57:0]        m1_dx, m1_dy, m2_dx, m2_dy, m2_dxy;
   logic [45:0]        m1_x, m1_y, m2_a, m2_b;
-  logic [42:0]        m2_px, m3_vv, m3_py, m4_vv;
   logic [127:0]       m3_o;
 
   // sx 3i at m0, sy 3j at m1: the products are seen at m1 and m2
   crl_tsp_att_smul sm (
-    .clk, .ce(1'b1), .a(m0_v ? {1'b0, m0_sx[42:0]} : {1'b0, m1_sy}), .b(m0_v ? i3 : j3), .plo, .phi
+    .clk, .ce(1'b1), .a(m0_v ? m0_sx[43:0] : m1_sy), .b(m0_v ? m0_i3 : m1_j3), .plo, .phi
   );
 
   always_ff @(posedge clk) begin
@@ -337,13 +366,16 @@ module crl_tsp_att_start #(
     else {m1_v, m2_v, m3_v, m4_v} <= {m0_v, m1_v, m2_v, m3_v};
     {m1_lst, m2_lst, m3_lst, m4_lst} <= {m0_lst, m1_lst, m2_lst, m3_lst};
     {m1_k, m2_k, m3_k, m4_k}         <= {m0_k, m1_k, m2_k, m3_k};
+    {m1_ctx, m2_ctx, m3_ctx, m4_ctx} <= {m0_ctx, m1_ctx, m2_ctx, m3_ctx};
+    {m1_ab, m2_ab, m3_ab, m4_ab}     <= {{m0_a, m0_b}, m1_ab, m2_ab, m3_ab};
     m1_p <= m0_k == K_Z ? 4'd0 : 4'd1 + {m0_a[1:0], m0_b};
     {m2_p, m3_p, m4_p} <= {m1_p, m2_p, m3_p};
-    // k >> 3 , 3 sx , 3 sy , the offsets' x and y
-    m1_kk <= m0_kk[45:3];
-    m1_sy <= m0_sy[42:0];
-    m1_dx <= m0_sx[42:0] + {m0_sx[41:0], 1'b0};
-    m1_dy <= m0_sy[42:0] + {m0_sy[41:0], 1'b0};
+    m1_j3 <= m0_j3;
+    // k >> 3 , 3 sx , 3 sy (mod 2^58: a texcoord's offsets are their bits 57-12) , the offsets' x and y
+    m1_kk <= m0_kk[46:3];
+    m1_sy <= m0_sy[43:0];
+    m1_dx <= m0_sx[57:0] + {m0_sx[56:0], 1'b0};
+    m1_dy <= m0_sy[57:0] + {m0_sy[56:0], 1'b0};
     m1_x  <= six(m0_sx, m0_k);
     m1_y  <= six(m0_sy, m0_k);
     // dx + dy , x + y , x - y , the sx product
@@ -362,34 +394,28 @@ module crl_tsp_att_start #(
     m4_vv <= m3_vv + m3_py;
   end
 
-  // writes: each value as it is made
-  assign zw_ctx = ctx;
+  // writes: each value as it is made, w/ its plane's context
   assign ew_v   = m2_v && (m2_k == K_Z || m2_k == K_C);
   assign ew_p   = m2_p;
-  assign ew_d   = {m2_dxy, m2_dy, m2_dx};
+  assign ew_ctx = m2_ctx;
+  assign ew_d   = {m2_dxy[42:0], m2_dy[42:0], m2_dx[42:0]};
   assign ow_v   = m3_v && (m3_k == K_Z || m3_k == K_C);
   assign ow_p   = m3_p;
+  assign ow_ctx = m3_ctx;
   assign ow_d   = m3_o;
   assign vw_v   = m4_v && (m4_k == K_Z || m4_k == K_C);
   assign vw_p   = m4_p;
-  assign vw_d   = m4_vv;
-  assign tw_v   = m0_v && m0_k == K_T;
-  assign tw_a   = {ctx, TW'(m0_a), m0_b};
-  assign tw_d   = {m0_sy[57:0], m0_sx[57:0], m0_kk[46:3]};
+  assign vw_ctx = m4_ctx;
+  assign vw_d   = m4_vv[42:0];
+  assign tw_v   = m2_v && m2_k == K_T;
+  assign tw_a   = {m2_ctx, TW'(m2_ab[4:2]), m2_ab[1:0]};
+  assign tw_d   = {m2_dxy, m2_dy, m2_dx};
+  assign tv_v   = m4_v && m4_k == K_T;
+  assign tv_a   = {m4_ctx, TW'(m4_ab[4:2]), m4_ab[1:0]};
+  assign tv_d   = m4_vv;
   assign mw_v   = m4_v && m4_lst;
-  assign mw_ctx = ctx;
-  assign mw_d   = {tk_t, tk_s, tca, tc0, ntex, ncol, j3, i3};
+  assign mw_ctx = m4_ctx;
+  assign mw_d   = mt;
   assign dn_v   = m4_v && m4_lst;
-  assign dn_ctx = ctx;
-
-  always_ff @(posedge clk) begin
-    if (m0_v && m0_k == K_TK) begin
-      tk_s <= m0_kk[31:0];
-      tk_t <= m0_kk[63:32];
-    end
-    if (jf_pop) begin
-      tk_s <= 32'd0;
-      tk_t <= 32'd0;
-    end
-  end
+  assign dn_ctx = m4_ctx;
 endmodule

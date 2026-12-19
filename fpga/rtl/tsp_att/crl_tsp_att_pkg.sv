@@ -29,6 +29,15 @@ package crl_tsp_att_pkg;
     {8'd208, 12'd3392}, {8'd221, 12'd3613}, {8'd233, 12'd3846}, {8'd248, 12'd4094}
   };
 
+  // a + b + c mod 2^44 as one carry chain: a 3:2 compressor (a lut a bit) first (yosys makes a 3 input add a lut
+  // ripple: 15 levels for 44 bits)
+  function automatic logic [43:0] add3(input logic [43:0] a, input logic [43:0] b, input logic [43:0] c);
+    logic [43:0] x, y;
+    x = a ^ b ^ c;
+    y = (a & b) | (a & c) | (b & c);
+    return x + {y[42:0], 1'b0};
+  endfunction
+
   function automatic logic [19:0] rcp_tab(input logic [4:0] i);
     return RCP_TAB[32'(i) * 20 +: 20];
   endfunction

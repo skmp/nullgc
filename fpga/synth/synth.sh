@@ -5,10 +5,13 @@
 #    --pnr           also place and route it w/ nextpnr-mistral in a register harness (harness.py) : routability ,
 #                    an approximate fmax
 #    --save          write fpga/synth/results/<key>.txt (else only the scratch dir)
+#    --hier          per module counts (no flatten , each module's alm estimate ; no levels , no pnr)
 #    -o dir          scratch dir (default $NGC_SYNTH_OUT/<key> , else /tmp/ngc-synth-$USER/<key>)
 #  sv2v (SV2V , PATH) turns the sv into verilog 2005 for yosys . yosys synth_intel_alm -family cyclonev -noiopad
 #  -noclkbuf . products go to dsp blocks only in modules marked (* multstyle = "dsp" *) (the divide , the plane
-#  starts) ; every other product is turned into logic (booth) , the owner's rule (8 bit-ish lerps in alms) . the
+#  starts) ; every other product is turned into logic (booth) , the owner's rule (8 bit-ish lerps in alms) . memories
+#  marked (* ramstyle = "M10K" *) go to M10K whatever their depth (m10k.txt : yosys' own rule wants 5 % of a block
+#  used , so a shallow wide store goes to MLAB , half an alm a 32x1 cell , where the device has M10K to spare) . the
 #  result : ALM estimate , FF , M10K , MLAB , DSP blocks , lut levels (depth.py) and , w/ --pnr , nextpnr's fmax (an
 #  approximate timing model , RTL.md 9) . results/<key>.txt is what the ledger (ledger.py -> docs/fpga/AREA.md) sums .
 #  every job runs w/ nice , a memory cap (NGC_SYNTH_MEM kB of address space , default 6 GB) and at most 2 at a time
@@ -19,19 +22,21 @@ root=$(cd "$here/../.." && pwd)
 params=()
 pnr=0
 save=0
+hier=0
 out=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-P) params+=("$2"); shift 2 ;;
 	--pnr) pnr=1; shift ;;
 	--save) save=1; shift ;;
+	--hier) hier=1; shift ;;
 	-o) out=$2; shift 2 ;;
 	-*) echo "synth.sh: unknown option $1" >&2; exit 2 ;;
 	*) break ;;
 	esac
 done
 if [ $# -lt 3 ]; then
-	sed -n '2,8p' "$0" >&2
+	sed -n '2,9p' "$0" >&2
 	exit 2
 fi
 key=$1
@@ -78,21 +83,30 @@ else
 fi
 cp=
 for p in "${params[@]}"; do cp="$cp chparam -set ${p%%=*} ${p#*=} $top;"; done
+nf=
+[ $hier = 1 ] && nf=-noflatten
 cat > s.ys <<EOF
 $rd
 $cp
-synth_intel_alm -family cyclonev -noiopad -noclkbuf -top $top -run begin:coarse
+synth_intel_alm -family cyclonev -noiopad -noclkbuf $nf -top $top -run begin:coarse
 proc
 opt_expr
 opt_clean
 wreduce
 booth A:multstyle=dsp %n
-synth_intel_alm -family cyclonev -noiopad -noclkbuf -top $top -run coarse:
+synth_intel_alm -family cyclonev -noiopad -noclkbuf $nf -top $top -run coarse:map_bram
+memory_bram -rules $here/m10k.txt a:ramstyle=M10K
+techmap -map +/intel_alm/common/bram_m10k_map.v
+synth_intel_alm -family cyclonev -noiopad -noclkbuf $nf -top $top -run map_bram:
 tee -q -o stat.txt stat
 tee -q -o stat.json stat -json
 write_json dut.json
 EOF
 run yosys -q -l yosys.log s.ys > /dev/null
+if [ $hier = 1 ]; then
+	python3 "$here/hier.py" stat.json | tee hier.txt
+	exit 0
+fi
 lv=$(run python3 "$here/depth.py" dut.json "$top")
 read -r a6 a5 a4 a3 a2 an aa ff m10k mlab m9 m18 m27 < <(python3 - "$top" <<'EOF'
 import json, sys
@@ -127,7 +141,10 @@ opt_expr
 opt_clean
 wreduce
 booth
-synth_intel_alm -family cyclonev -nodsp -top crl_h -run coarse:
+synth_intel_alm -family cyclonev -nodsp -top crl_h -run coarse:map_bram
+memory_bram -rules $here/m10k.txt a:ramstyle=M10K
+techmap -map +/intel_alm/common/bram_m10k_map.v
+synth_intel_alm -family cyclonev -nodsp -top crl_h -run map_bram:
 write_json h.json
 EOF
 		run yosys -q -l h.log h.ys > /dev/null

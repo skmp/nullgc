@@ -5,6 +5,7 @@
 //    slivers that take the divide's second pass , TC0 , TCA , 0-2 colours , 0-8 coordinates) , their spans from the
 //    coverage walk or random masks , interleaved , w/ last_prim (and its setup slot rewritten) , last_batch , eot ,
 //    more prims than contexts , random stalls on every stream
+//  +verilator+rand+reset+2 +verilator+seed+n : random initial registers (the _xr variant , --x-initial unique)
 //  tsp_att_tb --ngv file.ngv : golden vectors (docs/fpga/GOLDEN.md) through the model , every span it walks (the span
 //    hook) through the dut too
 #include "tb.h"
@@ -15,6 +16,23 @@
 #include <deque>
 
 typedef Vcrl_tsp_att V;
+
+//the dut's setup store latency (its PR_LAT , the variant's -G) and tile y bits (TYW)
+#ifndef TSP_PRLAT
+#define TSP_PRLAT 2
+#endif
+#ifndef TSP_TYW
+#define TSP_TYW 5
+#endif
+//DIV , NCOL : for the issue's clocks a quad (max(entries , coordinates x PER) , crl_tsp_att_tc)
+#ifndef TSP_DIV
+#define TSP_DIV 2
+#endif
+#ifndef TSP_NCOL
+#define TSP_NCOL 1
+#endif
+static const u32 NG = 4 / TSP_DIV, NF = (3 + NG - 1) / NG, P = (3 + NF - 1) / NF;
+static const u32 PER = NG > P + NG - 2 ? (NG > P ? NG : P) : (P + NG - 2 > P ? P + NG - 2 : P);
 
 struct sp_in
 {
@@ -41,7 +59,7 @@ static tb<V>* T;
 static tb_rng* R;
 static tb_args A;
 static u32 fails, shown;
-static u64 n_quads, n_crds, n_spans, n_two;
+static u64 n_quads, n_crds, n_spans, n_two, n_r16, n_slots;
 static u32 store[64][256];
 static gx_prim rec[64];
 static bool fog_on[4], z_tex[4];
@@ -101,6 +119,8 @@ static void expect(const sp_in& s)
 		{
 			n_two += mdl_att_quad(&a, p, qx, s.r, m, &e.q);
 			e.ncol = a.ncol;
+			u32 ne = TSP_NCOL == 1 && a.ncol == 2 ? 2 : 1;
+			n_slots += ne > a.ntex * PER ? ne : a.ntex * PER;
 			for (u32 t = 0; t < a.ntex; t++)
 			{
 				x_crd c;
@@ -242,7 +262,7 @@ static void step()
 	v->q_rdy = !R->pct(A.stall);
 	v->c_rdy = !R->pct(A.stall);
 	u64 c = T->clk;
-	const auto& h = hist[(c + 8 - 2) & 7];
+	const auto& h = hist[(c + 8 - TSP_PRLAT) & 7];
 	for (u32 i = 0; i < 4; i++)
 		v->pr_d[i] = h.v ? store[h.slot][h.q * 4 + i] : (u32)R->next();
 	v->eval();
@@ -256,6 +276,7 @@ static void step()
 			printf("%8llu span prim %u tile %u r %u mask %016llX lastb %u eot %u lastp %u\n", (unsigned long long)T->clk, in.front().prim,
 			       in.front().tile, in.front().r, (unsigned long long)in.front().mask, in.front().lastb, in.front().eot, in.front().lastp);
 		expect(in.front());
+		n_r16 += in.front().tile >> 5 >= 16;
 		in.pop_front();
 		n_spans++;
 	}
@@ -328,7 +349,7 @@ static bool fz_prim(gx_prim* p, u32* tile, gx_tri* t)
 		if (tile)
 		{
 			s32 X0 = (p->x0 + (s32)rq((u32)(p->x1 - p->x0 + 1))) & ~31, Y0 = (p->y0 + (s32)rq((u32)(p->y1 - p->y0 + 1))) & ~31;
-			if (Y0 > 480)
+			if (Y0 >> 5 >= (TSP_TYW > 4 ? 17 : 16))
 				continue;
 			*tile = (u32)(X0 / 32) | (u32)(Y0 / 32) << 5;
 		}
@@ -500,9 +521,10 @@ static void fuzz()
 				return;
 		}
 	}
-	printf("tsp_att_tb: seed %u : %u tiles , %u phases , %llu spans , %llu quads (%llu second passes) , %llu coordinates , %llu clocks : %u failures\n",
-	       A.seed, tiles, phases, (unsigned long long)n_spans, (unsigned long long)n_quads, (unsigned long long)n_two, (unsigned long long)n_crds,
-	       (unsigned long long)T->clk, fails);
+	printf("tsp_att_tb: seed %u : %u tiles , %u phases , %llu spans (%llu in tile row 16) , %llu quads (%llu px w/ mul_sr's two passes) , "
+	       "%llu coordinates , %llu clocks (%llu the quads' issue slots) : %u failures\n",
+	       A.seed, tiles, phases, (unsigned long long)n_spans, (unsigned long long)n_r16, (unsigned long long)n_quads, (unsigned long long)n_two,
+	       (unsigned long long)n_crds, (unsigned long long)T->clk, (unsigned long long)n_slots, fails);
 }
 
 //------------------------------------------------------------------------------------------------ golden
@@ -528,7 +550,7 @@ static void g_end_tile()
 static bool hk_span(mdl* m, const mdl_span* sp)
 {
 	u32 ty = m->tile / MDL_TX, tx = m->tile % MDL_TX;
-	if (ty > 15)
+	if (ty >> TSP_TYW)
 	{
 		g_skip++;
 		return false;
@@ -645,10 +667,10 @@ static int golden(const char* path)
 	g_end_tile();
 	drain();
 	gold_close(&g);
-	printf("tsp_att_tb: %s : %llu spans (%u in tile row 16 skipped , %u setup slots taken over) , %llu quads (%llu second passes) , "
-	       "%llu coordinates , %llu clocks : %u failures\n",
-	       path, (unsigned long long)n_spans, g_skip, g_remap, (unsigned long long)n_quads, (unsigned long long)n_two, (unsigned long long)n_crds,
-	       (unsigned long long)T->clk, fails);
+	printf("tsp_att_tb: %s : %llu spans (%llu in tile row 16 , %u skipped , %u setup slots taken over) , %llu quads (%llu px w/ mul_sr's two passes) , "
+	       "%llu coordinates , %llu clocks (%llu the quads' issue slots) : %u failures\n",
+	       path, (unsigned long long)n_spans, (unsigned long long)n_r16, g_skip, g_remap, (unsigned long long)n_quads, (unsigned long long)n_two, (unsigned long long)n_crds,
+	       (unsigned long long)T->clk, (unsigned long long)n_slots, fails);
 	u32 err = m->err;
 	mdl_term(m);
 	delete m;
@@ -664,15 +686,18 @@ int main(int argc, char** argv)
 	for (int i = 1; i < argc; i++)
 		if (i + 1 < argc && !strcmp(argv[i], "--ngv"))
 			ngv = argv[++i];
+		else if (!strncmp(argv[i], "+verilator+", 11))
+			continue;
 		else if (n < 16)
 			av[n++] = argv[i];
 	if (!tb_parse(&A, n, av))
 		return 2;
 	Verilated::commandArgs(argc, argv);
+	tb_argc = argc;
+	tb_argv = argv;
 	T = new tb<V>;
 	R = new tb_rng(A.seed);
-	for (u32 s = 0; s < 4; s++)
-		set_state(s, false, false);
+	//the state slots from the reset (fog off , no z texture) : the x random variant's registers start random
 	if (ngv)
 	{
 		A.stall = A.stall > 10 ? 10 : A.stall;
