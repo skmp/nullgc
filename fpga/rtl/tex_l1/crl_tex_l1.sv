@@ -17,18 +17,24 @@
 // ones stale, 4 the stale ones), taken while inv_rdy (the tag side idle); taps wait while inv_v is up. idle: nothing
 // in flight (a copy waits for it before it writes memory).
 //
+// Order: the cache state and the groups equal the model's (mdl_tex.cpp fetch: tap by tap, a then a2, every tap)
+// when an RGBA8 word's sets hold a lines only or a2 lines only (guest RAM: a2 = a + 1, the a lines of one parity),
+// or each tap's a2 is in its a's set and no two a lines share one (TMEM w/ the odd lines a multiple of 16 KB from
+// the even ones); RTL.md 6.5. A word w/ two lines in one set runs its passes w/o dedup (each tap its own tag op, in
+// tap order per set); otherwise a pass's lines go once (repeats of the one line of a set don't change it).
+//
 // Rates: a pass a clock when its distinct lines fall in distinct tag banks (a round) and its groups in distinct data
-// banks; a 4-tap bilinear footprint of 16-bit texels over 2 x 2 lines reads in one clock. Hit latency 9 clocks
-// from the accept to the output word (W, P, tag read, T1, M, queue write, H load, bank read, O). Misses: NFILL
-// lines in flight, the ring slots reserved by the round that misses; the queue (QD rounds) keeps hits flowing
-// behind them.
+// banks; a round a clock more a bank conflict (crl_tex_l1_tag's hb; tex_l1 --rate). The fill credits come back 2
+// clocks after a round's issue: NFILL 8 keeps all-hit rounds of 4 lines at a clock. Hit latency 9 clocks from the
+// accept to the output word (W, P, tag read, T1, T2, queue write, H load, bank read, O). Misses: NFILL lines in
+// flight, the ring slots reserved by the round that misses; the queue (QD rounds) keeps hits flowing behind them.
 module crl_tex_l1 #(
   parameter  int PX    = 2,
   parameter  int PLW   = 64,
   parameter  int KB    = 32,
   parameter  int WAYS  = 2,
   parameter  int BANKS = 8,
-  parameter  int NFILL = 4,
+  parameter  int NFILL = 8,
   parameter  int QD    = 32,
   localparam int NS    = PX * 4,
   localparam int SL    = $clog2(NS),
@@ -99,20 +105,27 @@ module crl_tex_l1 #(
     end
   end
 
-  // payload: every field but the addresses , one a word , popped with its last output word
-  logic          p_v, p_pop, t_go, tg_rdy;
-  logic [PW-1:0] p_q;
+  // payload: every field but the addresses , one a word , popped with its last output word ; written a clock after
+  // the accept (pq_*: t_go doesn't reach the FIFO , the output is 9 clocks away)
+  logic          p_v, p_pop, t_go, tg_rdy, pq_v;
+  logic [PW-1:0] p_q, pq_d;
   logic [QA:0]   p_cnt;
-  // pn: payload words held (a counter , not the FIFO's pointer difference: t_rdy stays shallow)
+  // pn: payload words held and the one in pq (a counter , not the FIFO's pointer difference: t_rdy stays shallow)
   logic [QA:0] pn;
-  assign t_go = t_v && tg_rdy;
+  assign t_go  = t_v && tg_rdy;
   assign t_rdy = tg_rdy;
-  always_ff @(posedge clk)
-    if (rst) pn <= '0;
-    else pn <= pn + (QA + 1)'(t_go) - (QA + 1)'(p_pop);
+  always_ff @(posedge clk) begin
+    if (t_go) pq_d <= {t_tv, t_tm, t_two, t_keep, t_fmt, t_n, t_pl};
+    if (rst) begin
+      pq_v <= 1'b0;
+      pn   <= '0;
+    end else begin
+      pq_v <= t_go;
+      pn   <= pn + (QA + 1)'(pq_v) - (QA + 1)'(p_pop);
+    end
+  end
   crl_tex_l1_fifo #(.W(PW), .D(QD), .FWD(0)) u_pl (
-    .clk(clk), .rst(rst), .push(t_go), .d({t_tv, t_tm, t_two, t_keep, t_fmt, t_n, t_pl}), .pop(p_pop), .v(p_v),
-    .q(p_q), .cnt(p_cnt)
+    .clk(clk), .rst(rst), .push(pq_v), .d(pq_d), .pop(p_pop), .v(p_v), .q(p_q), .cnt(p_cnt)
   );
   assign {o_tv, o_tm, o_two, o_keep, o_fmt, o_n, o_pl} = p_q;
   assign p_pop = o_v && o_rdy && (o_hi || !o_two);
@@ -127,7 +140,7 @@ module crl_tex_l1 #(
   logic [127:0]        h_d;
 
   crl_tex_l1_tag #(.PX(PX), .SB(SB), .NFL(NFL), .QA(QA), .QD(QD)) u_tag (
-    .clk(clk), .rst(rst), .t_v(t_v), .t_rdy(tg_rdy), .t_ok(pn != (QA + 1)'(QD)), .t_tv(t_tv), .t_tm(t_tm),
+    .clk(clk), .rst(rst), .t_v(t_v), .t_rdy(tg_rdy), .t_ok(pn + (QA + 1)'(pq_v) != (QA + 1)'(QD)), .t_tv(t_tv), .t_tm(t_tm),
     .t_two(t_two), .t_keep(t_keep), .t_a(t_a), .t_a2(t_a2), .t_pg(pg), .f_ret(h_free), .q_ret(q_pop),
     .inv_v(inv_v), .inv_rdy(inv_rdy), .inv_kind(inv_kind), .inv_lo(inv_lo), .inv_hi(inv_hi), .m_miss(a_miss),
     .m_key(a_key), .m_way(a_way), .e_push(q_push), .e_d(q_d), .busy(tbusy)
@@ -146,12 +159,12 @@ module crl_tex_l1 #(
     .f_re(h_re), .f_beat(h_beat), .f_d(h_d), .f_free(h_free), .o_v(o_v), .o_rdy(o_rdy), .o_d(o_d), .o_hi(o_hi),
     .busy(dbusy)
   );
-  assign idle = !tbusy && !fbusy && !dbusy && !p_v && !q_v && inv_rdy;
+  assign idle = !tbusy && !fbusy && !dbusy && !p_v && !pq_v && !q_v && inv_rdy;
 
 `ifndef SYNTHESIS
-  initial begin
-    if (WAYS != 2 || BANKS != 8 || SB < 4 || NFILL != (1 << NFL) || QD != (1 << QA))
-      $fatal(1, "crl_tex_l1: unsupported geometry");
+  // at elaboration (lint too) ; NFILL >= 4: a round can miss 4 lines (its credits , the ring's slot match)
+  if (WAYS != 2 || BANKS != 8 || SB < 9 || NFILL < 4 || NFILL != (1 << NFL) || QD != (1 << QA)) begin : g_bad
+    $fatal(1, "crl_tex_l1: unsupported geometry");
   end
 `endif
 endmodule

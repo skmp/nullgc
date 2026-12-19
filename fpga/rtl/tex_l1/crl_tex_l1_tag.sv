@@ -6,14 +6,15 @@
 // banks are written in queue order at the head, where every older entry has read the line the fill replaces.
 //
 // Geometry: 32-byte lines, 2^SB sets x 2 ways (the model's set = line & (2^SB - 1), mdl_tex.cpp line_rd), LRU with
-// an empty way first (way 1 when both are). Tag bank = line[1:0] ^ line[3:2], its index line[SB-1:2]; a bank word
+// an empty way first (way 1 when both are). Tag bank = line[1:0] ^ hb(line[SB-1:2]), its index line[SB-1:2]; a bank word
 // is {mru, way 1, way 0}, a way {v, tag, keep, stale}, the tag {space, line[20:SB]}. Each tap rewrites its line's
 // keep (map keep, 0 in tmem) and the set's mru, as line_rd does.
 //
 // Stages: W (the word) -> [pass, dedup] -> P -> [a round: the first pending leader of each bank] -> tag read ->
-// T1 [compare, way, victim, write back] -> M [misses, entry] -> queue. A round issues only with room for its worst
+// T1 [compare, victim] -> T2 [way, write back, misses, entry] -> queue. A round issues only with room for its worst
 // case: queue space and a free fill slot for each of its lines, so a committed round never fails (no replay). A
-// bank op forwards the write of the op before it (the old word rule, RTL.md 3.4).
+// bank op forwards the writes of the two ops before it (the one in T2 now , the one written as its read was issued:
+// the old word rule, RTL.md 3.4).
 //
 // Invalidate (mdl_tc_drop's kinds): 0 RAM lines, 1 TMEM lines, 2 all, 3 RAM lines overlapping [lo, hi) (dropped, or
 // marked stale when keep), 4 the stale lines. Taken when the tag side is idle (the queue and the fills may still
@@ -21,8 +22,9 @@
 // runs the range's lines through the tag pipeline, 4 a clock (4 aligned lines are in the 4 banks), as lookups that
 // drop or mark what they hit. Reset runs kind 2.
 //
-// Credits (cr , qn) are counters: a round reserves a fill slot a line at issue, T1 + 1 gives back the hits, a slot
-// comes back when the head has written its line; the queue count goes up at issue and down at the pop.
+// Credits (cr , qn) are counters: a round reserves a fill slot a line at issue, its hits come back from T2 (t2_nh,
+// counted by that clock's go: a 2 clock loop , 2 rounds of 4 lines in flight w/ NFILL 8 keep the rate when they
+// hit), a slot comes back when the head has written its line; the queue count goes up at issue and down at the pop.
 // Copies must wait for the top's idle before they write memory: a fill in flight reads memory.
 module crl_tex_l1_tag #(
   parameter  int PX  = 2,
@@ -31,6 +33,7 @@ module crl_tex_l1_tag #(
   parameter  int QA  = 5,
   parameter  int QD  = 32,
   localparam int NS  = PX * 4,
+  localparam int NF  = 1 << NFL,
   localparam int SL  = $clog2(NS),
   localparam int LA  = 21,
   localparam int TW  = 1 + LA - SB,
@@ -71,14 +74,29 @@ module crl_tex_l1_tag #(
   output logic [EW-1:0]            e_d,
   output logic                     busy
 );
-  // the lowest set bit of x , and x has two or more (LUTs , no carry chain)
+  // the lowest set bit of x , and x has two or more: in halves of 4 (a LUT level each , then one for the halves ; a
+  // prefix chain would be NS levels deep)
+  function automatic logic [3:0] low4(logic [3:0] x);
+    low4 = {x[3] && x[2:0] == '0, x[2] && x[1:0] == '0, x[1] && !x[0], x[0]};
+  endfunction
+  function automatic logic two4(logic [3:0] x);
+    two4 = (x[0] && x[1]) || (x[0] && x[2]) || (x[0] && x[3]) || (x[1] && x[2]) || (x[1] && x[3]) || (x[2] && x[3]);
+  endfunction
   function automatic logic [NS-1:0] lowest(logic [NS-1:0] x);
-    for (int s = 0; s < NS; s++) lowest[s] = x[s] && (x & ((NS'(1) << s) - 1'b1)) == '0;
+    for (int h = 0; h < NS / 4; h++) lowest[h*4+:4] = (x & ((NS'(1) << (h * 4)) - 1'b1)) == '0 ? low4(x[h*4+:4]) : 4'b0;
   endfunction
   function automatic logic two(logic [NS-1:0] x);
-    logic [NS-1:0] t;
-    for (int s = 0; s < NS; s++) t[s] = x[s] && (x & ((NS'(1) << s) - 1'b1)) != '0;
-    two = |t;
+    logic [NS/4-1:0] a, t;
+    for (int h = 0; h < NS / 4; h++) begin
+      a[h] = |x[h*4+:4];
+      t[h] = two4(x[h*4+:4]);
+    end
+    two = |t || two4(4'(a));
+  endfunction
+  // the tag bank of a line: line[1:0] ^ a hash of its index line[SB-1:2] (x) , searched over 2 x 2 footprints (16
+  // bit corners , rgba8's a lines , pitches 1-256 , powers of 2 weighted): 1.32 rounds a footprint , 1.64 w/ x[1:0]
+  function automatic logic [1:0] hb(logic [BI-1:0] x);
+    hb = {x[4] ^ x[6], x[1] ^ x[3] ^ x[4] ^ x[5] ^ x[6]};
   endfunction
 
   // ------------------------------------------------------------------------------------------------ W
@@ -88,20 +106,29 @@ module crl_tex_l1_tag #(
   logic [NS-1:0][1:0]    w_pg;
   logic [NS-1:0][NS-1:0] w_eq, t_eq;
   logic [NS-1:0]         w_lead, t_lead;
+  logic                  t_cf;
   logic [NS-1:0][3:0]    w_bo, w_bo2, t_bo, t_bo2;
   logic                  p_load, w_last, inv_busy;
 
   // line equality , computed as the word comes in: a pass's lines are equal when their a lines are (a2 is a + 1 in
   // guest RAM and the odd base + the same block offset in TMEM , mdl_tex_addr)
+  // a set conflict (t_cf): two lines of the word in one set ; the passes then run w/o dedup (below)
   always_comb begin
     t_eq = '0;
+    t_cf = 1'b0;
     for (int s = 0; s < NS; s++)
-      for (int j = 0; j < s; j++) t_eq[s][j] = t_tv[j] && t_a[j] == t_a[s];
+      for (int j = 0; j < s; j++) begin
+        logic se, he;
+        se        = t_a[j][SB-1:0] == t_a[s][SB-1:0];
+        he        = t_a[j][LA-1:SB] == t_a[s][LA-1:SB];
+        t_eq[s][j] = t_tv[j] && se && he;
+        t_cf      = t_cf || (t_tv[j] && t_tv[s] && se && !he);
+      end
     // the leaders and their tag banks (one hot , both passes)
     for (int s = 0; s < NS; s++) begin
       t_lead[s] = t_tv[s] && t_eq[s] == '0;
-      t_bo[s]   = 4'(1) << (t_a[s][1:0] ^ t_a[s][3:2]);
-      t_bo2[s]  = 4'(1) << (t_a2[s][1:0] ^ t_a2[s][3:2]);
+      t_bo[s]   = 4'(1) << (t_a[s][1:0] ^ hb(t_a[s][SB-1:2]));
+      t_bo2[s]  = 4'(1) << (t_a2[s][1:0] ^ hb(t_a2[s][SB-1:2]));
     end
   end
 
@@ -117,8 +144,8 @@ module crl_tex_l1_tag #(
       w_a    <= t_a;
       w_a2   <= t_a2;
       w_pg   <= t_pg;
-      w_eq   <= t_eq;
-      w_lead <= t_lead;
+      w_eq   <= t_cf ? '0 : t_eq;
+      w_lead <= t_cf ? t_tv : t_lead;
       w_bo   <= t_bo;
       w_bo2  <= t_bo2;
     end
@@ -158,7 +185,7 @@ module crl_tex_l1_tag #(
   logic [NS-1:0][1:0]    p_pg, p_tb;
   logic [NS-1:0][SL-1:0] p_ld, p_gl;
   logic [3:0]            p_bv;
-  logic [2:0]            p_lc, t1_lc;
+  logic [2:0]            p_lc;
 
   // a round: per bank the first pending leader (sel , registered: the lowest set bit , x & -x , of the next state)
   logic [3:0][NS-1:0] sel, a_sel, b_sel, n_sel;
@@ -170,11 +197,20 @@ module crl_tex_l1_tag #(
     for (int s = 0; s < NS; s++) srv[s] = p_sv[s] && iss[p_ld[s]];
   end
   // room for the worst case: every line of the round and of the one committing; a queue word for each
-  // credits: cr fill slots not taken or reserved (a round reserves a slot a line , T1 + 1 gives back the hits) , qn
+  // credits: cr fill slots not taken or reserved (a round reserves a slot a line , its hits come back from T2 ,
+  // counted by the go of that clock) , qn
   // queue words issued and not popped
-  logic [NFL+1:0] cr;
+  // cr is a thermometer (cr[k]: more than k slots) , so go's test and the update are muxes , no carry chains
+  logic [NF-1:0]  cr, crt, cru;
   logic [QA:0]    qn;
-  assign go     = p_v && !inv_busy && cr >= (NFL + 2)'(p_lc) && qn != (QA + 1)'(QD);
+  logic [2:0]     t2_nh, cu;
+  always_comb begin
+    // crt: w/ the hits back this clock ; cru: w/ the slot freed too (the update before the take)
+    cu  = t2_nh + 3'(f_ret);
+    crt = (cr << t2_nh) | ((NF'(1) << t2_nh) - 1'b1);
+    cru = (cr << cu) | ((NF'(1) << cu) - 1'b1);
+  end
+  assign go     = p_v && !inv_busy && (p_lc == '0 || crt[NFL'(p_lc - 1'b1)]) && qn != (QA + 1)'(QD);
   assign p_load = w_v && (!p_v || (go && p_last));
 
   // the next round's banks , lines and last , for a new pass (a) and for what this round leaves (b) ; go and p_load
@@ -186,7 +222,7 @@ module crl_tex_l1_tag #(
   logic               a_last, b_last, n_last;
   logic [3:0]         a_two, b_two;
   always_comb begin
-    for (int s = 0; s < NS; s++) a_tb[s] = n_la[s][1:0] ^ n_la[s][3:2];
+    for (int s = 0; s < NS; s++) a_tb[s] = n_la[s][1:0] ^ hb(n_la[s][SB-1:2]);
     a_lc   = '0;
     b_lc   = '0;
     for (int b = 0; b < 4; b++) begin
@@ -252,7 +288,7 @@ module crl_tex_l1_tag #(
   logic [3:0]            o_v;
   logic [3:0][BI-1:0]    o_set;
   logic [3:0][TW-1:0]    o_tag;
-  logic [3:0]            t1_v, t1_f;
+  logic [3:0]            t1_v;
   logic [3:0][BI-1:0]    t1_set;
   logic [3:0][TW-1:0]    t1_tag;
   logic                  t1_go, t1_keep, t1_first, t1_last, t1_hi, t1_iv;
@@ -260,11 +296,10 @@ module crl_tex_l1_tag #(
   logic [NS-1:0][SB-1:0] t1_sset;
   logic [NS-1:0][1:0]    t1_pg, t1_tb;
   logic [NS-1:0][SL-1:0] t1_gl;
-  // the bank RAMs and the write of the op before (forward)
+  // the bank RAMs
   logic [3:0]            r_we;
   logic [3:0][BI-1:0]    r_wa, r_ra;
   logic [3:0][BW-1:0]    r_wd, r_rd;
-  logic [3:0][BW-1:0]    w1_d;
   // invalidate: the walk over the bank words (kinds 0 1 2 4) , the range walk (kind 3)
   logic                  iv_rd, iv_wr, iv3, iv_f;
   logic [BI-1:0]         iv_i, iv_wi;
@@ -275,7 +310,7 @@ module crl_tex_l1_tag #(
   always_comb begin
     for (int b = 0; b < 4; b++) begin
       logic [1:0] j;
-      j = 2'(b) ^ iv_c[1:0];
+      j = 2'(b) ^ hb(iv_c[BI-1:0]);
       if (iv3) begin
         o_v[b]   = !(iv_f && j < iv_lo) && !(iv_c == iv_e && j > iv_hi);
         o_set[b] = iv_c[BI-1:0];
@@ -300,32 +335,61 @@ module crl_tex_l1_tag #(
     );
   end
 
-  // T1: compare, way, the new bank word
-  logic [3:0]         hit, way;
-  logic [3:0][BW-1:0] nd, ivd;
+  // T1: the compares (on the RAM word , or the word the op ahead writes now (f2 , nd) , or the one written the clock
+  // before (fz , wz_d): the RAM's read was issued then and gives the old word) , the victim , registered for T2
+  logic [3:0]            t2_v, t2_h0, t2_h1, t2_v1, f2, fz;
+  logic [3:0][BI-1:0]    t2_set;
+  logic [3:0][TW-1:0]    t2_tag;
+  logic [3:0][BW-1:0]    t2_e, wz_d, nd, ivd;
+  logic                  t2_go, t2_iv, t2_keep, t2_first, t2_last, t2_hi, t2_r1;
+  logic [2:0]            t1_nh;
+  logic [NS-1:0]         t2_srv;
+  logic [NS-1:0][SB-1:0] t2_sset;
+  logic [NS-1:0][1:0]    t2_pg, t2_tb;
+  logic [NS-1:0][SL-1:0] t2_gl;
+  logic [3:0]            h0, h1, v1;
+  logic [3:0][BW-1:0]    e;
+  always_comb begin
+    t1_nh = '0;
+    for (int b = 0; b < 4; b++) begin
+      e[b] = f2[b] ? nd[b] : fz[b] ? wz_d[b] : r_rd[b];
+      // the hits on nd (the op in T2) off its registers: a way it writes holds its tag , the other its old word (a
+      // range invalidate drops what it hit w/o keep)
+      for (int k = 0; k < 2; k++) begin
+        logic [WW-1:0] x, z, r;
+        logic          ha, hz, hr;
+        x  = t2_e[b][k*WW+:WW];
+        z  = wz_d[b][k*WW+:WW];
+        r  = r_rd[b][k*WW+:WW];
+        ha = !t2_iv && way[b] == k[0] ? t2_tag[b] == t1_tag[b] :
+             x[WW-1] && !(t2_iv && (k == 1 ? t2_h1[b] : t2_h0[b]) && !x[1]) && x[WW-2:2] == t1_tag[b];
+        hz = z[WW-1] && z[WW-2:2] == t1_tag[b];
+        hr = r[WW-1] && r[WW-2:2] == t1_tag[b];
+        if (k == 0) h0[b] = f2[b] ? ha : fz[b] ? hz : hr;
+        else h1[b] = f2[b] ? ha : fz[b] ? hz : hr;
+      end
+      // way 1 the victim: empty , or way 0 in use and the mru
+      v1[b] = !e[b][2*WW-1] || (e[b][WW-1] && !e[b][BW-1]);
+      t1_nh = t1_nh + 3'(t1_go && t1_v[b] && (h0[b] || h1[b]));
+    end
+  end
+
+  // T2: the way , the new bank word (written now) , the misses (-> the fill ring) and the round's entry (-> the queue)
+  logic [3:0] hit, way;
   always_comb begin
     for (int b = 0; b < 4; b++) begin
-      logic [BW-1:0] e;
       logic [WW-1:0] w0, w1, nw;
-      logic          h0, h1;
-      // the compares run on the RAM word and the forwarded one side by side , the forward picks
-      e  = t1_f[b] ? w1_d[b] : r_rd[b];
-      w0 = e[WW-1:0];
-      w1 = e[2*WW-1:WW];
-      h0 = t1_f[b] ? w1_d[b][WW-1] && w1_d[b][WW-2:2] == t1_tag[b] : r_rd[b][WW-1] && r_rd[b][WW-2:2] == t1_tag[b];
-      h1 = t1_f[b] ? w1_d[b][2*WW-1] && w1_d[b][2*WW-2:WW+2] == t1_tag[b] :
-                     r_rd[b][2*WW-1] && r_rd[b][2*WW-2:WW+2] == t1_tag[b];
-      hit[b] = h0 || h1;
-      way[b] = hit[b] ? h1 : !w1[WW-1] ? 1'b1 : !w0[WW-1] ? 1'b0 : !e[BW-1];
+      w0 = t2_e[b][WW-1:0];
+      w1 = t2_e[b][2*WW-1:WW];
+      hit[b] = t2_h0[b] || t2_h1[b];
+      way[b] = t2_h1[b] || (!t2_h0[b] && t2_v1[b]);
       // a miss refills: stale 0 ; a hit keeps it
-      nw = {1'b1, t1_tag[b], t1_keep, hit[b] && (way[b] ? w1[0] : w0[0])};
-      nd[b] = way[b] ? {1'b1, nw, w0} : {1'b0, w1, nw};
+      nw = {1'b1, t2_tag[b], t2_keep, (t2_h0[b] && w0[0]) || (t2_h1[b] && w1[0])};
       // a range invalidate's line: dropped , or stale when kept
-      if (t1_iv) begin
-        nd[b] = e;
-        if (h0) nd[b][WW-1:0] = w0[1] ? {w0[WW-1:1], 1'b1} : {1'b0, w0[WW-2:0]};
-        if (h1) nd[b][2*WW-1:WW] = w1[1] ? {w1[WW-1:1], 1'b1} : {1'b0, w1[WW-2:0]};
-      end
+      if (t2_iv)
+        nd[b] = {t2_e[b][BW-1], t2_h1[b] ? (w1[1] ? {w1[WW-1:1], 1'b1} : {1'b0, w1[WW-2:0]}) : w1,
+                 t2_h0[b] ? (w0[1] ? {w0[WW-1:1], 1'b1} : {1'b0, w0[WW-2:0]}) : w0};
+      else nd[b] = {way[b], way[b] ? nw : w1, way[b] ? w0 : nw};
       // the walk: per way , drop
       ivd[b] = r_rd[b];
       for (int k = 0; k < 2; k++) begin
@@ -340,18 +404,45 @@ module crl_tex_l1_tag #(
         endcase
         if (d) ivd[b][k*WW+WW-1] = 1'b0;
       end
-      r_we[b] = t1_v[b] || iv_wr;
-      r_wa[b] = iv_wr ? iv_wi : t1_set[b];
-      r_wd[b] = iv_wr ? ivd[b] : nd[b];
+      r_we[b]   = t2_v[b] || iv_wr;
+      r_wa[b]   = iv_wr ? iv_wi : t2_set[b];
+      r_wd[b]   = iv_wr ? ivd[b] : nd[b];
+      m_miss[b] = t2_go && t2_v[b] && !hit[b];
+      m_key[b]  = {t2_tag[b][TW-1], t2_tag[b][TW-2:0], t2_set[b], 2'(b) ^ hb(t2_set[b])};
+      m_way[b]  = way[b];
     end
+  end
+
+  // r1: the groups to read are in distinct data banks (crl_tex_l1_data's bank of a group) , one read round
+  logic                  r1;
+  logic [NS-1:0][NS-1:0] r1c;
+  logic [2:0]            m_nf;
+  always_comb begin
+    for (int s = 0; s < NS; s++)
+      for (int j = 0; j < NS; j++)
+        r1c[s][j] = j < s && t1_srv[s] && t1_srv[j] && t1_gl[s] == SL'(s) && t1_gl[j] == SL'(j) &&
+                    t1_pg[s][0] == t1_pg[j][0] && t1_sset[s][0] == t1_sset[j][0] &&
+                    (t1_pg[s][1] ^ t1_sset[s][1]) == (t1_pg[j][1] ^ t1_sset[j][1]);
+    r1 = r1c == '0;
+    m_nf = '0;
+    for (int b = 0; b < 4; b++) m_nf = m_nf + {2'b0, m_miss[b]};
+    e_push = t2_go;
+    // {r1 , nf , first , last , hi , slots} , a slot {srv , set , group , way , group leader}
+    e_d[EW-1-:7] = {t2_r1, m_nf, t2_first, t2_last, t2_hi};
+    for (int s = 0; s < NS; s++) e_d[s*SF+:SF] = {t2_srv[s], t2_sset[s], t2_pg[s], way[t2_tb[s]], t2_gl[s]};
   end
 
   always_ff @(posedge clk) begin
     t1_v   <= o_v;
-    t1_lc  <= go ? p_lc : 3'd0;
     t1_set <= o_set;
     t1_tag <= o_tag;
-    for (int b = 0; b < 4; b++) t1_f[b] <= t1_v[b] && t1_set[b] == o_set[b];
+    // the forwards of the op entering T1: the one entering T2 (written the clock after) and the one in T2 (written
+    // now , its word kept in wz_d)
+    for (int b = 0; b < 4; b++) begin
+      f2[b] <= t1_v[b] && t1_set[b] == o_set[b];
+      fz[b] <= t2_v[b] && t2_set[b] == o_set[b];
+    end
+    wz_d     <= nd;
     t1_go    <= go;
     t1_iv    <= iv3;
     t1_keep  <= p_keep;
@@ -363,70 +454,42 @@ module crl_tex_l1_tag #(
     t1_tb    <= p_tb;
     t1_gl    <= p_gl;
     for (int s = 0; s < NS; s++) t1_sset[s] <= p_la[s][SB-1:0];
-    w1_d   <= nd;
+    t2_v     <= t1_v;
+    t2_set   <= t1_set;
+    t2_tag   <= t1_tag;
+    t2_e     <= e;
+    t2_h0    <= h0;
+    t2_h1    <= h1;
+    t2_v1    <= v1;
+    t2_go    <= t1_go;
+    t2_nh    <= t1_nh;
+    t2_iv    <= t1_iv;
+    t2_keep  <= t1_keep;
+    t2_first <= t1_first;
+    t2_last  <= t1_last;
+    t2_hi    <= t1_hi;
+    t2_r1    <= r1;
+    t2_srv   <= t1_srv;
+    t2_sset  <= t1_sset;
+    t2_pg    <= t1_pg;
+    t2_tb    <= t1_tb;
+    t2_gl    <= t1_gl;
     if (rst) begin
       t1_v  <= '0;
       t1_go <= 1'b0;
-      t1_lc <= '0;
       t1_iv <= 1'b0;
-    end
-  end
-
-  // M: the round's misses (-> the fill ring) and its entry (-> the queue) , registered off T1
-  logic [2:0]      m_nf, m_lc;
-  logic [3:0]      mis;
-  logic            r1, m_any, m_r1, m_first, m_last, m_hi;
-  logic [NS-1:0][NS-1:0] r1c;
-  logic [NS-1:0]   m_srv;
-  logic [NS-1:0][1:0]    m_tb;
-  logic [NS-1:0][SB-1:0] m_sset;
-  logic [NS-1:0][1:0]    m_pg;
-  logic [NS-1:0][SL-1:0] m_gl;
-  always_comb begin
-    for (int b = 0; b < 4; b++) mis[b] = t1_go && t1_v[b] && !hit[b];
-    // r1: the groups to read are in distinct data banks (crl_tex_l1_data's bank of a group) , one read round
-    for (int s = 0; s < NS; s++)
-      for (int j = 0; j < NS; j++)
-        r1c[s][j] = j < s && t1_srv[s] && t1_srv[j] && t1_gl[s] == SL'(s) && t1_gl[j] == SL'(j) &&
-                    t1_pg[s][0] == t1_pg[j][0] && t1_sset[s][0] == t1_sset[j][0] &&
-                    (t1_pg[s][1] ^ t1_sset[s][1]) == (t1_pg[j][1] ^ t1_sset[j][1]);
-    r1 = r1c == '0;
-    m_nf = '0;
-    for (int b = 0; b < 4; b++) m_nf = m_nf + {2'b0, m_miss[b]};
-    e_push = m_any;
-    // {r1 , nf , first , last , hi , slots} , a slot {srv , set , group , way , group leader}
-    e_d[EW-1-:7] = {m_r1, m_nf, m_first, m_last, m_hi};
-    for (int s = 0; s < NS; s++) e_d[s*SF+:SF] = {m_srv[s], m_sset[s], m_pg[s], m_way[m_tb[s]], m_gl[s]};
-  end
-  always_ff @(posedge clk) begin
-    for (int b = 0; b < 4; b++) begin
-      m_key[b] <= {t1_tag[b][TW-1], t1_tag[b][TW-2:0], t1_set[b], 2'(b) ^ t1_set[b][1:0]};
-      m_way[b] <= way[b];
-    end
-    m_r1    <= r1;
-    m_first <= t1_first;
-    m_last  <= t1_last;
-    m_hi    <= t1_hi;
-    m_srv   <= t1_srv;
-    m_sset  <= t1_sset;
-    m_pg    <= t1_pg;
-    m_gl    <= t1_gl;
-    m_tb    <= t1_tb;
-    if (rst) begin
-      m_miss <= '0;
-      m_lc   <= '0;
-      m_any  <= 1'b0;
-      cr     <= (NFL + 2)'(1 << NFL);
-      qn     <= '0;
+      t2_v  <= '0;
+      t2_go <= 1'b0;
+      t2_nh <= '0;
+      t2_iv <= 1'b0;
+      cr    <= '1;
+      qn    <= '0;
     end else begin
-      m_miss <= mis;
-      m_lc   <= t1_lc;
-      m_any  <= t1_go;
-      cr     <= cr - (go ? (NFL + 2)'(p_lc) : '0) + (NFL + 2)'(m_lc) - (NFL + 2)'(m_nf) + (NFL + 2)'(f_ret);
-      qn     <= qn + (QA + 1)'(go) - (QA + 1)'(q_ret);
+      cr <= go ? cru >> p_lc : cru;
+      qn <= qn + (QA + 1)'(go) - (QA + 1)'(q_ret);
     end
   end
-  assign busy = w_v || p_v || t1_go || m_any;
+  assign busy = w_v || p_v || t1_go || t2_go;
 
   // ------------------------------------------------------------------------------------------------ invalidate
   // the request is registered (iq_*) , its range set up the clock after (iv_s)
@@ -442,7 +505,7 @@ module crl_tex_l1_tag #(
     if (hi_l > 27'((1 << LA) - 1)) hi_l = 27'((1 << LA) - 1);
     iv_none = iq_hi == 0 || lo_l > hi_l;
   end
-  assign inv_rdy = !inv_busy && !w_v && !p_v && !t1_go;
+  assign inv_rdy = !inv_busy && !w_v && !p_v && !t1_go && !t2_go;
   always_ff @(posedge clk) begin
     iv_wr <= iv_rd;
     iv_wi <= iv_i;
@@ -481,6 +544,6 @@ module crl_tex_l1_tag #(
     end else if (iv_rd) begin
       iv_i <= iv_i + 1'b1;
       if (&iv_i) iv_rd <= 1'b0;
-    end else if (iv_wr || t1_iv) inv_busy <= 1'b0;
+    end else if (iv_wr || t1_iv || t2_iv) inv_busy <= 1'b0;
   end
 endmodule

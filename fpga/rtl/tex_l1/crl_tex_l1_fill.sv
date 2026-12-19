@@ -8,7 +8,7 @@
 // guest_fwd, else guest_top - 32 - line * 32 (the byte reversed image). The beats are stored as they come (DDR3
 // order); tex_filt does the byte swap.
 module crl_tex_l1_fill #(
-  parameter  int NFILL = 4,
+  parameter  int NFILL = 8,
   localparam int NFL   = $clog2(NFILL),
   localparam int LA    = 21
 ) (

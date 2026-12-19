@@ -2,12 +2,14 @@
 //model's line cache (mdl_tex.cpp line_rd , mdl_tc_drop) . random tap words (sliding bilinear footprints , random
 //strides , rgba8 pairs , tmem maps , random keep) over a random 64 mb guest ram and the tmem image , random
 //invalidates of every kind , and copies : the bench waits for idle , rewrites a range of memory , invalidates it .
-//the model runs the same lines in the dut's order (a pass's distinct lines , first tap first) w/ the dut's geometry
+//the model runs the word's lines in its own order (mdl_tex.cpp fetch : tap by tap , a then a2) w/ the dut's geometry
 //(32 kb , 2 way) , so every group , every fill (its address , in order) and the line data across kept / stale
 //lines must be equal . a ddr3 model behind the master : random wait states , 20-200 clocks of latency , beats in
 //order w/ random gaps ; fills in flight <= NFILL ; random back pressure on the output (--stall)
-//tex_l1 --trace file.ngv : golden vectors through the model , the texture lines of every sample recorded (a span
-//hook runs the tsp's quads w/ a recording sampler) , then fed to the dut : its hit rate vs the model's 32 kb 2 way
+//tex_l1 --trace file.ngv [--fwd 0|1] : golden vectors through the model , the texture lines of every sample and every
+//invalidate recorded (a span hook runs the tsp's quads w/ a recording sampler , mdl_hooks.tc_drop) , then fed to the
+//dut : its fills must be the model's 32 kb 2 way misses , one for one
+//tex_l1 --rate : the hit path's clocks a word ; tex_l1 --directed : stale lines and range invalidate ends
 #include "Vcrl_tex_l1.h"
 #include "gold_read.h"
 #include "mdl_tex_l1.h"
@@ -17,7 +19,7 @@
 #include <vector>
 
 #define NS 8
-#define NFILL 4
+#define NFILL 8
 #define RAM_BYTES 0x4000000u
 #define GT 0x35800000u
 #define TB 0x30000000u
@@ -142,44 +144,41 @@ struct bench
 		return tm ? TB + (la & 0x7FFF) * 32 : fwd ? GT + la * 32
 		                                          : GT - 32 - la * 32;
 	}
-	//the model's side of a word : its passes , the distinct lines in tap order , the expected groups and fills
+	//the model's side of a word , in the model's order (fetch : tap by tap , a then a2 , every tap) : the groups of
+	//each pass and the fills
 	void model_word(const tword& w)
 	{
-		for (u32 ps = 0; ps < (w.two ? 2u : 1u); ps++)
+		u8 buf[2][NS][32];
+		u32 np = w.two ? 2 : 1;
+		for (u32 s = 0; s < NS; s++)
+			for (u32 ps = 0; ps < np && (w.tv >> s & 1); ps++)
+			{
+				u32 la = ps ? w.a2[s] : w.a[s];
+				u64 miss = m->perf[P_TEX_MISS];
+				mdl_tex_line(m, w.tm, la << 5, buf[ps][s], w.keep && !w.tm);
+				if (m->perf[P_TEX_MISS] != miss)
+					fills.push_back(line_phys(w.tm, la));
+				//a kept line over a copy : old bytes
+				else if (memcmp(buf[ps][s], w.tm ? &m->tmem[(la << 5) & (MDL_TMEM - 1)] : &m->ram[la << 5], 32))
+					n_stale++;
+				n_lines++;
+			}
+		for (u32 ps = 0; ps < np; ps++)
 		{
 			owant o;
 			o.w = w;
 			o.hi = ps != 0;
-			u32 seen[NS], ns = 0;
-			u8 buf[NS][32];
 			for (u32 s = 0; s < NS; s++)
 			{
+				o.d[s] = 0;
 				if (!(w.tv >> s & 1))
-				{
-					o.d[s] = 0;
 					continue;
-				}
-				u32 la = ps ? w.a2[s] : w.a[s], k = 0;
-				for (; k < ns && seen[k] != la; k++)
-					;
-				if (k == ns)
-				{
-					u64 miss = m->perf[P_TEX_MISS];
-					mdl_tex_line(m, w.tm, la << 5, buf[k], w.keep && !w.tm);
-					if (m->perf[P_TEX_MISS] != miss)
-						fills.push_back(line_phys(w.tm, la));
-					//a kept line over a copy : old bytes
-					else if (memcmp(buf[k], w.tm ? &m->tmem[(la << 5) & (MDL_TMEM - 1)] : &m->ram[la << 5], 32))
-						n_stale++;
-					seen[ns++] = la;
-				}
-				n_lines++;
 				u32 g = grp(w.fmt, w.n[s]), pg = w.tm || fwd ? g : 3 - g;
 				u64 v = 0;
 				for (u32 j = 0; j < 8; j++)
 				{
 					u32 pj = pg * 8 + j;
-					v |= (u64)buf[k][w.tm || fwd ? pj : 31 - pj] << (8 * j);
+					v |= (u64)buf[ps][s][w.tm || fwd ? pj : 31 - pj] << (8 * j);
 				}
 				o.d[s] = v;
 			}
@@ -363,11 +362,21 @@ static void new_map(bench& b, gen& g)
 	g.w = 1 + r.u32n(r.pct(50) ? 8 : 64);
 	g.h = 1 + r.u32n(r.pct(50) ? 8 : 64);
 	g.pitch = g.w + (r.pct(80) ? 0 : r.u32n(64));
-	u32 lpb = g.two && !g.tm ? 2 : 1, span = (g.pitch * g.h + 2) * lpb + 4;
+	u32 lpb = g.two && !g.tm ? 2 : 1;
+	//rows a set apart (16 kb) : a footprint's lines in one set (the dut's no dedup passes , the model's order)
+	if (r.pct(12))
+	{
+		g.pitch = 512 / lpb;
+		g.h = 1 + r.u32n(12);
+		g.w = g.w > g.pitch ? g.pitch : g.w;
+	}
+	u32 span = (g.pitch * g.h + 2) * lpb + 4;
 	if (g.tm)
 	{
 		g.base = r.u32n(0x8000 - span);
-		g.base2 = r.u32n(0x8000 - span);
+		//the odd lines (rgba8's gb) a multiple of 16 kb from the even ones , as the tmem halves (RTL.md 6.5 : two
+		//words' a2 lines in the a lines' sets or in none of them)
+		g.base2 = (r.u32n((0x8000 - span - (g.base & 511)) >> 9) << 9) + (g.base & 511);
 	}
 	else
 	{
@@ -432,6 +441,11 @@ static tword make(bench& b, gen& g)
 		}
 		w.tv |= (u8)(tv << (p * 4));
 	}
+	//tmem rgba8 : no two lines of a pass in one set (they'd be 4 in a 2 way set w/ the a2 lines , RTL.md 6.5)
+	for (u32 s = 0; s < NS && g.tm && g.two; s++)
+		for (u32 j = 0; j < s; j++)
+			if ((w.tv >> s & 1) && (w.tv >> j & 1) && w.a[s] != w.a[j] && !((w.a[s] ^ w.a[j]) & 511))
+				w.tv &= (u8) ~(1u << s);
 	return w;
 }
 
@@ -554,7 +568,11 @@ static int run_random(u32 iters, u32 seed, u32 stall, bool verbose)
 struct tev_rec
 {
 	std::vector<tword> words;
-	std::vector<u32> inv_at;//word index of each invalidate (kind in the low bits)
+	struct inv
+	{
+		u32 at, kind, lo, hi;//before word at
+	};
+	std::vector<inv> invs;
 };
 static tev_rec* REC;
 static mdl_att rec_at;
@@ -654,7 +672,7 @@ static bool rec_span(mdl* m, const mdl_span* sp)
 	return true;
 }
 
-static int run_trace(const char* path, u32 seed, u32 stall)
+static int run_trace(const char* path, u32 seed, u32 stall, bool fwd)
 {
 	gold_file g;
 	if (!gold_open(&g, path))
@@ -675,11 +693,11 @@ static int run_trace(const char* path, u32 seed, u32 stall)
 	hk.pe_px = [](mdl*, const mdl_state*, u32, u32, const u8*, u32, u32, bool) {};
 	hk.tile_end = [](mdl*) {};
 	hk.span = rec_span;
+	hk.tc_drop = [](mdl*, u32 k, u32 lo, u32 hi) { REC->invs.push_back({ (u32)REC->words.size(), k, lo, hi }); };
 	m->hk = &hk;
 	tev_rec rec;
 	REC = &rec;
 	gold_rec rr;
-	std::vector<u32> tags(m->tc.size());
 	while (gold_next(&g, &rr) && !m->err)
 	{
 		if (rr.type == GV_INIT)
@@ -689,45 +707,212 @@ static int run_trace(const char* path, u32 seed, u32 stall)
 		else if (rr.type == GV_DDR)
 			gold_ddr_write(&m->ddr, rr.w[0], rr.b + 8, rr.w[1]);
 		else if (rr.type == GV_CMD)
-		{
-			for (u32 i = 0; i < tags.size(); i++)
-				tags[i] = m->tc[i].tag;
 			mdl_cmd(m, rr.w, rr.n);
-			//lines the command dropped : the same kind of drop for the dut (ram , tmem , all)
-			u32 k = 0;
-			for (u32 i = 0; i < tags.size(); i++)
-				if (tags[i] != ~0u && m->tc[i].tag == ~0u)
-					k |= tags[i] >> 31 ? 2 : 1;
-			if (k)
-				rec.inv_at.push_back((u32)rec.words.size() << 2 | (k == 1 ? 0 : k == 2 ? 1
-				                                                                       : 2));
-		}
 	}
 	gold_close(&g);
 	double mh = m->perf[P_TEX_LINES] ? 100.0 - 100.0 * (double)m->perf[P_TEX_MISS] / (double)m->perf[P_TEX_LINES] : 0;
-	u64 mlines = m->perf[P_TEX_LINES];
-	//the dut over the recorded lines , w/ the bench's model in the dut's order (its own image : the hit rate is the point)
+	u64 mlines = m->perf[P_TEX_LINES], mmiss = m->perf[P_TEX_MISS];
+	//the dut over the recorded lines and invalidates (every kind , the copies' ranges) , w/ the bench's model in the
+	//model's order (its own image : the hit rate and the fills are the point)
 	bench b(seed);
 	b.stall = stall;
-	b.fwd = true;
-	b.t.v->guest_fwd = 1;
-	u32 ii = 0;
-	for (u32 i = 0; i < rec.words.size() && b.fail == 0; i++)
+	b.fwd = fwd;
+	b.t.v->guest_fwd = fwd;
+	u32 ii = 0, nk[5] = {};
+	for (u32 i = 0; i <= rec.words.size() && b.fail == 0; i++)
 	{
-		for (; ii < rec.inv_at.size() && rec.inv_at[ii] >> 2 == i; ii++)
-			b.inval(rec.inv_at[ii] & 3, 0, 0);
-		b.send(rec.words[i]);
+		for (; ii < rec.invs.size() && rec.invs[ii].at == i; ii++)
+		{
+			const tev_rec::inv& x = rec.invs[ii];
+			b.inval(x.kind, x.lo, x.hi);
+			nk[x.kind < 5 ? x.kind : 0]++;
+		}
+		if (i < rec.words.size())
+			b.send(rec.words[i]);
 	}
 	b.drain();
+	if (!b.fills.empty())
+		b.bad("fills the dut didn't make");
 	double dh = b.n_lines ? 100.0 - 100.0 * (double)b.n_fill / (double)b.n_lines : 0;
-	bool ok = b.fail == 0 && b.n_lines == mlines && dh > mh - 3.0 && dh < mh + 3.0;
-	printf("tex_l1 trace: %s : %zu words , %llu passes , %llu lines (model %llu) , %zu invalidates , %llu clocks , hit "
-	       "%.2f%% , model 32 kb 2 way %.2f%% : %u failures\n",
+	//the same lines in the model's order : the same misses
+	bool ok = b.fail == 0 && b.n_lines == mlines && b.n_fill == mmiss;
+	printf("tex_l1 trace: %s : %zu words , %llu passes , %llu lines (model %llu) , invalidates %u %u %u %u %u (kinds 0-4) , "
+	       "%llu stale lines read , %llu clocks , hit %.2f%% (%llu fills) , model 32 kb 2 way %.2f%% (%llu) : %u failures\n",
 	       path, rec.words.size(), (unsigned long long)b.n_out, (unsigned long long)b.n_lines, (unsigned long long)mlines,
-	       rec.inv_at.size(), (unsigned long long)b.t.clk, dh, mh, ok ? 0u : b.fail + 1);
+	       nk[0], nk[1], nk[2], nk[3], nk[4], (unsigned long long)b.n_stale, (unsigned long long)b.t.clk, dh,
+	       (unsigned long long)b.n_fill, mh, (unsigned long long)mmiss, ok ? 0u : b.fail + 1);
 	mdl_term(m);
 	delete m;
 	return ok ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------------------------------- directed
+//what the random stream rarely does : a kept line over a copy , hit while stale , then the xfb copy (kind 4) drops it ;
+//range invalidates (kind 3) w/ their ends at every place in a line and in the tag walk's 4 line groups (an extra or
+//a missing drop shows as a fill the model doesn't make or old bytes)
+static tword line_word(u32 la, bool keep, u8 tv)
+{
+	tword w;
+	memset(&w, 0, sizeof(w));
+	w.fmt = 4;
+	w.keep = keep;
+	w.tv = tv;
+	for (u32 s = 0; s < NS; s++)
+	{
+		w.a[s] = la + (s & 1) * 512 * (tv == 0x03);//tv 3 : two lines in a set
+		w.n[s] = (u8)(s * 9 & 63);
+	}
+	return w;
+}
+static int run_directed(u32 seed)
+{
+	bench b(seed);
+	b.stall = 0;
+	for (u32 i = 0; i < RAM_BYTES; i += 8)
+	{
+		u64 x = b.r.next();
+		memcpy(&b.m->ram[i], &x, 8);
+	}
+	u32 n = 0;
+	//stale : read (kept) , copy over it , a hit (stale , old bytes) , kind 4 , a read (new bytes) ; also w/ a second line
+	//of the set read between
+	for (u32 k = 0; k < 4; k++)
+	{
+		u32 x = 0x1234 + k * 0x40;
+		b.send(line_word(x, true, k & 1 ? 0x03 : 0x01));
+		b.drain();
+		scribble(b, false, x * 32, 32);
+		b.inval(3, x * 32, x * 32 + 32);
+		b.send(line_word(x, true, 0x01));
+		if (k & 2)
+			b.send(line_word(x + 512, false, 0x01));
+		b.drain();
+		b.inval(4, 0, 0);
+		b.send(line_word(x, true, 0x01));
+		b.drain();
+		n++;
+	}
+	if (b.n_stale < 4)
+		b.bad("no stale reads");
+	//ranges : lines c - 5 .. c + 6 cached (kept or not) , a copy over [lo , hi) , the lines read again
+	static const s32 dl[] = { -33, -32, -31, -1, 0, 1, 31, 32 };
+	for (u32 al = 0; al < 4; al++)
+		for (s32 a : dl)
+			for (s32 h : dl)
+				for (u32 len = 0; len < 3; len++)
+				{
+					u32 c = 0x2000 + al + n * 16, lo = c * 32 + a, hi = (c + len * 2 + 1) * 32 + h;
+					bool keep = n & 1;
+					if (hi <= lo)
+						continue;
+					for (u32 l = c - 5; l < c + 7; l++)
+						b.send(line_word(l, keep, 0x01));
+					b.drain();
+					scribble(b, false, lo, hi - lo);
+					b.inval(3, lo, hi);
+					if (n % 3 == 0)
+						b.inval(4, 0, 0);
+					for (u32 l = c - 5; l < c + 7; l++)
+						b.send(line_word(l, keep, 0x01));
+					b.drain();
+					n++;
+				}
+	if (!b.fills.empty())
+		b.bad("fills the dut didn't make");
+	printf("tex_l1 directed: %u cases , %llu stale lines read , %llu fills : %u failures\n", n,
+	       (unsigned long long)b.n_stale, (unsigned long long)b.n_fill, b.fail);
+	return b.fail != 0;
+}
+
+//---------------------------------------------------------------------------------------------------- rate
+//the hit path's rate (RTL.md 6.5 : 2 px , 8 taps a clock) : words over a map that fits , warmed up , no stalls , no
+//wait states , clocks a word in the steady state . 16 bit 4 x 4 blocks , pitch p lines a block row :
+//  0 one pixel's 2 x 2 lines (u , v = 3 , 4 : a block corner) , 1 two pixels , the same 2 x 2 lines
+//  2 a magnified bilinear walk (pixel p at u = i % 8 + p) , 3 a 2x minified walk , 4 one line , 5 rgba8 (2 words)
+static double rate_one(u32 mode, u32 pitch, u32 iters, u32 seed, u32& fail)
+{
+	bench b(seed);
+	b.stall = 0;
+	b.waitp = 0;
+	for (u32 i = 0; i < RAM_BYTES; i += 8)
+	{
+		u64 x = b.r.next();
+		memcpy(&b.m->ram[i], &x, 8);
+	}
+	auto mk = [&](u32 i) {
+		tword w;
+		memset(&w, 0, sizeof(w));
+		w.fmt = mode == 5 ? 6 : 4;
+		w.two = mode == 5;
+		w.pl = i;
+		w.tv = mode == 0 ? 0x0F : 0xFF;
+		u32 lpb = w.two ? 2 : 1;
+		for (u32 s = 0; s < NS; s++)
+		{
+			u32 p = s >> 2, t = s & 3, u, v;
+			if (mode <= 1 || mode == 5)
+				u = 3 + (t & 1), v = 3 + (t >> 1);
+			else if (mode == 4)
+				u = t & 1, v = t >> 1;
+			else
+			{
+				u32 k = mode == 3 ? 2 : 1;
+				u = k * (i % 8 + p) + (t & 1), v = (i / 8) % 8 + (t >> 1);
+			}
+			w.a[s] = 0x1000 + ((v >> 2) * pitch + (u >> 2)) * lpb;
+			w.a2[s] = w.a[s] + 1;
+			w.n[s] = (u8)((v & 3) * 4 + (u & 3));
+		}
+		return w;
+	};
+	for (u32 i = 0; i < 64; i++)
+		b.send(mk(i));
+	b.drain();
+	u64 c0 = b.t.clk;
+	auto* v = b.t.v;
+	for (u32 i = 0; i < iters; i++)
+	{
+		tword w = mk(i);
+		b.drive(w);
+		for (;;)
+		{
+			v->t_v = 1;
+			v->eval();
+			bool go = v->t_rdy;
+			if (go)
+				b.model_word(w);
+			b.clock();
+			if (go)
+				break;
+		}
+	}
+	v->t_v = 0;
+	u64 c1 = b.t.clk;
+	b.drain();
+	fail += b.fail;
+	return (double)(c1 - c0) / iters;
+}
+static int run_rate(u32 seed)
+{
+	//clocks a word at most : a pass a clock when its lines fall in distinct tag banks (crl_tex_l1_tag's hb) and its
+	//groups in distinct data banks , else a round a bank conflict (RTL.md 6.5) . the fill credits must not limit it
+	//(a corner w/ its 4 lines in 4 banks : a word a clock)
+	static const u32 pitches[] = { 1, 2, 3, 16, 17, 64 };
+	u32 fail = 0, bad = 0;
+	for (u32 mode = 0; mode < 6; mode++)
+		for (u32 p : pitches)
+		{
+			bool fit = p == 1 || p == 2 || p == 64;
+			double mx = mode == 2 || mode == 3 ? 1.2 : mode == 4   ? 1.05
+			                                           : mode == 5 ? (p >= 16 ? 2.05 : 4.05)
+			                                             : fit     ? 1.05
+			                                                       : 2.05;
+			double c = rate_one(mode, p, 2000, seed, fail);
+			printf("tex_l1 rate: mode %u pitch %u : %.2f clocks a word%s\n", mode, p, c, c > mx ? " , too slow" : "");
+			bad += c > mx;
+		}
+	printf("tex_l1 rate: %u too slow , %u failures\n", bad, fail + bad);
+	return fail + bad != 0;
 }
 
 int main(int argc, char** argv)
@@ -736,6 +921,7 @@ int main(int argc, char** argv)
 	tb_args a;
 	a.iters = 20000;
 	const char* trace = 0;
+	bool rate = false, dir = false, fwd = true;
 	for (int i = 1; i < argc; i++)
 	{
 		if (!strcmp(argv[i], "-v"))
@@ -748,13 +934,23 @@ int main(int argc, char** argv)
 			a.stall = (u32)strtoul(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--trace"))
 			trace = argv[++i];
+		else if (i + 1 < argc && !strcmp(argv[i], "--fwd"))
+			fwd = atoi(argv[++i]) != 0;
+		else if (!strcmp(argv[i], "--rate"))
+			rate = true;
+		else if (!strcmp(argv[i], "--directed"))
+			dir = true;
 		else
 		{
-			fprintf(stderr, "usage: %s [--iters n] [--seed s] [--stall pct] [--trace file.ngv] [-v]\n", argv[0]);
+			fprintf(stderr, "usage: %s [--iters n] [--seed s] [--stall pct] [--trace file.ngv [--fwd 0|1]] [--rate] [--directed] [-v]\n", argv[0]);
 			return 2;
 		}
 	}
 	if (trace)
-		return run_trace(trace, a.seed, a.stall);
+		return run_trace(trace, a.seed, a.stall, fwd);
+	if (rate)
+		return run_rate(a.seed);
+	if (dir)
+		return run_directed(a.seed);
 	return run_random(a.iters, a.seed, a.stall, a.verbose);
 }

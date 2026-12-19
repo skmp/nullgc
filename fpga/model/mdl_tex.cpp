@@ -162,6 +162,8 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 
 void mdl_tc_drop(mdl* m, u32 kind, u32 lo, u32 hi)
 {
+	if (m->hk && m->hk->tc_drop)
+		m->hk->tc_drop(m, kind, lo, hi);
 	for (mdl_line& l : m->tc)
 	{
 		if (l.tag == ~0u)

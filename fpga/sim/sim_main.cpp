@@ -126,7 +126,7 @@ static void hk_tile_end(mdl* m)
 	m->tb_zw = (st >> 1) & 1;
 }
 
-static mdl_hooks hooks = { hk_tile_begin, hk_isp_z, hk_pe_px, hk_tile_end, 0 };
+static mdl_hooks hooks = { hk_tile_begin, hk_isp_z, hk_pe_px, hk_tile_end, 0, 0 };
 
 static void usage()
 {
