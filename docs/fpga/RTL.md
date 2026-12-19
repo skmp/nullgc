@@ -434,8 +434,12 @@ Texture requests and addresses: the fetch plan, the quad's LOD, filter and level
   built when the slot loads, in registers or MLAB.
   The level table (4 slots x 8 maps x 11 levels, about 70 bits each) is an M10K read once or twice a request,
   not flip-flops (3.4).
-- **Params:** `PIPES` 2. **Latency:** about 6 clocks request to first tap.
+- **Params:** `PIPES` 2. **Latency:** about 6 clocks request to first tap (built: 12).
 - **Budget:** 2,800 ALM, 4 M10K, 0 DSP.
+- **Built (r0):** `fpga/rtl/tex_addr` (README there), bench `fpga/sim/tex_addr`. 3,796 ALM (over budget, the
+  README has the blocks and the ways down), 4 M10K, 0 DSP, 80.7 MHz (nextpnr-mistral, approximate). The chain
+  runs a component a clock (a non-trivial stage 13 clocks a quad); a stage whose coordinate is its `tc` and an
+  indirect fetch w/o a scale a clock for all 4 pixels.
 - **Tests:** random maps from random TEX words (as `mdl_fuzz`'s texture rounds: every format, sizes including
   non-2^n, wraps, filters, mips, LOD bias, min > max, levels outside RAM, TMEM maps) and random quads of
   coordinates over a wide range of LODs; every tap (line address, second line, n, bx, by, weights, level) and the
