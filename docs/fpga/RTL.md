@@ -52,15 +52,16 @@ nextpnr-mistral with the calibration of section 9.
       v
     [tsp_att] span -> quads; z, colours (a quad a clock); texcoords with the divide (2 px a clock); fog z
       |  quads (z, colours, masks) ------------------------------------------> quad FIFO --+
-      |  texcoords of each quad -----> [tex_addr] fetch plan -> requests, lod, level,       |
-      |                                  wrap, texel lines (2 pipes, 4 taps each)           |
+      |  texcoords of each quad -----> [tex_addr] fetch plan, indirect chain -> requests,   |
+      |                                  lod, level, wrap, texel lines (2 pipes, 4 taps)    |
       |                                     v                                              |
       |                               [tex_l1] 32 KB 2-way, 8 banks, miss queue -> [mem]    |
       |                                     v                                              |
       |                               [tex_filt] decode, TLUT, bilinear, trilinear          |
       |                                     v texels, in request order                     v
-      |                               [tev] 4 lanes, a stage a clock, indirect (dependent requests back to
-      |                                     tex_addr), z texture, alpha test
+      |                               [tev] 4 lanes, a stage a clock, bump, z texture, alpha test
+      |                                     (indirect texels also go back to tex_addr, which makes every
+      |                                     request: the dependent coordinates are its)
       |                                     v
       |                               [fog] factor, a quad a clock
       |                                     v
@@ -108,12 +109,19 @@ edge.
   true dual port with registered reads. The M10K widths are 1, 2, 5, 10, 20, 40 bits at 8K .. 256 deep: size
   banks to them.
 - Small, shallow memories (FIFOs of 16-32 words) go to MLAB or registers.
+- Per state slot state: a unit keeps `STATE_SLOTS` (4) copies of its registers. Anything wider than about 64
+  bits a slot (TEV stages, the texture level table, indirect matrices) goes into MLAB / M10K indexed by slot and
+  read when needed, not into flip-flops: 4 copies in flip-flops are thousands of FFs, which the ALM estimate
+  counts (section 9.1, FF / 2 floor) and Quartus has to place.
 - A read in the clock of a write to the same word returns the old word. Forward in the module when it matters.
 
 ### 3.5 Pipelines
 
-- Target: at most 8 LUT levels a stage by `depth.py` and an nextpnr-mistral fmax of at least 75 MHz (section 9:
-  the polly2 stages that closed 108-125 MHz in Quartus have 7-11 levels and 70-86 MHz in nextpnr-mistral).
+- Target: at most 8 LUT levels a stage by `depth.py` and an nextpnr-mistral fmax of at least 80 MHz (section 9:
+  the polly2 stages that closed 108-125 MHz in Quartus have 7-11 levels and 70-86 MHz in nextpnr-mistral; at the
+  worst ratio seen, 0.80, 80 MHz is 100 MHz). Paths through a `multstyle = "dsp"` submodule are judged by
+  `depth.py` only (a DSP block counts 5 levels): nextpnr-mistral has no DSP bels and places those products as
+  logic.
 - A random stall on any stream, anywhere, must never change a bit (polly2-rtl's tb rule).
 
 ### 3.6 Products
@@ -131,14 +139,19 @@ structure. A unit's bench drives these ports from C, so they are the contract be
 
 ### 4.1 Setup store read port (cp -> isp_raster, tsp_att)
 
-The prim records of COMMANDS.md 5.4 are `gx_prim` words (`GX_PRIM_W_*` in `src/gc/gx/setup/setup.h`). A reader
-asks for 4 aligned words a clock:
+The setup store holds each prim in the `gx_prim` word layout (`GX_PRIM_W_*` in `src/gc/gx/setup/setup.h`, 192
+words, 48 quads), not in the packed ring layout of COMMANDS.md 5.4: the cp moves the packed words to their
+`gx_prim` places when it fills a slot (bbox halves to words 0-3, bias to 13, flags to 15, colour and coordinate
+planes to 22 + 12 c + 3 j and 48 + 18 t + 6 i). Words of colours and coordinates the prim does not have are
+don't care (the flags say which exist). isp_raster and tsp_att each have their own read port (the cp keeps an
+ISP copy of words 0-21, 8 M10K, and the full slots, 48 M10K: 64 slots x 48 quads x 128 bits), so neither waits
+for the other. A reader asks for 4 aligned words a clock:
 
 | Port | Dir | Bits | What |
 |---|---|---|---|
 | `pr_re` | out | 1 | read |
 | `pr_slot` | out | 6 | setup slot (`SETUP_SLOTS` 64) |
-| `pr_q` | out | 6 | word quad: words 4 q .. 4 q + 3 of the record |
+| `pr_q` | out | 6 | word quad: words 4 q .. 4 q + 3 of the record (0-47) |
 | `pr_d` | in | 128 | the 4 words, `PR_LAT` (default 2) clocks after `pr_re` |
 
 ### 4.2 State port (cp -> every unit with state)
@@ -165,6 +178,7 @@ One 4x2 block a word: pixels x = 4 bx + (i & 3), y = 2 r + (i >> 2), i = 0..7 (t
 |---|---|---|
 | `prim` | 6 | setup slot |
 | `slot` | 2 | state slot |
+| `tile` | 9 | tx (bits 0-4), ty (bits 5-8) of the tile, from `pf_tile` |
 | `r`, `bx` | 4, 3 | quad row, block column in the tile |
 | `m` | 8 | inside the 3 edges and the bbox (`mdl_walk_row` with the bbox applied) |
 | `z` | 8 x 24 | `mdl_walk_row`'s z of each pixel (clamped), whether covered or not |
@@ -173,7 +187,8 @@ One 4x2 block a word: pixels x = 4 bx + (i & 3), y = 2 r + (i >> 2), i = 0..7 (t
 
 ### 4.4 Span stream (isp_hsr -> tsp_att)
 
-COMMANDS.md 6.5's span item (142 bits) plus `slot` (2). Spans come in the order the PE must apply them.
+COMMANDS.md 6.5's span item (142 bits) plus `slot` (2) and `tile` (9, as 4.3; tsp_att needs the tile origin for
+`mdl_att_start`, the fog unit the EFB x). Spans come in the order the PE must apply them.
 
 ### 4.5 Z port (isp_hsr <-> pe's tile buffer)
 
@@ -182,6 +197,7 @@ in every bank:
 
 | Port | Bits | What |
 |---|---|---|
+| `zb` | 1 | the buffer of isp_hsr's tile (it toggles at every `eot`; the ISP may run a tile ahead of the PE, COMMANDS.md 6.1) |
 | `zr_re`, `zr_a` | 1, 7 | read block a = r * 8 + bx |
 | `zr_d` | 8 x 24 | `ZR_LAT` (default 1) clocks later |
 | `zw_m`, `zw_a`, `zw_d` | 8, 7, 8 x 24 | write the pixels of `zw_m` |
@@ -197,28 +213,42 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
 | Field | Bits | What |
 |---|---|---|
 | `prim`, `slot` | 6, 2 | |
-| `qx`, `r` | 4, 4 | quad (qx, r) of the tile; x and y come from the tile origin (`tile` 9 bits) |
-| `m`, `fm` | 4, 4 | the span's mask, the fog coverage (COMMANDS.md 6.6) |
+| `qx`, `r`, `tile` | 4, 4, 9 | quad (qx, r) of tile `tile` (EFB x = 32 tx + 2 qx + (i & 1), for the fog) |
+| `m`, `fm`, `sm` | 4, 4, 4 | the span's mask, the fog coverage (COMMANDS.md 6.6), the sample mask: `fm` when fog is on and the state has a z texture op, else `m` (`q.mask` of `mdl_tsp_span`; tsp_att reads the fog type and z texture op from the state port) |
 | `pez`, `eot`, `last_prim` | 1 each | span flags |
 | `z` | 4 x 24 | |
 | `zf` | 6 x 24 | `gx_fz_set`'s six values (`gx_fog_z` picks one in the fog unit) |
 | `clr` | 2 x 4 x 4 x 8 | colour channels as the model (0-255) |
-| `nreq` | 5 | the quad's texture requests (the tev's fetch plan): 0 is a flat quad |
 
 ### 4.7 Texture streams
 
 - **Coordinates** (tsp_att -> tex_addr): a word a (quad, texcoord): `tc` 4 x 2 x 25 (s17.7, `gx_quad.tc`), the
-  coordinate index (3), `last` (the quad's last coordinate), `prim`, `slot`, `m`.
-- **Requests** (tex_addr inside; dependent ones from tev): map (3), `st` 4 x 2 x 25, `mask` 4, `dep` 1.
+  coordinate index (3), `last` (the quad's last coordinate), `prim`, `slot`, `sm` (4.6). Every coordinate the
+  prim has (TC0 ones as 0) comes, so tex_addr sees the quad's full `tc` set.
+- **Requests** (inside tex_addr): map (3), `st` 4 x 2 x 25, `mask` 4. tex_addr makes every request of the
+  state's fetch plan (`tev_fetch_plan`), in plan order, quad by quad: the indirect fetches (coordinate `tc >>
+  scale`, mask 15) and then a request for every stage with a texture, whose coordinate is the indirect chain of
+  `mdl_tev.cpp`'s `ind_px` run over every TEV stage in order (wrap, matrix offset with the indirect texels or 0,
+  add previous). A stage's coordinate equals its `tc` only when its IND_CMD coordinate bits (matrix, wrap, add
+  previous) are 0; otherwise even a stage that the plan does not call dependent gets a bias offset from the
+  matrix. So the TEV sends no requests: dependent stages wait in tex_addr for the quad's indirect texels, which
+  tex_filt returns on a port of their own (`itx`, below). The mask of a stage request is `sm`.
+- **Indirect texels** (tex_filt -> tex_addr): `itx` 4 pixels x the 3 bytes `ind_px` reads (a, b, g), for every
+  indirect fetch, in order. They also go to the TEV in the texel stream (it needs them for the bump alpha).
 - **Taps** (tex_addr -> tex_l1): a word a pixel of a pipe: up to 8 taps (bilinear 4, trilinear 8 over two
   words), each a line address (`tm`, 26-bit pa or tmem offset >> 5), the second line for RGBA8, the texel's block
-  place (`n`, `bx`, `by`), plus the pixel's filter weights (`fu`, `fv` 6 bits, mip `f` 5 bits) and format.
-  `mdl_taddr` and `mdl_tex_pick` are the model.
+  place (`n`, `bx`, `by`), plus the pixel's filter weights (`fu`, `fv` 6 bits, mip `f` 5 bits), format and the
+  map's `keep` bit (`mdl_map.keep`, which tex_l1 needs for copy invalidates). `mdl_taddr` and `mdl_tex_pick` are
+  the model. Pixels outside the request's mask get no taps and their texels are 0 (`mdl_tex_sample` skips them);
+  a pixel pair of a pipe with no mask bit may be skipped (CACHES.md 10's 2 px/clk counts only the quad rows with
+  a covered pixel).
 - **Texel groups** (tex_l1 -> tex_filt): the 8-byte aligned group of the line that holds each tap's texel (two
   for RGBA8), in tap order, with the tap's fields passed through. 8 bytes cover every format (CMPR's sub-block,
   the 4-bit formats' TMEM nibble groups).
 - **Texels** (tex_filt -> tev): a word a request: 4 pixels x r g b a 8 bits (`mdl_tex_sample`'s out), in request
-  order; `dep` texels on their own port.
+  order (the fetch plan's, indirect ones included). Flow control by credits: tex_addr issues a request only with
+  a free word in the TEV's texel FIFO (and in its own `itx` buffer for an indirect one), so tex_filt never
+  blocks; the FIFO holds at least `TEV_FETCH_MAX` (20) words so one quad can always complete.
 
 ### 4.8 PE input (tev + fog -> pe)
 
@@ -241,25 +271,35 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
 | Key | Wave | ALM | M10K | DSP | What |
 |---|---|---|---|---|---|
 | isp_raster | 1 | 1,500 | 0 | 5 | edges and z of a 4x2 block a clock; the start products |
-| isp_hsr | 1 | 2,600 | 20 | 0 | depth test, field mask, tag buffer, batches, cutter, spans |
-| tsp_att | 1 | 4,200 | 8 | 12 | span -> quads, z / colours / texcoords, the divide |
-| tex_addr | 1 | 2,100 | 0 | 0 | fetch plan, lod, level, wrap, texel lines |
-| tex_l1 | 1 | 2,600 | 44 | 0 | 32 KB 2-way, 8 banks, tags, miss queue, line fills |
+| isp_hsr | 1 | 2,600 | 36 | 0 | depth test, field mask, tag buffer, batches, cutter, spans |
+| tsp_att | 1 | 4,200 | 12 | 12 | span -> quads, z / colours / texcoords, the divide |
+| tex_addr | 1 | 2,800 | 4 | 0 | fetch plan, indirect chain, lod, level, wrap, texel lines |
+| tex_l1 | 1 | 2,600 | 52 | 0 | 32 KB 2-way, 8 banks, tags, miss queue, line fills |
 | tex_filt | 1 | 3,400 | 34 | 0 | decode, TLUT (4 copies), bilinear, trilinear |
-| tev | 1 | 3,800 | 2 | 0 | 4 lanes, a stage a clock, indirect, z texture, alpha test |
-| pe | 1 | 5,100 | 24 | 0 | 4 lanes, late z, blend, dither, format, the two tile buffers |
+| tev | 1 | 3,100 | 18 | 0 | 4 lanes, a stage a clock, bump, z texture, alpha test |
+| pe | 1 | 5,800 | 24 | 0 | 4 lanes, late z, blend, dither, format, the two tile buffers |
 | fog | 2 | 700 | 1 | 0 | the fog factor, a quad a clock |
 | copy | 2 | 2,000 | 4 | 0 | EFB copies, clears |
-| cp | 2 | 3,000 | 22 | 0 | ring, segments, tile sequencer, setup and state stores, per tile state |
+| cp | 2 | 3,000 | 70 | 0 | ring, segments, tile sequencer, setup and state stores, per tile state |
 | mem | 2 | 1,000 | 8 | 0 | DDR3 arbiter, Avalon masters, tile load / store |
-| board | 2 | 3,500 | 16 | 0 | reserve: HPS bridges, IRQ, VI scan out, audio, registers |
-| **total** | | **35,500** | **183** | **17** | **84.7%** of 41,910 ALMs, 33% of the M10K, 15% of the DSP blocks |
+| board | 2 | 2,800 | 16 | 0 | reserve: HPS bridges, IRQ, VI scan out, audio, registers |
+| **total** | | **35,500** | **279** | **17** | **84.7%** of 41,910 ALMs, 50% of the M10K, 15% of the DSP blocks |
 
-- The board reserve is from polly2-rtl `main`'s own: `spg` (scan out) 2,172, `audio_i2s` 1,926 (its 2048-word
-  FIFO went to MLAB in yosys; 8 M10K in Quartus), the F2SDRAM terminator 91 (`fpga/synth/results/cal/`).
+- pe: 4 lanes of `crl_pe` are 4 x 1,476 (section 9.2); with the fog blend as one product a channel
+  (`s + ((c - s) f + 128 >> 8)`, COMMANDS.md 6.9, the same bits) a lane is 1,208 (measured in this flow), so 4
+  lanes are about 4,830 and the tile buffers, forwards, late z and state about 1,000 more.
+- The board reserve is from polly2-rtl `main`'s own: `spg` (scan out) 2,172, `audio_i2s` 1,926, the F2SDRAM
+  terminator 91 (`fpga/synth/results/cal/`). 2 x 2,048 of those cells are the two 2048-word buffers mapped to
+  MLAB (1,024 estimated ALMs each, plus their read muxes); in Quartus they are M10K (in the board's 16), so
+  2,800 leaves about 700 for the LW bridge registers, IRQ and the XFB fetch / YUV -> RGB of the VI.
+- The indirect matrix (`ind_px`, 11 x 9 products in logic) moved from tev to tex_addr (4.7): 700 ALMs.
 - M10K by use: tile buffers 24 (colour 2 x 4 banks of 256 x 24, z 2 x 8 banks of 128 x 24), texture L1 32 + tags
-  8 + queues 4, TLUT 32, tag buffers 16 + span queue 4, plane store 8, setup store 10, state store 4, ring
-  prefetch 4, per-tile state 1, copy ring 2 + gamma 1 + line 1, fog ROMs 1, DDR3 FIFOs 8, VI and audio 16.
+  8 + tap queue and line buffers 12, TLUT 32, tag buffers 32 (a quad row of 64 tags in a clock, 6.2) + span queue
+  4, plane store 12, texture level table 4, TEV quad FIFO 14 (64 quads of about 530 bits) + texel FIFO 4, setup
+  store 56 (4.1) + state store 4 + ring prefetch 4 + per-tile state 1 + spare 5, copy ring 2 + gamma 1 + line 1,
+  fog ROMs 1, DDR3 FIFOs 8, VI and audio 16.
+- ALMs are the binding resource and the total has no contingency left at 85%: a module over its budget is paid
+  for by another one's measured saving, or by a lane parameter, before it merges.
 - DSP: the ISP start products (5), the TSP start products and two divides a clock (12) (COMMANDS.md 6.8).
 - `fpga/synth/budget.txt` holds this table; `docs/fpga/AREA.md` is the ledger with the measured numbers.
 
@@ -273,8 +313,8 @@ Common done criteria for every module:
 1. lint clean (`<key>_lint`);
 2. a lockstep bench (`fpga/sim/<key>/`, section 7) with 0 failures over its ctest (`--iters` large enough for
    a few seconds), with random stalls on every stream, and the planted-bug check of section 7.3;
-3. `fpga/synth/synth.sh --pnr --save <key> crl_<key> ...` committed: within budget, at most 8 levels (or the
-   critical path explained in the commit), routed by nextpnr-mistral;
+3. `fpga/synth/synth.sh --pnr --save <key> crl_<key> ...` committed: within budget, at most 8 levels and an
+   nextpnr-mistral fmax of at least 80 MHz (3.5; or the critical path explained in the commit), routed;
 4. a section in this file or a `fpga/rtl/<key>/README` paragraph: what it does, latency, what is not done;
 5. no change to shared files beyond section 11's rules; `scripts/format_check.sh` clean.
 
@@ -295,7 +335,10 @@ The ISP's walker: for prim p in tile T, the coverage and z of every 4x2 block of
   `gx_z_clamp`). Step blocks left to right inside the bbox, quad rows top to bottom. Blocks with `m` 0 may be
   skipped, but a prim always sends its `last`.
 - **Params:** none beyond `PR_LAT`. **Latency:** first block at most 12 clocks after the ref when the record is
-  not prefetched; then a block a clock; at most 2 idle clocks between prims of one tile.
+  not prefetched; then a block a clock; at most 2 idle clocks between prims of one tile when the previous prim
+  walked at least 6 blocks (a record is 22 words, 6 clocks of the port, so small prims run at one per 6 clocks;
+  the model's timing says 4, MODEL.md 4). The 9 constant divides by 12 of the start (`(e - bias) / 12`,
+  `dx / 12`, `dy / 12`) are logic, not DSP, and may share one divider over a few clocks.
 - **Budget:** 1,500 ALM, 0 M10K, 5 DSP.
 - **Tests:** random prims from `mdl_fuzz`'s triangle generator (`mdl_su_prim` on random triangles, slivers,
   huge ones, bias cases) binned to their tiles; for every block, `m` and the 8 z against `mdl_walk_row` (bbox
@@ -321,10 +364,13 @@ batch rules, the cutter and the span queue.
   (prim) and the 4 fog bits of the winner's quad into the tag buffer (banked like the z plane), valid bits in
   flops; a batch closes on the rules of 6.3 (key FMT / WMASK, `BATCH_MAX`, an ordered prim, end of tile). Tag
   buffer double buffered: the cutter reads the closed one (row by row, a span per distinct prim in a row) while
-  the next batch fills the other. Span queue with pixel credits (`SPANQ_PX` 512). The late-z drain: before the
+  the next batch fills the other. The cutter reads a quad row's 64 tags (and fog bits) in one clock, so a row
+  costs max(1, its spans) clocks as the model's `cut_clk`: a buffer is 16 M10K of 40 bits (4 tags of 10 bits),
+  addressed by r, written a block at a time with per-tag byte enables (or any layout with the same read rate).
+  Laid out like the z plane (8 banks by block) a row would take 8 clocks and a batch at least 128. Span queue with pixel credits (`SPANQ_PX` 512). The late-z drain: before the
   first z access of an ISPZ prim, wait for `pez_busy` low.
 - **Params:** `BATCH_MAX` 32, `SPANQ_PX` 512, `ZR_LAT` 1. **Latency:** a block a clock in; a span a clock out.
-- **Budget:** 2,600 ALM, 20 M10K (tag buffers 2 x 8 banks, span queue 4), 0 DSP.
+- **Budget:** 2,600 ALM, 36 M10K (tag buffers 2 x 16, span queue 4), 0 DSP.
 - **Tests:** a bench that runs the model's ISP on a tile (`m->prims`, `m->tb_z`, `mdl_isp_tile_begin`,
   `mdl_isp_prim`, `mdl_isp_tile_end`) with the new `span` hook (`mdl_hooks::span`, which takes the spans and
   keeps the TSP from running) and feeds the DUT the model's blocks (from `mdl_walk_*`); compare every span
@@ -342,19 +388,23 @@ The TSP's front: span -> quads, the attributes of every quad, texcoords with the
 - **Model:** `mdl_att_start`, `mdl_att_quad`, `mdl_rcp21` (`mdl_pl.cpp`), the quad walk of `mdl_tsp_span`
   (quads with a mask bit, qx order), `gx_fz_set` for `zf`.
 - **In:** the span stream (4.4); the setup store port (4.1): z, colour, tk and texcoord plane words of the prim
-  (only for prims that emit spans, COMMANDS.md 6.1); the prim's flags (NCOL, NTEX, TC0, TCA).
+  (only for prims that emit spans, COMMANDS.md 6.1); the prim's flags (NCOL, NTEX, TC0, TCA); the state port
+  (4.2) for the fog type and the z texture op, which give the sample mask `sm` (4.6).
 - **Out:** the quad stream (4.6) at a quad a clock; the coordinate stream (4.7), a (quad, coordinate) word every
   4 / `DIV` clocks.
 - **How:** at a prim's first span in a tile, `pl_start` / `pl_ofs` / `pl_ofs_t` for every plane (products in a
   `(* multstyle = "dsp" *)` start unit, shared over several clocks, double buffered against the previous prim).
-  Started planes (value, steps, 4 offsets; z 46, colour 30, texcoord 47 bits) in a plane store (M10K / MLAB).
+  Started planes (value, steps; z 46, colour 30, texcoord 47 bits) in a plane store (M10K / MLAB); the 4 pixel
+  offsets are cheap functions of the slopes (`pl_ofs`, `pl_ofs_t`) and need not be stored.
   Per quad: `pl_quad` and `pl_px` adders, the clamps. Texcoords: per pixel the 60-bit uncovered value from a
   covered one (`pl_px` with `c0`), `>> 14`, the leading one, `mdl_rcp21` (32 x 12 table, an 8 x 7, an 18 x 13
   and a 13 x 13 product), `mul_sr` (27 x 21, the second pass for slivers: one more clock), the shift and
   `gx_tc_wrap`; `gx_tc_aff` for TCA coordinates. Flat prims (no texcoord) run at a quad a clock.
 - **Params:** `DIV` 2 (divides a clock, pixels of one coordinate), `NCOL` 2, `NTC` 8.
-  **Latency:** quads within 8 clocks of their span; the divide pipeline about 8.
-- **Budget:** 4,200 ALM, 8 M10K, 12 DSP (start 4-6, divides 2 x 3.5).
+  **Latency:** quads within 8 clocks of their span; the divide pipeline about 8. **Rate:** a divided coordinate
+  takes 4 / `DIV` clocks a quad whatever its mask (the LOD needs all 4 pixels), where CACHES.md 10's sampler
+  takes one clock a covered quad row: quads with one covered row are divide-bound at `DIV` 2 (section 12).
+- **Budget:** 4,200 ALM, 12 M10K, 12 DSP (start 4-6, divides 2 x 3.5).
 - **Tests:** random prims (the fuzz generator: perspective, q != 1, slivers that need the second pass, TC0,
   TCA, 0-2 colours, 0-8 coordinates) and random spans over them; every quad's z, zf, clr and tc of all 4 pixels
   against `mdl_att_quad`. The fuzz's `mdl_ms.div` counts show the second pass is reached. Golden: spans taken
@@ -369,22 +419,29 @@ Texture requests and addresses: the fetch plan, the quad's LOD, filter and level
 - **Model:** `tev_fetch_plan` (`src/gc/gx/tev`) for the request order; `mdl_tex_setup` (map state from the TEX
   BP group, the level table); `mdl_tex_lod`, `mdl_tex_pick`, `mdl_tex_wrap`, `mdl_tex_wrap1`,
   `mdl_tex_lin_pos`, `mdl_tex_lin_next`, `mdl_tex_addr` (`mdl_unit.h`).
-- **In:** the coordinate stream (4.7); dependent requests from tev (priority); the state port (TEX group, TEV
-  order / TREF / indirect registers for the plan); credits from tev (texel FIFO space).
-- **Out:** taps (4.7), 2 pipes, a pixel a pipe a clock; a request's 4 pixels go 2 and 2.
-- **How:** buffer a quad's coordinates, walk the plan: every non-dependent request (map, coordinate) goes out in
-  plan order, each against a credit; a dependent one comes back from the TEV with its coordinates. Per request:
+- **In:** the coordinate stream (4.7); the indirect texels `itx` from tex_filt (4.7); the state port (TEX group,
+  TEV order / TREF / IND_CMD / indirect matrices and scales, for the plan and the coordinates); credits from tev
+  (texel FIFO space).
+- **Out:** taps (4.7), 2 pipes, a pixel a pipe a clock; a request's 4 pixels go 2 and 2 (a pair with no mask
+  bit may be skipped, 4.7).
+- **How:** buffer a quad's coordinates, walk the plan in order, each request against a credit: the indirect
+  fetches, then the stage requests with their coordinates from the `ind_px` chain over all stages (4.7; its
+  matrix products, 11 x 9, in logic; at a pixel a clock is enough: a stage with IND_CMD coordinate bits 0 just
+  takes `tc`); a dependent stage waits for the quad's `itx`. r0 runs one quad's plan at a time. Per request:
   LOD (differences 26 bits, rho, leading one, bias, clamp; no product), pick. Per pixel and tap: `lin_pos` /
   `lin_next`, wrap (11 bits, the + 1 before the saturation), `mdl_tex_addr` (block index: one 8 x 9 product in
   logic for sizes that are not 2^n). Map state per state slot: the level table (11 levels of a b w h p per map)
   built when the slot loads, in registers or MLAB.
+  The level table (4 slots x 8 maps x 11 levels, about 70 bits each) is an M10K read once or twice a request,
+  not flip-flops (3.4).
 - **Params:** `PIPES` 2. **Latency:** about 6 clocks request to first tap.
-- **Budget:** 2,100 ALM, 0 M10K, 0 DSP.
+- **Budget:** 2,800 ALM, 4 M10K, 0 DSP.
 - **Tests:** random maps from random TEX words (as `mdl_fuzz`'s texture rounds: every format, sizes including
   non-2^n, wraps, filters, mips, LOD bias, min > max, levels outside RAM, TMEM maps) and random quads of
   coordinates over a wide range of LODs; every tap (line address, second line, n, bx, by, weights, level) and the
-  pick against the functions above. Random TEV plans (indirect stages, dependent ones) against
-  `tev_fetch_plan`'s order.
+  pick against the functions above. Random TEV and indirect states (as `mdl_fuzz`'s TEV rounds): run
+  `mdl_tev_shade` with a recording sampler that returns random indirect texels, feed the DUT the same texels on
+  `itx`, and compare every request (order, map, 4 x 2 coordinates, mask) with the sampler calls.
 - **polly2:** `tsp/tex/tex_addr_pp.sv`, `tex_uvmap.sv`, `tsp_miplevel.sv`, `tex_add_mip.sv`.
 
 ### 6.5 tex_l1 (wave 1)
@@ -394,21 +451,26 @@ from DDR3. Not GameCube exact (CACHES.md 6); the data it returns must equal memo
 
 - **Model:** the data of `line_rd` (the 32 bytes of guest RAM or of the TMEM image in DDR3, COMMANDS.md 10.1);
   the model's cache (`--tex-kb 32 --tex-ways 2`) for hit rates to compare against, not bits.
-- **In:** taps (4.7); invalidate (`inv_v`, `inv_kind` as `mdl_tc_drop`: RAM lines, TMEM lines, all, a range);
-  the memory master (4.9) for fills.
+- **In:** taps (4.7, with the map's `keep` bit); invalidate (`inv_v`, `inv_kind`, `inv_lo`, `inv_hi` exactly as
+  `mdl_tc_drop`'s 5 kinds: RAM lines, TMEM lines, all, a RAM range that drops the lines without `keep` and marks
+  the kept ones stale (an EFB copy), the stale lines (an XFB copy)); the memory master (4.9) for fills.
 - **Out:** texel groups (4.7), in tap order.
 - **How:** banks of 512 x 64 bits (4 M10K each, 32 in all), a tap reads the 8-byte group of its line, taps
   that read one group share the read; tags banked with the data. A lookahead queue (polly2 `tex_fetch4_ob`):
   requests enter, their missing lines are issued at once (up to `NFILL` in flight), hits behind a miss are
   read, results leave in order. Fills are 2 beats of 128 bits. Replacement: LRU or not-recently-used per set.
+  A line keeps a `keep` bit (set or cleared by every tap that reads it, as `line_rd`) and a `stale` bit; a kept
+  stale line returns its old bytes, as the model does after a copy over a cached texture (a Wii keeps them).
   Guest byte order (COMMANDS.md 3.3, GUEST_FWD): the line is stored as in DDR3; the RTL's byte swap, if any, is
   in tex_filt.
 - **Params:** `KB` 32, `WAYS` 2, `BANKS` 8, `NFILL` 4, `QD` 32. **Latency:** hits about 4 clocks; a full rate
   of 2 pixels (8 taps) a clock without bank conflicts.
-- **Budget:** 2,600 ALM, 44 M10K (data 32, tags 8, queues 4), 0 DSP.
-- **Tests:** a bench with a C DDR3 model (random latency 20-200 clocks, random wait states) over a random image;
-  random tap streams (a sliding footprint, random strides, RGBA8 pairs, TMEM taps) and random invalidates;
-  every group against memory, order kept, no deadlock with the queue full, `NFILL` respected. Hit rate on a tap
+- **Budget:** 2,600 ALM, 52 M10K (data 32, tags 8, tap queue about 280 bits x `QD` and line buffers 12), 0 DSP.
+- **Tests:** a bench with a C DDR3 model (random latency 20-200 clocks, random wait states) over a random image
+  that changes between invalidates (as a copy would); random tap streams (a sliding footprint, random strides,
+  RGBA8 pairs, TMEM taps, random `keep`) and random invalidates of every kind; every group against the line's
+  bytes as the model's rules give them (memory at fill time, kept across a range invalidate when `keep`), order
+  kept, no deadlock with the queue full, `NFILL` respected. Hit rate on a tap
   trace recorded from the model on `sim_cube_tex.ngv` within a few % of the model's 2-way 32 KB cache.
 - **polly2:** `tsp/tex/tex_cache_4p_1c.sv`, `tex_fetch4_ob.sv` (the walker over a request queue), `tex_mem.sv`.
 
@@ -420,7 +482,8 @@ Texel decode and filtering: every format, the TLUT, bilinear and trilinear.
   formats 0-3; the TMEM nibble order `line_4b`), `mdl_tex_lerp`, `mdl_tex_texel`, `mdl_tex_sample`'s mip blend.
 - **In:** texel groups (4.7); the TLUT write port (`tl_we`, `tl_a` 12, `tl_d` 16, from the cp's TLUT_LOAD);
   the state port (TLUT format and base per map).
-- **Out:** texels (4.7), a request's 4 pixels per word.
+- **Out:** texels (4.7), a request's 4 pixels per word, in request order; the indirect ones also on `itx` to
+  tex_addr. Pixels outside the request's mask are 0.
 - **How:** decode each tap (8 taps a clock), CI through the TLUT (4096 x 16, `TLUT_COPIES` 4 copies of true dual
   port: 8 reads a clock), lerps `a + ((b - a) f >> 6)` in logic (9 x 6), trilinear `>> 5`; per pixel then per
   request. CI14X2 is not supported (r0, CACHES.md 7): its texels are 0 and the bench skips it.
@@ -436,18 +499,19 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
 
 - **Model:** `mdl_tev_setup`, `mdl_tev_shade` (`mdl_tev.cpp`), with the bench's sampler (texels from the
   coordinates, as `mdl_fuzz`'s TEV rounds).
-- **In:** the quad stream (4.6) through a quad FIFO; texels (4.7) in request order and the dependent port; the
-  state port (TEV, indirect, konst, alpha test, z texture groups).
-- **Out:** dependent requests (to tex_addr); the PE input (4.8) without the fog factor, plus `zf` for fog.
-- **How:** 4 lanes, one stage a clock (a quad takes `max(1, stages)` clocks); the colour registers per quad in
-  flight; products in logic (`(* multstyle = "logic" *)`: the lerp 8 x 8, the indirect matrix 11 x 9). Credits
-  to tex_addr: the texel FIFO's free words, with one reserved for dependent requests so the dependent return
-  never waits behind a full FIFO. Indirect stages may run at a lower rate (r0).
+- **In:** the quad stream (4.6) through a quad FIFO; texels (4.7) in request order (indirect ones included); the
+  state port (TEV, IND_CMD bump fields, konst, alpha test, z texture groups).
+- **Out:** credits to tex_addr; the PE input (4.8) without the fog factor, plus `zf` and `tile` for fog.
+- **How:** 4 lanes, one stage a clock (a quad takes `max(1, stages)` clocks); the number of texel words a quad
+  takes is the state slot's plan length (`tev_fetch_plan`, computed when the slot loads); the stage
+  configuration per slot in MLAB / M10K (3.4); the colour registers per quad in flight; products in logic
+  (`(* multstyle = "logic" *)`: the lerp 8 x 8); the bump alpha from the indirect texels (`ind_px`'s `bump`).
+  No coordinates: tex_addr makes every request (4.7). Credits: the texel FIFO's free words (at least 20).
 - **Params:** `LANES` 4, `QFIFO` 64 (quads waiting for texels: covers the miss latency).
-- **Budget:** 3,800 ALM, 2 M10K, 0 DSP.
+- **Budget:** 3,100 ALM, 18 M10K (quad FIFO 64 x about 530 bits, 14; texel FIFO 4), 0 DSP.
 - **Tests:** random TEV states (all registers, 1-16 stages, 0-4 indirect stages, z texture, alpha tests) and
-  random quads, against `mdl_tev_shade` (colour, z, zf, mask); texels arrive with random delays; dependent
-  requests' coordinates compared too.
+  random quads, against `mdl_tev_shade` (colour, z, zf, mask); the bench's sampler records the texels it gives
+  the model (in call order) and the DUT gets the same words with random delays.
 - **polly2:** `tsp/color_combiner.sv` (calibrated in section 9), `tsp/tsp_shade_v2_pp.sv` (the shade pipeline
   with a skid buffer).
 
@@ -463,10 +527,13 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
 - **Out:** the z port to isp_hsr (4.5) and `pez_busy`; the other buffer's load / store port (4.9).
 - **How:** 4 lanes (a quad a clock), split into at least 3 stages (decode / factors, products, sums and encode);
   a read-modify-write of the colour (and z for PEZ) with forwarding over every stage in flight (polly2 r8 P10),
-  so back-to-back quads on one pixel never stall. Colour plane in 4 banks by (x & 1, y & 1), z in 8 banks by
-  (x & 3, y & 1) (4.5). Clears at bank width. Products in logic.
+  so back-to-back quads on one pixel never stall. Colour plane in 4 banks by (x + 2 (y & 1)) & 3 at y * 8 +
+  (x >> 2), so that both a quad and 4 pixels of a row (a 16-byte beat of the DDR3 tile, COMMANDS.md 3.2) are one
+  word of every bank: (x & 1, y & 1) banks would put a beat in 2 banks and halve the load / store rate. z in 8
+  banks by (x & 3, y & 1) (4.5). Clears at bank width. Products in logic; the fog blend as one product a channel
+  (`s + ((c - s) f + 128 >> 8)`, the same bits as `crl_pe`'s two).
 - **Params:** `LANES` 4. **Latency:** about 5; a quad a clock.
-- **Budget:** 5,100 ALM, 24 M10K, 0 DSP.
+- **Budget:** 5,800 ALM, 24 M10K, 0 DSP.
 - **Tests:** the existing `crl_sim` flow with this DUT behind the hooks (`tile_begin`, `pe_px`, `tile_end`, and
   `isp_z` through the z port): `sim_unit` and the program vectors, 0 mismatches; a fuzz like `sim_fuzz` with
   quads (random states and quads against `mdl_pe_px`, many quads on one pixel back to back, random stalls), and
@@ -481,8 +548,10 @@ Built after wave 1, on the interfaces above. One line each; their specs come wit
 - **fog:** `mdl_fog_factor` (`gx_fog_setup` state, `gx_fog_z` picks `zf`), a quad a clock; the 256 x 16
   reciprocal ROM and the curve table in one M10K; products 12 x 13 and smaller in logic. Smallest; first.
 - **copy:** `mdl_copy`: EFB -> XFB / texture through the 2 KB ring, filter, gamma, y u v, y scale, every format,
-  clears (whole tiles pending, partial written). Lockstep on guest RAM and tiles (the model's copy fuzz).
-- **cp:** the ring (COMMANDS.md 4), segments, tile table and lists, the setup store (64 slots), state slots
+  clears (whole tiles pending, partial written). Lockstep on guest RAM and tiles (the model's copy fuzz). At
+  least 2 px a clock (section 12).
+- **cp:** the ring (COMMANDS.md 4), segments, tile table and lists, the setup store (64 slots in the `gx_prim`
+  layout with two read ports, 4.1), state slots
   (LRU, pinned), per-tile state (CPEND / CMASK / CVAL / ZPEND / ZVAL, ZDEAD), TMEM loads, invalidates, the
   aperture, errors; `mdl_cmd.cpp`. Golden vectors: the CMD records are ring words.
 - **mem:** the arbiter over the F2SDRAM 128-bit port (polly2 `mister/sysmem.sv`'s port, `f2sdram_safe_terminator`),
@@ -553,8 +622,9 @@ build the benches (SIM.md 1).
 ### 9.1 What the numbers mean
 
 - **ALM estimate:** a 6-input LUT is an ALM, two smaller LUTs an ALM, two carry-chain bits an ALM, an MLAB cell
-  (32 x 1) half an ALM; flip-flops are taken as packed with the LUTs. This is a count of yosys' cells, not a
-  packing.
+  (32 x 1) half an ALM; flip-flops are taken as packed with the LUTs, but the estimate is at least FF / 2 (a
+  module of mostly registers: valid bits, row masks, per slot state). This is a count of yosys' cells, not a
+  packing. The FF floor changes none of the calibration numbers below.
 - **LUT levels** (`depth.py`): the longest register to register path, a LUT 1, a carry bit 1/16 (a 16-bit adder
   is one level more), a DSP block 5, an MLAB read 1.
 - **fmax:** nextpnr-mistral has a timing model, approximate: cell delays from a Cyclone V corner of another part
@@ -581,8 +651,9 @@ The Quartus numbers are polly2's own claims (commit messages; its standalone tim
 | nullGC `crl_pe` (one stage) | - | 1,476 | 0 | 27.2 | 29.3 | |
 | nullGC `crl_tpe` | - | 1,809 | 367 | 28.0 | 28.2 | |
 
-- nextpnr-mistral reads 0.56-0.80 of what Quartus reached on these stages, so **75 MHz in nextpnr-mistral is
-  about 100 MHz or more in Quartus** with these data points; 8 levels or less in `depth.py` is the other bound.
+- nextpnr-mistral reads 0.56-0.80 of what Quartus reached on these stages, so **80 MHz in nextpnr-mistral is
+  100 MHz or more in Quartus** at the worst of these data points (75 MHz would be 94 MHz there); 8 levels or less
+  in `depth.py` is the other bound.
   Three points, all Quartus claims from commit messages: treat it as a rule of thumb, and add a Quartus run of
   one wave 1 module when a Quartus host is available.
 - crl_pe / crl_tpe, as SIM.md 3 expected, are far from 100 MHz in one stage (27-28 levels): the pe module
@@ -623,3 +694,21 @@ the arithmetic does not.
   most. Scratch under `nullgc-build/rtl-scratch/<key>/`.
 - Clean room: no Dolphin, libogc, GPL or Nintendo SDK code; no retail game bytes; tests use homebrew vectors and
   fuzz.
+
+## 12. Rates the fill budget does not count
+
+CACHES.md 10 counts sample clocks per covered quad row (2 px/clk) and one clock per flat quad; its worst frame is
+at 99%. These r0 choices cost clocks that it does not count. None changes a bit; each is a parameter or a later
+measurement, and all of them want the profiler (`gx_prf`) run on Rayman 3 before wave 2 is integrated:
+
+- **TEV stages.** The TEV does one stage a clock for 4 pixels, so a quad with n stages takes n clocks, flat quads
+  too (CACHES.md's flat path is 1 clock whatever the stage count), and textured quads with more than 2 stages fall
+  below 2 px/clk. The C model's timing assumes 4 stages a clock (`--tev-par 4`, MODEL.md 4); run it with
+  `--tev-par 1` for r0's figures. A second stage a clock is about 2,000 more ALMs, which do not fit; the profiler
+  should count stages per quad (flat and textured) first.
+- **The divide** at `DIV` 2 takes 2 clocks a divided coordinate a quad even when one quad row is covered
+  (6.3); `DIV` 4 is +7 DSP blocks (which fit) and about 1,000 ALMs (which do not).
+- **Copies.** An XFB copy of 640 x 448 is 287 k pixels: 1.4 ms at 2 px a clock, 8.6% of a 60 Hz frame, on top of
+  the fill; it reads the stored tiles from DDR3 (COMMANDS.md 15.6 fuses it into the tile store).
+- **ISP start.** A prim reference costs at least 6 clocks (its 22 record words, 6.1).
+

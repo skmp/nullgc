@@ -102,8 +102,11 @@ k = 'ALUT6 ALUT5 ALUT4 ALUT3 ALUT2 NOT ALUT_ARITH FF M10K MLAB MUL9X9 MUL18X18 M
 print(*[g(x) for x in k.split()])
 EOF
 )
-#alm estimate (RTL.md 9) : a 6-lut an alm , two smaller luts an alm , two carry bits an alm , an mlab cell (32x1) half
+#alm estimate (RTL.md 9) : a 6-lut an alm , two smaller luts an alm , two carry bits an alm , an mlab cell (32x1) half ,
+#ff packed w/ the luts
 alm=$(( a6 + (a5 + a4 + a3 + a2 + an + 1) / 2 + (aa + 1) / 2 + (mlab + 1) / 2 ))
+#at least ff / 2 : registers w/o a lut of their own (valid bits , masks , per slot state) still take alms
+[ $alm -ge $(( (ff + 1) / 2 )) ] || alm=$(( (ff + 1) / 2 ))
 dsp=$(( m27 + (m18 + 1) / 2 + (m9 + 2) / 3 ))
 
 fmax=

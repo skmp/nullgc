@@ -2,15 +2,15 @@
 #which over-counts quartus . the ledger (ledger.py) sums fpga/synth/results/<key>.txt against these into
 #docs/fpga/AREA.md . device 5CSEBA6U23I7 : 41910 alm , 553 m10k , 112 dsp ; the sum stays <= 85 % of the alms
 isp_raster 1 1500 0 5 isp : edges and z of a 4x2 block a clock
-isp_hsr 1 2600 20 0 isp : depth test , tag buffer , batches , cutter , spans
-tsp_att 1 4200 8 12 tsp : span to quads , attributes , texcoord divide , texture requests
-tex_addr 1 2100 0 0 texture : lod , level , wrap , texel lines
-tex_l1 1 2600 44 0 texture : 32 KB 2-way l1 , 8 banks , miss queue , ddr3 reads
+isp_hsr 1 2600 36 0 isp : depth test , tag buffer , batches , cutter , spans
+tsp_att 1 4200 12 12 tsp : span to quads , attributes , texcoord divide
+tex_addr 1 2800 4 0 texture : fetch plan , indirect chain , lod , level , wrap , texel lines
+tex_l1 1 2600 52 0 texture : 32 KB 2-way l1 , 8 banks , miss queue , ddr3 reads
 tex_filt 1 3400 34 0 texture : decode , tlut , bilinear , trilinear
-tev 1 3800 2 0 tev : 4 lanes , a stage a clock , indirect , z texture , alpha test
-pe 1 5100 24 0 pe : 4 lanes , tile buffers , late z , blend , dither , format
+tev 1 3100 18 0 tev : 4 lanes , a stage a clock , bump , z texture , alpha test
+pe 1 5800 24 0 pe : 4 lanes , tile buffers , late z , blend , dither , format
 fog 2 700 1 0 fog factor , a quad a clock
 copy 2 2000 4 0 efb copies , clears
-cp 2 3000 22 0 command ring , segments , tile sequencer , setup and state stores
+cp 2 3000 70 0 command ring , segments , tile sequencer , setup and state stores
 mem 2 1000 8 0 ddr3 arbiter , avalon masters , tile load / store
-board 2 3500 16 0 reserve : hps bridges , vi scan out , audio , regs (polly2-de10nano)
+board 2 2800 16 0 reserve : hps bridges , vi scan out , audio , regs (polly2-de10nano)
