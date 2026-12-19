@@ -14,6 +14,7 @@
 #  used , so a shallow wide store goes to MLAB , half an alm a 32x1 cell , where the device has M10K to spare) . the
 #  result : ALM estimate , FF , M10K , MLAB , DSP blocks , lut levels (depth.py) and , w/ --pnr , nextpnr's fmax (an
 #  approximate timing model , RTL.md 9) . results/<key>.txt is what the ledger (ledger.py -> docs/fpga/AREA.md) sums .
+#  nextpnr's placer seed is NGC_PNR_SEED (default 1 : the results) ; its routed fmax moves w/ the seed .
 #  every job runs w/ nice , a memory cap (NGC_SYNTH_MEM kB of address space , default 6 GB) and at most 2 at a time
 #  on this host (flock on NGC_SYNTH_LOCK.0 / .1) , since several agents share it . NGC_PNR_SEED : nextpnr's seed
 #  (default 1 ; its fmax moves w/ placement)

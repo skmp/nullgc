@@ -10,7 +10,7 @@ nextpnr-mistral's approximate model, not a sign-off (RTL.md 9).
 | isp_raster | 1 | (1500) | (0) | (5) | - | - | - | - | isp : edges and z of a 4x2 block a clock |
 | isp_hsr | 1 | 1617 / 2600 | 22 / 36 | 0 / 0 | 3033 | 8.0 | 85.7 | ok | isp : depth test , tag buffer , batches , cutter , spans |
 | tsp_att | 1 | (4200) | (12) | (12) | - | - | - | - | tsp : span to quads , attributes , texcoord divide |
-| tex_addr | 1 | (2800) | (4) | (0) | - | - | - | - | texture : fetch plan , indirect chain , lod , level , wrap , texel lines |
+| tex_addr | 1 | 3285 / 2800 | 29 / 29 | 0 / 0 | 3178 | 9.0 | 76.3 | over (alm) | texture : fetch plan , indirect chain , lod , level , wrap , texel lines |
 | tex_l1 | 1 | (2600) | (52) | (0) | - | - | - | - | texture : 32 KB 2-way l1 , 8 banks , miss queue , ddr3 reads |
 | tex_filt | 1 | (3400) | (34) | (0) | - | - | - | - | texture : decode , tlut , bilinear , trilinear |
 | tev | 1 | (3100) | (18) | (0) | - | - | - | - | tev : 4 lanes , a stage a clock , bump , z texture , alpha test |

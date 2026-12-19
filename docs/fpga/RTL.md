@@ -263,7 +263,9 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
 - **Texels** (tex_filt -> tev): a word a request: 4 pixels x r g b a 8 bits (`mdl_tex_sample`'s out), in request
   order (the fetch plan's, indirect ones included). Flow control by credits: tex_addr issues a request only with
   a free word in the TEV's texel FIFO (and in its own `itx` buffer for an indirect one), so tex_filt never
-  blocks; the FIFO holds at least `TEV_FETCH_MAX` (20) words so one quad can always complete.
+  blocks; the FIFO holds at least `TEV_FETCH_MAX` (20) words so one quad can always complete. The credits cover
+  the round trip (the request, tex_addr's 12 clocks to its first tap, tex_l1, tex_filt, the TEV's read): at
+  tex_addr's best, a request every 2 clocks, 32 credits keep it busy for a round trip of up to 64 clocks.
 
 ### 4.8 PE input (tev + fog -> pe)
 
@@ -288,7 +290,7 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
 | isp_raster | 1 | 1,500 | 0 | 5 | edges and z of a 4x2 block a clock; the start products |
 | isp_hsr | 1 | 2,600 | 36 | 0 | depth test, field mask, tag buffer, batches, cutter, spans |
 | tsp_att | 1 | 4,200 | 72 | 13 | span -> quads, z / colours / texcoords, the divide |
-| tex_addr | 1 | 2,800 | 4 | 0 | fetch plan, indirect chain, lod, level, wrap, texel lines |
+| tex_addr | 1 | 2,800 | 29 | 0 | fetch plan, indirect chain, lod, level, wrap, texel lines |
 | tex_l1 | 1 | 2,600 | 52 | 0 | 32 KB 2-way, 8 banks, tags, miss queue, line fills |
 | tex_filt | 1 | 3,400 | 34 | 0 | decode, TLUT (4 copies), bilinear, trilinear |
 | tev | 1 | 3,100 | 18 | 0 | 4 lanes, a stage a clock, bump, z texture, alpha test |
@@ -298,7 +300,7 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
 | cp | 2 | 3,000 | 70 | 0 | ring, segments, tile sequencer, setup and state stores, per tile state |
 | mem | 2 | 1,000 | 8 | 0 | DDR3 arbiter, Avalon masters, tile load / store |
 | board | 2 | 2,800 | 16 | 0 | reserve: HPS bridges, IRQ, VI scan out, audio, registers |
-| **total** | | **35,500** | **339** | **18** | **84.7%** of 41,910 ALMs, 61% of the M10K, 16% of the DSP blocks |
+| **total** | | **35,500** | **364** | **18** | **84.7%** of 41,910 ALMs, 66% of the M10K, 16% of the DSP blocks |
 
 - pe: 4 lanes of `crl_pe` are 4 x 1,476 (section 9.2); with the fog blend as one product a channel
   (`s + ((c - s) f + 128 >> 8)`, COMMANDS.md 6.9, the same bits) a lane is 1,208 (measured in this flow), so 4
@@ -311,7 +313,8 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
 - M10K by use: tile buffers 24 (colour 2 x 4 banks of 256 x 24, z 2 x 8 banks of 128 x 24), texture L1 32 + tags
   8 + tap queue and line buffers 12, TLUT 32, tag buffers 32 (a quad row of 64 tags in a clock, 6.2) + span queue
   4, tsp_att 72 (6.3: its plane stores, queues and the lanes' delay lines are wide and shallow, M10K where MLAB
-  would cost about 1,000 ALMs), texture level table 4, TEV quad FIFO 14 (64 quads of about 530 bits) + texel FIFO 4, setup
+  would cost about 1,000 ALMs), tex_addr 29 (level table 4, the small memories read a clock ahead 25: 6.4), TEV
+  quad FIFO 14 (64 quads of about 530 bits) + texel FIFO 4, setup
   store 56 (4.1) + state store 4 + ring prefetch 4 + per-tile state 1 + spare 5, copy ring 2 + gamma 1 + line 1,
   fog ROMs 1, DDR3 FIFOs 8, VI and audio 16.
 - ALMs are the binding resource and the total has no contingency left at 85%: a module over its budget is paid
@@ -464,8 +467,15 @@ Texture requests and addresses: the fetch plan, the quad's LOD, filter and level
   built when the slot loads, in registers or MLAB.
   The level table (4 slots x 8 maps x 11 levels, about 70 bits each) is an M10K read once or twice a request,
   not flip-flops (3.4).
-- **Params:** `PIPES` 2. **Latency:** about 6 clocks request to first tap.
+- **Params:** `PIPES` 2. **Latency:** about 6 clocks request to first tap (built: 12).
 - **Budget:** 2,800 ALM, 4 M10K, 0 DSP.
+- **Built (r0):** `fpga/rtl/tex_addr` (README there), bench `fpga/sim/tex_addr`. 3,285 ALM (485 over budget, paid
+  as in 5; the README has the blocks and the ways down), 29 M10K, 0 DSP, 9 LUT levels; nextpnr-mistral
+  (approximate) 76.3 MHz routed at seed 1, 35 .. 76 over 5 seeds (82 .. 105 post-place; the worst paths router
+  detours around a congested spot): below the 80 MHz rule, open until a Quartus run (README). Latency 12 clocks request to first tap. The chain runs a component a clock w/ the next step issued
+  while one drains: 9 clocks a step back to back, 11.3 on average in the bench; a stage whose coordinate is its
+  `tc` and an indirect fetch w/o a scale a clock for all 4 pixels. The level builder rebuilds a dirty map in the
+  background (11 clocks a map, 14 a level), the map a request waits for first.
 - **Tests:** random maps from random TEX words (as `mdl_fuzz`'s texture rounds: every format, sizes including
   non-2^n, wraps, filters, mips, LOD bias, min > max, levels outside RAM, TMEM maps) and random quads of
   coordinates over a wide range of LODs; every tap (line address, second line, n, bx, by, weights, level) and the
@@ -746,4 +756,10 @@ measurement, and all of them want the profiler (`gx_prf`) run on Rayman 3 before
 - **Copies.** An XFB copy of 640 x 448 is 287 k pixels: 1.4 ms at 2 px a clock, 8.6% of a 60 Hz frame, on top of
   the fill; it reads the stored tiles from DDR3 (COMMANDS.md 15.6 fuses it into the tile store).
 - **ISP start.** A prim reference costs at least 6 clocks (its 22 record words, 6.1).
+- **The indirect chain** (6.4) takes 9 clocks a step (`ind_px` a component a clock) where 6.4 asks 4 (a pixel a
+  clock): a quad of n stages w/ IND_CMD coordinate bits takes 9n clocks of tex_addr, 4n of the pipes. A second
+  chain is about 550 ALMs. The profiler should count those stages per quad.
+- **Level builds.** A TEX word makes its map's levels again (11 + 14 a level clocks); the map's requests wait. A
+  slot loaded w/ all 8 maps is about 1,300 clocks of the builder (the TEX words are not compared w/ the old ones),
+  behind the maps requests wait for. The profiler should count TEX loads per frame.
 

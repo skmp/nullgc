@@ -1,0 +1,14 @@
+key: tex_addr
+top: crl_tex_addr
+files: fpga/rtl/tex_addr/crl_tex_addr_pkg.sv fpga/rtl/common/crl_sdp.sv fpga/rtl/tex_addr/crl_tex_addr_lvl.sv fpga/rtl/tex_addr/crl_tex_addr_st.sv fpga/rtl/tex_addr/crl_tex_addr_ind.sv fpga/rtl/tex_addr/crl_tex_addr_plan.sv fpga/rtl/tex_addr/crl_tex_addr_px.sv fpga/rtl/tex_addr/crl_tex_addr.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 3285
+ff: 3178
+m10k: 29
+mlab: 105
+dsp: 0
+luts: alut6 326 , alut5 1197 , alut4 862 , alut3 1447 , alut2 399 , not 39 , arith 1867
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 9.0
+fmax: 76.3 MHz (nextpnr-mistral , approximate model)
+pnr: routed , harness 353 in + 490 out bits , dsps as logic : 6665 comb (half alms) , 4025 ff
