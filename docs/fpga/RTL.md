@@ -515,6 +515,47 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
 - **polly2:** `tsp/color_combiner.sv` (calibrated in section 9), `tsp/tsp_shade_v2_pp.sv` (the shade pipeline
   with a skid buffer).
 
+**As built** (`fpga/rtl/tev/`: `crl_tev.sv`, `crl_tev_alu.sv` a lane, `crl_tev_lram.sv` the MLAB copies;
+`fpga/sim/tev/`).
+
+- **Shape:** a barrel of 4 contexts, each issuing a stage every 4 clocks, so a stage a clock for `LANES` pixels.
+  A stage: t0 issue, t1 stage words (per slot in MLAB: ops, IND_CMD, order, ksel, swap tables, konst), t2
+  texel / colours / konst / swaps / bump, t3 register file and operands, t4-t6 `crl_tev_alu` (b - a, c + c[7],
+  d + bias +- a; the 9 x 9 product; one sum, shift and clamp), t7 the register write, alpha test, z texture,
+  then the output register. The colour registers of the 4 contexts and the slots' initial ones are one register
+  file of MLAB copies (a read port an operand), addressed by a per context written bit. A context's next stage
+  reads in t3 the clock its last result is written, so t3 takes it from the write registers (a bypass); the
+  write is registered because the write data's fanout to the copies was the critical route (47 MHz before).
+- **LANES:** a parameter, 2 or 4. **The default is 2, not the plan's 4:** a context is half a quad (pixels 0 1,
+  then 2 3, both reading the quad's texel words), a quad of n stages takes 2n clocks (flat: a quad every 2
+  clocks, the quad FIFO takes one every 2), half 0's results wait for half 1 in t7. LANES 4 is a quad a stage a
+  clock but measures 5,276 ALM (below), over the 3,100 budget: the CACHES.md flat 4 px / clock path is not met by
+  the default; a quad of n stages takes 2n clocks, against the plan's n (the 9 x 9 product a lane is about 75
+  ALM, the lane with its adders, compare and clamp about 580).
+- **Order and credits:** a quad enters a context in ring order once all its texel words (the slot's plan
+  length, computed when the slot loads) are in the texel FIFO and it ends after the quad before it (n > the
+  stages that one has left), so quads leave in order. `tx_cr` / `tx_cr_n` give the words back when the quad
+  leaves; the texel FIFO is 32 words (`TLG`), the quad FIFO 64 quads (`QLG`).
+- **Latency:** 4n + 4 clocks from a quad's entry to `o_v` (n stages, 1 if `sm` is 0), plus about 3 through the
+  quad FIFO and the texel wait; LANES 2 one more for the second half.
+- **Rules:** a state slot's words at least 2 clocks before a quad of that slot and not while one is in the TEV;
+  a colour register word holds the pipe a clock (it uses the register file's write port). No skid: the output
+  is a register, the pipe holds on `!o_v || o_rdy`.
+- **Area** (`fpga/synth/results/tev.txt`, LANES 2): 3,080 ALM, 2,710 FF, 16 M10K (the quad and texel FIFOs,
+  the stage ops), 606 MLAB cells, 0 DSP, 8.0 levels, nextpnr-mistral 83.2 MHz (its approximate model, 9.1).
+  LANES 4 (a scratch run, not saved): 5,276 ALM, 3,981 FF, 20 M10K, 8.0 levels, 49.2 MHz.
+- **Tests:** `tev_fuzz` (LANES 2) and `tev_fuzz4` (LANES 4), 40,000 quads each: random states (every
+  register, 1-16 stages, 0-4 indirect stages, konst, swaps, bump, z texture, alpha tests that kill), slots
+  reloaded while the others run, texels with random gaps against the credits, random back pressure; every out
+  word against `mdl_tev_shade` (mask, colours of the covered pixels, z, the fog's z) and the credits against the
+  texels; 0 failures (seeds 1-3, `--stall` 0 and 70 too).
+- **Planted bugs** (20,000 quads, failures LANES 2 / 4): compare mode from the clamp bit 2860 / 2948; 16 bit
+  compare reads 24 bits 94 / 224; bias +128 doubled 4459 / 4881; rswap component 0 from the wrong field
+  2275 / 2153; alpha test a < ref as a <= ref 176 / 375; z texture add as replace 7205 / 6736; written bits
+  kept across quads 12773 / 13605; bump low bits (>> 4 for >> 5) 384 / 282; no register bypass (colour)
+  2457 / 1469; konst 1/2 as 127 2797 / 2055; a quad enters past one with as many stages (out of order)
+  7964 / 11885; the fog's z from one half 2730 / 2403.
+
 ### 6.8 pe (wave 1)
 
 The PE at r0 lanes and the tile buffers: late z, fog blend, blend / logic, destination alpha, dither, format,
