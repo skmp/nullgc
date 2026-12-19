@@ -2,7 +2,8 @@
 #a place and route harness for one module (fpga/synth/synth.sh --pnr) : the board has too few pins for a module's
 #ports , so every input bit comes from a shift chain (si , a ff a bit) and every output bit is registered into a
 #loadable shift chain (ld , so) . all of the module's paths are then register to register , as in polly2-rtl's
-#quartus/timming_tests stage harnesses . overhead : a ff a port bit , a lut a output bit
+#quartus/timming_tests stage harnesses . overhead : a ff a port bit , a lut a output bit .
+#  harness.py dut.json top h.v [name=value ...] : the top's parameters (synth.sh -P) go on the instance
 import json, sys
 
 
@@ -46,7 +47,8 @@ def main():
 		k += w
 	for n, w in outs:
 		conn.append('.%s(o_%s)' % (n, n))
-	o.append('  %s u_dut (%s);' % (top, ', '.join(conn)))
+	ps = ', '.join('.%s(%s)' % tuple(p.split('=', 1)) for p in sys.argv[4:])
+	o.append('  %s%s u_dut (%s);' % (top, ' #(%s)' % ps if ps else '', ', '.join(conn)))
 	o.append('endmodule')
 	open(sys.argv[3], 'w').write('\n'.join(o) + '\n')
 	print(ni, no)
