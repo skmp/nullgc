@@ -2,8 +2,12 @@
 #cmake -B build-arm -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armhf-mister.cmake [-DNGC_ARM_TOOLCHAIN=/path/to/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf]
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR arm)
+#default ~/toolchains , else /opt (where polly2-rtl's driver Makefile expects it)
 if(NOT NGC_ARM_TOOLCHAIN)
 	set(NGC_ARM_TOOLCHAIN $ENV{HOME}/toolchains/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf)
+	if(NOT EXISTS ${NGC_ARM_TOOLCHAIN} AND EXISTS /opt/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf)
+		set(NGC_ARM_TOOLCHAIN /opt/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf)
+	endif()
 endif()
 set(NGC_ARM_TOOLCHAIN ${NGC_ARM_TOOLCHAIN} CACHE PATH "arm-none-linux-gnueabihf toolchain root")
 #try_compile runs in a new scope , pass the root on

@@ -25,8 +25,11 @@ was before the split, clock counts included.
   but it can only reach a core on the board.
 - armhf (cortex-a9, hard float, static, so the MiSTer image's glibc version does not matter):
 
-      sudo apt install g++-arm-linux-gnueabihf
-      make -C fpga/clipper-dumpload [CROSS=arm-linux-gnueabihf-] [OUT=path]
+      make -C fpga/clipper-dumpload [CROSS=prefix] [OUT=path]
+
+  The Makefile uses the MiSTer toolchain (Arm's gcc-arm-10.2-2020.11 arm-none-linux-gnueabihf, what the MiSTer
+  kernel is built with, as polly2-rtl and `cmake/toolchains/armhf-mister.cmake`) from `~/toolchains` or `/opt`
+  when it is there, else the distro's `arm-linux-gnueabihf-` (`sudo apt install g++-arm-linux-gnueabihf`).
 
   A cross build of the tree with `cmake/toolchains/armhf-mister.cmake` builds it too, but only when it finds
   `qemu-arm` (the toolchain's `CMAKE_CROSSCOMPILING_EMULATOR`, which `fpga/` needs). Without it, use the Makefile.
