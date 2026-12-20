@@ -1132,6 +1132,45 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
   STORE ignoring `tb_zw`.
 - **polly2:** `mister/sysmem.sv` (the F2SDRAM port, `vbuf`), `mister/f2sdram_safe_terminator.sv` (in the board's
   Quartus top), `spg.sv`'s serialized line bursts (the VI master).
+- **As built** (`fpga/rtl/mem`: `crl_mem` = `crl_mem_arb` + `crl_mem_te`; `crl_mem_arb` credits polly2's
+  `peel_core.sv` order FIFO, `crl_mem` its `sysmem.sv` port):
+  - **The grant is a register:** decided from the clock before's requests (a request waits a clock at least), so
+    `m_wait` is `av_wait` and flops (2 levels). The next grant is computed both ways (this clock's grant taken or
+    not) and picked by `take`; the master just taken stays in the round robin, last. A read is granted only with
+    room in the route FIFO, and so is the master taken this clock (its next request may be a read). `wr_idle` also
+    waits for an open write burst. The route FIFO (16 x 8) is in MLAB.
+  - **Tile engine:** the store FIFO is `SF` 256 beats of 4 x 24 bits (3 M10K: the 256-deep M10K costs the same as
+    32 deep; the top bytes are put back as 0), so a STORE reads a whole plane at the tb rate and its `te_tbf` does
+    not wait for DDR3. A write burst starts only with 32 words in the FIFO (no gap holds the port); a FLUSH's colour
+    read-merge-write reserves its read bursts' room first (8 bursts in flight). The engine issues a read command
+    every other clock (32-beat bursts) and has one dead clock between its write bursts (32 / 33). FLUSH gives
+    `te_tbf` with `te_done`. One op at a time (4.12): a LOAD after a STORE waits for the STORE's `te_done`.
+  - **Rate** (`mem_rate`: latency 40, no wait states, every master busy, the VI a line every 1,000 clocks or so):
+    0.955-0.962 beats a clock over seeds 1-4. The loss is a read command's clock when no read beat comes back (4.9%
+    of the clocks: tb_ddr3 lets a command and a read beat share a clock, not a command and a write beat). Masking new
+    writes while read beats come raised it to 0.959 only with 64-clock write starvation, so it is not built. The VI's
+    longest wait for a grant with the stage free and another master granted: 31-38 clocks (a locked write burst of
+    32, the route FIFO), bound 48; its longest wait in all (the port busy returning reads) 215-263.
+  - **Tests:** `mem_fuzz_s1`-`s5` (3,000 ops each, about 1,000 of each kind, 39% on bottom tiles, waits 0-50%,
+    latency 20-200, `bw` 0.5-1, 16 or 32 reads in flight), `mem_rate`, `mem_xr_s1`/`s2`, `mem_lint`, `mem_xr_lint`.
+    Besides 6.13's checks the bench checks `te_rdy` low while an op runs, `te_tbf` before `te_done`, no tb access
+    after `te_tbf` or outside an op, and STORE's dirty bits changed after the op's start (ignored). No golden
+    vectors: mem has no model function and no hook reaches it.
+  - **Planted bugs** (`fpga/sim/mem/plant.py`; failures of `mem_fuzz` seeds 1-3 at 400 ops and `mem_rate`;
+    assert: the bench's assertion, a read beat with no burst outstanding, stopped it):
+
+    | bug | s1 | s2 | s3 | rate |
+    |-----|---:|---:|---:|---:|
+    | the route FIFO's master swapped as it fills | 1307519 | 835351 | 842566 | 69795 |
+    | a write burst's grant released a beat early | assert | assert | assert | assert |
+    | the merge's CMASK inverted | 178037 | 193333 | 161677 | 116289 |
+    | tile 320 moved as 32 rows (a 17th row of a bottom tile) | 1821 | 401 | 1436 | 516 |
+    | a STORE ignoring `tb_zw` | 9702 | 7865 | 7594 | 4324 |
+    | `wr_idle` w/o the open burst | 4566 | 4171 | 4827 | 0 |
+    | `te_done` before the port took the last beat | 48 | 128 | 260 | 36 |
+
+  - **Synthesis** (`results/mem.txt`): 442 ALM (448 w/ whole LABs), 687 FF, 3 M10K, 0 DSP, 7.5 levels, nextpnr-mistral
+    100.6 MHz (the median of seeds 1-3: 93.8, 100.6, 115.3), routed. Under its budget by 552 ALM and 5 M10K.
 
 ### 6.14 board (wave 2)
 
