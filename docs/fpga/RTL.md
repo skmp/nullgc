@@ -1172,7 +1172,9 @@ tile state, TMEM loads, the registers.
     loaded (below); after the tile's last ref, an eot ref (`pf_eot`, no prim).
   - **Tile sequence** (the PE's buffers, 4.9; one more tile at a segment's end, the drain tile D: an eot only, no
     load, never stored, so that every tile, D too, has one eot and one SWAP). For tile k of the table (then D):
-    1. wait until the PE's other buffer is free (the previous STORE's `te_tbf`; free after reset);
+    1. wait until the PE's other buffer is free (the previous STORE's `te_tbf`; free after reset); D has no
+       BEGIN but waits here too, before its SWAP (a SWAP while a STORE reads makes the rest of it read the render
+       buffer: the core found it, 14);
     2. BEGIN (`tc_swap` 0): `tc_cc` = CPEND and CMASK = 0xFFFFFF, `tc_cv` = CVAL, `tc_zc` = ZPEND, `tc_zv` =
        ZVAL; once the PE's `busy` falls (the fill, 256 clocks, only when a plane is filled), LOAD with `te_c` = !`tc_cc`, `te_cm` = CPEND ? CMASK : 0, `te_cv` = CVAL, `te_z` = !ZPEND; wait
        `te_tbf` (D: neither);
@@ -1671,7 +1673,7 @@ All units in one clock: what the board instantiates and what `core_sim` (7.5) ru
   results plus the glue, which should be under 100 ALMs); `--pnr` with `NGC_PNR_TIMEOUT` (it may not place, as the
   fit did not, 13). `results/core.txt` is not a ledger key; AREA.md stays the modules' sum.
 - **Done:** lint clean; `core_sim` (7.5) 0 mismatches on `gold_unit` and the homebrew programs, with random DDR3
-  timing, both GUEST_FWD; `core_xr`; Rayman 3 frames run locally (7.5) with their numbers in section 13;
+  timing, both GUEST_FWD; `core_xr`; Rayman 3 frames run locally (7.5) with their numbers in section 14;
   `results/core.txt`.
 
 ## 7. Benches and tests
@@ -1720,8 +1722,8 @@ any warning, which moves between Verilator versions).
 crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COMMANDS.md 12), DDR3 in C.
 
 - **Build:** `crl_bench(core_sim TOP crl_core RTL ... VARGS -O3 --x-assign fast --x-initial fast [--threads
-  N])`; `core_xr` the same with `--x-initial unique` and `+verilator+rand+reset+2`. The core agent measures 1, 2
-  and 4 threads and keeps the fastest (the host has 16 CPUs shared: at most 4).
+  N])`; `core_xr` the same with `--x-initial unique` and `+verilator+rand+reset+2`. `CORE_THREADS` (cache, default
+  2): on `gold_unit` 1 thread runs 245 k clocks a second, 2 and 4 threads 280 k each (14).
 - **Memory:** the DDR3 model of 6.13 (`tb_ddr3.h`) on `av_*`, configured from `--ddr-*` (default latency 40:80,
   no waits, `bw` 1); a C VI master is not needed (`vi_rd` low).
 - **Layout** (COMMANDS.md 3.2, 4.10): ring at 0x30000000 (256 KB), FENCE_ADDR 0x30040000, TMEM image 0x30100000,
@@ -1733,7 +1735,8 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
   0), the TMEM image into DDR3, the copy ring (DBG target 0), the TLUT (DBG target 1: entry i the big-endian
   halfword at TMEM 0x80000 + 32 i, the r0 limit of 6.6); then RUN.
 - **Records** in file order: MEM writes guest RAM (guest order to the reversed or forward layout); DDR writes the
-  bytes at their phys address; CMD copies the words into the ring at WPTR (a JUMP to 0 when the command does not
+  bytes at their phys address (both wait for IDLE first when a command was written since the last one: the
+  vectors reuse arenas while a queued command may still read them); CMD copies the words into the ring at WPTR (a JUMP to 0 when the command does not
   fit before the end, waiting for RPTR when the ring is full) and writes RING_WPTR. Commands queue in the ring;
   before a check the bench waits for STATUS.IDLE (polled every 256 clocks), never by inserting a command (a FENCE
   after a ZDEAD SEGMENT is an error 0x05).
@@ -1763,16 +1766,19 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
   this host (a frame in under 2 minutes), measured on `gold_unit` and recorded in section 13; nothing in the bench
   may cost more per clock than the DDR3 model's tick (checks read the model's memory directly, the register port
   is polled, not watched).
-- **ctests** (labels as 7.1): `core_lint`; `core_unit` (the `gx_golden` vectors, `unit`), `core_unit_slow`
+- **ctests** (labels as 7.1): `core_lint` (fails on any warning: glue_lint's rule for the whole core),
+  `core_board_lint` (crl_board with `CORE_STUB` 0 and the real core); `core_unit` (the `gx_golden` vectors, `unit`), `core_unit_slow`
   (`--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5`), `core_unit_fwd` (`--fwd 1`), `core_xr`; `core_cube_tex`,
-  `core_fbo`, `core_3D_Light1`, `core_240p_menu` (`full`, recorded at test time as `sim_*`). Pass: 0 mismatches.
+  `core_fbo`, `core_3D_Light1`, `core_240p_menu` (`full`, recorded at test time as `sim_*`, each with its own DDR3
+  timing or GUEST_FWD 1). Pass: 0 mismatches.
 - **Rayman 3 (local only):** vectors recorded with `nullGC_headless --cpu jit --gx-inline --disc <image> [--input
-  pads] --gx-golden <r3vec>/r3_<f>.ngv --gx-golden-frames <f>:1` into `nullgc-build/rtl-scratch/r3vec/`, run with
-  `core_sim -q --dump <r3vec>/xfb_<f>`; only numbers (checks, mismatches, clocks a frame, port MB a frame, the sim's
-  rate) go into section 13. Never a ctest, never a commit.
-- **Planted bugs** (the core agent, each must fail `core_unit` or a program): `pe.zb` not inverted, no drain tile,
-  a SWAP before the tile's load, a ref before its state load, `t_tv` without `lin`, the `t_pl` fields `k` and
-  `lin` swapped, the inv mux stuck on the cp.
+  pads] --gx-golden <r3vec>/<name>.ngv --gx-golden-frames <f>:2` into `nullgc-build/rtl-scratch/r3vec/`, run with
+  `core_sim -q --dump <r3vec>/rtl/<name>`; only numbers (checks, mismatches, clocks a frame, port MB a frame, the sim's
+  rate) go into section 14. Never a ctest, never a commit.
+- **Planted bugs** (`fpga/sim/core/plant.py build_dir [n ...]`, on the vectors the ctests recorded; each must
+  fail `core_unit` or a program): `pe.zb` not inverted, no drain tile, a SWAP before the tile's load, a ref before
+  its state load, `t_tv` without `lin`, the `t_pl` fields `k` and `lin` swapped, the inv mux stuck on the cp, the
+  drain tile's SWAP without the STORE's `te_tbf`. The table is in 14.
 
 ## 8. Synthesis flow (fpga/synth)
 
@@ -1987,6 +1993,9 @@ only, which left the slow seed out). The spread between seeds (tex_l1 70.5 again
 45.7; the TEV's median moved from 42.0 to 81.4 with one bit more of FIFO width) is larger than most RTL changes
 move it: these are routing detours in a congested corner, not logic depth, and need a Quartus run to settle.
 
+**Simulation rate** (7.5's target, measured with the whole core): `core_sim` runs `gold_unit` at 245 k clocks a
+second with 1 thread, 280 k with 2 or 4; the homebrew and Rayman 3 vectors at 237-252 k with 1 thread (14).
+
 **Tests.** `-DNGC_WERROR=ON` RelWithDebInfo build (as CI) clean; at the merge `ctest -L sim` 93 / 93, `-L unit`
 87 / 87, `-L fpga` (without gx_study) 109 / 109; after the review fixes `-L sim` 112 / 112, `-L unit` 106 / 106, `-L fpga` (without gx_study) 128 / 128;
 `scripts/format_check.sh` clean. (A Release build stops on a gcc 15
@@ -2080,3 +2089,113 @@ shown: nextpnr-mistral cannot place wave 1 alone.
    fit of `crl_fit` (with the real DSP blocks) is the next measurement; if it agrees, the congested corners
    (tex_l1's tag front and output crossbar, isp_raster's record load, the TEV's MLAB tables) come before any
    new logic.
+
+## 14. Wave 2 status (`skmp/rtl-r0-w2`)
+
+The five wave 2 branches (mem, board, fog, copy, cp) merged on `skmp/rtl-r0` (`--no-ff`; conflicts only in
+`mdl_fuzz.cpp`, both export blocks kept, and AREA.md, made again by `ledger.py`), then crl_core (6.16) and
+`core_sim` (7.5) built on them. Every number is the flow's (9.1: yosys estimate, nextpnr-mistral), not Quartus.
+
+**Modules against budget** (AREA.md; ALMs with whole LABs):
+
+| Module | ALM / budget | M10K / budget | DSP | LUT levels | fmax (nextpnr) |
+|---|---|---|---|---|---|
+| isp_raster | 1,486 / 1,500 | 0 / 0 | 5 | 8.7 | 63.9 * |
+| isp_hsr | 1,608 / 2,600 | 23 / 36 | 0 | 7.0 | 97.8 |
+| tsp_att | 4,038 / 4,200 | 71 / 72 | 13 | 8.0 | 62.9 * |
+| tex_addr | 3,292 / 2,800 | 30 / 30 | 0 | 9.0 | 70.9 |
+| tex_l1 | 3,567 / 2,600 | 48 / 52 | 0 | 10.0 | 55.0 |
+| tex_filt | 3,919 / 3,400 | 32 / 34 | 0 | 8.0 | 86.8 |
+| tev | 3,356 / 3,100 | 16 / 18 | 0 | 8.0 | 81.4 |
+| pe | 5,307 / 5,800 | 24 / 24 | 0 | 7.4 | 83.4 |
+| fog | 1,319 / 700 | 1 / 1 | 0 | 8.0 | 91.6 |
+| copy | 3,925 / 2,000 | 3 / 4 | 0 | 13.0 | 63.7 |
+| cp | 4,304 / 3,000 | 67 / 70 | 0 | 9.0 | 63.5 |
+| mem | 447 / 1,000 | 3 / 8 | 0 | 7.1 | 99.9 |
+| board | 955 / 2,800 | 11 / 16 | 0 | 6.0 | 112.5 |
+| **ledger** | **37,523 / 35,500 (89.5%)** | 329 (59.5%) | 18 | | |
+
+\* the DSP products as logic (13). Over budget: tex_addr, tex_l1, tex_filt, tev (wave 1, 13), fog +619, copy
++1,925, cp +1,304. The ledger is 1,900 ALMs over the 85% line (35,623).
+
+**Whole core** (`synth.sh core crl_core <files>`; `results/core.txt`, informational, not a ledger key): 35,628
+estimated ALMs, 36,261 with whole LABs (86.5% of the device), 38,953 FF, 317 M10K (57%), 3,054 MLAB cells (216
+LABs), 18 DSP blocks, 13.0 LUT levels at its worst. The twelve units' results sum to 36,568 (whole LABs) and 317
+M10K: the core is 307 ALMs under its parts (yosys shares and drops logic across the ports once flattened), so the
+glue (the `zb` inverter, the idle ANDs, the inv mux, the reset OR) is lost in that, well under 100. crl_board with
+the real core (`CORE_STUB` 0, `SYNTH_1CLK` 1; scratch only): 36,502 ALMs, **37,135 with whole LABs, 88.6%**,
+40,495 FF, 328 M10K (59%), 18 DSP, 14.0 levels. Place and route (`--pnr`, `NGC_PNR_TIMEOUT` 40, nextpnr-mistral, products as logic: it has
+no DSP bels): crl_core is 79,520 of 83,820 COMB cells (94%), 39,558 FF, 317 M10K, and the placer stops after about
+40 minutes (`Unable to find legal placement`), as the wave 1 fit did at 76% (13). No fmax.
+
+**core_sim** (7.5; Verilator 5.032, `-O3`, `CORE_THREADS` 2): every program 0 mismatches, bit for bit against
+the model (tiles, guest RAM including every copy's bytes, TMEM, aperture, registers):
+
+| Vectors | Checks | Mismatches | Frames | Clocks a frame | DDR3 timing / layout |
+|---|---|---|---|---|---|
+| `gold_unit` | 1,520 | 0 (INEXACT tiles reported, resynced: GOLDEN.md 4.7) | 6 | 25 k-789 k | 40:80; 100:200, 30% waits, bw 0.5; `--fwd 1`; `core_xr` |
+| cube_tex | 943 | 0 | 2 | 892 k | 20:200, 20% waits |
+| fbo | 2,147 | 0 | 2 | 3.16 M | `--fwd 1` |
+| 3D_Light1 | 1,118 | 0 | 2 | 692 k-727 k | bw 0.5 |
+| 240p_menu | 1,063 | 0 | 2 | 475 k-485 k | `--fwd 1`, 30% waits |
+
+**Rayman 3** (local only, 7.5: the image's vectors, dumps and logs stay in `rtl-scratch/r3vec/`; numbers only).
+Four scenes of two frames each (menu, three level 1 views): 1,463 checks each, **0 mismatches**, 2 XFB frames
+dumped each. Clocks a frame 2.34-2.40 M (menu: 42 fps at 100 MHz), 5.25-5.35 M (level 1 a: 19 fps), 3.63-3.73
+M (level 1 c: 27 fps), 3.99-4.11 M (level 1 f: 25 fps); 8-16 MB of DDR3 a frame. Against the plan's 1.67 M a frame
+(60 fps) every level frame is 2.2-3.2x over, the menu 1.4x: TEV `LANES` 2 (open item 1, 13) and the late-z and
+state drains (PERF 29: 3,800-6,200 a frame pair in level 1). The XFB bytes are checked bit for bit (CHECK_RAM);
+the dumped images differ from the model's own images by at most 1 in a channel in 0.6-7% of the pixels, which is the
+two tools' YUV -> RGB rounding, not the RTL.
+
+**Simulation rate** (7.5's target 30 k): 237-252 k clocks a second with 1 thread on every vector, 280 k with 2
+or 4 (`gold_unit`): a Rayman 3 frame in 10-22 s.
+
+**Planted bugs** (`fpga/sim/core/plant.py`; mismatches on the first vectors that fail, in the order unit,
+cube_tex, fbo, 3D_Light1, 240p_menu; "abort" a `$error` / assertion in a unit):
+
+| Bug | Fails |
+|---|---|
+| `pe.zb` not inverted | unit: abort |
+| no drain tile (the last tile stored without its SWAP) | unit: abort |
+| a SWAP before the tile's load (`te_tbf` not waited for) | unit: abort |
+| a ref before its state load | unit: 41 |
+| `t_tv` without `lin` (tap 0 only) | unit: 396 |
+| `t_pl` fields `k` and `lin` swapped | unit: 392 |
+| the inv mux stuck on the cp | unit: 3 (none before the unit test had a texture copy over a cached map, below) |
+| the drain tile's SWAP without the STORE's `te_tbf` | unit: 5 (the bug the core found, below) |
+| `t_tv` 1 on every tap | none: only extra tex_l1 reads; a point sampled tap's other three are not used |
+
+**What the core changed:**
+
+- **cp, the drain tile's SWAP:** `Q_DSW` issued D's SWAP without waiting for the last STORE's `te_tbf`; with
+  DDR3 slow enough the SWAP landed mid STORE and the rest of the tile's z plane was read from the render buffer
+  (5 mismatches on `gold_unit`, their number moving with the DDR3 timing). Fixed (`tc_v` in `Q_DSW` waits for
+  `ofree`); 6.12 step 1 says so; `cp_tb` now fails a SWAP while a STORE reads the other buffer (`cp_rand_s1`,
+  `cp_rand_long` fail the bug), which it did not check before.
+- **idle outputs (4.16):** isp_raster (no block in the ring or the output), isp_hsr (no span, batch, cut, cutter
+  or span queue word), tsp_att (counts of the spans and quads in its FIFOs), tex_addr (the plan's stages and FIFOs,
+  the tags in flight), tex_filt (its stages and the bilinear delay line), tev (its queues, the output, the colour
+  register reads in flight), pe (`empty`, no clear). tex_l1 and fog had theirs.
+- **gx_golden:** a texture copy over the map the rect before it sampled (its lines stay cached, stale, until the
+  XFB copy drops them): the inv mux bug failed nothing before.
+- **ctests:** `core_lint`, `core_board_lint`, `core_unit`, `_slow`, `_fwd`, `core_xr`, `core_cube_tex`, `core_fbo`,
+  `core_3D_Light1`, `core_240p_menu` (7.5).
+
+**Tests.** `-DNGC_WERROR=ON` RelWithDebInfo clean; `ctest -L sim` 200 / 200, `-L unit` 182 / 182, `-L fpga`
+(without gx_study) 216 / 216; `scripts/format_check.sh` clean.
+
+**Open:**
+
+1. Area: the ledger is 89.5% and the measured board + core 88.6%, over the 85% rule by 1,500-1,900 ALMs. Wave 2 is
+   1,450 over its budgets (copy +1,925, cp +1,304, fog +619 against mem and board 2,398 under), wave 1 573 (13). Owner
+   decision: move budget, shrink copy / cp (copy's 13 levels and 63.7 MHz too), or accept it until a Quartus fit.
+2. Place and route of the whole core: nextpnr-mistral cannot place it (94% COMB with the 22 products as logic);
+   only Quartus (real DSP blocks, its LAB packing) can say whether it fits and at what clock.
+3. Rate: Rayman 3's level frames at 19-27 fps at 100 MHz; TEV `LANES` 4 is 13's open item 1.
+4. SOFT_RESET waits on the cp's own memory idle (`mm_idle && wr_idle`), not mem's `idle` (the cp has no port
+   for it): a tile engine op or a copy still running at a soft reset is not waited for. PERF 31 counts the cp's
+   own beats, not mem's `beat`.
+5. `t_tv` on every tap passes every vector (extra fills only): no test sees tex_l1's fill count against the
+   model's misses in the core.
+6. 13's open items 3, 5, 6 and 7 stand.

@@ -258,6 +258,11 @@ static int t_golden()
 	st_default();
 	map(TF_RGBA8, 32, 32, CPY, false, 0x80000);
 	rect(400, 300, 600, 500, 0.05f * 0xFFFFFF);
+	//a texture copy over the sampled map : its cached lines stay , stale (as a Wii's) , until the xfb copy below drops
+	//them ; the rect after it samples the new texels
+	bp(BP_COPY_SRC, 300 | 60 << 10);
+	bp(BP_COPY_DST, CPY >> 5);
+	op(BP_COPY, 6 << 4);
 	//xfb copy + clear w/ z (ZDEAD)
 	bp(BP_COPY_SRC, 0);
 	bp(BP_COPY_SIZE, 639 | 479 << 10);

@@ -74,7 +74,9 @@ module crl_tev #(
   output logic          o_lp,
   output logic [127:0]  o_c,
   output logic [95:0]   o_z,
-  output logic [23:0]   o_zf
+  output logic [23:0]   o_zf,
+  // RTL.md 4.16: no quad or texel in the FIFOs , the pipe or the output , no credit to give back
+  output logic          idle
 );
   localparam int QD = 1 << QLG, TD = 1 << TLG, H = 4 / LANES;
   if (LANES != 4 && LANES != 2) begin : g_lanes
@@ -912,6 +914,8 @@ module crl_tev #(
       tx_rdy <= tw - tr < (TLG + 1)'(TD);
     end
   end
+
+  assign idle = q_wp == q_rp && t_wp == t_rp && !o_v && cr_n == 5'd0 && cr_p == '0 && !tx_cr;
 
   // the pipe moves when the out word is free or taken , and not in a colour register write
   assign en = (!o_v || o_rdy) && !w_creg;

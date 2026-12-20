@@ -46,7 +46,8 @@ module crl_isp_hsr_cut #(
   // span queue
   input  logic            room,
   output logic            push,
-  output logic [150+TW:0] sd
+  output logic [150+TW:0] sd,
+  output logic            busy   // a buffer or marker in k0 .. k3
 );
   // ------------------------------------------------------------------------------------------------ k0
   logic [23:0] rmt [64];
@@ -196,4 +197,5 @@ module crl_isp_hsr_cut #(
   end
   assign push = v3 && (mt3 != '0 || eot3);
   assign sd   = {px, fm3, lp3, eot3, lb3, pez3, mt3, r3, tile3, sl3, pr3};
+  assign busy = act || v1 || v2 || v3;
 endmodule

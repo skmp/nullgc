@@ -52,7 +52,8 @@ module crl_tex_addr
   output logic                  tp_v,
   input  logic                  tp_rdy,
   output tpc_t                  tp_c,
-  output tpp_t [PIPES-1:0]      tp_p
+  output tpp_t [PIPES-1:0]      tp_p,
+  output logic                  idle   // RTL.md 4.16: the plan idle , no request between R0 and its last tap word
 );
   localparam int NG = 4 / PIPES;
 
@@ -91,13 +92,14 @@ module crl_tex_addr
   logic [3:0]            rq_mask /*verilator public_flat_rd*/;
   logic [3:0][1:0][24:0] rq_st /*verilator public_flat_rd*/;
   logic [4:0]            rq_nx;
+  logic                  pl_idle;
 
   crl_tex_addr_plan #(.CREDITS(CREDITS)) u_plan (
     .clk(clk), .rst(rst), .cd_v(cd_v), .cd_rdy(cd_rdy), .cd_tc(cd_tc), .cd_i(cd_i), .cd_last(cd_last),
     .cd_prim(cd_prim), .cd_slot(cd_slot), .cd_sm(cd_sm), .itx_v(itx_v), .itx_d(itx_d), .cr_v(cr_v),
     .ps_slot(ps_slot), .ps_n(ps_n), .ps_nind(ps_nind), .ps_iref(ps_iref), .ps_isc0(ps_isc0), .ps_isc1(ps_isc1),
     .ss_a(ss_a), .ss_ord(ss_ord), .ss_ic(ss_ic), .mx_a(mx_a), .mx_d(mx_d), .rq_v(rq_v), .rq_take(rq_take),
-    .rq_mi(rq_mi), .rq_slot(rq_slot), .rq_ind(rq_ind), .rq_mask(rq_mask), .rq_st(rq_st), .rq_nx(rq_nx)
+    .rq_mi(rq_mi), .rq_slot(rq_slot), .rq_ind(rq_ind), .rq_mask(rq_mask), .rq_st(rq_st), .rq_nx(rq_nx), .idle(pl_idle)
   );
 
   // ------------------------------------------------------------------------------------------------ map records
@@ -140,6 +142,7 @@ module crl_tex_addr
   logic [4:0]  mr_a;
   logic [3:0]  tg_w;
   logic [4:0]  tg_n;
+  assign idle = pl_idle && tg_n == 5'd0;
   assign mr_a    = rq_v ? {rq_slot, rq_mi} : 5'd0;
   // the request's map is dirty, being built or its record written a clock ago (diag is a clock behind)
   assign busy0   = dirty[mr_a] || ((b_busy || rcw) && b_idx == mr_a);

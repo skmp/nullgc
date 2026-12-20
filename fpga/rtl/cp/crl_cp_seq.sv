@@ -5,7 +5,7 @@
 // read) and its te_tbf: the tile is loaded (ld_cnt, the issuer's refs may go); (4) SWAP (n_sw counts them: tile j has
 // retired once n_sw >= j + 2); (5) STORE tile k - 1 w/ te_c 1, te_z = !ZDEAD (the tile wholly inside the segment's
 // rect, the bottom tiles ending at y 527), and at its te_done CPEND &= !te_sc, ZPEND &= !te_sz. After the last tile
-// the drain tile D: a SWAP (its eot comes from the issuer), then the last STORE; done at that STORE's te_done. The
+// the drain tile D: a SWAP once the STORE before it is done w/ tb (its eot comes from the issuer), then the last STORE; done at that STORE's te_done. The
 // tile's state is the tile state RAM's (crl_cp's tsx: read at Q_RD, the only read in a segment, held until the next);
 // a STORE writes only the pending bits (the RAM's fields have their own write enables). te_cm / te_cv / te_zv come
 // from the same output (crl_cp).
@@ -77,7 +77,8 @@ module crl_cp_seq
   assign tq_pop  = st == Q_T && tq_v && go;
   assign ts_re   = st == Q_RD && rc == 0;
   assign ts_ra   = t;
-  assign tc_v    = go && (st == Q_BEG || st == Q_SW || st == Q_DSW);
+  // the drain tile's SWAP makes the other buffer the render one: after the last tile's STORE is done w/ tb (ofree)
+  assign tc_v    = go && (st == Q_BEG || st == Q_SW || (st == Q_DSW && ofree));
   assign tc_swap = st != Q_BEG;
   assign tc_cc   = cc;
   assign tc_zc   = zpend;

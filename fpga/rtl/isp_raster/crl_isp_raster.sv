@@ -64,7 +64,9 @@ module crl_isp_raster #(
   output logic          rb_first,
   output logic          rb_last,
   output logic          rb_eot,
-  output logic          rb_flush
+  output logic          rb_flush,
+  // RTL.md 4.16: no ref in the record ring , no block in S1 or the output
+  output logic          idle
 );
   localparam int NE = 4;              // records in the ring
   localparam int A  = PR_LAT;         // token of the first quad's data
@@ -475,6 +477,7 @@ module crl_isp_raster #(
     end
   end
   logic emit;
+  assign idle = used == 3'd0 && !s1v && !rb_v;
   assign emit = s1v && (m != 8'd0 || s1l || s1e);
   always_ff @(posedge clk) begin
     if (adv) begin

@@ -1,5 +1,5 @@
 #the unit to unit wiring (crl_glue_lint.sv) : tsp_att -> tev -> fog -> pe at the default parameters , lint only (fails on any
-#warning : a width one unit changes alone)
+#warning : a width one unit changes alone) ; the whole core's wiring : core_lint (fpga/sim/core)
 set(glue_rtl common/crl_fifo.sv common/crl_sdp.sv tsp_att/crl_tsp_att_pkg.sv tsp_att/crl_tsp_att_smul.sv
 	tsp_att/crl_tsp_att_div.sv tsp_att/crl_tsp_att_start.sv tsp_att/crl_tsp_att_quad.sv tsp_att/crl_tsp_att_dl.sv
 	tsp_att/crl_tsp_att_tf.sv tsp_att/crl_tsp_att_tc.sv tsp_att/crl_tsp_att_mfifo.sv tsp_att/crl_tsp_att.sv tev/crl_tev.sv

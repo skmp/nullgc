@@ -681,6 +681,9 @@ static void step()
 			swaps++;
 			if (!seg_on)
 				fail("a SWAP outside a segment");
+			//the other buffer becomes the render one : no STORE may still read it (the drain tile's SWAP too)
+			if (st_tbf)
+				fail("a SWAP while a STORE reads the other buffer");
 		}
 		else
 		{

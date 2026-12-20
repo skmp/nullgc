@@ -1,0 +1,74 @@
+#the whole core (docs/fpga/RTL.md 6.16 , 7.5) : core_sim runs crl_core against the golden vectors w/ the hps ddr3 in c
+#(tb_ddr3) and the ARM's side (registers , ring , INIT through DBG) , every check bit for bit
+set(core_rtl common/crl_fifo.sv common/crl_sdp.sv common/crl_skid.sv
+	cp/crl_cp_pkg.sv cp/crl_cp_ram.sv cp/crl_cp_bfifo.sv cp/crl_cp_mm.sv cp/crl_cp_ring.sv cp/crl_cp_list.sv
+	cp/crl_cp_rec.sv cp/crl_cp_st.sv cp/crl_cp_iss.sv cp/crl_cp_seq.sv cp/crl_cp_reg.sv cp/crl_cp.sv
+	isp_raster/crl_isp_raster_div.sv isp_raster/crl_isp_raster_mul.sv isp_raster/crl_isp_raster.sv
+	isp_hsr/crl_isp_hsr_pkg.sv isp_hsr/crl_isp_hsr_ram.sv isp_hsr/crl_isp_hsr_zl.sv isp_hsr/crl_isp_hsr_tbuf.sv
+	isp_hsr/crl_isp_hsr_cut.sv isp_hsr/crl_isp_hsr_spq.sv isp_hsr/crl_isp_hsr.sv
+	tsp_att/crl_tsp_att_pkg.sv tsp_att/crl_tsp_att_smul.sv tsp_att/crl_tsp_att_div.sv tsp_att/crl_tsp_att_start.sv
+	tsp_att/crl_tsp_att_quad.sv tsp_att/crl_tsp_att_dl.sv tsp_att/crl_tsp_att_tf.sv tsp_att/crl_tsp_att_tc.sv
+	tsp_att/crl_tsp_att_mfifo.sv tsp_att/crl_tsp_att.sv
+	tex_addr/crl_tex_addr_pkg.sv tex_addr/crl_tex_addr_lvl.sv tex_addr/crl_tex_addr_st.sv tex_addr/crl_tex_addr_ind.sv
+	tex_addr/crl_tex_addr_plan.sv tex_addr/crl_tex_addr_px.sv tex_addr/crl_tex_addr.sv
+	tex_l1/crl_tex_l1_fifo.sv tex_l1/crl_tex_l1_tag.sv tex_l1/crl_tex_l1_fill.sv tex_l1/crl_tex_l1_data.sv
+	tex_l1/crl_tex_l1.sv
+	tex_filt/crl_tex_filt_pkg.sv tex_filt/crl_tex_filt_dec.sv tex_filt/crl_tex_filt_dec2.sv
+	tex_filt/crl_tex_filt_tlut.sv tex_filt/crl_tex_filt_bil.sv tex_filt/crl_tex_filt.sv
+	tev/crl_tev.sv tev/crl_tev_alu.sv tev/crl_tev_lram.sv fog/crl_fog_rcp.sv fog/crl_fog.sv
+	pe/crl_pe4_pkg.sv pe/crl_pe4_buf.sv pe/crl_pe4.sv
+	copy/crl_copy_pkg.sv copy/crl_copy_ar.sv copy/crl_copy_fq.sv copy/crl_copy_gam.sv copy/crl_copy_walk.sv
+	copy/crl_copy_fetch.sv copy/crl_copy_rf.sv copy/crl_copy_xfb.sv copy/crl_copy_tex.sv copy/crl_copy_clr.sv
+	copy/crl_copy.sv
+	mem/crl_mem_arb.sv mem/crl_mem_te.sv mem/crl_mem.sv core/crl_core.sv)
+set(CORE_THREADS 2 CACHE STRING "core_sim's verilator threads (1 , 2 or 4 : RTL.md 7.5 ; 2 the fastest measured)")
+crl_bench(core_sim TOP crl_core LINT core_lint RTL ${core_rtl} SRCS core_tb.cpp VARGS -O3 --threads ${CORE_THREADS})
+
+#core_lint is glue_lint's (fpga/sim/glue) for the whole core : every unit to unit port at the core's parameters ,
+#fails on any warning
+set_tests_properties(core_lint PROPERTIES FAIL_REGULAR_EXPRESSION "%Warning|%Error")
+
+#crl_board w/ the real core (CORE_STUB 0) : the board's ports against crl_core's
+list(TRANSFORM core_rtl PREPEND ${CRL_RTL}/ OUTPUT_VARIABLE core_rtl_abs)
+add_test(NAME core_board_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} --top-module crl_board ${core_rtl_abs}
+	board/crl_board_aud.sv board/crl_board_yuv.sv board/crl_board_lbuf.sv board/crl_board_vi.sv board/crl_board_vif.sv
+	board/crl_board_lw.sv board/crl_board_cstub.sv board/crl_board.sv WORKING_DIRECTORY ${CRL_RTL})
+set_tests_properties(core_board_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120 FAIL_REGULAR_EXPRESSION "%Warning|%Error")
+
+#random initial registers (the units' resets) : the unit vectors
+crl_bench(core_xr TOP crl_core LINT core_xr_lint RTL ${core_rtl} SRCS core_tb.cpp VARGS -O3 --x-initial unique
+	--threads ${CORE_THREADS})
+
+#the golden unit test's vectors (tests/gx_golden_test.cpp) : default ddr3 , a slow ddr3 , GUEST_FWD 1 , random initial
+#registers
+foreach(c "unit|core_sim|" "unit_slow|core_sim|--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5" "unit_fwd|core_sim|--fwd 1"
+		"xr|core_xr|--seed 3 +verilator+rand+reset+2 +verilator+seed+3")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 b)
+	list(GET c 2 a)
+	add_test(NAME core_${n} COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" \"$2\" -q $4" sh
+		$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/core_${n}.ngv $<TARGET_FILE:${b}> "${a}")
+	set_tests_properties(core_${n} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
+		PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "core_sim: [^\n]* checks , [1-9][0-9]* mismatches")
+endforeach()
+
+#homebrew frames (recorded at test time , never committed) w/ ddr3 timings and both guest byte orders : name , dol ,
+#fields , golden frames , core_sim args
+set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
+foreach(c "cube_tex|opengx/cube_tex/cube_tex|31|20:2|--ddr-lat 20:200 --ddr-wait 20" "fbo|opengx/fbo/fbo|31|20:2|--fwd 1"
+		"3D_Light1|grrlib/3D_Light1/3D_Light1|31|20:2|--ddr-bw 0.5" "240p_menu|240p/240pSuite-1.10b|141|60:2|--fwd 1 --ddr-wait 30")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 dol)
+	list(GET c 2 nf)
+	list(GET c 3 fr)
+	list(GET c 4 a)
+	if(EXISTS ${NGC_HB}/${dol}.dol)
+		add_test(NAME core_${n} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $5 --gx-golden \"$2\" --gx-golden-frames $6 \"$3\" > /dev/null && \"$4\" \"$2\" -q $7" sh
+			$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/core_${n}.ngv ${NGC_HB}/${dol}.dol
+			$<TARGET_FILE:core_sim> ${nf} ${fr} "${a}")
+		set_tests_properties(core_${n} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1800
+			PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "core_sim: [^\n]* checks , [1-9][0-9]* mismatches")
+	endif()
+endforeach()
