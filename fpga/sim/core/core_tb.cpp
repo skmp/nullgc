@@ -477,7 +477,7 @@ static int run(const char* path)
 	wait_idle();
 	gold_rec r;
 	u32 n_rec = 0, si_flags = 0, fence = 0;
-	bool init = false, fenced = false;
+	bool init = false, fenced = false, end = false, cut = false;//cut : --frames / --max-clk ended the run
 	u64 run_t0 = 0;
 	static u32 tc[1024], tz[1024];
 	while (!stop && gold_next(&g, &r))
@@ -486,6 +486,7 @@ static int run(const char* path)
 		if (T->clk > max_clk)
 		{
 			printf("core_sim: --max-clk reached\n");
+			cut = true;
 			break;
 		}
 		switch (r.type)
@@ -571,7 +572,7 @@ static int run(const char* path)
 				xfb_dump(r.w + 1);
 			}
 			if (frames_max != ~0u && n_frames >= frames_max)
-				stop = true;
+				stop = cut = true;
 			break;
 		}
 		case GV_CHECK_TILES: {
@@ -715,11 +716,21 @@ static int run(const char* path)
 			}
 			break;
 		}
+		case GV_END:
+			end = true;
+			if (r.n < GV_END_N || r.w[GV_END_RECORDS] != n_rec)
+				mis("END totals don't match the stream (%u records read)", n_rec);
+			break;
 		default:
 			break;
 		}
 	}
 	gold_close(&g);
+	//a vector cut short (a record half written , being recorded again) must not pass on the checks before it
+	if (g.err)
+		mis("the file ends inside a record (record %u)", n_rec + 1);
+	else if (!end && !cut && !stop)
+		mis("no END record (%u records)", n_rec);
 	if (!init)
 		mis("no INIT record");
 	u32 st = wait_idle();

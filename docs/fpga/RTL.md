@@ -1770,7 +1770,9 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
   `core_board_lint` (crl_board with `CORE_STUB` 0 and the real core); `core_unit` (the `gx_golden` vectors, `unit`), `core_unit_slow`
   (`--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5`), `core_unit_fwd` (`--fwd 1`), `core_xr`; `core_cube_tex`,
   `core_fbo`, `core_3D_Light1`, `core_240p_menu` (`full`, recorded at test time as `sim_*`, each with its own DDR3
-  timing or GUEST_FWD 1). Pass: 0 mismatches.
+  timing or GUEST_FWD 1). Pass: 0 mismatches. A vector that ends inside a record, or without its END (or whose END
+  record count is not the stream's), is a mismatch: a vector being recorded again under a run passed on the checks
+  before the cut; `core_cut` (the unit vectors cut inside a record and w/o END, both must fail).
 - **Rayman 3 (local only):** vectors recorded with `nullGC_headless --cpu jit --gx-inline --disc <image> [--input
   pads] --gx-golden <r3vec>/<name>.ngv --gx-golden-frames <f>:2` into `nullgc-build/rtl-scratch/r3vec/`, run with
   `core_sim -q --dump <r3vec>/rtl/<name>`; only numbers (checks, mismatches, clocks a frame, port MB a frame, the sim's
@@ -2179,11 +2181,15 @@ cube_tex, fbo, 3D_Light1, 240p_menu; "abort" a `$error` / assertion in a unit):
   register reads in flight), pe (`empty`, no clear). tex_l1 and fog had theirs.
 - **gx_golden:** a texture copy over the map the rect before it sampled (its lines stay cached, stale, until the
   XFB copy drops them): the inv mux bug failed nothing before.
-- **ctests:** `core_lint`, `core_board_lint`, `core_unit`, `_slow`, `_fwd`, `core_xr`, `core_cube_tex`, `core_fbo`,
-  `core_3D_Light1`, `core_240p_menu` (7.5).
+- **ctests:** `core_lint`, `core_board_lint`, `core_unit`, `_slow`, `_fwd`, `core_xr`, `core_cut`, `core_cube_tex`,
+  `core_fbo`, `core_3D_Light1`, `core_240p_menu` (7.5).
+- **Debug round 1:** every vector again 0 mismatches (homebrew: the ctests and 12 seeds of DDR3 timing, 1:2 without
+  waits to 150:400, bw 0.25-0.75, 0-70% waits, both GUEST_FWD, 60 runs; Rayman 3: the four scenes with the default,
+  slow and forwarded timings). One run cut short (its vector recorded again under it) passed on its first 1,204
+  checks; core_sim now fails a vector without its END (7.5).
 
-**Tests.** `-DNGC_WERROR=ON` RelWithDebInfo clean; `ctest -L sim` 200 / 200, `-L unit` 182 / 182, `-L fpga`
-(without gx_study) 216 / 216; `scripts/format_check.sh` clean.
+**Tests.** `-DNGC_WERROR=ON` RelWithDebInfo clean; `ctest -L sim` 201 / 201, `-L unit` 183 / 183, `-L fpga`
+(without gx_study) 217 / 217; `scripts/format_check.sh` clean.
 
 **Open:**
 

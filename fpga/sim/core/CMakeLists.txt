@@ -53,6 +53,13 @@ foreach(c "unit|core_sim|" "unit_slow|core_sim|--ddr-lat 100:200 --ddr-wait 30 -
 		PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "core_sim: [^\n]* checks , [1-9][0-9]* mismatches")
 endforeach()
 
+#a vector cut short fails (not "0 mismatches" on the checks before the cut) : cut inside a record , the END dropped
+#(its 40 bytes , the last record)
+add_test(NAME core_cut COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && head -c 10000000 \"$2\" > \"$2.a\" \
+&& head -c -40 \"$2\" > \"$2.b\" && \"$3\" \"$2.a\" -q | grep 'ends inside a record' && \"$3\" \"$2.b\" -q | grep 'no END record'"
+	sh $<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/core_cut.ngv $<TARGET_FILE:core_sim>)
+set_tests_properties(core_cut PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900)
+
 #homebrew frames (recorded at test time , never committed) w/ ddr3 timings and both guest byte orders : name , dol ,
 #fields , golden frames , core_sim args
 set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
