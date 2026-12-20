@@ -293,9 +293,10 @@ The plan is done when every [U] in sections 5, 6 and 7 that the texture study us
 
 ## 9. The board project and the first bitstream (`fpga/board/de10nano`)
 
-Status 2026-12-20: the bitstream fits and closes timing on all four corners at 75 MHz; it has **not run on
-hardware yet**. Everything here is the standalone top (no MiSTer framework, like polly2), on a DE10-Nano with the
-MiSTer SD card's Linux.
+Status 2026-12-20: the bitstream fits and closes timing on all four corners at 75 MHz; `clipper-load` loaded it and
+`clipper-dumpload` ran a recorded vector on a DE10-Nano: 1463 checks, 0 mismatches, 2 frames at about 4.5 M core
+clocks a frame (owner, 2026-12-20). Everything here is the standalone top (no MiSTer framework, like polly2), on a
+DE10-Nano with the MiSTer SD card's Linux.
 
 ### 9.1 Files
 
@@ -445,8 +446,8 @@ update `touch`, is fixed at the source: its variable is set before the loop; the
 
 ### 9.7 Open
 
-1. Not run on hardware: the load sequence, the bridges, the F2SDRAM port, the reset handshake, the ADV7513 table
-   (video and audio) are checked only by Quartus, lint and the two small benches.
+1. On hardware so far: the load sequence, the bridges, the F2SDRAM port, the reset handshake and a vector's
+   commands (section 9 status). The ADV7513 table (video and audio) and the VI on a screen are not reported yet.
 2. The HDMI output timing is fixed by the IO cells, not checked by TimeQuest (as polly2).
 3. `/proc/iomem` on the MiSTer kernel for the 0x30000000 range [U].
 4. A kernel driver for crl_core's level IRQ (polly2's was edge-triggered for its pulse).

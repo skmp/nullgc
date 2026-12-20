@@ -1,0 +1,171 @@
+import unittest
+
+from launcher import L, Sandbox, exists, read
+
+GAME = "/media/fat/games/GameCube/Foo (USA) [!]/foo.iso"
+OTHER = "/media/usb0/games/GameCube/Bar/bar.gcm"
+
+
+class ConfigStoreTests(Sandbox):
+    def open(self):
+        return L.open_store()
+
+    def reopen(self):
+        store = L.ConfigStore()
+        self.assertTrue(store.read())
+        return store
+
+    def test_new_store_starts_from_the_template(self):
+        self.open()
+        self.assertTrue(exists(L.STORE_PATH))
+        flat = self.reopen().global_flat()
+        self.assertEqual(flat["nullgc.Version"], L.CFG_VERSION)
+        self.assertEqual(flat["nullgc.Cpu"], "interp")
+        self.assertEqual(flat["nullgc.GxThread"], "threaded")
+        self.assertEqual(flat["nullgc.Pads"], "auto")
+        self.assertEqual(flat["nullgc.Overclock"], "off")
+
+    def test_unreadable_store_starts_over(self):
+        import os
+        os.makedirs(os.path.dirname(L.STORE_PATH))
+        with open(L.STORE_PATH, "w") as f:
+            f.write("not [an ini\n= x\n")
+        store = self.open()
+        self.assertEqual(store.global_flat()["nullgc.Cpu"], "interp")
+
+    def test_failed_save_leaves_no_tmp(self):
+        import os
+        from unittest import mock
+        store = self.open()
+        with mock.patch("os.replace", side_effect=OSError("ro")):
+            self.assertFalse(store.save())
+        self.assertFalse(exists(L.STORE_PATH + ".tmp"))
+        self.assertEqual(sorted(os.listdir(os.path.dirname(L.STORE_PATH))),
+                         ["nullGC.CFG"])
+
+    def test_global_option_round_trip(self):
+        store = self.open()
+        cfg = L.global_view(store)
+        L.set_option_value(cfg, L.CPU_OPT, "irint")
+        self.assertTrue(L.save_cfg(cfg))
+        cfg = L.global_view(self.reopen())
+        self.assertEqual(L.CPU_OPT.current(cfg), "irint")
+        self.assertEqual(L.option_value(cfg, L.CPU_OPT), "irint")
+
+    def test_game_view_uses_global_until_overridden(self):
+        store = self.open()
+        g = L.global_view(store)
+        L.set_option_value(g, L.GX_OPT, "inline")
+        L.save_cfg(g)
+        v = L.game_view(store, GAME)
+        self.assertIs(L.option_value(v, L.GX_OPT), L.USE_GLOBAL)
+        self.assertEqual(L.option_display(v, L.GX_OPT), "Use Global (Inline)")
+        self.assertEqual(L.GX_OPT.current(v), "inline")
+        # the first step after Use Global is the first choice
+        nxt = L.next_option_value(v, L.GX_OPT, 1)
+        self.assertEqual(nxt, "threaded")
+        L.set_option_value(v, L.GX_OPT, nxt)
+        L.save_cfg(v)
+        store = self.reopen()
+        self.assertEqual(store.game_flat(GAME), {"nullgc.GxThread": "threaded"})
+        self.assertEqual(store.global_flat()["nullgc.GxThread"], "inline")
+        self.assertEqual(L.GX_OPT.current(L.game_view(store, OTHER)), "inline")
+
+    def test_back_to_use_global_drops_the_section(self):
+        store = self.open()
+        v = L.game_view(store, GAME)
+        L.set_option_value(v, L.PADS_OPT, "2")
+        L.save_cfg(v)
+        self.assertIn(GAME, self.reopen().games())
+        L.set_option_value(v, L.PADS_OPT, L.USE_GLOBAL)
+        L.save_cfg(v)
+        self.assertNotIn(GAME, self.reopen().games())
+        self.assertNotIn("[" + GAME + "]", read(L.STORE_PATH))
+
+    def test_cycling_wraps_through_use_global(self):
+        store = self.open()
+        v = L.game_view(store, GAME)
+        seen = []
+        for _ in range(4):
+            nxt = L.next_option_value(v, L.OVERCLOCK_OPT, 1)
+            seen.append(nxt)
+            L.set_option_value(v, L.OVERCLOCK_OPT, nxt)
+        self.assertEqual(seen, ["off", "on", L.USE_GLOBAL, "off"])
+
+    def test_per_game_input_mapping_replaces_global_sections(self):
+        store = self.open()
+        g = L.global_view(store)
+        g.add_section("input0")
+        g.set("input0", "DeviceId", "0003:045e:028e:0110")
+        g.set("input0", "Port", "0")
+        g.set("input0", "ButtonA", "key:304")
+        L.save_cfg(g)
+        v = L.game_view(store, GAME)
+        self.assertFalse(L.input_mapping_per_game(v))
+        L.set_input_mapping_per_game(v, True)
+        self.assertTrue(L.input_mapping_per_game(v))
+        v.set("input0", "ButtonA", "key:305")
+        L.save_cfg(v)
+        store = self.reopen()
+        self.assertEqual(store.game_flat(GAME)["input0.ButtonA"], "key:305")
+        self.assertEqual(store.global_flat()["input0.ButtonA"], "key:304")
+        # the game's mapping replaces the global ones as a whole
+        g2 = L.global_view(store)
+        g2.add_section("input1")
+        g2.set("input1", "DeviceId", "other")
+        L.save_cfg(g2)
+        v = L.game_view(self.reopen(), GAME)
+        self.assertFalse(v.has_section("input1"))
+        L.set_input_mapping_per_game(v, False)
+        self.assertTrue(v.has_section("input1"))
+        self.assertEqual(v.get("input0", "ButtonA"), "key:304")
+
+    def test_clear_game_overrides(self):
+        store = self.open()
+        v = L.game_view(store, GAME)
+        L.set_option_value(v, L.CPU_OPT, "irint")
+        L.save_cfg(v)
+        L.clear_game_overrides(v)
+        self.assertEqual(self.reopen().game_flat(GAME), {})
+        self.assertIs(L.option_value(v, L.CPU_OPT), L.USE_GLOBAL)
+
+    def test_version_reset(self):
+        store = self.open()
+        g = L.global_view(store)
+        g.set("nullgc", "Version", "r0")
+        g.set("nullgc", "Stale", "1")
+        L.save_cfg(g)
+        v = L.game_view(store, GAME)
+        L.set_option_value(v, L.CPU_OPT, "irint")
+        L.save_cfg(v)
+        cfg, ok = L.reset_all_configuration(self.reopen())
+        self.assertTrue(ok)
+        store = self.reopen()
+        self.assertEqual(store.global_flat()["nullgc.Version"], L.CFG_VERSION)
+        self.assertNotIn("nullgc.Stale", store.global_flat())
+        self.assertEqual(store.games(), [])
+
+    def test_restore_defaults(self):
+        store = self.open()
+        g = L.global_view(store)
+        for opt, val in ((L.CPU_OPT, "irint"), (L.GX_OPT, "inline"),
+                         (L.PADS_OPT, "4"), (L.OVERCLOCK_OPT, "on")):
+            L.set_option_value(g, opt, val)
+        g.add_section("input0")
+        g.set("input0", "DeviceId", "x")
+        L.save_cfg(g)
+        L.restore_defaults(g)
+        flat = self.reopen().global_flat()
+        self.assertEqual(flat["nullgc.Cpu"], "interp")
+        self.assertEqual(flat["nullgc.Overclock"], "off")
+        self.assertFalse(any(k.startswith("input") for k in flat))
+
+    def test_bad_value_reads_as_default(self):
+        store = self.open()
+        g = L.global_view(store)
+        g.set("nullgc", "Cpu", "jit")
+        self.assertEqual(L.CPU_OPT.current(g), "interp")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,6 +23,9 @@ struct vo_field
 //emulation thread , once per field (also when the vi is blanked : width/height 0)
 //also does --frame-crc / --dump-frame / --frames and the realtime pacing
 void vo_post(const vo_field* f);
+//called by vo_post first w/ the field (size clamped) , emulation thread : a backend w/ its own scan out (the clipper
+//backend's board VI) , 0 none
+extern void (*vo_post_hook)(const vo_field* f);
 //fields posted since reset
 u32 vo_field_count();
 

@@ -46,6 +46,7 @@
 
 //crl_board (RTL.md 6.14)
 #define CLIPPER_VI_CTRL 0x100//bit 0 scan out , bit 1 line double
+#define CLIPPER_VI_DOUBLE_MAX 270//line double up to this many lines : 1080p shows 540 source lines , 4 x 270 (RTL.md 6.14)
 #define CLIPPER_VI_XFB 0x104//guest address
 #define CLIPPER_VI_SIZE 0x108//width bits 0-9 , lines bits 16-25
 #define CLIPPER_VI_STRIDE 0x10C

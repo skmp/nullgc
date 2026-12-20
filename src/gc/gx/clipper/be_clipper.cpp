@@ -1,0 +1,869 @@
+//clipper backend (clipper.h , docs/de10/DE10.md 3 , 4) : the draws and bp ops through the ring / arena encoder (crl_enc)
+//into clipper-rtl-lite's ring and the ddr3 window , or a tape
+//
+//guest ram (r0 , DE10.md 3) : gmem stays where it is , the window holds a mirror of the lines the core reads (GUEST_FWD 0 :
+//guest ram byte reversed below GUEST_TOP , gmem's own le layout , so a line goes over as it is) . a shadow of what the
+//window holds , a bit a line sent : an upload writes the lines that changed , after STATUS.IDLE when commands are queued
+//(a queued segment may still read the old bytes) . what is uploaded : the ram maps a state samples (every reachable
+//level , tex_map_ram_span) the first time in an epoch (it restarts at TEX_INVAL and sync , the sw cache's decode on
+//first use) , a tmem load's source , a copy's destination (the bytes around a partial line) . a copy's destination is
+//the core's ("owned") until sync / peek / poke / term read it back into gmem (gmem_dirty , tex_ram_written as sw_copy) ;
+//uploads skip owned lines (the core's bytes are newer)
+//
+//errors (STATUS.ERROR , a ring that never drains , a fence that never comes) : the state line once , SOFT_RESET ,
+//EFB_RESET , owned lines and the shadow forgotten , gx_be_failed , and on ; never a hang . one mutex around the io (the
+//gx thread , peek/poke on the cpu thread , the vi hook on the emulation thread)
+#include "clipper.h"
+#include "crl_enc.h"
+#include "gc/gx/backend.h"
+#include "gc/gx/gx_cp.h"
+#include "gc/gx/gx_bbox.h"
+#include "gc/gx/sw/sw_int.h"
+#include "gc/mem/gmem.h"
+#include "gc/gc_config.h"
+#include "gc/gc_context.h"
+#include "gc/host/video_out.h"
+#include "platform/plat.h"
+#ifdef NGC_CLIPPER_DRV
+#include "clipper_drv.h"
+#endif
+
+void* (*gx_clipper_sim_open)();
+
+//============================================================ the io
+struct cb_io
+{
+	virtual ~cb_io()
+	{
+	}
+	//guest ram [pa , pa + n) (whole lines) from gmem into the window , the window's into gmem
+	virtual void up(u32 pa, u32 n) = 0;
+	virtual void down(u32 pa, u32 n) = 0;
+	virtual void seginfo(const u32*)
+	{
+	}
+	virtual void ddr(u32 phys, const u32* w, u32 n) = 0;
+	virtual void cmd(const u32* w, u32 n) = 0;
+	//commands queued since the last idle
+	virtual bool busy() = 0;
+	//every command retired
+	virtual void idle() = 0;
+	//the efb aperture : APER_ADDR a
+	virtual u32 aper_rd(u32)
+	{
+		return 0;
+	}
+	virtual void aper_wr(u32, u32)
+	{
+	}
+	//crl_board's VI : pa 0 off
+	virtual bool board()
+	{
+		return false;
+	}
+	virtual void vi(u32, u32, u32, u32)
+	{
+	}
+	//gc_reset : SOFT_RESET , the start registers , RUN
+	virtual void restart()
+	{
+	}
+	//term : idle , VI off , RUN 0 (a tape : END)
+	virtual void stop() = 0;
+};
+
+static void lost();
+
+//---------------------------------------------------------------- tape : a golden vector file , no core
+struct tape_io : cb_io
+{
+	FILE* f;
+	u8 b[1 << 16];
+	u32 n = 0, nrec = 0, nfr = 0;
+	void flush()
+	{
+		if (n && fwrite(b, 1, n, f) != n)
+			EMUWARN("gx clipper: tape write failed");
+		n = 0;
+	}
+	void put(u32 v)
+	{
+		if (n + 4 > sizeof(b))
+			flush();
+		b[n] = (u8)v;
+		b[n + 1] = (u8)(v >> 8);
+		b[n + 2] = (u8)(v >> 16);
+		b[n + 3] = (u8)(v >> 24);
+		n += 4;
+	}
+	void rec(u32 type, u32 nw)
+	{
+		put(type << 24);
+		put(nw);
+		nrec++;
+	}
+	void up(u32 pa, u32 nb) override
+	{
+		rec(GV_MEM, 2 + nb / 4);
+		put(pa);
+		put(nb);
+		for (u32 i = 0; i < nb; i += 4)
+			put((u32)g_r8(pa + i) | (u32)g_r8(pa + i + 1) << 8 | (u32)g_r8(pa + i + 2) << 16 | (u32)g_r8(pa + i + 3) << 24);
+	}
+	void down(u32, u32) override
+	{
+	}
+	void seginfo(const u32* w) override
+	{
+		rec(GV_SEGINFO, 6);
+		for (u32 i = 0; i < 6; i++)
+			put(w[i]);
+	}
+	void ddr(u32 phys, const u32* w, u32 nw) override
+	{
+		rec(GV_DDR, 2 + nw);
+		put(phys);
+		put(nw * 4);
+		for (u32 i = 0; i < nw; i++)
+			put(w[i]);
+	}
+	void cmd(const u32* w, u32 nw) override
+	{
+		rec(GV_CMD, nw);
+		for (u32 i = 0; i < nw; i++)
+			put(w[i]);
+		nfr += w[0] >> 24 == GV_OP_MARK && (w[0] >> 16 & GV_MARK_EOF);
+	}
+	bool busy() override
+	{
+		return false;
+	}
+	void idle() override
+	{
+	}
+	void stop() override
+	{
+		rec(GV_END, GV_END_N);
+		const crl_tot* t = crl_enc_tot();
+		u32 e[GV_END_N] = { nrec, t->segments, t->prims, t->refs, t->copies, t->fences, t->inexact, nfr };
+		for (u32 i = 0; i < GV_END_N; i++)
+			put(e[i]);
+		flush();
+		fclose(f);
+	}
+};
+
+static cb_io* tape_open(const char* fn)
+{
+	FILE* f = fopen(fn, "wb");
+	if (!f)
+	{
+		printf("gx: clipper : can't write the tape %s\n", fn);
+		return 0;
+	}
+	tape_io* t = new tape_io;
+	t->f = f;
+	u32 h[8] = { GV_MAGIC, GV_VERSION, RAM_SIZE, SW_EFB_W, SW_EFB_H, GX_TILE, 0, 0 };
+	for (u32 i = 0; i < 8; i++)
+		t->put(h[i]);
+	//INIT : the reset's efb , tmem and copy ring (zeros)
+	u32 ni = GV_TILES * 2048 + 0x100000 / 4 + GV_RING_BYTES / 4;
+	t->rec(GV_INIT, ni);
+	for (u32 i = 0; i < ni; i++)
+		t->put(0);
+	return t;
+}
+
+#ifdef NGC_CLIPPER_DRV
+//---------------------------------------------------------------- the core : the board (/dev/mem) or the sim
+struct drv_io : cb_io
+{
+	clipper_drv d;
+	bool dead = false;
+	clipper_io* c()
+	{
+		return d.io;
+	}
+	//guest ram [pa , pa + n) in the window : the host bytes as they are (le : reversed below GUEST_TOP , be : forward)
+	u32 win(u32 pa, u32 n)
+	{
+		return d.fwd ? d.gtop + pa : d.gtop - pa - n;
+	}
+	//an error or a hang (the driver printed it) : SOFT_RESET , the start , EFB_RESET ; the core off if that fails
+	void check()
+	{
+		if (!d.stop || dead)
+			return;
+		if (!gx_be_failed)
+			printf("gx: clipper : the core stopped (above) , SOFT_RESET , the efb cleared , going on\n");
+		gx_be_failed = true;
+		//err_reset stays : every later error stops the waits too (quiet : the lines once)
+		d.quiet = true;
+		d.stop = false;
+		restart();
+		//EFB_RESET done before going on : the caller's upload or arena write next (nothing queued)
+		u32 w = GV_CMD_HDR(GV_OP_EFB_RESET, 0, 0);
+		if (!dead)
+			clipper_ring_cmd(&d, &w, 1);
+		if (!dead && !d.stop)
+			clipper_wait_idle(&d);
+		if (d.stop)
+		{
+			printf("gx: clipper : the core doesn't recover , it's off\n");
+			dead = true;
+		}
+		lost();
+	}
+	void restart() override
+	{
+		if (dead)
+			return;
+		if (!clipper_soft_reset(&d))
+		{
+			printf("gx: clipper : SOFT_RESET never finished (STATUS %08X) , the core is off\n", c()->rd(CLIPPER_STATUS));
+			dead = true;
+			return;
+		}
+		d.wp = d.rp = 0;
+		d.pend = false;
+		clipper_start(&d);
+		c()->wr(CLIPPER_CTRL, CLIPPER_CTRL_RUN | clipper_ctrl(&d));
+	}
+	void up(u32 pa, u32 n) override
+	{
+		if (!dead)
+			c()->mwr(win(pa, n), gptr(pa, n), n);
+	}
+	void down(u32 pa, u32 n) override
+	{
+		if (!dead)
+			c()->mrd(win(pa, n), gptr(pa, n), n);
+	}
+	void ddr(u32 phys, const u32* w, u32 n) override
+	{
+		if (!dead)
+			c()->mwr(phys, w, n * 4);
+	}
+	void cmd(const u32* w, u32 n) override
+	{
+		if (dead)
+			return;
+		clipper_ring_cmd(&d, w, n);
+		check();
+	}
+	bool busy() override
+	{
+		return d.pend && !dead;
+	}
+	void idle() override
+	{
+		if (!d.pend || dead)
+			return;
+		clipper_wait_idle(&d);
+		check();
+	}
+	u32 aper_rd(u32 a) override
+	{
+		if (dead)
+			return 0;
+		c()->wr(CLIPPER_APER_ADDR, a);
+		return c()->rd(CLIPPER_APER_DATA);
+	}
+	void aper_wr(u32 a, u32 v) override
+	{
+		if (dead)
+			return;
+		c()->wr(CLIPPER_APER_ADDR, a);
+		c()->wr(CLIPPER_APER_DATA, v);
+	}
+	bool board() override
+	{
+		return c()->board && !dead;
+	}
+	//as the driver's xfb_vi : 640 x 576 at most , lines doubled up to 270 (1080p shows 540 source lines) . VI_XFB 32
+	//byte aligned (RTL.md 6.14) : an xfb that isn't (XOF , a base w/o the shift) starts at the 32 byte boundary before
+	//it , the width grown by the pixels in front
+	void vi(u32 pa, u32 w, u32 nl, u32 st) override
+	{
+		if (!pa)
+		{
+			c()->wr(CLIPPER_VI_CTRL, 0);
+			return;
+		}
+		w += (pa & 31) >> 1;
+		pa &= ~31u;
+		w = w > 640 ? 640 : (w + 1) & ~1u;
+		nl = nl > 576 ? 576 : nl;
+		c()->wr(CLIPPER_VI_XFB, pa);
+		c()->wr(CLIPPER_VI_SIZE, w | nl << 16);
+		c()->wr(CLIPPER_VI_STRIDE, st);
+		c()->wr(CLIPPER_VI_CTRL, 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0));
+	}
+	void stop() override
+	{
+		if (!dead)
+		{
+			idle();
+			if (c()->board)
+				c()->wr(CLIPPER_VI_CTRL, 0);
+			c()->wr(CLIPPER_CTRL, clipper_ctrl(&d));
+		}
+	}
+};
+
+//the core's io open (the io is the caller's , never freed : the sim's is static , the board's mappings go w/ the
+//process) : ID , SOFT_RESET , the start registers , the copy ring cleared , RUN , EFB_RESET
+static cb_io* drv_open(clipper_io* io)
+{
+	drv_io* r = new drv_io;
+	clipper_drv_init(&r->d, io, "gx: clipper");
+	r->d.err_reset = true;
+	if (HOST_BIG_ENDIAN)
+	{
+		r->d.fwd = true;
+		r->d.gtop = CLIPPER_GBASE;
+	}
+	u32 id = io->rd(CLIPPER_ID);
+	if (id != CLIPPER_ID_VAL)
+	{
+		printf("gx: clipper : ID %08X , not %08X (the bitstream loaded ? clipper-load --post ?)\n", id, CLIPPER_ID_VAL);
+		delete r;
+		return 0;
+	}
+	r->restart();
+	if (!r->dead)
+	{
+		io->wr(CLIPPER_DBG_ADDR, CLIPPER_DBG_RING);
+		for (u32 i = 0; i < GV_RING_BYTES / 4; i++)
+			io->wr(CLIPPER_DBG_DATA, 0);
+		u32 w = GV_CMD_HDR(GV_OP_EFB_RESET, 0, 0);
+		clipper_ring_cmd(&r->d, &w, 1);
+		clipper_wait_idle(&r->d);
+	}
+	if (r->dead || r->d.stop)
+	{
+		printf("gx: clipper : the core doesn't start\n");
+		delete r;
+		return 0;
+	}
+	return r;
+}
+
+//linux's ram over the window (/proc/iomem's System RAM reaching 0x30000000) : /dev/mem would map linux's own pages
+static bool iomem_ok()
+{
+	FILE* f = fopen("/proc/iomem", "r");
+	if (!f)
+		return true;
+	char l[256];
+	bool ok = true;
+	while (fgets(l, sizeof(l), f))
+	{
+		unsigned long long a, b;
+		if (!strstr(l, "System RAM") || sscanf(l, " %llx-%llx", &a, &b) != 2 || (!a && !b))
+			continue;
+		if (a < CLIPPER_DDR_BASE + CLIPPER_DDR_SPAN && b >= CLIPPER_DDR_BASE)
+			ok = false;
+	}
+	fclose(f);
+	return ok;
+}
+#endif
+
+//============================================================ the backend
+static cb_io* io;
+static plat_mutex* mx;
+//what the window holds (gmem's layout) , a bit a 32 byte line sent
+static u8* sh;
+static u8* sent;
+//the state's maps (st->seq) : the use flags , the ram ranges , the epoch they were sent in
+static tev_ctx* tv;
+static tex_ctx* tx;
+static bool st_ok;
+static u32 st_seq, st_tu, st_nr, st_ep;
+static u32 st_lo[8], st_hi[8];
+//the epoch : the ranges sent in it
+static u32 ep;
+struct cb_range
+{
+	u32 lo, hi;
+};
+static cb_range* ep_r;
+static u32 ep_n, ep_cap;
+//copy destinations the core wrote , not read back yet : rows of rb bytes , stride apart
+struct cb_own
+{
+	u32 lo, hi, rows, rb, stride;
+	bool tex;
+};
+static cb_own* ow;
+static u32 ow_n, ow_cap;
+static u32 n_xfb;
+static u32 bb[4];
+static bool bb_warn;
+
+static INLINE u8* shp(u32 pa, u32 n)
+{
+	return HOST_BIG_ENDIAN ? sh + pa : sh + RAM_SIZE - pa - n;
+}
+
+static INLINE bool is_sent(u32 pa)
+{
+	return sent[pa >> 8] >> ((pa >> 5) & 7) & 1;
+}
+
+static void new_epoch()
+{
+	ep++;
+	ep_n = 0;
+}
+
+//errors : the window's bytes not what the shadow says any more , owned lines lost
+static void lost()
+{
+	memset(sent, 0, RAM_SIZE / 256);
+	ow_n = 0;
+	new_epoch();
+}
+
+static bool owned(u32 pa)
+{
+	for (u32 i = 0; i < ow_n; i++)
+	{
+		const cb_own* o = &ow[i];
+		if (pa < o->lo || pa >= o->hi)
+			continue;
+		u32 d = pa - o->lo;
+		if (!o->stride || o->stride == o->rb || d % o->stride < o->rb)
+			return true;
+	}
+	return false;
+}
+
+//the lines of [lo , hi) the window doesn't have (or has older bytes of) , from gmem now ; owned lines stay
+static void sync_range(u32 lo, u32 hi)
+{
+	if (hi > RAM_SIZE)
+		hi = RAM_SIZE;
+	if (lo >= hi)
+		return;
+	lo &= ~31u;
+	hi = (hi + 31) & ~31u;
+	bool ov = false;
+	for (u32 i = 0; i < ow_n && !ov; i++)
+		ov = ow[i].lo < hi && lo < ow[i].hi;
+	u32 run = 0, rn = 0;
+	for (u32 pa = lo; pa <= hi; pa += 32)
+	{
+		bool w = pa < hi && (!is_sent(pa) || memcmp(gptr(pa, 32), shp(pa, 32), 32)) && !(ov && owned(pa));
+		if (w)
+		{
+			memcpy(shp(pa, 32), gptr(pa, 32), 32);
+			sent[pa >> 8] |= (u8)(1 << ((pa >> 5) & 7));
+			if (!rn)
+				run = pa;
+			rn += 32;
+			continue;
+		}
+		if (!rn)
+			continue;
+		//a queued command may still read the old bytes
+		if (io->busy())
+			io->idle();
+		io->up(run, rn);
+		rn = 0;
+	}
+}
+
+//the same destination again (an xfb a frame) : the one entry . a game that never syncs (no DRAW_DONE , no token : a
+//GXFlush and a VI callback) adds one a copy w/o end : past OW_MAX the copies read back there (cb_op) , so the list ,
+//owned()'s scan and the uploads stay short
+#define OW_MAX 64
+static void own_add(u32 lo, u32 hi, u32 rows, u32 rb, u32 stride, bool tex)
+{
+	for (u32 i = 0; i < ow_n; i++)
+	{
+		cb_own* o = &ow[i];
+		if (o->lo == lo && o->hi == hi && o->rows == rows && o->rb == rb && o->stride == stride)
+		{
+			o->tex |= tex;
+			return;
+		}
+	}
+	if (ow_n == ow_cap)
+	{
+		u32 c = ow_cap * 2 + 16;
+		cb_own* m = (cb_own*)realloc(ow, c * sizeof(cb_own));
+		if (!m)
+			return;
+		ow = m;
+		ow_cap = c;
+	}
+	ow[ow_n++] = { lo, hi, rows, rb, stride, tex };
+}
+
+static void down(u32 pa, u32 n, bool tex)
+{
+	if (pa >= RAM_SIZE)
+		return;
+	n = pa + n > RAM_SIZE ? RAM_SIZE - pa : n;
+	io->down(pa, n);
+	memcpy(shp(pa, n), gptr(pa, n), n);
+	for (u32 a = pa & ~31u; a < pa + n; a += 32)
+		sent[a >> 8] |= (u8)(1 << ((a >> 5) & 7));
+	if (tex)
+		tex_ram_written(pa, n);
+	gmem_dirty(pa, n);
+}
+
+//the owned lines back into gmem (every command retired first)
+static void readback()
+{
+	if (!ow_n)
+		return;
+	if (io->busy())
+		io->idle();
+	for (u32 i = 0; i < ow_n; i++)
+	{
+		const cb_own* o = &ow[i];
+		if (!o->stride || o->stride == o->rb)
+			down(o->lo, o->hi - o->lo, o->tex);
+		else
+			for (u32 r = 0; r < o->rows; r++)
+				down(o->lo + r * o->stride, o->rb, o->tex);
+	}
+	ow_n = 0;
+}
+
+//the encoder's sink : arenas after STATUS.IDLE (the core may still read the set before last : one wait a segment)
+static void k_seginfo(u32 id, u32 flags, u32 nprim, u32 ndraw, u32 nref, u32 nstate)
+{
+	u32 w[6] = { id, flags, nprim, ndraw, nref, nstate };
+	io->seginfo(w);
+}
+
+static void k_ddr(u32 phys, const u32* w, u32 n)
+{
+	if (io->busy())
+		io->idle();
+	io->ddr(phys, w, n);
+}
+
+static void k_cmd(const u32* w, u32 n)
+{
+	io->cmd(w, n);
+}
+
+static const crl_sink cb_sink = { k_seginfo, k_ddr, k_cmd, 0, 0, 0 };
+
+//the board's VI : the field's xfb (a cpu drawn one uploaded , a gx copy is in the window already)
+static void cb_vi(const vo_field* f)
+{
+	if (!io || !io->board())
+		return;
+	plat_mutex_lock(mx);
+	if (!f->width || !f->height)
+		io->vi(0, 0, 0, 0);
+	else
+	{
+		sync_range(f->xfb, f->xfb + (f->height - 1) * f->stride + f->width * 2);
+		io->vi(f->xfb, f->width, f->height, f->stride);
+	}
+	plat_mutex_unlock(mx);
+}
+
+static bool cb_init()
+{
+	const char* s = gc_cfg.clipper_io;
+	double mhz = gc_cfg.clipper_mhz > 0 ? gc_cfg.clipper_mhz : 75;
+#if defined(__arm__) || defined(__aarch64__)
+	if (!s)
+		s = "hw";
+#endif
+	(void)mhz;
+	mx = plat_mutex_create();
+	sh = (u8*)calloc(RAM_SIZE, 1);
+	sent = (u8*)calloc(RAM_SIZE / 256, 1);
+	tv = tev_create();
+	tx = tex_create();
+	if (!mx || !sh || !sent || !tv || !tx)
+		return false;
+	if (!s)
+		io = 0;
+	else if (!strncmp(s, "tape:", 5))
+		io = tape_open(s + 5);
+#ifdef NGC_CLIPPER_DRV
+	else if (!strcmp(s, "sim"))
+	{
+		if (!gx_clipper_sim_open)
+		{
+			printf("gx: clipper : --clipper-io sim : only nullGC_clipsim has the sim\n");
+			return false;
+		}
+		io = drv_open((clipper_io*)gx_clipper_sim_open());
+	}
+	else if (!strcmp(s, "hw"))
+	{
+		if (!iomem_ok())
+		{
+			printf("gx: clipper : linux's ram covers the core's ddr3 window 0x%08X-0x%08X (/proc/iomem) , not a de10-nano w/ a "
+			       "clipper core , not touching it\n",
+			       CLIPPER_DDR_BASE, CLIPPER_DDR_BASE + CLIPPER_DDR_SPAN - 1);
+			return false;
+		}
+		char why[160];
+		if (!clipper_hw_ready(why, sizeof(why)))
+		{
+			printf("gx: clipper : no clipper core to talk to : %s , not touching the bridge (clipper-load "
+			       "clipper.rbf , clipper-load --post)\n",
+			       why);
+			return false;
+		}
+		clipper_hw_who = "gx: clipper";
+		clipper_io* c = clipper_hw_open(0, mhz);
+		if (!c)
+		{
+			printf("gx: clipper : the board's io didn't open (/dev/mem , above)\n");
+			return false;
+		}
+		io = drv_open(c);
+	}
+#else
+	else if (!strcmp(s, "sim") || !strcmp(s, "hw"))
+	{
+		printf("gx: clipper : --clipper-io %s : linux only\n", s);
+		return false;
+	}
+#endif
+	else
+	{
+		printf("gx: clipper : --clipper-io hw , sim (nullGC_clipsim) or tape:<file> , not '%s'\n", s ? s : "");
+		return false;
+	}
+	if (!io)
+	{
+		if (!s)
+			printf("gx: clipper : no io : --clipper-io hw , sim (nullGC_clipsim) or tape:<file> (hw is the default on arm)\n");
+		return false;
+	}
+	crl_enc_init(&cb_sink);
+	st_ok = false;
+	ep = ep_n = ow_n = n_xfb = 0;
+	bb_warn = false;
+	vo_post_hook = cb_vi;
+	return true;
+}
+
+static void cb_reset()
+{
+	if (!io)
+		return;
+	plat_mutex_lock(mx);
+	io->restart();
+	crl_enc_efb_reset();
+	memset(sent, 0, RAM_SIZE / 256);
+	ow_n = 0;
+	new_epoch();
+	st_ok = false;
+	bb[0] = bb[2] = 0x3FE;
+	bb[1] = bb[3] = 0;
+	plat_mutex_unlock(mx);
+}
+
+static void cb_term()
+{
+	vo_post_hook = 0;
+	if (io)
+	{
+		plat_mutex_lock(mx);
+		crl_enc_close(0);
+		readback();
+		io->stop();
+		delete io;
+		io = 0;
+		crl_enc_term();
+		plat_mutex_unlock(mx);
+	}
+	if (tv)
+		tev_destroy(tv);
+	if (tx)
+		tex_destroy(tx);
+	if (mx)
+		plat_mutex_destroy(mx);
+	free(sh);
+	free(sent);
+	free(ep_r);
+	free(ow);
+	tv = 0;
+	tx = 0;
+	mx = 0;
+	sh = sent = 0;
+	ep_r = 0;
+	ow = 0;
+	ep_n = ep_cap = ow_n = ow_cap = 0;
+}
+
+static void cb_draw(const gx_snap* st, const gx_tri* t, u32 n)
+{
+	plat_mutex_lock(mx);
+	if (!st_ok || st->seq != st_seq)
+	{
+		tex_setup(tx, st);
+		tev_setup(tv, st);
+		st_tu = crl_tex_use(tv, tx, st_lo, st_hi, 8, &st_nr);
+		st_seq = st->seq;
+		st_ok = true;
+		st_ep = ep - 1;
+	}
+	if (st_ep != ep)
+	{
+		//the ram maps not sent in this epoch
+		for (u32 i = 0; i < st_nr; i++)
+		{
+			bool had = false;
+			for (u32 k = 0; k < ep_n && !had; k++)
+				had = ep_r[k].lo == st_lo[i] && ep_r[k].hi == st_hi[i];
+			if (had)
+				continue;
+			sync_range(st_lo[i], st_hi[i]);
+			if (ep_n == ep_cap)
+			{
+				u32 c = ep_cap * 2 + 64;
+				cb_range* m = (cb_range*)realloc(ep_r, c * sizeof(cb_range));
+				if (!m)
+					continue;
+				ep_r = m;
+				ep_cap = c;
+			}
+			ep_r[ep_n++] = { st_lo[i], st_hi[i] };
+		}
+		st_ep = ep;
+	}
+	crl_enc_draw(st, t, n, st_tu);
+	plat_mutex_unlock(mx);
+}
+
+static void efb_idle();
+static void cb_op(const gx_snap* st, u32 reg)
+{
+	plat_mutex_lock(mx);
+	if (reg == BP_COPY)
+	{
+		s32 zr[4];
+		crl_enc_close(crl_enc_zdead(st, zr) ? zr : 0);
+		u32 lo, hi, rows, rb, stride;
+		bool rng = crl_copy_range(st, &lo, &hi, &rows, &rb, &stride);
+		if (rng)
+			sync_range(lo, hi);
+		crl_enc_copy(st);
+		bool xfb = (st->bp[BP_COPY] >> 14) & 1;
+		if (rng)
+			own_add(lo, hi, rows, rb, stride, !xfb);
+		if (xfb)
+			crl_enc_mark_eof(n_xfb++);
+		if (ow_n >= OW_MAX)
+			efb_idle();
+	}
+	else if (reg == BP_PRELOAD || reg == BP_TLUT_LOAD)
+	{
+		crl_enc_tmem_close();
+		u32 lo, hi;
+		if (crl_tmem_src(st, reg, &lo, &hi))
+			sync_range(lo, hi);
+		crl_enc_tmem(st, reg);
+	}
+	else if (reg == BP_TEX_INVAL)
+	{
+		crl_enc_tex_inval(st);
+		new_epoch();
+	}
+	plat_mutex_unlock(mx);
+}
+
+static void cb_sync()
+{
+	plat_mutex_lock(mx);
+	crl_enc_fence();
+	io->idle();
+	readback();
+	new_epoch();
+	plat_mutex_unlock(mx);
+}
+
+//peek / poke : the efb idle (a FENCE when the last command wasn't one) , the copies read back
+static void efb_idle()
+{
+	crl_enc_close(0);
+	if (crl_enc_unfenced())
+		crl_enc_fence();
+	io->idle();
+	readback();
+}
+
+static u32 cb_peek(u32 x, u32 y, bool z)
+{
+	if (x >= SW_EFB_W || y >= SW_EFB_H)
+		return 0;
+	plat_mutex_lock(mx);
+	efb_idle();
+	u32 r = io->aper_rd(x | y << 10 | (z ? 1u << 20 : 0)) & 0xFFFFFF;
+	plat_mutex_unlock(mx);
+	if (z)
+		return r;
+	u8 c[4];
+	sw_efb_dec(sw_fmt(&gx_bp), r, c);
+	u32 ar = gc_ctx()->pe.cfg[4] & 3;
+	u32 a = ar == 0 ? 0 : ar == 1 ? 255
+	                              : c[3];
+	return a << 24 | (u32)c[0] << 16 | (u32)c[1] << 8 | c[2];
+}
+
+static void cb_poke(u32 x, u32 y, bool z, u32 v)
+{
+	if (x >= SW_EFB_W || y >= SW_EFB_H)
+		return;
+	u32 e = v & 0xFFFFFF;
+	if (!z)
+	{
+		u8 c[4] = { (u8)(v >> 16), (u8)(v >> 8), (u8)v, (u8)(v >> 24) };
+		e = sw_efb_enc(sw_fmt(&gx_bp), c);
+	}
+	plat_mutex_lock(mx);
+	efb_idle();
+	io->aper_wr(x | y << 10 | (z ? 1u << 20 : 0), e);
+	plat_mutex_unlock(mx);
+}
+
+//as be_null : the core doesn't count bbox pixels
+static void cb_bbox_set(u32 i, u32 lo, u32 hi)
+{
+	bb[i * 2] = lo;
+	bb[i * 2 + 1] = hi;
+}
+
+static void cb_bbox_get(u16 v[4])
+{
+	if (!bb_warn)
+		printf("gx: clipper : the game reads the pe bounding box , the core doesn't count it (the values written)\n");
+	bb_warn = true;
+	gx_bbox_out(bb, v);
+}
+
+u32 gx_clipper_owned()
+{
+	return ow_n;
+}
+
+gx_backend gx_be_clipper = {
+	"clipper",
+	cb_init,
+	cb_reset,
+	cb_term,
+	cb_draw,
+	cb_op,
+	cb_sync,
+	cb_peek,
+	cb_poke,
+	cb_bbox_set,
+	cb_bbox_get,
+};

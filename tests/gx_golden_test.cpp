@@ -128,6 +128,18 @@ static u32 rnd()
 	return rs;
 }
 
+//a vertex near (x , y) , its random values drawn in a fixed order : a call's argument order is unspecified (gcc
+//evaluates V's right to left on x86-64 , left to right on arm) . x86-64's order , the vectors as before
+static gx_svtx Vr(f64 x, f64 y)
+{
+	f32 z = (f32)(rnd() & 0xFFFFFF);
+	f32 t = (f32)(rnd() % 64) / 64;
+	f32 s = (f32)(rnd() % 64) / 64;
+	f64 dy = rnd() % 4096 / 128.0;
+	f64 dx = rnd() % 4096 / 128.0;
+	return V(x + dx, y + dy, s, t, z);
+}
+
 static void fill(u32 pa, u32 n)
 {
 	for (u32 i = 0; i < n; i += 4)
@@ -160,7 +172,7 @@ static void fog()
 		{
 			f64 x = 400 + rnd() % 200, y = 384 + rnd() % 100;
 			for (u32 j = 0; j < 3; j++)
-				t[i].v[j] = V(x + rnd() % 4096 / 128.0, y + rnd() % 4096 / 128.0, (f32)(rnd() % 64) / 64, (f32)(rnd() % 64) / 64, (f32)(rnd() & 0xFFFFFF));
+				t[i].v[j] = Vr(x, y);
 			t[i].flags = 0;
 		}
 		gx_be_sw.draw(&S, t, 24);
@@ -176,7 +188,7 @@ static void fog()
 		{
 			f64 x = 400 + rnd() % 200, y = 384 + rnd() % 100;
 			for (u32 j = 0; j < 3; j++)
-				t[i].v[j] = V(x + rnd() % 4096 / 128.0, y + rnd() % 4096 / 128.0, (f32)(rnd() % 64) / 64, (f32)(rnd() % 64) / 64, (f32)(rnd() & 0xFFFFFF));
+				t[i].v[j] = Vr(x, y);
 			t[i].flags = 0;
 		}
 		gx_be_sw.draw(&S, t, 16);

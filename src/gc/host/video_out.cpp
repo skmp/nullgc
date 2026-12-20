@@ -112,6 +112,8 @@ static void vo_do_pace(u32 rate_mhz)
 	vo_pace_t += period;
 }
 
+void (*vo_post_hook)(const vo_field* f);
+
 void vo_post(const vo_field* in)
 {
 	vo_field f = *in;
@@ -120,6 +122,8 @@ void vo_post(const vo_field* in)
 	if (f.height > VO_MAX_H)
 		f.height = VO_MAX_H;
 	f.width &= ~1;
+	if (vo_post_hook)
+		vo_post_hook(&f);
 	u32 n = vo_fields++;
 
 	bool dump = gc_cfg.dump_frame == (s64)n && gc_cfg.dump_file;

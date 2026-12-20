@@ -1,0 +1,552 @@
+//the clipper backend and its driver against a fake core (clipper_io) that queues : the commands written stay in the
+//ring until the arm waits (STATUS , RPTR) , then they're parsed (JUMP , NOP , no command across the end , a ZDEAD
+//SEGMENT's COPY right after it) . the ARM's ddr3 writes and reads outside the ring , and the aperture , while
+//commands are queued count as faults (the backend's idle before arenas , uploads , readback) ; ring writes over the
+//queued bytes too . then : the ring's ends (driver) , thousands of segments and copies over a few wraps , guest ram
+//(an epoch a sync , owned lines skipped , read back at sync and term , one entry a destination , read back past 64 w/o a
+//sync , BP_COPY bit 3) , the board VI's xfb aligned and its line double , errors and a
+//hang recovered every time
+#include "unit.h"
+#include "gx_util.h"
+#ifdef __linux__
+#include "gc/gc_config.h"
+#include "gc/gx/gx.h"
+#include "gc/gx/backend.h"
+#include "gc/gx/clipper/clipper.h"
+#include "gc/gx/sw/sw_int.h"
+#include "gc/gx/tex/tex_int.h"
+#include "gc/host/video_out.h"
+#include "gc/mem/gmem.h"
+#include "../fpga/clipper-dumpload/clipper_drv.h"
+#include <math.h>
+#include <stdio.h>
+#include <vector>
+
+static int fails;
+#define CHECK GXT_CHECK
+#define CHECK_EQ GXT_EQ
+
+struct fk_io : clipper_io
+{
+	std::vector<u8> m;
+	u32 wptr = 0, rptr = 0;
+	bool err = false, hang = false, zd = false;
+	int arm = 0;//doorbells until an error
+	u32 nsoft = 0, nbusy = 0, nfault = 0, njump = 0, nnop = 0, nseg = 0, nzd = 0, ncopy = 0;
+	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0;
+	u32 wlo = 0, whi = 0, nwatch = 0;//ddr3 writes into [wlo , whi)
+	u64 c = 0;
+	fk_io() : m(CLIPPER_DDR_SPAN)
+	{
+	}
+	u32 w32(u32 off)
+	{
+		u32 v;
+		memcpy(&v, &m[CLIPPER_RING - CLIPPER_DDR_BASE + off], 4);
+		return v;
+	}
+	bool queued()
+	{
+		return rptr != wptr;
+	}
+	void fault(const char* what)
+	{
+		if (nfault++ < 8)
+			printf("fake core: %s (RPTR %X , WPTR %X)\n", what, rptr, wptr);
+	}
+	//the queued commands run
+	void run()
+	{
+		if (err || hang || !queued())
+			return;
+		nbusy++;
+		for (u32 k = 0; rptr != wptr && k < 1000000; k++)
+		{
+			u32 h = w32(rptr), op = h >> 24, nw = h & 0xFFFF;
+			if (rptr + 4 * (1 + nw) > CLIPPER_RING_SZ)
+			{
+				fault("a command across the ring's end");
+				rptr = wptr;
+				return;
+			}
+			if (zd && op != GV_OP_COPY)
+				fault("a ZDEAD SEGMENT w/o its COPY right after");
+			zd = false;
+			if (op == GV_OP_JUMP)
+			{
+				if (w32(rptr + 4))
+					fault("a JUMP not to 0");
+				njump++;
+				rptr = 0;
+				continue;
+			}
+			if (op == GV_OP_NOP)
+				nnop++;
+			else if (op == GV_OP_SEGMENT)
+			{
+				nseg++;
+				if (nw == 8 && w32(rptr + 28) >> 31)
+				{
+					zd = true;
+					nzd++;
+				}
+			}
+			else if (op == GV_OP_COPY)
+				ncopy++;
+			else if (op != GV_OP_FENCE && op != GV_OP_MARK && op != GV_OP_PRELOAD && op != GV_OP_TLUT_LOAD && op != GV_OP_TEX_INVAL && op != GV_OP_EFB_RESET)
+				fault("an unknown op");
+			rptr = (rptr + 4 * (1 + nw)) & (CLIPPER_RING_SZ - 1);
+		}
+	}
+	u32 rd(u32 r) override
+	{
+		c += 4;
+		if (r == CLIPPER_ID)
+			return CLIPPER_ID_VAL;
+		if (r == CLIPPER_STATUS)
+		{
+			if (err)
+				return CLIPPER_ST_ERROR;
+			run();
+			return queued() ? CLIPPER_ST_BUSY : CLIPPER_ST_IDLE;
+		}
+		if (r == CLIPPER_RING_RPTR)
+		{
+			run();
+			return rptr;
+		}
+		if (r == CLIPPER_RING_WPTR)
+			return wptr;
+		if (r == CLIPPER_APER_DATA && queued())
+			fault("an aperture read w/ commands queued");
+		return 0;
+	}
+	void wr(u32 r, u32 v) override
+	{
+		c += 4;
+		if (r == CLIPPER_CTRL && (v & CLIPPER_CTRL_SOFT_RESET))
+		{
+			nsoft++;
+			err = hang = zd = false;
+			rptr = wptr = 0;
+		}
+		else if (r == CLIPPER_RING_WPTR)
+		{
+			wptr = v;
+			if (arm && !--arm)
+				err = true;
+		}
+		else if (r == CLIPPER_APER_DATA && queued())
+			fault("an aperture write w/ commands queued");
+		else if (r == CLIPPER_VI_XFB)
+			vi_xfb = v;
+		else if (r == CLIPPER_VI_SIZE)
+			vi_size = v;
+		else if (r == CLIPPER_VI_CTRL)
+			vi_ctrl = v;
+	}
+	void mwr(u32 pa, const void* s, u32 n) override
+	{
+		if (pa >= CLIPPER_RING && pa < CLIPPER_RING + CLIPPER_RING_SZ)
+		{
+			//[rptr , wptr) is the core's
+			for (u32 o = pa - CLIPPER_RING; o < pa - CLIPPER_RING + n; o += 4)
+				if (((o - rptr) & (CLIPPER_RING_SZ - 1)) < ((wptr - rptr) & (CLIPPER_RING_SZ - 1)))
+				{
+					fault("a ring write over queued commands");
+					break;
+				}
+		}
+		else if (queued())
+			fault("a ddr3 write w/ commands queued");
+		if (pa < whi && wlo < pa + n)
+			nwatch++;
+		memcpy(&m[pa - CLIPPER_DDR_BASE], s, n);
+	}
+	void mrd(u32 pa, void* d, u32 n) override
+	{
+		if (queued())
+			fault("a ddr3 read w/ commands queued");
+		memcpy(d, &m[pa - CLIPPER_DDR_BASE], n);
+	}
+	void wait(u32 n) override
+	{
+		c += n;
+	}
+	u64 clk() override
+	{
+		return c;
+	}
+	bool irq_wait(u32) override
+	{
+		return false;
+	}
+};
+
+static fk_io* F;
+static void* fk_open()
+{
+	return (clipper_io*)F;
+}
+
+//guest ram [pa , pa + n) in the window (as the backend : le hosts reversed below GUEST_TOP)
+static u8* win(u32 pa, u32 n)
+{
+	u32 a = HOST_BIG_ENDIAN ? CLIPPER_GBASE + pa : CLIPPER_GTOP - pa - n;
+	return &F->m[a - CLIPPER_DDR_BASE];
+}
+
+static void watch(u32 pa, u32 n)
+{
+	u32 a = HOST_BIG_ENDIAN ? CLIPPER_GBASE + pa : CLIPPER_GTOP - pa - n;
+	F->wlo = a;
+	F->whi = a + n;
+	F->nwatch = 0;
+}
+
+//---------------------------------------------------------------- the driver : the ring's end
+static int t_ring()
+{
+	fails = 0;
+	fk_io io;
+	F = &io;
+	clipper_drv d;
+	clipper_drv_init(&d, &io, "fake");
+	d.err_reset = true;
+	clipper_start(&d);
+	u32 seg[9] = { GV_CMD_HDR(GV_OP_SEGMENT, 0, 8), 0, 0, 0, 0, 0, 0, 1u << 31, 0 };
+	u32 cpy[15] = { GV_CMD_HDR(GV_OP_COPY, 0, 14) };
+	u32 mk[2] = { GV_CMD_HDR(GV_OP_MARK, 0, 1), 0 };
+	//a ZDEAD SEGMENT that fits w/ 40 bytes left , its COPY wouldn't : a JUMP before both
+	d.wp = d.rp = io.wptr = io.rptr = CLIPPER_RING_SZ - 40;
+	clipper_ring_cmd(&d, seg, 9);
+	clipper_ring_cmd(&d, cpy, 15);
+	clipper_wait_idle(&d);
+	CHECK_EQ(io.njump, 1);
+	CHECK_EQ(io.nzd, 1);
+	CHECK_EQ(io.ncopy, 1);
+	CHECK_EQ(d.wp, 96);
+	//the same w/o ZDEAD , 48 bytes left : the SEGMENT fits , the JUMP comes before the COPY
+	seg[7] = 0;
+	d.wp = d.rp = io.wptr = io.rptr = CLIPPER_RING_SZ - 48;
+	clipper_ring_cmd(&d, seg, 9);
+	clipper_ring_cmd(&d, cpy, 15);
+	clipper_wait_idle(&d);
+	CHECK_EQ(io.njump, 2);
+	CHECK_EQ(io.nseg, 2);
+	CHECK_EQ(d.wp, 60);
+	//a word left : a NOP
+	d.wp = d.rp = io.wptr = io.rptr = CLIPPER_RING_SZ - 4;
+	clipper_ring_cmd(&d, mk, 2);
+	clipper_wait_idle(&d);
+	CHECK_EQ(io.nnop, 1);
+	CHECK_EQ(io.njump, 2);
+	CHECK_EQ(d.wp, 8);
+	//an exact fit : nothing
+	d.wp = d.rp = io.wptr = io.rptr = CLIPPER_RING_SZ - 8;
+	clipper_ring_cmd(&d, mk, 2);
+	clipper_wait_idle(&d);
+	CHECK_EQ(io.nnop, 1);
+	CHECK_EQ(d.wp, 0);
+	//a full ring w/o waits : RPTR read for room , never over the queued bytes
+	for (u32 i = 0; i < 4 * CLIPPER_RING_SZ / 60; i++)
+		clipper_ring_cmd(&d, cpy, 15);
+	clipper_wait_idle(&d);
+	CHECK(io.njump + io.nnop >= 6);
+	CHECK_EQ(io.ncopy, 2 + 4 * CLIPPER_RING_SZ / 60);
+	CHECK_EQ(io.nfault, 0);
+	CHECK(!d.stop);
+	F = 0;
+	return fails;
+}
+UNIT_TEST(clipper_drv_ring, t_ring);
+
+//---------------------------------------------------------------- the backend
+#define TEX 0x00700000//rgb565 16x16
+#define CPY 0x00740000//efb copy to rgba8 32x32 , 4096 bytes
+#define CPY2 0x00750000
+#define XFB 0x00780000
+#define CPYN 0x00800000//copies to 100 places
+
+static gx_snap S;
+static u32 seqc = 0x70000000;
+
+static void bp(u32 r, u32 v)
+{
+	S.bp[r] = v & 0xFFFFFF;
+	S.seq = ++seqc;
+}
+
+static void op(u32 r, u32 v)
+{
+	bp(r, v);
+	gx_be_clipper.op(&S, r);
+}
+
+static gx_svtx V(f64 x, f64 y, f32 s, f32 t, f32 z)
+{
+	gx_svtx v;
+	memset(&v, 0, sizeof(v));
+	v.x = (s32)floor((x + 342) * 12 + 0.5);
+	v.y = (s32)floor((y + 342) * 12 + 0.5);
+	v.z = z;
+	v.w = 1;
+	for (u32 c = 0; c < 4; c++)
+		v.clr[0][c] = (f32)(40 + 50 * c);
+	v.tex[0][0] = s;
+	v.tex[0][1] = t;
+	v.tex[0][2] = 1;
+	return v;
+}
+
+static void rect(f64 x0, f64 y0, f64 x1, f64 y1, f32 z)
+{
+	gx_tri t[2];
+	t[0].v[0] = V(x0, y0, 0, 0, z);
+	t[0].v[1] = V(x1, y0, 1, 0, z);
+	t[0].v[2] = V(x1, y1, 1, 1, z);
+	t[1].v[0] = V(x0, y0, 0, 0, z);
+	t[1].v[1] = V(x1, y1, 1, 1, z);
+	t[1].v[2] = V(x0, y1, 0, 1, z);
+	t[0].flags = t[1].flags = 0;
+	gx_be_clipper.draw(&S, t, 2);
+}
+
+static void map(u32 fmt, u32 w, u32 h, u32 pa)
+{
+	bp(BP_TX(BP_TX_MODE0, 0), 0x10);
+	bp(BP_TX(BP_TX_IMAGE0, 0), (w - 1) | (h - 1) << 10 | fmt << 20);
+	bp(BP_TX(BP_TX_IMAGE1, 0), 0);
+	bp(BP_TX(BP_TX_IMAGE2, 0), 0);
+	bp(BP_TX(BP_TX_IMAGE3, 0), pa >> 5);
+	bp(BP_TC_SCALE, w - 1);
+	bp(BP_TC_SCALE + 1, h - 1);
+}
+
+static void st_default()
+{
+	memset(&S, 0, sizeof(S));
+	bp(BP_GENMODE, 1 | 1 << 4);
+	bp(BP_SCISSOR_TL, 342 | 342 << 12);
+	bp(BP_SCISSOR_BR, (342 + 527) | (342 + 639) << 12);
+	bp(BP_SCISSOR_OFS, 171 | 171 << 10);
+	bp(BP_BLEND, 0x18);
+	bp(BP_FIELD_MASK, 3);
+	bp(BP_ZMODE, 1 | 3 << 1 | 1 << 4);
+	bp(BP_PE_CTRL, 1 << 6);
+	bp(BP_TEV_ORDER, 0 | 0 << 3 | 1 << 6 | 0 << 7);
+	bp(BP_TEV_COLOR, 15 | 8 << 4 | 10 << 8 | 15 << 12 | 1 << 19);
+	bp(BP_TEV_ALPHA, 7 << 4 | 7 << 7 | 7 << 10 | 4 << 13 | 1 << 19);
+	bp(BP_ALPHA_TEST, 7 << 16 | 7 << 19);
+	bp(BP_COPY_FILTER0, 21 << 12 | 22 << 18);
+	bp(BP_COPY_FILTER1, 21);
+	map(TF_RGB565, 16, 16, TEX);
+}
+
+//an xfb copy + clear w/ z always / update : ZDEAD
+static void xfb_clear(u32 h)
+{
+	bp(BP_COPY_SRC, 0);
+	bp(BP_COPY_SIZE, 63 | (h - 1) << 10);
+	bp(BP_COPY_DST, XFB >> 5);
+	bp(BP_COPY_STRIDE, 1280 >> 5);
+	bp(BP_CLEAR_AR, 0xFF00);
+	bp(BP_CLEAR_GB, 0x0080);
+	bp(BP_CLEAR_Z, 0xFFFFFF);
+	u32 zm = S.bp[BP_ZMODE];
+	bp(BP_ZMODE, zm | 7 << 1);
+	op(BP_COPY, 1 << 14 | 1 << 11);
+	bp(BP_ZMODE, zm);
+}
+
+//a texture copy , rgba8 32x32 at dst (bit 3 : r for y , the same blocks)
+static void tex_copy(u32 dst, u32 b3 = 0)
+{
+	bp(BP_COPY_SRC, 40 | 40 << 10);
+	bp(BP_COPY_SIZE, 31 | 31 << 10);
+	bp(BP_COPY_DST, dst >> 5);
+	bp(BP_COPY_STRIDE, (8 * 64) >> 5);
+	op(BP_COPY, 6 << 4 | b3 << 3);
+}
+
+static void pattern(u32 pa, u32 n, u32 seed)
+{
+	u8* w = win(pa, n);
+	for (u32 i = 0; i < n; i++)
+		w[i] = (u8)(seed + i * 7);
+}
+
+static bool same(u32 pa, u32 n)
+{
+	return !memcmp(gptr(pa, n), win(pa, n), n);
+}
+
+static bool open_fake()
+{
+	gc_cfg.clipper_io = "sim";
+	gx_clipper_sim_open = fk_open;
+	return gx_be_clipper.init();
+}
+
+static int t_fake()
+{
+	fails = 0;
+	const char* io0 = gc_cfg.clipper_io;
+	bool fl0 = gx_be_failed;
+	fk_io* io = new fk_io;
+	F = io;
+	bool ok = open_fake();
+	CHECK(ok);
+	if (!ok)
+	{
+		gx_be_clipper.term();
+		gc_cfg.clipper_io = io0;
+		gx_clipper_sim_open = 0;
+		delete io;
+		return fails;
+	}
+	gx_be_failed = false;
+	for (u32 i = 0; i < 512; i += 4)
+		g_w32(TEX + i, i * 0x01010101u ^ 0x5A5A5A5A);
+	st_default();
+
+	//ordering : segments , ZDEAD copies , texture copies and uploads w/ commands queued , a few ring wraps
+	u32 ncp = 0;
+	for (u32 i = 0; i < 6000; i++)
+	{
+		rect(10 + (i & 63), 10, 200, 150, 0.5f * 0xFFFFFF);
+		if (i % 5 == 0)
+		{
+			//a texture the core hasn't got : uploaded w/ the segment and copy queued
+			g_w32(TEX + (i & 0x1E0), i);
+			op(BP_TEX_INVAL, 0);
+		}
+		xfb_clear(16);
+		ncp++;
+		if (i % 97 == 0)
+		{
+			tex_copy(CPY);
+			ncp++;
+		}
+		if (i % 50 == 49)
+			gx_be_clipper.sync();
+	}
+	gx_be_clipper.sync();
+	CHECK_EQ(io->nfault, 0);
+	CHECK_EQ(io->ncopy, ncp);
+	CHECK(io->nzd >= 4000);
+	CHECK(io->njump + io->nnop >= 2);
+	CHECK(io->nbusy > 1000);
+	CHECK(!gx_be_failed);
+
+	//an epoch a sync : the same state , a texture line changed w/o TEX_INVAL , uploaded after the sync
+	st_default();
+	rect(10, 10, 100, 100, 0.5f * 0xFFFFFF);
+	gx_be_clipper.sync();
+	g_w32(TEX + 128, 0x13572468);
+	watch(TEX, 512);
+	rect(10, 10, 100, 100, 0.5f * 0xFFFFFF);
+	CHECK_EQ(io->nwatch, 1);
+	CHECK(same(TEX + 128, 32));
+	gx_be_clipper.sync();
+
+	//owned : a copy's destination the core wrote , the cpu's write in it not uploaded when sampled , the core's bytes
+	//read back at sync
+	tex_copy(CPY);
+	pattern(CPY, 4096, 0x31);
+	g_w32(CPY + 64, 0xCAFEBABE);
+	watch(CPY, 4096);
+	st_default();
+	map(TF_RGBA8, 32, 32, CPY);
+	rect(400, 300, 600, 500, 0.05f * 0xFFFFFF);
+	CHECK_EQ(io->nwatch, 0);
+	gx_be_clipper.sync();
+	CHECK(same(CPY, 4096));
+
+	//no sync (a game w/o DRAW_DONE or tokens) : the same xfb copy each frame is one owned entry ; past OW_MAX
+	//destinations the copies are read back w/o a sync
+	for (u32 i = 0; i < 500; i++)
+		xfb_clear(16);
+	CHECK_EQ(gx_clipper_owned(), 1u);
+	tex_copy(CPY);
+	pattern(CPY, 4096, 0x5C);
+	CHECK(!same(CPY, 4096));
+	for (u32 i = 0; i < 100; i++)
+		tex_copy(CPYN + i * 4096);
+	CHECK(gx_clipper_owned() < 64);
+	CHECK(same(CPY, 4096));
+	gx_be_clipper.sync();
+	CHECK_EQ(gx_clipper_owned(), 0u);
+
+	//BP_COPY bit 3 doesn't change the blocks (copy_tex) : read back the same
+	tex_copy(CPY, 1);
+	pattern(CPY, 4096, 0x45);
+	gx_be_clipper.sync();
+	CHECK(same(CPY, 4096));
+
+	//the board VI : an xfb 6 bytes in (XOF 3) starts at the line , 3 pixels wider
+	io->board = true;
+	vo_field f;
+	memset(&f, 0, sizeof(f));
+	f.xfb = XFB + 6;
+	f.stride = 1280;
+	f.width = 634;
+	f.height = 240;
+	CHECK(vo_post_hook != 0);
+	if (vo_post_hook)
+		vo_post_hook(&f);
+	CHECK_EQ(io->vi_xfb, XFB);
+	CHECK_EQ(io->vi_size, 638 | 240 << 16);
+	CHECK_EQ(io->vi_ctrl, 3u);
+	//line double only up to 270 lines (1080p shows 540) : a 288 line pal field at 2x
+	f.xfb = XFB;
+	f.height = 288;
+	vo_post_hook(&f);
+	CHECK_EQ(io->vi_size, 634 | 288 << 16);
+	CHECK_EQ(io->vi_ctrl, 1u);
+	f.height = 270;
+	vo_post_hook(&f);
+	CHECK_EQ(io->vi_ctrl, 3u);
+	io->board = false;
+
+	//errors : each one SOFT_RESET , the core out of ERROR after the sync ; a hang the same
+	for (u32 k = 0; k < 3; k++)
+	{
+		u32 s0 = io->nsoft;
+		io->arm = 1;
+		rect(10, 10, 100, 100, 0.5f * 0xFFFFFF);
+		gx_be_clipper.sync();
+		CHECK_EQ(io->nsoft, s0 + 1);
+		CHECK(!io->err);
+		CHECK(gx_be_failed);
+	}
+	{
+		u32 s0 = io->nsoft;
+		io->hang = true;
+		rect(10, 10, 100, 100, 0.5f * 0xFFFFFF);
+		gx_be_clipper.sync();
+		CHECK_EQ(io->nsoft, s0 + 1);
+		CHECK(!io->hang);
+	}
+	//still working : a copy read back
+	tex_copy(CPY);
+	pattern(CPY, 4096, 0x77);
+	gx_be_clipper.sync();
+	CHECK(same(CPY, 4096));
+
+	//term reads the copies back
+	tex_copy(CPY2);
+	pattern(CPY2, 4096, 0x99);
+	gx_be_clipper.term();
+	CHECK(same(CPY2, 4096));
+	CHECK_EQ(io->nfault, 0);
+
+	gc_cfg.clipper_io = io0;
+	gx_clipper_sim_open = 0;
+	gx_be_failed = fl0;
+	F = 0;
+	delete io;
+	return fails;
+}
+UNIT_TEST(gx_clipper_fake, t_fake);
+#endif

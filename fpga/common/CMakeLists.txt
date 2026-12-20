@@ -5,6 +5,9 @@ add_library(gold_read STATIC gold_read.cpp gold_read.h)
 target_include_directories(gold_read PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 add_executable(gold_replay gold_replay.cpp)
 target_link_libraries(gold_replay gold_read ngc_core)
+#gold_cmp : two vectors' command streams (CMD , DDR) the same (the clipper backend's tape vs the recorder)
+add_executable(gold_cmp gold_cmp.cpp)
+target_link_libraries(gold_cmp gold_read)
 
 #vectors are made at test time (never committed) : record 2 frames of a homebrew program (the frame crcs must not
 #change) , then replay them . name : dol , fields , golden frames (skip:count , in xfb copies) , crc pass regex
@@ -41,3 +44,33 @@ add_test(NAME gold_unit COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden &
 set_tests_properties(gold_unit PROPERTIES LABELS "unit;fpga" TIMEOUT 300
 	PASS_REGULAR_EXPRESSION "== gx_golden : ok(.*\n)*gold_replay: .* : 0 mismatches"
 	FAIL_REGULAR_EXPRESSION "FAIL;gold_replay: [^\n]* : [1-9][0-9]* mismatches")
+
+#the recorder's vectors byte for byte what they were before the encoder left it (gx/clipper/crl_enc , docs/de10/DE10.md 2) :
+#the unit test's vector , its sha256 as of 44eadf8 : the same on x86-64 and armhf (gx_golden_test.cpp draws its random
+#vertices in a fixed order : V()'s arguments were evaluated right to left on x86-64 , left to right on arm) . only on gcc
+#x86-64 and armhf , where it was checked (not i686 , -m32 : x87) ; elsewhere gold_unit and the gx_clipper tests cover
+#the encoder
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND (CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" OR
+	(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8)))
+	add_test(NAME gold_unit_sha COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden > /dev/null && $4 -E sha256sum \"$3\"" sh
+		$<TARGET_FILE:ngc_unit> "${gv_emu}" ${CMAKE_CURRENT_BINARY_DIR}/gold_unit_sha.ngv ${CMAKE_COMMAND})
+	set_tests_properties(gold_unit_sha PROPERTIES LABELS "unit;fpga" TIMEOUT 300
+		PASS_REGULAR_EXPRESSION "^74b3be6d8689702e4ed11e540ee9299131f8a61c46b5a73f14b8cefcceef90a7 ")
+endif()
+
+#the clipper backend (gx/clipper/ , --gx-backend clipper) w/o a core : its tape (--clipper-io tape:) has the recorder's
+#commands and arenas (CMD , DDR) of the same run , every frame (--gx-golden-frames 0:0) . the vectors are big (the
+#recorder's checks) : removed after
+foreach(e ${gv_progs})
+	string(REPLACE "|" ";" e "${e}")
+	list(GET e 0 t)
+	list(GET e 1 dol)
+	list(GET e 2 nf)
+	if(EXISTS ${NGC_HB}/${dol})
+		set(out ${CMAKE_CURRENT_BINARY_DIR}/tape_${t})
+		add_test(NAME gx_clipper_tape_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $3 --gx-golden \"$4.gold.ngv\" --gx-golden-frames 0:0 \"$5\" > /dev/null && $2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $3 --gx-backend clipper --clipper-io \"tape:$4.tape.ngv\" \"$5\" > /dev/null && $2 \"$6\" \"$4.gold.ngv\" \"$4.tape.ngv\"; r=$?; rm -f \"$4.gold.ngv\" \"$4.tape.ngv\"; exit $r" sh
+			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${NGC_HB}/${dol} $<TARGET_FILE:gold_cmp>)
+		set_tests_properties(gx_clipper_tape_${t} PROPERTIES LABELS "full;fpga" TIMEOUT 600
+			PASS_REGULAR_EXPRESSION "gold_cmp: [1-9][0-9]* CMD , [0-9]+ DDR records , the same" FAIL_REGULAR_EXPRESSION "differs;ends")
+	endif()
+endforeach()
