@@ -1,0 +1,191 @@
+//the board's io (clipper.h) : crl_board's lightweight bridge window and the core's ddr3 window mapped from /dev/mem w/
+//O_SYNC , i.e. uncached : strongly ordered when the range isn't linux ram (README : /proc/iomem , mem=) , else normal
+//non-cacheable , where loads may pass each other : a dsb before each register write (COMMANDS.md 4.1) and after each
+//register read (STATUS.IDLE before the ddr3 reads it allows) . the window is device memory : no memcpy (unaligned accesses fault) ,
+//words when aligned , bytes else . after polly2-rtl driver/polly2_dumpload.c and driver/polly2_mmio.h (the mappings) ,
+//driver/polly2/README.md (the irq as SIGUSR1)
+#include "clipper.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+static void dsb()
+{
+#if defined(__arm__) || defined(__aarch64__)
+	__asm__ volatile("dsb sy" ::: "memory");
+#else
+	__sync_synchronize();
+#endif
+}
+
+struct clipper_hw : clipper_io
+{
+	volatile u32* lw;
+	volatile u8* m;
+	u64 t0;
+	double mhz;
+	int fd = -1;//the irq's
+	bool uio = false, armed = false;
+	sigset_t ss;
+
+	volatile u8* at(u32 pa, u32 n)
+	{
+		if (pa < CLIPPER_DDR_BASE || n > CLIPPER_DDR_SPAN || pa - CLIPPER_DDR_BASE > CLIPPER_DDR_SPAN - n)
+		{
+			fprintf(stderr, "clipper-dumpload: ddr3 0x%08X (%u bytes) is outside the window 0x%08X-0x%08X\n", pa, n,
+			        CLIPPER_DDR_BASE, CLIPPER_DDR_BASE + CLIPPER_DDR_SPAN - 1);
+			exit(3);
+		}
+		return m + (pa - CLIPPER_DDR_BASE);
+	}
+	u32 rd(u32 r) override
+	{
+		u32 v = lw[r >> 2];
+		dsb();
+		return v;
+	}
+	void wr(u32 r, u32 v) override
+	{
+		dsb();
+		lw[r >> 2] = v;
+	}
+	void mwr(u32 pa, const void* s, u32 n) override
+	{
+		volatile u8* d = at(pa, n);
+		const u8* b = (const u8*)s;
+		u32 i = 0;
+		for (; i < n && ((pa + i) & 3); i++)
+			d[i] = b[i];
+		for (; i + 4 <= n; i += 4)
+		{
+			u32 v;
+			memcpy(&v, b + i, 4);
+			*(volatile u32*)(d + i) = v;
+		}
+		for (; i < n; i++)
+			d[i] = b[i];
+	}
+	void mrd(u32 pa, void* s, u32 n) override
+	{
+		volatile u8* d = at(pa, n);
+		u8* b = (u8*)s;
+		u32 i = 0;
+		for (; i < n && ((pa + i) & 3); i++)
+			b[i] = d[i];
+		for (; i + 4 <= n; i += 4)
+		{
+			u32 v = *(volatile u32*)(d + i);
+			memcpy(b + i, &v, 4);
+		}
+		for (; i < n; i++)
+			b[i] = d[i];
+	}
+	u64 clk() override
+	{
+		return (u64)((clipper_ns() - t0) * mhz / 1000);
+	}
+	void wait(u32 n) override
+	{
+		u64 ns = (u64)(n * 1000.0 / mhz), t = clipper_ns() + ns;
+		if (ns >= 200000)
+		{
+			struct timespec s = { (time_t)(ns / 1000000000), (long)(ns % 1000000000) };
+			nanosleep(&s, 0);
+			return;
+		}
+		while (clipper_ns() < t)
+			;
+	}
+	bool irq_wait(u32 n) override
+	{
+		u64 ns = (u64)(n * 1000.0 / mhz);
+		if (fd < 0)
+		{
+			//no driver : the line's terms polled
+			u64 t = clipper_ns() + ns;
+			do
+			{
+				if ((rd(CLIPPER_IRQ_STATUS) & rd(CLIPPER_IRQ_MASK)) && (rd(CLIPPER_CTRL) & CLIPPER_CTRL_IRQ_EN))
+				{
+					n_irq++;
+					return true;
+				}
+			}
+			while (clipper_ns() < t);
+			return false;
+		}
+		if (uio)
+		{
+			//uio_pdrv_genirq masks the line when it fires : unmasked again here , the source cleared by now
+			if (!armed)
+			{
+				u32 one = 1;
+				if (write(fd, &one, 4) != 4)
+					return false;
+				armed = true;
+			}
+			struct pollfd p = { fd, POLLIN, 0 };
+			if (poll(&p, 1, (int)((ns + 999999) / 1000000)) <= 0)
+				return false;
+			u32 c;
+			if (read(fd, &c, 4) != 4)
+				return false;
+			armed = false;
+			n_irq++;
+			return true;
+		}
+		struct timespec s = { (time_t)(ns / 1000000000), (long)(ns % 1000000000) };
+		if (sigtimedwait(&ss, 0, &s) < 0)
+			return false;
+		n_irq++;
+		return true;
+	}
+};
+
+clipper_io* clipper_hw_open(const char* irq, double mhz)
+{
+	int f = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+	if (f < 0)
+	{
+		fprintf(stderr, "clipper-dumpload: /dev/mem : %s (root?)\n", strerror(errno));
+		return 0;
+	}
+	void* lw = mmap(0, CLIPPER_LW_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, f, CLIPPER_LW_BASE);
+	void* m = mmap(0, CLIPPER_DDR_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, f, CLIPPER_DDR_BASE);
+	close(f);
+	if (lw == MAP_FAILED || m == MAP_FAILED)
+	{
+		fprintf(stderr, "clipper-dumpload: mmap : %s\n", strerror(errno));
+		return 0;
+	}
+	clipper_hw* h = new clipper_hw;
+	h->lw = (volatile u32*)lw;
+	h->m = (volatile u8*)m;
+	h->mhz = mhz;
+	h->t0 = clipper_ns();
+	h->board = true;
+	if (irq)
+	{
+		h->uio = strstr(irq, "uio") != 0;
+		if (!h->uio)
+		{
+			//polly2.ko signals every process that holds the node open : SIGUSR1 blocked , taken by sigtimedwait
+			sigemptyset(&h->ss);
+			sigaddset(&h->ss, SIGUSR1);
+			sigprocmask(SIG_BLOCK, &h->ss, 0);
+		}
+		h->fd = open(irq, (h->uio ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+		if (h->fd < 0)
+		{
+			fprintf(stderr, "clipper-dumpload: %s : %s\n", irq, strerror(errno));
+			delete h;
+			return 0;
+		}
+	}
+	return h;
+}

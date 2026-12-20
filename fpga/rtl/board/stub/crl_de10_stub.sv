@@ -1,7 +1,7 @@
 // crl_de10_stub: port-only stand-ins for what crl_de10 instantiates and Quartus provides (the Cyclone V HPS interface
-// atoms, polly2's PLL IP, altddio_out, f2sdram_safe_terminator), so that de10_lint can check crl_de10's wiring
-// (docs/fpga/RTL.md 6.14). Lint only: the outputs are tied off, nothing here is a model. The port lists are those
-// polly2-rtl's sys_top.v, sysmem.sv and hps_lw_bridge.sv use.
+// atoms, altera_pll, altddio_out), so that de10_lint can check crl_de10's wiring (docs/fpga/RTL.md 6.14). Lint only:
+// the outputs are tied off, nothing here is a model. The atoms' port lists are those polly2-rtl's sys_top.v,
+// sysmem.sv and hps_lw_bridge.sv use; Quartus checks them in the board build (fpga/board/de10nano).
 /* verilator lint_off DECLFILENAME */
 /* verilator lint_off UNUSEDSIGNAL */
 /* verilator lint_off UNDRIVEN */
@@ -25,9 +25,9 @@ module cyclonev_hps_interface_hps2fpga_light_weight (
 endmodule
 module cyclonev_hps_interface_clocks_resets (
   input logic f2h_warm_rst_req_n, input logic f2h_pending_rst_ack, input logic f2h_dbg_rst_req_n,
-  output logic h2f_rst_n, input logic f2h_cold_rst_req_n, output logic h2f_user0_clk
+  output logic h2f_rst_n, input logic f2h_cold_rst_req_n
 );
-  assign {h2f_rst_n, h2f_user0_clk} = '0;
+  assign h2f_rst_n = 1'b0;
 endmodule
 module cyclonev_hps_interface_dbg_apb (input logic DBG_APB_DISABLE, input logic P_CLK_EN);
 endmodule
@@ -68,26 +68,18 @@ endmodule
 module cyclonev_hps_interface_mpu_general_purpose (input logic [31:0] gp_in, output logic [31:0] gp_out);
   assign gp_out = '0;
 endmodule
-module cyclonev_hps_interface_peripheral_i2c (output logic out_clk, input logic scl, output logic out_data,
-                                              input logic sda);
-  assign {out_clk, out_data} = '0;
-endmodule
 module cyclonev_hps_interface_interrupts (input logic [63:0] irq);
 endmodule
-module pll (
-  input logic refclk, input logic rst, output logic outclk_0, output logic outclk_1, output logic outclk_2,
-  output logic outclk_3, output logic locked
+module altera_pll #(
+  parameter fractional_vco_multiplier = "false", parameter reference_clock_frequency = "50.0 MHz",
+  parameter operation_mode = "direct", parameter int number_of_clocks = 1,
+  parameter output_clock_frequency0 = "100.0 MHz", parameter phase_shift0 = "0 ps", parameter int duty_cycle0 = 50,
+  parameter pll_type = "General", parameter pll_subtype = "General"
+) (
+  input logic rst, output logic [number_of_clocks-1:0] outclk, output logic locked, input logic fbclk,
+  input logic refclk
 );
-  assign {outclk_0, outclk_1, outclk_2, outclk_3, locked} = '0;
-endmodule
-module pll_hdmi (
-  input logic refclk, input logic rst, input logic [63:0] reconfig_to_pll, output logic [63:0] reconfig_from_pll,
-  output logic outclk_0
-);
-  assign {reconfig_from_pll, outclk_0} = '0;
-endmodule
-module pll_audio (input logic refclk, input logic rst, output logic outclk_0);
-  assign outclk_0 = 1'b0;
+  assign {outclk, locked} = '0;
 endmodule
 module altddio_out #(
   parameter extend_oe_disable = "OFF", parameter intended_device_family = "Cyclone V",
@@ -99,25 +91,6 @@ module altddio_out #(
   input logic sclr, input logic sset
 );
   assign dataout = '0;
-endmodule
-module f2sdram_safe_terminator #(
-  parameter int DATA_WIDTH = 64,
-  parameter int BURSTCOUNT_WIDTH = 8,
-  localparam int BYTEENABLE_WIDTH = DATA_WIDTH / 8,
-  localparam int ADDRESS_WITDH = 32 - $clog2(BYTEENABLE_WIDTH)
-) (
-  input  logic clk, input logic rst_req_sync,
-  input  logic waitrequest_master, output logic [BURSTCOUNT_WIDTH-1:0] burstcount_master,
-  output logic [ADDRESS_WITDH-1:0] address_master, input logic [DATA_WIDTH-1:0] readdata_master,
-  input  logic readdatavalid_master, output logic read_master, output logic [DATA_WIDTH-1:0] writedata_master,
-  output logic [BYTEENABLE_WIDTH-1:0] byteenable_master, output logic write_master,
-  output logic waitrequest_slave, input logic [BURSTCOUNT_WIDTH-1:0] burstcount_slave,
-  input  logic [ADDRESS_WITDH-1:0] address_slave, output logic [DATA_WIDTH-1:0] readdata_slave,
-  output logic readdatavalid_slave, input logic read_slave, input logic [DATA_WIDTH-1:0] writedata_slave,
-  input  logic [BYTEENABLE_WIDTH-1:0] byteenable_slave, input logic write_slave
-);
-  assign {burstcount_master, address_master, read_master, writedata_master, byteenable_master, write_master} = '0;
-  assign {waitrequest_slave, readdata_slave, readdatavalid_slave} = '0;
 endmodule
 /* verilator lint_on UNDRIVEN */
 /* verilator lint_on UNUSEDSIGNAL */

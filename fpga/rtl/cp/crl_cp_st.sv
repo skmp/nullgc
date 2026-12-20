@@ -95,6 +95,7 @@ module crl_cp_st
   function automatic logic [7:0] touch(input logic [7:0] o, input logic [1:0] s);
     logic [7:0] n;
     int         j;
+    n = o;      // every bit set below while o is an order (a latch in Quartus w/o it)
     j = 0;
     for (int i = 0; i < 4; i++)
       if (o[2*i+:2] != s) begin

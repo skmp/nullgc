@@ -1,6 +1,6 @@
 # DE10-Nano / MiSTer board note for clipper-rtl-lite
 
-Status: research note, 2026-12-16. It describes the resources the FPGA renderer (clipper-rtl-lite) and the ARM side of nullGC have on a MiSTer (Terasic DE10-Nano), and what still has to be measured on hardware. It feeds the memory models of the texture-traffic study (`docs/fpga/TEXTURE_STUDY.md`) and the memory map of `docs/fpga/COMMANDS.md`.
+Status: research note, 2026-12-16; section 9 (the board project, the first bitstream and how to load it) added 2026-12-20. It describes the resources the FPGA renderer (clipper-rtl-lite) and the ARM side of nullGC have on a MiSTer (Terasic DE10-Nano), and what still has to be measured on hardware. It feeds the memory models of the texture-traffic study (`docs/fpga/TEXTURE_STUDY.md`) and the memory map of `docs/fpga/COMMANDS.md`.
 
 ## How to read the numbers
 
@@ -289,6 +289,168 @@ Output: a latency distribution per scenario, written as a table that the simulat
 ### 8.5 Acceptance
 
 The plan is done when every [U] in sections 5, 6 and 7 that the texture study uses as a parameter has a measured value or distribution, with the board, SDRAM module, Quartus version, MiSTer Linux version and bitstream hash recorded next to it.
+
+
+## 9. The board project and the first bitstream (`fpga/board/de10nano`)
+
+Status 2026-12-20: the bitstream fits and closes timing on all four corners at 75 MHz; it has **not run on
+hardware yet**. Everything here is the standalone top (no MiSTer framework, like polly2), on a DE10-Nano with the
+MiSTer SD card's Linux.
+
+### 9.1 Files
+
+| Path | What |
+|---|---|
+| `fpga/board/de10nano/clipper.qpf`, `clipper.qsf` | the project: device, settings, pins (polly2's `quartus/polly2` pins and IO standards; the unused ones parked) |
+| `fpga/board/de10nano/clipper.sdc` | the clocks and the crossings (9.4) |
+| `fpga/board/de10nano/build.sh` | sv2v -> `crl.v`, the compile, the compressed rbf, the timing summary of every corner |
+| `fpga/board/de10nano/clipper-load.c` | the ARM program that loads the rbf (9.3) |
+| `fpga/rtl/board/crl_de10.sv` | the top: pins, HPS atoms, PLLs (`altera_pll`, parameters after polly2's `plls/`), resets, crl_board |
+| `fpga/rtl/board/crl_de10_term.sv` | between crl_board's F2SDRAM master and the port: a reset never cuts a burst (written for this board: it replaces polly2's use of a third-party terminator, which nullGC does not carry) |
+| `fpga/rtl/board/crl_de10_adv.sv` | the ADV7513's setup over I2C, by the FPGA (9.6) |
+| `fpga/rtl/board/stub/crl_de10_stub.sv` | the atoms and `altera_pll` as ports only: `de10_lint` (Verilator), never Quartus |
+| `fpga/sim/board/term_tb.cpp`, `adv_tb.cpp` | ctests `de10_term`, `de10_term_nostall` (random resets mid wait / mid burst against a port model that checks the protocol; four planted bugs each fail it), `de10_adv` (the I2C decoded: the table, the bus timing, a pass every 2^26 clocks) |
+
+### 9.2 Build
+
+Needs Quartus Prime Lite 25.1std (or any Quartus with the Cyclone V; Lite is enough) and sv2v (as
+`fpga/synth/quartus.sh`: Quartus Lite rejects some of the RTL's SystemVerilog, so it compiles sv2v's output).
+
+    fpga/board/de10nano/build.sh [--clk "75.0 MHz"] [--seed n] [-o dir]
+
+The default dir is `/tmp/ngc-board-$USER`; the results are `result.txt` (area, slack, fmax), `timing.txt` (each
+corner: worst setup / hold slack and TNS per clock, fmax), `paths_*.txt`, `ucp.txt` (unconstrained paths) and
+`output_files/clipper.sof` / `clipper.rbf`. About 20-25 minutes on 4 threads (the fitter is most of it).
+`--clk` sets crl_de10's `CLK_FREQ`; `derive_pll_clocks` takes the rest from the PLL, so the SDC does not change
+with it. The rbf is compressed (`quartus_cpf -c -o bitstream_compression=on`): the DE10-Nano's MSEL switches
+ship at 01010 (FPP x32, AES or compression allowed), which takes it; `clipper-load` reads MSEL and sets the clock
+ratio to match (an uncompressed rbf loads too).
+
+### 9.3 Loading the rbf
+
+On the SD card's Linux (MiSTer's), as root, over ssh:
+
+    killall MiSTer                         # the MiSTer main program: it owns the FPGA and its gp register otherwise
+    ./clipper-load clipper.rbf
+
+`clipper-load` (build: `arm-linux-gnueabihf-gcc -O2 -static -o clipper-load fpga/board/de10nano/clipper-load.c`; static, so the MiSTer image's glibc version does not matter) does
+what MiSTer's main program does around a core load, through the FPGA manager's registers on `/dev/mem` (the
+addresses and fields are the HPS technical reference manual's):
+
+1. the old core held in reset (FPGA manager `gpo` 0xFF706010 bits 31:30 = 01), 10 ms;
+2. the bridges into reset (rstmgr `brgmodrst` 0xFFD0501C = 7), hidden (l3 `remap` 0xFF800000 = 1), the
+   FPGA-to-SDRAM port resets held (sdr `fpgaportrst` 0xFFC25080 = 0);
+3. the configuration: HPS drives it (`ctrl.en`), width and clock ratio from MSEL, nCONFIG pulled (reset phase),
+   released (configuration phase), the rbf written word by word to the data port 0xFFB90000, CONF_DONE awaited,
+   4 DCLKs, user mode awaited, `ctrl.en` released;
+4. the bridges out of reset (`brgmodrst` = 0) and visible (`remap` = 0x19: the lightweight and HPS-to-FPGA
+   bridges), the FPGA-to-SDRAM ports out of reset (`fpgaportrst` = 0x3FFF);
+5. crl_de10's reset released (`gpo` 31:30 = 00, then 10).
+
+`clipper-load --reset` does 1 and 5 only (crl_core and the board's logic reset, the bitstream kept). To go back to
+MiSTer: reboot (u-boot loads MiSTer's menu core again). Other ways, not used: the kernel's FPGA manager
+(`/sys/class/fpga_manager`, if the MiSTer kernel has it [U]), or u-boot loading the rbf at boot instead of MiSTer's
+menu core (u-boot then also applies the FPGA-to-SDRAM port configuration, 9.6).
+
+### 9.4 Clocks, area, timing
+
+| Clock | Source | Frequency | Domain |
+|---|---|---|---|
+| `clk` | `u_pll` off FPGA_CLK2_50 | **75 MHz** (`CLK_FREQ`) | crl_core, crl_board's logic, the LW bridge atom, the F2SDRAM port |
+| `clk_hdmi` | `u_pll_hdmi` off FPGA_CLK1_50 (fractional) | 148.5 MHz | the VI raster (1080p60), the HDMI pins |
+| `clk_aud` | `u_pll_aud` off FPGA_CLK3_50 (fractional) | 24.576 MHz | I2S, the ADV7513's MCLK |
+| FPGA_CLK1_50 | the pin | 50 MHz | the ADV7513's I2C (`crl_de10_adv`) |
+| FPGA_CLK2_50 | the pin | 50 MHz | the loader's reset handshake (gp 31:30) |
+
+The core clock is the highest round PLL frequency that closed with positive setup and hold slack on all four
+corners (slow and fast models at 0 and 100 C, 1.1 V; the junction range is 0-100 C as polly2's and MiSTer's):
+
+| Corner | `clk` setup / hold (ns) | `clk_hdmi` setup / hold | `clk_aud` setup / hold |
+|---|---|---|---|
+| slow, 100 C | 0.607 / 0.162 | 0.683 / 0.277 | 5.600 / 0.418 |
+| slow, 0 C | **0.581** / **0.062** | 0.851 / 0.256 | 5.738 / 0.432 |
+| fast, 100 C | 3.274 / 0.132 | 2.989 / 0.155 | 7.639 / 0.199 |
+| fast, 0 C | 3.524 / 0.113 | 3.305 / 0.138 | 7.842 / 0.186 |
+
+- **75 MHz** (seed 1): 38,746 ALMs (92%), 51,195 registers, 434 M10K (78%), 30 DSP blocks (27%), 145 pins, 3 PLLs;
+  fmax of `clk` 78.4 MHz at its slowest corner (slow, 0 C), `clk_hdmi` 185.6 MHz. The worst `clk` paths are all
+  in the cp: the state slot loader's asked group (`crl_cp_st` `rg`) through the group pointer select into the
+  memory request's address (`crl_cp_mm` `ca`); the worst `clk_hdmi` setup is a crossing under its 6 ns bound (the
+  VI config into the raster's synchronizer), not a path of the raster. rbf 4,348,312 bytes compressed; the compile
+  25 minutes.
+- **70 MHz** (before the latch fix below): closed too (`clk` setup 1.091 ns, hold 0.047 ns at their worst corners; fmax 75.8
+  MHz), 38,707 ALMs.
+- **80 MHz**: fails, setup -0.744 ns (the same cp paths; fmax 75.5 MHz).
+
+Against the core alone at a 10 ns target (RTL.md 9.4: 70.4 MHz w/ board + core on one clock), the real target
+lets the fitter reach 78 MHz; nothing in the RTL changed for speed.
+
+Crossings (`clipper.sdc`): every one between `clk` and `clk_hdmi` / `clk_aud` is synchronized (crl_board: the
+dual clock line buffers and audio FIFO, toggles with stable payloads, Gray pointers, the VI config through a
+synchronizer with a stability filter: RTL.md 6.14), so each pair gets a `set_max_delay` (6 ns to and from
+`clk_hdmi`, 10 ns to and from `clk_aud`: about a destination clock, enough for a Gray code or a payload) and a
+`set_min_delay` of -10 ns (hold across unrelated clocks means nothing), not a blanket clock group. False paths only
+into the reset synchronizers' first flops (`crl_board_rsync` `s[0]`, and `gd1` for the HPS gp register), to the
+HDMI pins (their last register in the IO cell, the pixel clock from a DDIO cell: the ADV7513 samples half a
+`clk_hdmi` period after the data leave, fixed by the IO cells, as polly2), and to and from the slow or parked
+pins. `report_ucp`: no unconstrained paths, clocks or ports.
+
+Warnings left in the compile, each explained: the PLLs' `rst` tied low (as polly2: they lock once at
+configuration), the three PLLs "with no clock to compensate" (direct mode: none needed), the parked pins (outputs
+stuck at a level, inputs that drive nothing, no output enable), the RAM inference notes (pass-through logic, dual
+clock read-during-write undefined: the board's two dual clock buffers never read a word while it is written), and
+the RTL's function "don't care" notes. No critical warning, no latch (the one Quartus found, in the cp's slot LRU
+update `touch`, is fixed at the source: its variable is set before the loop; the cp and core ctests pass as before).
+
+### 9.5 What the ARM sees
+
+- **Registers:** the lightweight HPS-to-FPGA bridge at **0xFF200000**: offsets 0x000-0x0FC crl_core's registers
+  (COMMANDS.md 2), 0x100-0x11C the board's (VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, AUDIO_DATA, VI_STATUS,
+  BOARD_REV = 1: RTL.md 6.14); the rest of the bridge's 2 MB reads 0 and ignores writes. 32-bit accesses (bursts are taken: RTL.md
+  6.14). Map it with `/dev/mem`, `O_SYNC` (uncached).
+- **Memory:** crl_core masters the FPGA-to-SDRAM port 0 (128 bits, 16-byte word address: all of the HPS DDR3 is
+  reachable) and addresses DDR3 physically, only through pointers the ARM gave it (COMMANDS.md 3). The layout
+  `clipper-dumpload` uses (its `clipper_regs.h`) is inside **0x30000000-0x36000000**: the ring at 0x30000000, the
+  fence word at 0x30040000, the TMEM image at 0x30100000, the arenas, the EFB tiles at 0x32C00000 (z at +2 MB),
+  guest RAM below GUEST_TOP 0x35800000 (GUEST_FWD 0) or from 0x34000000 (GUEST_FWD 1). The whole 0x30000000-
+  0x3FFFFFFF range is MiSTer's range for cores (6.4).
+- **Interrupts:** FPGA-to-HPS interrupt 0 = the VI's vsync (GIC 72, SPI 40), interrupt 1 = crl_core's `irq` (GIC
+  73, SPI 41; a level until IRQ_STATUS is cleared, COMMANDS.md 11.2, not polly2's pulse: a kernel driver must
+  claim it level high). The first test polls (FENCE_DONE / STATUS), no driver needed.
+- **Reset handshake:** FPGA manager `gpo` (0xFF706010) bits 31:30: 01 holds crl_core and the board in reset (the
+  F2SDRAM terminator ends a burst first), 00 then 10 releases (MiSTer's convention, polly2's). Writing 0 to the
+  whole register is harmless (no reset while 31:30 stay 00).
+- **LEDs** (LED[7:0]): 0 a heartbeat on `clk` (a 0.9 s period at 75 MHz: the core clock runs), 1 PLLs not locked, 2 reset,
+  3 the ADV7513 setup writing, 4 crl_core's irq.
+
+### 9.6 What Linux must provide
+
+- **The memory:** Linux must not use 0x30000000-0x3FFFFFFF. MiSTer's kernel leaves it to the cores (MiSTer's own
+  scaler and cores use it; 6.4) [U: confirm with `/proc/iomem` on the board]. Another image needs `mem=` or a
+  reserved-memory node for it.
+- **The bridges and the FPGA-to-SDRAM ports out of reset:** `clipper-load` does it (9.3, step 4).
+- **The FPGA-to-SDRAM port configuration** (port 0 128 bits, ports 1-2 64 bits, which command / read / write
+  FIFOs each uses): the fpga2sdram atom in crl_de10 carries MiSTer's `sysmem` configuration unchanged (polly2's
+  too). The SDRAM controller takes such a configuration only with `staticcfg.applycfg` while the DDR3 is idle,
+  which u-boot does at boot after it loads MiSTer's menu core, and which cannot be done safely under a running
+  Linux. Because the configuration is the same, the port works without it. **Do not change the atom's `cfg_*`
+  values** without a boot-time apply (u-boot loading this rbf instead of the menu core).
+- **The ADV7513:** set up by the FPGA (`crl_de10_adv`): power up, its fixed registers, HPD forced high, 24-bit RGB
+  4:4:4 in with separate syncs, RGB out, HDMI mode, 16:9, I2S 16-bit 48 kHz (N 6144), written after reset and again
+  every 1.3 s (a monitor plugged in later is set up within that). polly2 did this from the ARM over the HPS I2C
+  (minicast); the FPGA owning the bus needs no Linux side tool. The values are from the ADV7513 programming guide,
+  not yet checked on the board [U].
+- **Caches:** the ring, arenas and the readback through uncached `/dev/mem` mappings (COMMANDS.md 12.2).
+- **Running a test:** `clipper-dumpload` (`fpga/clipper-dumpload`), with `--mhz` set to the clock the bitstream was built for (75 by default, `build.sh --clk`): its timeouts and clock counts come from the wall clock.
+
+### 9.7 Open
+
+1. Not run on hardware: the load sequence, the bridges, the F2SDRAM port, the reset handshake, the ADV7513 table
+   (video and audio) are checked only by Quartus, lint and the two small benches.
+2. The HDMI output timing is fixed by the IO cells, not checked by TimeQuest (as polly2).
+3. `/proc/iomem` on the MiSTer kernel for the 0x30000000 range [U].
+4. A kernel driver for crl_core's level IRQ (polly2's was edge-triggered for its pulse).
+5. Timing toward 100 MHz, the M10K address-offset muxes and speed: later (owner, 2026-12-20).
 
 ## References
 

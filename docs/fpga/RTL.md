@@ -1563,7 +1563,12 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
   - crl_de10: clk is outclk_2 of polly2's `pll` (100 MHz of its 75 / 90 / 100 / 112.5, no mux); the
     FPGA-to-SDRAM atom keeps polly2's configuration (port 0 128 bits, ports 1-2 64 bits, idle) and its clocks are
     clk; the terminator and the PLL IP are polly2's files added to the Quartus project (the terminator is
-    bellwood420's, not copied into this tree). `CORE_STUB` passes through for `de10_lint`.
+    bellwood420's, not copied into this tree). `CORE_STUB` passes through for `de10_lint`. **Changed in the
+    bring-up** (BOARD.md 9, `skmp/clipper-bringup`): clk from its own `altera_pll` at `CLK_FREQ` (the clock that
+    closes: BOARD.md 9.4), the video and audio PLLs as `altera_pll` instances with polly2's rates (no IP files);
+    `crl_de10_term` (written for this board) in place of the third-party terminator; the ADV7513 set up by the
+    FPGA (`crl_de10_adv`, an I2C master on FPGA_CLK1_50) instead of the HPS I2C pass-through; `h2f_user0_clk`
+    unused. The Quartus project is `fpga/board/de10nano`.
   - The stub (`crl_board_cstub`) echoes: a write stores the word, a read returns it XOR the offset; CTRL, IRQ_STATUS
     (plain RW), IRQ_MASK and GUEST_TOP are kept for irq and the VI; wait states and the read latency come from an
     LFSR; the VI master goes to `av_*` through one command register, its beats a clock later.
@@ -1629,7 +1634,8 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
   Not caught: the underrun check moved outside the window (`!vin2`) failed only `board_xr`; and an underrun the
   check sees whose line still lands before the window's first pixel (a 30 us hole) is flagged with no wrong
   pixel, by design (polly2's conservative check).
-- **Not done here:** bring-up (BOARD.md); Quartus (the atoms' port lists are polly2's, checked only by lint).
+- **Not done here:** bring-up (BOARD.md); Quartus (the atoms' port lists are polly2's, checked only by lint). Both
+  since: the board project and its bitstream are BOARD.md 9 (Quartus took the atoms' port lists as they are).
 
 ### 6.15 The glue (wave 1 open item 4)
 
@@ -1737,6 +1743,12 @@ any warning, which moves between Verilator versions).
                       [--fwd 0|1] [--model] [--max-clk n] [--seed n] [--sr n[:k]]
 
 crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COMMANDS.md 12), DDR3 in C.
+
+- **The ARM's side** is `fpga/clipper-dumpload/clipper.cpp`, shared with the board's test program (clipper-dumpload,
+  its README): core_sim supplies the io (the register port, `tb_ddr3`) and hooks (`--model`, `--sr`), so the
+  sequence that passes here is the one that runs on the board. `core_sim [--ddr-*] --dumpload <args>` runs
+  clipper-dumpload's main on the verilated core (ctests `dumpload_sim_unit`, `dumpload_sim_selftest`,
+  `dumpload_sim_cube_tex`).
 
 - **Build:** `crl_bench(core_sim TOP crl_core RTL ... VARGS -O3 --x-assign fast --x-initial fast [--threads
   N])`; `core_xr` the same with `--x-initial unique` and `+verilator+rand+reset+2`. `CORE_THREADS` (cache, default
@@ -2308,3 +2320,16 @@ cube_tex, fbo, 3D_Light1, 240p_menu; "abort" a `$error` / assertion in a unit):
 5. `t_tv` on every tap passes every vector (extra fills only): no test sees tex_l1's fill count against the
    model's misses in the core.
 6. 13's open items 3, 5, 6 and 7 stand.
+
+**Bring-up** (`skmp/clipper-bringup`, the board side; BOARD.md 9): the DE10-Nano Quartus project
+(`fpga/board/de10nano`: qsf / sdc / `build.sh`) around crl_de10 compiles board + core at **75 MHz** with positive
+setup and hold slack on all four corners (`clk` 0.581 / 0.062 ns at its worst, fmax 78.4 MHz; 80 MHz fails by
+0.74 ns in the cp; 70 MHz closed too), 38,746 ALMs (92%), 434 M10K, 30 DSP, no critical warning, no
+unconstrained path. Quartus found one latch, in the cp (`crl_cp_st`'s `touch`: its result variable not set on
+every path, an LRU order that never occurs): set before its loop, the same logic (the cp and core ctests pass).
+crl_de10 changed (6.14, as built): its own `altera_pll` instances (`CLK_FREQ`), `crl_de10_term` and
+`crl_de10_adv` (ctests `de10_term`, `_nostall`, `de10_adv`). `clipper-load` loads the rbf from the board's Linux;
+`clipper-dumpload` (`fpga/clipper-dumpload`, its README; 7.5) runs a golden vector or `--selftest` on the board through
+`/dev/mem` with core_sim's ARM side (`--mhz` 75, the bitstream's clock). A clean checkout's compile gives the same rbf
+bit for bit. Tests: `-DNGC_WERROR=ON` clean, `ctest -L 'sim|unit|fpga' -E gx_study` 233 / 233, format_check clean.
+Not run on hardware yet.

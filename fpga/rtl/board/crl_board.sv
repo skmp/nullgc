@@ -2,9 +2,9 @@
 // are crl_de10's): crl_core, the lightweight bridge's register window (crl_board_lw: crl_core's register port and
 // the board's registers), the VI (crl_board_vi on clk_hdmi, crl_board_vif on clk: mem's master 0, crl_board_lbuf
 // between them), the audio FIFO and I2S (crl_board_aud, clk -> clk_aud) and the interrupts.
-//   clocks: clk 100 MHz (crl_core, the F2SDRAM port, the bridge), clk_hdmi 148.5 MHz, clk_aud 24.576 MHz, each w/ its
-//   synchronous reset (crl_de10 synchronizes them). Crossings: the line buffers and the audio FIFO (dual clock
-//   M10K), Gray pointers, toggles and quasi-static values through 2-flop synchronizers.
+//   clocks: clk (crl_core, the F2SDRAM port, the bridge; 75 MHz on the board: crl_de10), clk_hdmi 148.5 MHz,
+//   clk_aud 24.576 MHz, each w/ its synchronous reset (crl_de10 synchronizes them). Crossings: the line buffers and
+//   the audio FIFO (dual clock M10K), Gray pointers, toggles and quasi-static values through 2-flop synchronizers.
 //   f2h_irq: [0] the raster's vsync (polly2's IRQ0, GIC 72), [1] crl_core's irq (a level, GIC 73).
 //   SYNTH_1CLK 1 ties clk_hdmi and clk_aud (and their resets) to clk (the synthesis flow's one clock: the same area).
 //   CORE_STUB 1 puts crl_board_cstub (a register stub w/ crl_core's ports) in crl_core's place: synthesis of the
