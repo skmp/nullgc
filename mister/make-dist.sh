@@ -131,7 +131,6 @@ GLIBC=${GLIBC:-"of the toolchain"}
 	echo "the Arm GNU Toolchain 10.2-2020.11 source release (developer.arm.com, GNU Toolchain downloads)."
 	echo "To relink against another glibc (LGPL 2.1 section 6): build from nullGC's source above with"
 	echo "cmake/toolchains/armhf-mister.cmake (mister/make-dist.sh does it); any glibc for arm-linux-gnueabihf."
-	echo "On request through the repository above the maintainer provides these sources for three years."
 } > "$OUT/SOURCE.txt"
 
 "$ARM_TC/bin/arm-none-linux-gnueabihf-strip" "$OUT/nullGC_headless" "$OUT/clipper-load"
