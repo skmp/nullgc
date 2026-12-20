@@ -1055,7 +1055,7 @@ tile state, TMEM loads, the registers.
     finish its bursts, then RPTR = WPTR = 0, PERF, ERROR, IRQ_STATUS cleared, the tile states as EFB_RESET (a
     340-clock pass, BUSY), the TLUT zeroed, tex_l1 invalidated (kind 2). Power-on reset does the same.
   - The per tile state is a RAM of 340 x (74 + 8) bits (5 M10K at 512 x 20).
-- **Params:** `SETUP_SLOTS` 64, `PRIM_OUT` 4, `PR_LAT` 2, `TS_LAT` 2, `TYW` 5. STATE_SLOTS is 4 (every slot field
+- **Params:** `SETUP_SLOTS` 64, `PRIM_OUT` 8 (as built), `PR_LAT` 2, `TS_LAT` 2, `TYW` 5. STATE_SLOTS is 4 (every slot field
   is 2 bits). **Rate:** a ref a clock out when records are ready; on an idle port a 51-word record every 14
   clocks (its beats); a state load 50 clocks from DDR3 (2 + 48 beats), 20-190 of broadcast. The bench reports
   clocks a ref and drains a tile.
@@ -1081,6 +1081,78 @@ tile state, TMEM loads, the registers.
   state slot chosen while in use, a TLUT entry index w/o the & 0xFFF, `pre_nib` type 0.
 - **polly2:** `spanner/record_fetcher.sv` (bursts of records into a FIFO, the realign), `lists/` (the list chunk
   walker), `polly2-de10nano/rtl/pvr_mmio.sv` (the register decode, a read a clock later).
+- **As built** (wave 2, `fpga/rtl/cp/`): `crl_cp` (the executor, the soft reset, the tile state RAM's mux, dq),
+  `crl_cp_ring`, `crl_cp_list`, `crl_cp_rec`, `crl_cp_st`, `crl_cp_iss` (the ref issue), `crl_cp_seq` (the tile
+  sequencer), `crl_cp_reg`, `crl_cp_mm` (the memory master: read clients by a token a clock, a write first, cut
+  at 32 beats / 4 KB, the read beats registered), `crl_cp_ram` / `crl_cp_bfifo` (M10K), `crl_cp_pkg` (`txy`,
+  `gaddr`, the header decode). Where it differs from the text above:
+  - **Error order:** the list, records and state loads run ahead of the model's order, so a segment with two bad
+    things reports the first the cp meets (the directed tests break one thing a segment, the model's code each).
+    Not checked: the ISP word and WMASK against the groups (`gold_state_get`'s 0x04, an ARM-side rule). ERR_DATA:
+    the header (0x01, 0x02, 0x05, a SEGMENT's parse 0x04), the bad word (0x03), the ref or pointer (0x04), the
+    table's word 0 (0x06), the target (0x08). DBG and the aperture are served in the error state too.
+  - **State groups past STATE_SIZE** are 0x03 (the model's `gold_state_get`), the header past it 0x04.
+  - **`PRIM_OUT` 8:** phase 1 reads the two beats holding words 11-14 (ncol, ntex, the header), 8 refs in flight;
+    the body read waits for a setup slot and room in dq. dq (256 beats) is shared by the state loads, the bodies
+    and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
+  - **Tile state:** 512 x 74 (4 M10K) and the list's 512 x 8 tag RAM (1 M10K) apart; the power-on / SOFT_RESET
+    pass sets every tile pending as EFB_RESET.
+  - **COPY** waits for `wr_idle` and `pipe_idle` (no tex_l1 idle input). PERF 31 counts the cp's own beats.
+    A PERF read waits a clock (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
+  - **Rate:** a ref every 2-4 clocks from a loaded record (the dispatcher's states); a state slot resolved in 2
+    clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` drain often (`cp_rand_big`: 125,009
+    refs, 30,967 state drains, 13.1 M clocks).
+- **Tests** (`fpga/sim/cp/cp_tb.cpp`, ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
+  refs, 1,518 checks); `cp_rand_s1` / `_long` / `_lat` / `_fwd` / `_big` (random segments: 1-340 random tiles,
+  shared and fresh prims of any alignment, ncol 0-2, ntex 0-8, random refs' upper bits, 1-9 states from shared
+  groups, random tile states by DBG, ZDEAD rects (the screen exactly too) each followed by a COPY, the expected
+  tile ops from `gold_prim`; stalls 30 %, long PE / tile engine delays, DDR3 latency 20-200 with 30 % waits,
+  GUEST_FWD 1 w/ a 4 KB ring that wraps, 340-tile segments: 1,340 segments, 23,779 tiles, 264,659 refs together);
+  `cp_directed` / `_lat` (every error code: unknown OP, NW of three ops, the address bytes of PRELOAD, TLUT_LOAD,
+  TEX_INVAL, COPY, JUMP misaligned and past the ring, 15 broken segments against `mdl_cmd`'s code (tile >= 340,
+  twice, a chunk misaligned, n 0, a next pointer 0, a record past PRIM_SIZE, ncol 3, ntex 9, the bbox off the
+  tile, a header and a group past STATE_SIZE, a group's address byte, PRIM_BASE misaligned, ntiles 0, SEGMENT
+  flags), ERR_INFO / ERR_DATA, IRQ_STATUS and `irq`, ZDEAD then a NOP or a Z24 COPY (0x05); 400 random FENCE /
+  MARK / NOP / JUMP over a 4 KB ring (RPTR, FENCE_DONE, the fence word), FENCE w/ and w/o IRQ_EN, RW1C,
+  IRQ_MASK, RING_BASE ignored while RUN; SOFT_RESET in a segment (RPTR / WPTR / PERF / IRQ_STATUS 0, the tile
+  states pending, a segment after it); 60 PRELOAD / TLUT_LOAD of every type, count and range (outside RAM, past
+  it, the 0x3FF wrap) against `mdl_cmd`'s TMEM and TLUT after EFB_RESET; DBG's tile states, ring and TLUT; 300
+  aperture peeks / pokes vs `mdl_tile_flush`'s planes, out of range reads 0, AUTOINC; ID, PERF_CTRL);
+  `cp_s8_rand` / `cp_s8_unit` (`SETUP_SLOTS` 8: 1,953 setup drains); `cp_xr` / `cp_xr_directed` (random initial
+  registers); `cp_lint`, `cp_s8_lint`, `cp_xr_lint`; label full: `cp_cube_tex`, `cp_fbo` (GUEST_FWD 1),
+  `cp_3D_Light1` (20,650 refs, DDR3 20-200), `cp_240pSuite-1.10b` (66 segments). Also run by hand: 30 seeds each of
+  random / directed `_xr` / `SETUP_SLOTS` 8 and the four homebrew vectors w/ stalls, long delays, DDR3 waits and
+  GUEST_FWD both ways; a retail game's 4 frames locally (111,133 refs, 2,240 tiles: 0 failures; no vector, image
+  or byte of it in the repository). The bench stops at a hang (a register access or idle never coming).
+- **Planted bugs** (each caught; the tests that failed):
+
+  | Bug | Caught by |
+  |---|---|
+  | BEGIN w/ a partial CMASK as a full clear (`crl_cp_seq` `cc`) | `cp_rand_*` (all 5), `cp_s8_rand`, `cp_xr` |
+  | ZDEAD's bottom tiles ending at y0 + 31 (not 527) | `cp_rand_s1`, `_long`, `_lat`, `_fwd`, `cp_s8_rand` |
+  | STORE clearing CPEND w/o `te_sc` | `cp_unit`, `cp_rand_*`, `cp_s8_*`, `cp_xr*`, `cp_3D_Light1` |
+  | a state slot free a SWAP early (`lst + 1`) | `cp_unit`, `cp_rand_*`, `cp_s8_*`, `cp_xr*`, `cp_3D_Light1` |
+  | a chunk's last beat compared in 4 bits (beat 3 + 4 wraps) | `cp_unit`, `cp_rand_*`, `cp_directed*`, `cp_s8_*`, `cp_xr*`, `cp_3D_Light1` |
+  | setup slots freed w/ a ref in the output register | `cp_s8_rand`, `cp_s8_unit` |
+  | a TLUT entry's index w/o the line base (`r << 4`) | `cp_directed`, `cp_directed_lat`, `cp_xr_directed` |
+
+- **Numbers** (`fpga/synth/results/cp.txt`, `synth.sh --pnr --seeds 3`): 5,315 ALM (5,389 w/ whole LABs), 5,675
+  FF, 68 M10K (B store 39, A 7, dq 4, ring 4, tile state 4, state store 3, tags 1, payload 1, the FIFOs' rest), 0
+  DSP; 13.0 LUT levels; nextpnr-mistral 62.1 / 29.3 / 55.2 MHz (seeds 1-3, median 55.2). **Over budget** (3,000
+  ALM) by 2,389 and over the 8-level rule: see Open. The first netlist that passed the tests was 6,230 ALM, 1 DSP
+  and 25 levels; registering the requests (the ring's next burst, a token arbiter, the read beats, the write
+  addresses), the state slot match (2 clocks), phase 1's size (2 stages), the PERF counters in a LUT RAM and the
+  group pointers in one (a 16-clock plan) gave the rest.
+- **Open:** (1) area: 5,389 against 3,000; the big parts are the executor's 256-bit TMEM line (`wl`, the
+  reversal and `pre_nib`'s nibble mux), the unpacker's two-beat window, quad and tk words (448 FF), phase
+  1's stages, 32-bit base / pointer registers everywhere (the FF floor is 2,838 alone); a TMEM path a beat wide
+  (the nibble permutation as two passes) and 28-bit DDR3 offsets are the next steps. (2) levels 13 (the module
+  alone): the unpacker's pop into dq's read pointer (`u_rec.cn` -> `u_dq.rp`, the compare chain `cn` / `hq` /
+  `hn`), the executor's payload checks (`op` -> `es`), the list's request accounting (`ert` -> `pin`), mem's route
+  FIFO into the ring's room count, the state load's address byte (`src` -> `c_a`); each wants its compare
+  registered a clock ahead. (3) a ref every 2-4 clocks (the dispatcher's states, the setup slot ring), 4 state
+  slots: fine for the homebrew (cube_tex 1,744 refs in 115,634 clocks with the stub's delays), slow for many
+  states a tile.
 
 ### 6.13 mem (wave 2)
 
