@@ -11,7 +11,7 @@
 //  4. the bridges out of reset and visible (l3 remap), the FPGA-to-SDRAM ports out of reset (sdr fpgaportrst);
 //  5. the core released (gpo 00, then 10).
 //Register addresses and fields from the Cyclone V HPS technical reference manual (fpgamgr, rstmgr, l3regs, sdr).
-//  arm-linux-gnueabihf-gcc -O2 -static -o clipper-load clipper-load.c   (static: the MiSTer image's glibc may be older)
+//  make -C fpga/board/de10nano   (static; the MiSTer toolchain from ~/toolchains or /opt if present, else arm-linux-gnueabihf-)
 //  clipper-load clipper.rbf     (as root)
 //  clipper-load --reset         (only steps 1 and 5: crl_core and the board's logic reset, the bitstream kept)
 #include <fcntl.h>

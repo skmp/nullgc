@@ -333,7 +333,7 @@ On the SD card's Linux (MiSTer's), as root, over ssh:
     killall MiSTer                         # the MiSTer main program: it owns the FPGA and its gp register otherwise
     ./clipper-load clipper.rbf
 
-`clipper-load` (build: `arm-linux-gnueabihf-gcc -O2 -static -o clipper-load fpga/board/de10nano/clipper-load.c`; static, so the MiSTer image's glibc version does not matter) does
+`clipper-load` (build: `make -C fpga/board/de10nano`; static, so the MiSTer image's glibc version does not matter; the Makefiles use the MiSTer toolchain, Arm's gcc-arm-10.2-2020.11 arm-none-linux-gnueabihf from ~/toolchains or /opt (where polly2-rtl expects it), when it is there, else the distro's arm-linux-gnueabihf-) does
 what MiSTer's main program does around a core load, through the FPGA manager's registers on `/dev/mem` (the
 addresses and fields are the HPS technical reference manual's):
 
