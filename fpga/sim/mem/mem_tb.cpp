@@ -12,7 +12,10 @@
 //mem --rate : no wait states , every master busy (the vi a line every 1000 clocks or so) : port beats a clock
 //(>= 0.95) , the vi's longest wait and the clocks of it the grant was another master's (bound 48)
 //every mode : no master's request waits over SB clocks (a starved master fails , and so does one still asking at
-//the end) , idle only w/ nothing owed , no write beat held and no op , idle at the end , beat = the clocks a beat moved
+//the end) , idle only w/ nothing owed to masters 1-4 , no write beat held and no op , idle at the end , beat = the
+//clocks a beat moved . but --rate : the gate (the cp's SOFT_RESET) now and then , as the cp : no new cp request or
+//tile engine op under it , and it ends 200-2200 clocks on at idle : tex_l1 and the copy take no new burst under it (a
+//write burst they are inside goes on , else idle never comes : starved)
 //--deep : latency 150-200 , every master asking every clock (the route fifo full most of the time)
 //--stray : the bench writes a word of the ddr3 (not the expected image) in the tile of a new op now and then : must
 //fail (the tile is checked against the expected image as the op starts)
@@ -106,6 +109,7 @@ struct mem_tb
 	u32 ops = 0, opn[3] = { 0, 0, 0 }, bot = 0;
 	u64 idle[4] = { 0, 0, 0, 0 };//clocks w/o a beat : the stage empty , a read held , a read taken , a write held
 	bool stop = false;
+	bool gating = false;//the gate (no new cp request , no new op)
 
 	mem_tb(const tb_args& aa, bool rt, bool dp, bool sy) : a(aa), rate(rt), deep(dp), stray(sy), r(aa.seed * 7 + 3)
 	{
@@ -114,6 +118,7 @@ struct mem_tb
 			v->m_rd = 0;
 			v->m_wr = 0;
 			v->te_v = 0;
+			v->gate = 0;
 			v->av_wait = 1;
 			v->av_rv = 0;
 		});
@@ -248,7 +253,7 @@ struct mem_tb
 		for (int i = 3; i <= 4; i++)
 		{
 			cmaster& c = m[i];
-			if (c.busy() || stop || !(busy_all || r.pct(i == 3 ? 20 : 25)))
+			if (c.busy() || stop || (i == 3 && gating) || !(busy_all || r.pct(i == 3 ? 20 : 25)))
 				continue;
 			bool sh = sho == i && !shrel && r.pct(30);
 			u32 w = sh ? WSH : i == 3 ? WCP
@@ -490,6 +495,7 @@ struct mem_tb
 		u32 idle_w = 0;
 		u32 opwait = 0;
 		u64 beats = 0, bclk = 0;//beat , clocks the port moved a beat (PERF 31)
+		u32 gate_n = 0, gates = 0;//the gate's clocks left , gates
 		bool starved[NM] = {};
 		for (u64 clk = 0; clk < lim; clk++)
 		{
@@ -509,7 +515,7 @@ struct mem_tb
 			plan(clk);
 			drive();
 			//a new op once the last one is done and the engine is free
-			if (!op.v && !op.run && !stop && (busy_all || opwait++ > r.u32n(200)))
+			if (!op.v && !op.run && !stop && !gating && (busy_all || opwait++ > r.u32n(200)))
 			{
 				te_new();
 				opwait = 0;
@@ -520,6 +526,17 @@ struct mem_tb
 				zw = r.pct(50);
 			}
 			te_drive();
+			if (gate_n > 1)
+				gate_n--;
+			else if (gate_n == 1 && v->idle)
+				gate_n = 0;
+			else if (!gate_n && !rate && !stop && !op.v && r.u32n(4000) == 0)
+			{
+				gate_n = 200 + r.u32n(2000);
+				gates++;
+			}
+			gating = gate_n != 0;
+			v->gate = gating;
 			v->eval();
 
 			//read beats to the masters (registered : this clock's)
@@ -539,11 +556,11 @@ struct mem_tb
 						c.owe.pop_front();
 					}
 				}
-			//idle : nothing owed to any master , no write beat held , no op
+			//idle : nothing owed to masters 1-4 (the vi's reads run on) , no write beat held , no op
 			if (v->idle)
 			{
 				bool ow = false;
-				for (int i = 0; i < NM; i++)
+				for (int i = 1; i < NM; i++)
 					ow |= !m[i].owe.empty();
 				if (ow || op.run || c_acc != c_port || !v->wr_idle)
 					FAIL("mem: clock %llu : idle w/ beats owed %d , op %d , %llu beats taken , %llu on the port\n",
@@ -577,6 +594,8 @@ struct mem_tb
 				bool req = c.rd || (c.wr && !c.gap);
 				if (req && !(mw >> i & 1))
 				{
+					if (gate_n && (i == 2 || i == 4) && !(c.wr && c.wi))
+						FAIL("mem: clock %llu : master %d took a new burst under the gate\n", (unsigned long long)clk, i);
 					c.wait = c.aw = 0;
 					took(c);
 				}
@@ -702,9 +721,9 @@ struct mem_tb
 		}
 		else
 			printf("mem: %u ops (%u load , %u store , %u flush , %u bottom) , %llu shared handovers , %llu clocks , "
-			       "%llu port beats , vi longest wait %u (%u lost) : %u failures\n",
+			       "%llu port beats , vi longest wait %u (%u lost) , %u gates : %u failures\n",
 			       ops, opn[0], opn[1], opn[2], bot, (unsigned long long)sh_n, (unsigned long long)t->clk,
-			       (unsigned long long)(d->rd_beats + d->wr_beats), m[0].wmax, m[0].awmax, fails);
+			       (unsigned long long)(d->rd_beats + d->wr_beats), m[0].wmax, m[0].awmax, gates, fails);
 		(void)idle_w;
 		return fails ? 1 : 0;
 	}

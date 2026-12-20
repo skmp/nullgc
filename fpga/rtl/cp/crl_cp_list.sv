@@ -75,7 +75,8 @@ module crl_cp_list
   logic        klt;
   logic [4:0]  lres;
   logic [3:0]  ldl;
-  logic        lr_ok;  // lres <= 12 , a flop    // lres's change : 4 a chunk asked , less the beats w/o refs and the beats of refs gone
+  // lr_ok : lres <= 12 , a flop ; lres's change : 4 a chunk asked , less the beats w/o refs and the beats of refs gone
+  logic        lr_ok;
   logic        ch_rq, en_rq, ci_full, ci_v, ci_lt;
   logic [1:0]  cb;
   logic [23:0] ci_q;
@@ -124,8 +125,8 @@ module crl_cp_list
     end
   end
 
-  crl_fifo #(.W(4), .LG(4)) u_rk (.clk, .rst, .push(rq_v && rq_rdy && st == S_RUN), .d({ch_rq, rq_n[2:0]}), .full(rk_full),
-    .pop(rv_v && st == S_RUN && rb + 3'd1 == rk_n), .v(rk_v), .q({rk_q, rk_n}));
+  crl_fifo #(.W(4), .LG(4)) u_rk (.clk, .rst, .push(rq_v && rq_rdy && st == S_RUN), .d({ch_rq, rq_n[2:0]}),
+    .full(rk_full), .pop(rv_v && st == S_RUN && rb + 3'd1 == rk_n), .v(rk_v), .q({rk_q, rk_n}));
   assign chb = rv_v && st == S_RUN && rk_q;
   assign enb = rv_v && st == S_RUN && !rk_q;
 

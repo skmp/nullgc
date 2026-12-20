@@ -278,6 +278,7 @@ static bool tl_k[4096];
 static u32 wr_busy;
 static bool wri_p;//wr_idle in the clock before
 static bool wr_slow;//every write 20-80 clocks (the directed wr_idle tests)
+static bool beat_p;//a beat moved on the port the clock before (mem's beat , PERF 31)
 
 //---- the register port
 static bool rg_on, rg_wr_, rg_taken, rg_got;
@@ -340,6 +341,8 @@ static void step()
 		V->m_rd_d[i] = o.rd[i];
 	wri_p = V->wr_idle;
 	V->wr_idle = wr_busy == 0;
+	V->mem_idle = wr_busy == 0 && !te.on;//mem's idle : the writes and the tile engine (the cp waits for its reads)
+	V->m_beat = beat_p;
 	//pipe
 	V->pf_rdy = !R.pct(stall) && fq.size() < 24;
 	V->front_idle = fq.empty();
@@ -494,8 +497,18 @@ static void step()
 		fail("a command (op %02X) retired before wr_idle", V->dbg_ev_op);
 	if (cy && cy_w.empty() && !wri_p)
 		fail("a COPY started before wr_idle");
+	//SOFT_RESET's gate : no tile engine op , no COPY word and no memory request taken under it ; srst only after mem's
+	//idle (it stays : nothing new starts)
+	static bool srst_p, mi_p;
+	if (V->sgate && ((V->te_v && V->te_rdy) || (V->cy_v && V->cy_rdy)))
+		fail("a tile engine op or a COPY word under SOFT_RESET's gate");
+	if (srst_s && !srst_p && !mi_p)
+		fail("srst w/o mem's idle");
+	srst_p = srst_s;
+	mi_p = V->mem_idle;
 
 	//---- the edge
+	beat_p = o.rv || (in.wr && !o.wait);
 	D->post(in);
 	T->tick();
 	now = T->clk;
@@ -1022,6 +1035,8 @@ static void sim_init(u64 seed, const tb_ddr3::cfg& dc)
 		v->m_wait = 1;
 		v->m_rv = 0;
 		v->wr_idle = 1;
+		v->mem_idle = 1;
+		v->m_beat = 0;
 	});
 	V = T->v;
 	D = new tb_ddr3(dc);

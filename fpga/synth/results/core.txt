@@ -2,13 +2,13 @@ key: core
 top: crl_core
 files: fpga/rtl/common/crl_fifo.sv fpga/rtl/common/crl_sdp.sv fpga/rtl/common/crl_skid.sv fpga/rtl/cp/crl_cp_pkg.sv fpga/rtl/cp/crl_cp_ram.sv fpga/rtl/cp/crl_cp_bfifo.sv fpga/rtl/cp/crl_cp_mm.sv fpga/rtl/cp/crl_cp_ring.sv fpga/rtl/cp/crl_cp_list.sv fpga/rtl/cp/crl_cp_rec.sv fpga/rtl/cp/crl_cp_st.sv fpga/rtl/cp/crl_cp_iss.sv fpga/rtl/cp/crl_cp_seq.sv fpga/rtl/cp/crl_cp_reg.sv fpga/rtl/cp/crl_cp.sv fpga/rtl/isp_raster/crl_isp_raster_div.sv fpga/rtl/isp_raster/crl_isp_raster_mul.sv fpga/rtl/isp_raster/crl_isp_raster.sv fpga/rtl/isp_hsr/crl_isp_hsr_pkg.sv fpga/rtl/isp_hsr/crl_isp_hsr_ram.sv fpga/rtl/isp_hsr/crl_isp_hsr_zl.sv fpga/rtl/isp_hsr/crl_isp_hsr_tbuf.sv fpga/rtl/isp_hsr/crl_isp_hsr_cut.sv fpga/rtl/isp_hsr/crl_isp_hsr_spq.sv fpga/rtl/isp_hsr/crl_isp_hsr.sv fpga/rtl/tsp_att/crl_tsp_att_pkg.sv fpga/rtl/tsp_att/crl_tsp_att_smul.sv fpga/rtl/tsp_att/crl_tsp_att_div.sv fpga/rtl/tsp_att/crl_tsp_att_start.sv fpga/rtl/tsp_att/crl_tsp_att_quad.sv fpga/rtl/tsp_att/crl_tsp_att_dl.sv fpga/rtl/tsp_att/crl_tsp_att_tf.sv fpga/rtl/tsp_att/crl_tsp_att_tc.sv fpga/rtl/tsp_att/crl_tsp_att_mfifo.sv fpga/rtl/tsp_att/crl_tsp_att.sv fpga/rtl/tex_addr/crl_tex_addr_pkg.sv fpga/rtl/tex_addr/crl_tex_addr_lvl.sv fpga/rtl/tex_addr/crl_tex_addr_st.sv fpga/rtl/tex_addr/crl_tex_addr_ind.sv fpga/rtl/tex_addr/crl_tex_addr_plan.sv fpga/rtl/tex_addr/crl_tex_addr_px.sv fpga/rtl/tex_addr/crl_tex_addr.sv fpga/rtl/tex_l1/crl_tex_l1_fifo.sv fpga/rtl/tex_l1/crl_tex_l1_tag.sv fpga/rtl/tex_l1/crl_tex_l1_fill.sv fpga/rtl/tex_l1/crl_tex_l1_data.sv fpga/rtl/tex_l1/crl_tex_l1.sv fpga/rtl/tex_filt/crl_tex_filt_pkg.sv fpga/rtl/tex_filt/crl_tex_filt_dec.sv fpga/rtl/tex_filt/crl_tex_filt_dec2.sv fpga/rtl/tex_filt/crl_tex_filt_tlut.sv fpga/rtl/tex_filt/crl_tex_filt_bil.sv fpga/rtl/tex_filt/crl_tex_filt.sv fpga/rtl/tev/crl_tev.sv fpga/rtl/tev/crl_tev_alu.sv fpga/rtl/tev/crl_tev_lram.sv fpga/rtl/fog/crl_fog_rcp.sv fpga/rtl/fog/crl_fog.sv fpga/rtl/pe/crl_pe4_pkg.sv fpga/rtl/pe/crl_pe4_buf.sv fpga/rtl/pe/crl_pe4.sv fpga/rtl/copy/crl_copy_pkg.sv fpga/rtl/copy/crl_copy_ar.sv fpga/rtl/copy/crl_copy_fq.sv fpga/rtl/copy/crl_copy_gam.sv fpga/rtl/copy/crl_copy_walk.sv fpga/rtl/copy/crl_copy_fetch.sv fpga/rtl/copy/crl_copy_rf.sv fpga/rtl/copy/crl_copy_xfb.sv fpga/rtl/copy/crl_copy_tex.sv fpga/rtl/copy/crl_copy_clr.sv fpga/rtl/copy/crl_copy.sv fpga/rtl/mem/crl_mem_arb.sv fpga/rtl/mem/crl_mem_te.sv fpga/rtl/mem/crl_mem.sv fpga/rtl/core/crl_core.sv 
 tools: Yosys 0.52 , sv2v v0.0.13
-alm: 35628
-ff: 38953
+alm: 35643
+ff: 38960
 m10k: 317
-mlab: 3054 cells , 216 LABs (alm w/ whole LABs : 36261)
+mlab: 3054 cells , 216 LABs (alm w/ whole LABs : 36276)
 dsp: 18
-luts: alut6 4593 , alut5 17126 , alut4 8093 , alut3 12615 , alut2 4507 , not 628 , arith 16046
+luts: alut6 4616 , alut5 17166 , alut4 8060 , alut3 12601 , alut2 4490 , not 628 , arith 16053
 mul: 9x9 0 , 18x18 9 , 27x27 13
 levels: 13.0
 fmax: 
-pnr: failed : ERROR: Unable to find legal placement for all cells, design is probably at utilisation limit. , harness 214 in + 390 out bits , 79520 / 83820 comb (94 %)
+pnr: not run

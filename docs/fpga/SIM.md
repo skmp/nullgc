@@ -227,7 +227,7 @@ reset benches and `glue_lint` it is 112, all passing (Verilator 5.032, gcc 15, `
 | cp | `cp_unit`, `cp_rand_*`, `cp_directed`, `_lat`, `cp_s8_*`, `cp_xr`, `_directed`, `cp_cube_tex`, `_fbo`, `_3D_Light1`, `cp_240pSuite-1.10b` (+ 3 lint) | the ring, segments and the tile sequence against the golden vectors' tables (BEGIN / LOAD / SWAP / STORE order, a SWAP or BEGIN while a STORE reads fails) |
 | mem | `mem_fuzz_s1`-`s5`, `mem_deep_*`, `mem_stray`, `mem_rate`, `mem_xr_*` (+ 2 lint) | the arbiter and the tile engine against a DDR3 model |
 | board | `board_lw`, `board_irq`, `board_vi_*`, `board_aud`, `board_xr`, `board_xfb_*` (+ 2 lint) | crl_board w/ its core stub: the bridge, the VI, audio, irq |
-| core | `core_unit`, `_slow`, `_fwd`, `core_xr`, `core_cut`, `core_cube_tex`, `core_fbo`, `core_3D_Light1`, `core_240p_menu`, `core_lint`, `core_board_lint`, `core_xr_lint` | crl_core against the golden vectors, every check bit for bit (RTL.md 7.5, 14); planted bugs `plant.py` |
+| core | `core_unit`, `_slow`, `_fwd`, `core_xr`, `core_sr_wr`, `_rd`, `_any` (SOFT_RESET mid run, then the vector again), `core_cut`, `core_cube_tex`, `core_fbo`, `core_3D_Light1`, `core_240p_menu`, `core_lint`, `core_board_lint`, `core_xr_lint` | crl_core against the golden vectors, every check bit for bit (RTL.md 7.5, 14); planted bugs `plant.py` |
 | glue | `glue_lint` | tsp_att -> tev -> pe wired port to port at the defaults (`fpga/sim/glue`), lint only: a stream field whose width one unit changes alone is a warning (crl_fit sets the units side by side and would not see it) |
 
 `_xr`: the bench built with `--x-initial unique` and run with `+verilator+rand+reset+2 +verilator+seed+<n>`
@@ -243,7 +243,7 @@ late-z drain changed to a count (RTL.md 4.5): isp_hsr's bench retires a PEZ prim
 bumps the PE's `pez_rn`; dropping the count compare, counting every PEZ span or dropping `pez_n` fail it (313 /
 20 / 160 failures in 300 rounds, isp_hsr's README).
 
-With wave 2 and the core (`skmp/rtl-r0-w2`, RTL.md 14) `ctest -L sim` is 200 tests, all passing. `core_sim`
+With wave 2 and the core (`skmp/rtl-r0-w2`, RTL.md 14) `ctest -L sim` is 204 tests, all passing. `core_sim`
 runs at 237-280 k clocks a second (a Rayman 3 frame in 10-22 s, local only).
 
 ## 6. Next steps for the bench

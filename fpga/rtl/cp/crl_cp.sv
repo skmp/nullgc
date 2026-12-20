@@ -6,8 +6,10 @@
 // TEX_INVAL / EFB_RESET / FENCE / MARK / NOP / JUMP here; COPY handed to the copy w/ its tile state port served.
 // Between commands the aperture and DBG accesses (the register port waits). One memory master (crl_cp_mm) for all
 // of it; the beats of the record, state and executor reads share one in-order FIFO (dq, 256 x 130, 4 M10K).
-// SOFT_RESET: no new request, srst, mem's bursts and the cp's reads finished, 16 clocks of reset, then the pass of
-// power-on (the tile states pending as EFB_RESET, the TLUT zeroed, tex_l1 invalidated).
+// SOFT_RESET: the gate (no new request of the cp, no new tile engine op or COPY hand over, sgate: mem gives tex_l1
+// and the copy no new burst), wait for mem's idle (every burst of masters 1-4 finished) and the cp's reads, then 16
+// clocks of reset (srst, the units' too), then the pass of power-on (the tile states pending as EFB_RESET, the TLUT
+// zeroed, tex_l1 invalidated).
 module crl_cp
   import crl_cp_pkg::*;
 #(
@@ -39,6 +41,9 @@ module crl_cp
   input  logic          m_rv,
   input  logic [127:0]  m_rd_d,
   input  logic          wr_idle,
+  input  logic          mem_idle,
+  input  logic          m_beat,
+  output logic          sgate,
   // prim refs (6.1)
   output logic          pf_v,
   input  logic          pf_rdy,
@@ -149,12 +154,13 @@ module crl_cp
     .busy(st_busy), .idle(st_idle), .err, .err_info, .err_data, .irq_set, .pv);
 
   // ============================================================ soft reset
-  // 0 none , 1 gate (no new request ; srst ; wait for the reads and writes in flight) , 2 reset (16 clocks)
+  // 0 none , 1 gate (no new request ; sgate ; wait for the reads and writes in flight) , 2 reset (16 clocks)
   logic [1:0] sr_s;
   logic [8:0] sr_n;
   logic       ir, mm_idle, hold;
   always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;  // the units' reset , a flop (a clock after)
-  assign srst = sr_s != 2'd0;
+  always_ff @(posedge clk) srst <= !rst && sr_s == 2'd2;
+  assign sgate = hold;
   // hold : sr_s != 0 a flop (set w/ the request , cleared a clock after sr_s)
   always_ff @(posedge clk) hold <= !rst && (sr_s != 2'd0 || sr_w);
   always_ff @(posedge clk) begin
@@ -171,7 +177,7 @@ module crl_cp
           end
         2'd1: begin
           if (!sr_n[8]) sr_n <= sr_n + 9'd1;
-          if (sr_n[8] && mm_idle && wr_idle) begin
+          if (sr_n[8] && mm_idle && mem_idle) begin
             sr_s <= 2'd2;
             sr_n <= '0;
           end
@@ -234,8 +240,8 @@ module crl_cp
 
   // ============================================================ executor state (declared here , used below)
   typedef enum logic [4:0] {
-    E_INIT, E_INITW, E_IDLE, E_PL, E_PLX, E_JMP, E_FEN, E_FENW, E_SEG, E_SEGW, E_TM, E_INV, E_CPY0, E_CPY1, E_CPY2, E_CPYW,
-    E_RET, E_ERR, E_SL, E_SLR, E_SLW, E_FL, E_FLW, E_FLT, E_FLD, E_FLC
+    E_INIT, E_INITW, E_IDLE, E_PL, E_PLX, E_JMP, E_FEN, E_FENW, E_SEG, E_SEGW, E_TM, E_INV, E_CPY0, E_CPY1, E_CPY2,
+    E_CPYW, E_RET, E_ERR, E_SL, E_SLR, E_SLW, E_FL, E_FLW, E_FLT, E_FLD, E_FLC
   } es_t;
   es_t         es;
   logic        go, errs;
@@ -271,7 +277,8 @@ module crl_cp
   logic [9:0]  lr_xy;
   crl_cp_list u_list (.clk, .rst(ir), .go, .start(seg_go), .tt_i(s_tt), .nt_i(s_nt), .pre_ok(l_pre_ok),
     .err_v(l_err_v), .err_c(l_err_c), .err_d(l_err_d), .rq_v(rq_v[0]), .rq_rdy(rq_rdy[0]), .rq_a(rq_a[0]),
-    .rq_n(rq_n[0]), .rv_v(rv_v && rv_c == 3'd0), .rv_d, .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .r_v(lr_v), .r_rdy(lr_rdy),
+    .rq_n(rq_n[0]), .rv_v(rv_v && rv_c == 3'd0), .rv_d, .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .r_v(lr_v),
+    .r_rdy(lr_rdy),
     .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy), .r_lr(lr_lr), .r_lt(lr_lt));
   // records
   logic [6:0]  fr_p;
@@ -314,7 +321,8 @@ module crl_cp
   crl_cp_seq u_seq (.clk, .rst(ir), .go, .start(seg_go), .zdead(s_zd), .zx0(s_zx0), .zy0(s_zy0), .zx1(s_zx1),
     .zy1(s_zy1), .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .ts_re(q_ts_re), .ts_ra(q_ts_ra), .ts_rd(tsx), .ts_we(q_ts_we),
     .ts_wa(q_ts_wa), .ts_wd(q_ts_wd), .tc_v, .tc_rdy, .tc_swap, .tc_cc, .tc_zc, .tc_cv, .tc_zv, .busy, .te_v(q_te_v),
-    .te_rdy, .te_op(q_te_op), .te_t(q_te_t), .te_c(q_te_c), .te_z(q_te_z), .te_tbf, .te_done, .te_sc, .te_sz, .ld_cnt, .n_sw, .done(q_done), .p_tile(q_tile));
+    .te_rdy, .te_op(q_te_op), .te_t(q_te_t), .te_c(q_te_c), .te_z(q_te_z), .te_tbf, .te_done, .te_sc, .te_sz, .ld_cnt,
+    .n_sw, .done(q_done), .p_tile(q_tile));
 
   // ============================================================ tile state ram : the sequencer (segment) , the copy
   // (its port , while a COPY runs) , the executor (the passes , DBG , the flushes) . 4 RAMs , a field each ({ZPEND ,
@@ -640,11 +648,11 @@ module crl_cp
   assign inv_hi = '0;
   assign pl_re  = es == E_CPY1;
   assign pl_ra  = wi[3:0];
-  assign cy_v   = es == E_CPY2;
+  assign cy_v   = es == E_CPY2 && !hold;
   assign cy_d   = pl_q;
   assign seg_on = es == E_SEGW;
   assign cmode  = es == E_CPYW || ((es == E_FL || es == E_FLW || es == E_FLT || es == E_FLD || es == E_FLC) && fl_cp);
-  assign x_te_v = es == E_FLT;
+  assign x_te_v = es == E_FLT && !hold;
   assign x_te_t = fl_cp ? flt : at;
 
   // the executor's ram port
@@ -686,7 +694,7 @@ module crl_cp
   assign pv[6]   = ip_sdrain;
   assign pv[7]   = sp_drain;
   assign pv[8]   = ip_dclk || sp_dclk;
-  assign pv[9]   = mbeat;
+  assign pv[9]   = m_beat;
   assign st_idle = rptr == wptr && es == E_IDLE && !sl_v && wr_idle && mm_idle && sr_s == 2'd0 && !sr_w;
 
   logic        p_seg, p_cpy, p_tm;
@@ -994,7 +1002,7 @@ module crl_cp
           end
         E_CPY1: es <= E_CPY2;
         E_CPY2:
-          if (cy_rdy) begin
+          if (cy_rdy && !hold) begin
             wi <= wi + 16'd1;
             es <= wi == 16'd13 ? E_CPYW : E_CPY1;
           end
@@ -1089,7 +1097,7 @@ module crl_cp
             end else es <= E_FLT;
           end
         end
-        E_FLT: if (te_rdy) es <= E_FLD;
+        E_FLT: if (te_rdy && !hold) es <= E_FLD;
         E_FLD:
           if (te_done) es <= E_FLC;
         E_FLC:

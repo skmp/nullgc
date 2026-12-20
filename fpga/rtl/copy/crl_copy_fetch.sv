@@ -324,9 +324,12 @@ module crl_copy_fetch
   logic trc;
   initial trc = $test$plusargs("trace");
   always_ff @(posedge clk) begin
-    if (trc && lpush) $display("fetch: load %0d g %0d i %0d k %0d row %0d slot %0d set %0d nb %0d n1 %0d fb %0d wait %0d %0d", lseq, g, i, k, row, nxt, sk, nb, n1, fb0, lastv[nxt], lastd[nxt]);
+    if (trc && lpush)
+      $display("fetch: load %0d g %0d i %0d k %0d row %0d slot %0d set %0d nb %0d n1 %0d fb %0d wait %0d %0d", lseq, g,
+               i, k, row, nxt, sk, nb, n1, fb0, lastv[nxt], lastd[nxt]);
     if (trc && fs == F_SET) $display("fetch: set %0d <- tiles %0d %0d (g %0d i %0d)", sc[0], tA, tB, g, i);
-    if (trc && dpush) $display("fetch: dec %0d g %0d i %0d slots %0d %0d %0d %0d", dseq, g, i, slot[0], slot[1], slot[2], slot[3]);
+    if (trc && dpush)
+      $display("fetch: dec %0d g %0d i %0d slots %0d %0d %0d %0d", dseq, g, i, slot[0], slot[1], slot[2], slot[3]);
   end
   // round robin never evicts a row the decision being built reads
   always_ff @(posedge clk)

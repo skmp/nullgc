@@ -80,7 +80,9 @@ module crl_copy_rf (
   logic trc;
   initial trc = $test$plusargs("trace");
   always_ff @(posedge clk)
-    if (trc && wr) $display("rf: load %0d slot %0d set %0d x %0d m %0d beat %0d : %012x  sets %024x wait %0d %0d dseq %0d", rf_lseq, sl, st, $signed(x), m, bi, pr, s, wv, wt, w_dseq);
+    if (trc && wr)
+      $display("rf: load %0d slot %0d set %0d x %0d m %0d beat %0d : %012x  sets %024x wait %0d %0d dseq %0d", rf_lseq,
+               sl, st, $signed(x), m, bi, pr, s, wv, wt, w_dseq);
   always_ff @(posedge clk)
     if (!rst && ok && hb > bi) $error("crl_copy_rf: beat %0d past the pair's %0d", hb, bi);
 `endif

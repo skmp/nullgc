@@ -40,9 +40,13 @@ crl_bench(core_xr TOP crl_core LINT core_xr_lint RTL ${core_rtl} SRCS core_tb.cp
 	--threads ${CORE_THREADS})
 
 #the golden unit test's vectors (tests/gx_golden_test.cpp) : default ddr3 , a slow ddr3 , GUEST_FWD 1 , random initial
-#registers
+#registers ; a SOFT_RESET (then the vector again) in a copy's write burst on a ddr3 that holds its second beat , w/
+#tex_l1's or the copy's reads in flight , and anywhere
 foreach(c "unit|core_sim|" "unit_slow|core_sim|--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5" "unit_fwd|core_sim|--fwd 1"
-		"xr|core_xr|--seed 3 +verilator+rand+reset+2 +verilator+seed+3")
+		"xr|core_xr|--seed 3 +verilator+rand+reset+2 +verilator+seed+3"
+		"sr_wr|core_sim|--sr 200000:0 --ddr-lat 150:400 --ddr-wait 70 --seed 6"
+		"sr_rd|core_sim|--sr 1300000:1 --ddr-lat 150:400 --ddr-wait 50 --seed 4"
+		"sr_any|core_sim|--sr 500000:2 --fwd 1 --seed 2")
 	string(REPLACE "|" ";" c "${c}")
 	list(GET c 0 n)
 	list(GET c 1 b)
@@ -53,9 +57,9 @@ foreach(c "unit|core_sim|" "unit_slow|core_sim|--ddr-lat 100:200 --ddr-wait 30 -
 		PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "core_sim: [^\n]* checks , [1-9][0-9]* mismatches")
 endforeach()
 
-#a vector cut short fails (not "0 mismatches" on the checks before the cut) : cut inside a record , the END dropped
-#(its 40 bytes , the last record)
-add_test(NAME core_cut COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && head -c 10000000 \"$2\" > \"$2.a\" \
+#a vector cut short fails (not "0 mismatches" on the checks before the cut) : cut inside a record (at half the file :
+#records are far smaller) , the END dropped (its 40 bytes , the last record)
+add_test(NAME core_cut COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && head -c $(($(wc -c < \"$2\") / 2)) \"$2\" > \"$2.a\" \
 && head -c -40 \"$2\" > \"$2.b\" && \"$3\" \"$2.a\" -q | grep 'ends inside a record' && \"$3\" \"$2.b\" -q | grep 'no END record'"
 	sh $<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/core_cut.ngv $<TARGET_FILE:core_sim>)
 set_tests_properties(core_cut PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900)

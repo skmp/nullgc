@@ -2,7 +2,10 @@
 //side in c (COMMANDS.md 12 : registers , the ring , INIT through DBG) , the hps ddr3 in c (tb_ddr3 on av_*) , every
 //check bit for bit from ddr3 and the registers
 //  core_sim file.ngv [-q] [-v] [--dump dir] [--frames n] [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f] [--fwd 0|1]
-//    [--model] [--max-clk n] [--seed n] [+verilator+...]
+//    [--model] [--max-clk n] [--seed n] [--sr n[:k]] [+verilator+...]
+//  --sr n:k : a SOFT_RESET in the run , from clock n at the first clock (between records , 20000 clocks looked at
+//  each time) a copy write beat (k 0) , a tex_l1 or copy read (k 1) or anything (k 2) is taken : it must finish
+//  (STATUS.IDLE , RPTR = WPTR = 0 , no error) w/ mem idle all through srst ; then the vector again from the start
 //  commands queue in the ring ; the bench waits for STATUS.IDLE (polled every 256 clocks) before a check and before it
 //  writes memory a queued command may still read (MEM , DDR : the arenas alternate , as the ARM's fences would) . it
 //  never inserts a command (a FENCE after a ZDEAD SEGMENT is an error 0x05)
@@ -56,6 +59,9 @@ static tb_ddr3* D;
 static bool fwd, quiet, verbose;
 static u32 nmis, nchk;
 static u64 max_clk = ~0ull;
+static u64 sr_at = ~0ull;//--sr
+static u32 sr_k;
+static bool sr_fired, sr_hit, sr_bad;//fired , the clock's take matched , mem busy under srst
 
 static void mis(const char* f, ...)
 {
@@ -195,6 +201,17 @@ static void step()
 	c_taps += VR->crl_core__DOT__tp_v && VR->crl_core__DOT__tp_rdy;
 	c_texels += VR->crl_core__DOT__f_v;
 	c_fills += (VR->crl_core__DOT__m_rd >> 2 & 1) && !(VR->crl_core__DOT__m_wait >> 2 & 1);
+	//--sr : the take looked for ; mem idle all through srst
+	{
+		u32 tk = (VR->crl_core__DOT__m_rd | VR->crl_core__DOT__m_wr) & ~VR->crl_core__DOT__m_wait;
+		u32 wr = VR->crl_core__DOT__m_wr;
+		sr_hit = sr_k == 2 || (sr_k == 0 ? (tk & wr) >> 4 & 1 : (tk & ~wr & 0x14) != 0);
+		if (VR->crl_core__DOT__srst && !VR->crl_core__DOT__mem_idle && !sr_bad)
+		{
+			sr_bad = true;
+			mis("srst w/ mem busy (a burst of masters 1-4 in flight)");
+		}
+	}
 	if (VR->crl_core__DOT__in_v && VR->crl_core__DOT__in_rdy)
 	{
 		c_pequads++;
@@ -442,6 +459,44 @@ static void xfb_dump(const u32* w)
 static mdl* M;//--model
 static bool use_model;
 
+//--sr : looks for the take (20000 clocks at most) , then SOFT_RESET ; false if not seen
+static bool sr_try(bool force)
+{
+	for (u32 i = 0; i < 20000 && !force; i++)
+	{
+		step();
+		if (sr_hit)
+			break;
+	}
+	if (!sr_hit && !force)
+		return false;
+	sr_fired = true;
+	u64 t0 = T->clk;
+	reg_wr(R_CTRL, 2 | (fwd ? 4 : 0) | 0x10);
+	u32 s = 0;
+	while (T->clk - t0 < 400000)
+	{
+		s = reg_rd(R_STATUS);
+		if (s & 2)
+			break;
+		clocks(64);
+	}
+	nchk++;
+	if (!(s & 2))
+	{
+		mis("SOFT_RESET never finished (STATUS %08X)", s);
+		stop = true;
+		return true;
+	}
+	u32 rpt = reg_rd(R_RPTR), wpt = reg_rd(R_WPTR);
+	if ((s & 4) || rpt || wpt)
+		mis("after SOFT_RESET : STATUS %08X , RPTR %X , WPTR %X", s, rpt, wpt);
+	if (!quiet)
+		printf("core_sim: SOFT_RESET at clock %llu , %llu clocks , then the vector again\n", (unsigned long long)t0,
+		       (unsigned long long)(T->clk - t0));
+	return true;
+}
+
 static int run(const char* path)
 {
 	gold_file g;
@@ -482,6 +537,8 @@ static int run(const char* path)
 	static u32 tc[1024], tz[1024];
 	while (!stop && gold_next(&g, &r))
 	{
+		if (!sr_fired && T->clk >= sr_at && sr_try(false))
+			break;
 		n_rec++;
 		if (T->clk > max_clk)
 		{
@@ -726,6 +783,25 @@ static int run(const char* path)
 		}
 	}
 	gold_close(&g);
+	if (!sr_fired && sr_at != ~0ull && !stop)
+		sr_try(true);
+	if (sr_fired && sr_at != ~0ull)
+	{
+		if (stop)
+		{
+			printf("core_sim: %s : %u checks , %u mismatches\n", path, nchk, nmis);
+			return 1;
+		}
+		//the vector again from the start (the reset dropped what was queued)
+		sr_at = ~0ull;
+		wp = rp = 0;
+		pend = false;
+		marks.clear();
+		frame_clk.clear();
+		seg_clk.clear();
+		n_frames = 0;
+		return -1;
+	}
 	//a vector cut short (a record half written , being recorded again) must not pass on the checks before it
 	if (g.err)
 		mis("the file ends inside a record (record %u)", n_rec + 1);
@@ -821,6 +897,15 @@ int main(int argc, char** argv)
 			tr_a = a;
 			tr_b = b;
 		}
+		else if (i + 1 < argc && !strcmp(argv[i], "--sr"))
+		{
+			unsigned long long a;
+			u32 k = 0;
+			if (sscanf(argv[++i], "%llu:%u", &a, &k) < 1 || k > 2)
+				return 2;
+			sr_at = a;
+			sr_k = k;
+		}
 		else if (i + 1 < argc && !strcmp(argv[i], "--seed"))
 			seed = strtoull(argv[++i], 0, 0);
 		else if (!strncmp(argv[i], "+verilator+", 11))
@@ -830,7 +915,7 @@ int main(int argc, char** argv)
 		else
 		{
 			fprintf(stderr, "usage: core_sim file.ngv [-q] [-v] [--dump dir] [--frames n] [--ddr-lat a:b] [--ddr-wait pct] "
-			                "[--ddr-bw f] [--fwd 0|1] [--model] [--max-clk n] [--seed n]\n");
+			                "[--ddr-bw f] [--fwd 0|1] [--model] [--max-clk n] [--seed n] [--sr n[:k]]\n");
 			return 2;
 		}
 	}
@@ -862,6 +947,8 @@ int main(int argc, char** argv)
 	struct timespec t0, t1;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	int rc = run(path);
+	if (rc == -1)
+		rc = run(path);
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) * 1e-9;
 	printf("core_sim: %llu clocks in %.1f s , %.0f clocks a second\n", (unsigned long long)T->clk, s, T->clk / (s > 0 ? s : 1));

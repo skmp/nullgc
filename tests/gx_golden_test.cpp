@@ -1,7 +1,9 @@
 //gx golden vectors (sw/sw_gold.cpp , docs/fpga/GOLDEN.md) : drives the sw backend through every kind of command
 //the homebrew programs don't all reach (tmem loads w/ and w/o a conflict , preloaded and ci maps , a texture
 //changed under the cache , blending , copy to a texture then sampled , copy + clear w/ z (ZDEAD) , peek/poke ,
-//reset) , then reads the vectors back (fpga/common/gold_read) and checks the arm side choices : what got hoisted ,
+//reset , what core_sim needs through every unit : partial colour masks pending , a FLUSH w/ z pending , the copy's
+//box filter / gamma / y scale / filter saturation , a partial clear in rgba6 , the fog's range clamp , a
+//saturating blend) , then reads the vectors back (fpga/common/gold_read) and checks the arm side choices : what got hoisted ,
 //what closed a segment , the flags . the ctest gold_unit replays the same file w/ gold_replay (bit exactness)
 //output : $NGC_GOLD_OUT , or gx_golden_unit_<pid>.ngv removed after the read back
 #include "unit.h"
@@ -182,6 +184,74 @@ static void fog()
 	st_default();
 }
 
+//the units' paths the scenes above leave to the unit benches (core_sim sees every unit through them , RTL.md 14)
+static void more()
+{
+	//rgba6 , stored tiles (2 - 5 , 5 - 7) , then a clear w/ alpha update only and z over them : CPEND w/ CMASK 0x00003F
+	//, ZPEND ; a rect over part of them loads colour through the merge (the tile engine's cm) , a poke into tile
+	//(5 , 7) flushes it (colour through the merge , z ZVAL : the tile engine's zv)
+	st_default();
+	bp(BP_PE_CTRL, 1 | 1 << 6);
+	rect(64, 160, 192, 256, 0.3f * 0xFFFFFF);
+	bp(BP_BLEND, 0x10);
+	bp(BP_CLEAR_AR, 0x5E20);
+	bp(BP_CLEAR_GB, 0x7090);
+	bp(BP_CLEAR_Z, 0x345678);
+	bp(BP_COPY_SRC, 64 | 160 << 10);
+	bp(BP_COPY_SIZE, 127 | 95 << 10);
+	bp(BP_COPY_DST, XFB >> 5);
+	bp(BP_COPY_STRIDE, 1280 >> 5);
+	op_clr(1 << 14 | 1 << 11);
+	bp(BP_BLEND, 0x18);
+	rect(100, 170, 150, 230, 0.2f * 0xFFFFFF);
+	gx_be_sw.sync();
+	gx_be_sw.poke(180, 240, false, 0xFF405060);
+	CHECK_EQ(gx_be_sw.peek(181, 241, true), 0x345678);
+	//a partial clear (off the tile edges : the copy's read-modify-write) , rgba6 w/ alpha only (rgb565 : the model
+	//isn't sw's for it , gx_model's mismatches)
+	bp(BP_BLEND, 0x10);
+	bp(BP_COPY_SRC, 330 | 170 << 10);
+	bp(BP_COPY_SIZE, 49 | 39 << 10);
+	op_clr(1 << 14 | 1 << 11);
+	bp(BP_BLEND, 0x18);
+	//texture copies (rgba8) : the box filter , gamma 1.7 and 2.2 , a filter that saturates ; an xfb copy w/ the y
+	//scale
+	st_default();
+	rect(500, 260, 620, 360, 0.3f * 0xFFFFFF);
+	bp(BP_COPY_SRC, 520 | 270 << 10);
+	bp(BP_COPY_SIZE, 63 | 31 << 10);
+	bp(BP_COPY_DST, CPY >> 5);
+	bp(BP_COPY_STRIDE, (8 * 64) >> 5);
+	op(BP_COPY, 6 << 4 | 1 << 9);
+	op(BP_COPY, 6 << 4 | 1 << 7);
+	op(BP_COPY, 6 << 4 | 2 << 7);
+	bp(BP_COPY_FILTER0, 63 | 63 << 6 | 63 << 12 | 63 << 18);
+	bp(BP_COPY_FILTER1, 63 | 63 << 6 | 63 << 12);
+	op(BP_COPY, 6 << 4);
+	op(BP_COPY, 6 << 4 | 1 << 9);
+	bp(BP_COPY_FILTER0, 21 << 12 | 22 << 18);
+	bp(BP_COPY_FILTER1, 21);
+	bp(BP_COPY_SIZE, 63 | 47 << 10);
+	bp(BP_COPY_DST, XFB >> 5);
+	bp(BP_COPY_STRIDE, 1280 >> 5);
+	bp(BP_COPY_YSCALE, 0xA0);
+	op(BP_COPY, 1 << 14 | 1 << 10 | 2 << 7);
+	//fog w/ range adjust far from its centre (|d| over 320 : the clamp)
+	bp(BP_FOG0, 127 << 11 | 0x155);
+	bp(BP_FOG0 + 3, 123 << 11 | 1 << 20 | 3 << 21);
+	bp(BP_FOG_COLOR, 0xFF2060);
+	bp(BP_FOG_RANGE, (342 + 620) | 1 << 10);
+	for (u32 i = 0; i < 5; i++)
+		bp(BP_FOG_RANGE_K + i, 0x120110 + i * 0x18010);
+	rect(10, 270, 290, 300, 0.4f * 0xFFFFFF);
+	bp(BP_FOG0 + 3, 0);
+	//a blend that saturates : one + one , the tev's colour 1 + rasc texc (clamped)
+	bp(BP_BLEND, 0x18 | 1 | 1 << 8 | 1 << 5);
+	bp(BP_TEV_COLOR, 12 | 8 << 4 | 10 << 8 | 15 << 12 | 1 << 19);
+	rect(300, 270, 420, 330, 0.1f * 0xFFFFFF);
+	st_default();
+}
+
 static int t_golden()
 {
 	fails = 0;
@@ -323,6 +393,7 @@ static int t_golden()
 	bp(BP_COPY_SRC, 0 | 1 << 10);
 	bp(BP_COPY_SIZE, 63 | 62 << 10);
 	op_clr(1 << 14 | 1 << 11);
+	more();
 	gx_be_sw.sync();
 	//reset , a draw after it
 	gx_be_sw.reset();
@@ -413,9 +484,9 @@ static int t_golden()
 	CHECK(seg_flags & GV_SI_RAMTEX);
 	//2 tlut loads + 1 preload
 	CHECK_EQ(n_tmem, 3);
-	//sync + 4 peeks (the fence once) , 2 pokes
-	CHECK_EQ(n_peek, 3);
-	CHECK_EQ(n_poke, 2);
+	//sync + 4 peeks (the fence once) , 2 pokes ; more()'s peek and poke
+	CHECK_EQ(n_peek, 4);
+	CHECK_EQ(n_poke, 3);
 	//the copy + clear w/ z elides the z store of the tiles inside its rect
 	CHECK(zd_seg && zd_copy);
 	CHECK(n_zdead_tiles > 0);
@@ -431,7 +502,7 @@ static int t_golden()
 		nfence += o == GV_OP_FENCE;
 	}
 	CHECK_EQ(nreset, 1);
-	CHECK_EQ(nfence, 3);
+	CHECK_EQ(nfence, 4);
 	//the textures were read : their bytes went to the model
 	CHECK(n_mem >= 5);
 	gx_be_sw.reset();

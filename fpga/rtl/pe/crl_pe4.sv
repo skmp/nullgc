@@ -263,7 +263,8 @@ module crl_pe4
   always_ff @(posedge clk)
     if (rst) a_hz <= 1'b0;
     else
-      a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fc || hz_fs) : a_v ? hz_ab || hz_ac || hz_as : f_v && (hz_fb || hz_fc || hz_fs);
+      a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fc || hz_fs) : a_v ? hz_ab || hz_ac || hz_as
+            : f_v && (hz_fb || hz_fc || hz_fs);
 
   logic [3:0][31:0] a_s;
   always_comb

@@ -83,7 +83,8 @@ module crl_board #(
   logic [31:0] aud_wd;
   logic [11:0] aud_level;
   crl_board_lw u_lw (
-    .clk(clk), .rst(rst), .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready), .wdata(wdata),
+    .clk(clk), .rst(rst), .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready),
+    .wdata(wdata),
     .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid),
     .araddr(araddr), .arlen(arlen), .arvalid(arvalid), .arready(arready), .rid(rid), .rdata(rdata), .rlast(rlast),
     .rvalid(rvalid),
@@ -133,7 +134,8 @@ module crl_board #(
   crl_board_lbuf u_lbuf (.wclk(clk), .we(lb_we), .wa(lb_wa), .wd(lb_wd), .rclk(ch), .ra(lb_ra), .rd(lb_rd));
   crl_board_vi u_vi (
     .clk(ch), .rst(rh), .cfg_on(vi_ctrl[0]), .cfg_dbl(vi_ctrl[1]), .cfg_w(vi_w), .cfg_h(vi_h), .req_t(req_t),
-    .req_line(req_line), .req_first(req_first), .done_t(done_t), .done_line(done_line), .w_frm(w_frm), .urun_t(urun_t), .line(line_h), .lb_ra(lb_ra),
+    .req_line(req_line), .req_first(req_first), .done_t(done_t), .done_line(done_line), .w_frm(w_frm), .urun_t(urun_t),
+    .line(line_h), .lb_ra(lb_ra),
     .lb_rd(lb_rd), .hd(hdmi_d), .hs(hdmi_hs), .vs(hdmi_vs), .de(hdmi_de)
   );
 

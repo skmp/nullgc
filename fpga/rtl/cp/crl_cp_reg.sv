@@ -1,13 +1,15 @@
 // crl_cp_reg: the cp's registers (docs/fpga/RTL.md 4.10, 4.15; COMMANDS.md 2) behind the register port: a single-beat
 // Avalon slave, a read's data a clock later (rg_rdv), APER_DATA and DBG_DATA through the executor (sl_*: the access
-// waits, rg_wait high until it is done). The base registers (RING_BASE / SIZE, GUEST_TOP / SIZE, TMEM_BASE,
-// EFB_BASE) ignore writes while RUN; IRQ_STATUS is write 1 to clear; PERF_CTRL 0x0BAD0000 clears the counters; a
-// SOFT_RESET (CTRL bit 1, self-clearing) clears WPTR, PERF and IRQ_STATUS here. r0's PERF set (4.10): 0 busy
-// clocks, 1 segments, 2 tiles, 3 prim refs, 26 copies, 27 TMEM loads, 28 setup drains, 29 state drains, 30 drain
-// clocks, 31 the cp's beats on the port; the others read 0. The counters live in a 16 x 32 LUT RAM, one updated a
-// clock in turn from a 4-bit count of its pulses since its last turn (a read adds that count: exact). After polly2-rtl polly2-de10nano/rtl/pvr_mmio.sv (the
-// hand decode, a read a clock later, waitrequest only for the accesses that wait). r0's DDR3 window (RTL.md 4.10): the
-// address registers keep bits 0-27 (bits 28-31 read 3; FENCE_ADDR 0 still 0), TMEM_BASE bits 20-27, EFB_BASE 22-27.
+// waits, rg_wait high until it is done). The base registers (RING_BASE / SIZE, GUEST_TOP / SIZE, TMEM_BASE, EFB_BASE)
+// ignore writes while RUN; IRQ_STATUS is write 1 to clear; PERF_CTRL 0x0BAD0000 clears the counters; a SOFT_RESET (CTRL
+// bit 1, self-clearing) clears WPTR, PERF and IRQ_STATUS here. r0's PERF set (4.10): 0 busy clocks, 1 segments, 2
+// tiles, 3 prim refs, 26 copies, 27 TMEM loads, 28 setup drains, 29 state drains, 30 drain clocks, 31 mem's beats on
+// the port (its beat); the others read 0. The counters live in a 16 x 32 LUT RAM, one updated a clock in turn from a
+// 4-bit count of its pulses since its last turn (a read adds that count: exact).
+// After polly2-rtl polly2-de10nano/rtl/pvr_mmio.sv (the hand decode, a read a clock later, waitrequest only for the
+// accesses that wait).
+// r0's DDR3 window (RTL.md 4.10): the address registers keep bits 0-27 (bits 28-31 read 3; FENCE_ADDR 0 still 0),
+// TMEM_BASE bits 20-27, EFB_BASE 22-27.
 module crl_cp_reg (
   input  logic        clk,
   input  logic        rst,

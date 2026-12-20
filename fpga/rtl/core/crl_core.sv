@@ -1,7 +1,8 @@
 // crl_core: every r0 unit in one clock (docs/fpga/RTL.md 6.15, 6.16): what the board instantiates and core_sim runs.
 // The wiring of 6.15 and nothing else: the zb inverter (pe.zb = !isp_hsr.zb: tile 0 goes into the PE's buffer 1 and
 // is SWAPped in), the idle ANDs (4.16), the invalidate mux (the copy's while it sends one, else the cp's) and the
-// reset OR (every unit but mem and the cp runs on rst || srst, the cp's SOFT_RESET).
+// reset OR (every unit but mem and the cp runs on rst || srst, the cp's SOFT_RESET: srst only after its gate saw
+// mem's idle, sgate holding tex_l1's and the copy's new bursts back till then).
 //   the stream   cp -> isp_raster -> isp_hsr -> tsp_att -> tev -> fog -> pe; tsp_att -> tex_addr -> tex_l1 ->
 //                tex_filt -> tev (texels), tex_filt -> tex_addr (itx), tev -> tex_addr (credits)
 //   setup store  the cp's port A to isp_raster, B to tsp_att (PR_LAT 2)
@@ -53,11 +54,12 @@ module crl_core #(
   localparam int TW  = 5 + TYW;
   localparam int NS  = PIPES * 4;
 
-  logic srst, urst;
+  logic srst /*verilator public_flat_rd*/, urst, sgate;
   assign urst = rst || srst;
 
   // ============================================================ cp
-  logic          pf_v /*verilator public_flat_rd*/, pf_rdy /*verilator public_flat_rd*/, pf_eot /*verilator public_flat_rd*/;
+  logic          pf_v /*verilator public_flat_rd*/, pf_rdy /*verilator public_flat_rd*/;
+  logic          pf_eot /*verilator public_flat_rd*/;
   logic          pf_flush /*verilator public_flat_rd*/;
   logic [5:0]    pf_prim;
   logic [1:0]    pf_slot;
@@ -69,9 +71,11 @@ module crl_core #(
   logic [1:0]    bp_slot;
   logic [31:0]   bp_d, st_isp;
   logic [23:0]   st_wmask;
-  logic          tc_v /*verilator public_flat_rd*/, tc_rdy /*verilator public_flat_rd*/, tc_swap /*verilator public_flat_rd*/, tc_cc, tc_zc, pe_busy;
+  logic          tc_v /*verilator public_flat_rd*/, tc_rdy /*verilator public_flat_rd*/;
+  logic          tc_swap /*verilator public_flat_rd*/, tc_cc, tc_zc, pe_busy;
   logic [23:0]   tc_cv, tc_zv;
-  logic          te_v /*verilator public_flat_rd*/, te_rdy /*verilator public_flat_rd*/, te_c, te_z, te_tbf /*verilator public_flat_rd*/, te_done /*verilator public_flat_rd*/, te_sc, te_sz;
+  logic          te_v /*verilator public_flat_rd*/, te_rdy /*verilator public_flat_rd*/, te_c, te_z;
+  logic          te_tbf /*verilator public_flat_rd*/, te_done /*verilator public_flat_rd*/, te_sc, te_sz;
   logic [1:0]    te_op /*verilator public_flat_rd*/;
   logic [8:0]    te_t /*verilator public_flat_rd*/;
   logic [23:0]   te_cm, te_cv, te_zv;
@@ -90,18 +94,20 @@ module crl_core #(
   logic [15:0]   tl_d;
   logic          front_idle, pipe_idle;
   // memory masters
-  logic [4:0]          m_rd /*verilator public_flat_rd*/, m_wait /*verilator public_flat_rd*/, m_wr, m_rv;
+  logic [4:0]          m_rd /*verilator public_flat_rd*/, m_wait /*verilator public_flat_rd*/;
+  logic [4:0]          m_wr /*verilator public_flat_rd*/;
+  logic [4:0]          m_rv;
   logic [4:0][31:0]    m_a;
   logic [4:0][7:0]     m_n;
   logic [4:0][127:0]   m_wd;
   logic [4:0][15:0]    m_be;
   logic [127:0]        m_rd_d;
-  logic                wr_idle, mem_idle, mem_beat;
+  logic                wr_idle, mem_idle /*verilator public_flat_rd*/, mem_beat;
 
   crl_cp #(.TYW(TYW)) u_cp (
     .clk, .rst, .rg_a, .rg_rd, .rg_wr, .rg_wd, .rg_wait, .rg_rdv, .rg_rd_d, .irq,
     .m_rd(m_rd[3]), .m_wr(m_wr[3]), .m_a(m_a[3]), .m_n(m_n[3]), .m_wd(m_wd[3]), .m_be(m_be[3]), .m_wait(m_wait[3]),
-    .m_rv(m_rv[3]), .m_rd_d, .wr_idle,
+    .m_rv(m_rv[3]), .m_rd_d, .wr_idle, .mem_idle, .m_beat(mem_beat), .sgate,
     .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush,
     .pra_re, .pra_slot, .pra_q, .pra_d, .prb_re, .prb_slot, .prb_q, .prb_d,
     .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask,
@@ -273,7 +279,8 @@ module crl_core #(
     .in_eot, .idle(fg_idle)
   );
 
-  logic          tb_re /*verilator public_flat_rd*/, tb_we /*verilator public_flat_rd*/, tb_z /*verilator public_flat_rd*/, tb_cw, tb_zw, pe_rb /*verilator public_flat_rd*/, pe_idle;
+  logic          tb_re /*verilator public_flat_rd*/, tb_we /*verilator public_flat_rd*/;
+  logic          tb_z /*verilator public_flat_rd*/, tb_cw, tb_zw, pe_rb /*verilator public_flat_rd*/, pe_idle;
   logic [7:0]    tb_a;
   logic [127:0]  tb_wd, tb_rd;
 
@@ -320,7 +327,7 @@ module crl_core #(
   assign m_be[1] = '0;
 
   crl_mem u_mem (
-    .clk, .rst, .m_rd, .m_wr, .m_a, .m_n, .m_wd, .m_be, .m_wait, .m_rv, .m_rd_d, .wr_idle, .idle(mem_idle),
+    .clk, .rst, .m_rd, .m_wr, .m_a, .m_n, .m_wd, .m_be, .gate(sgate), .m_wait, .m_rv, .m_rd_d, .wr_idle, .idle(mem_idle),
     .beat(mem_beat), .efb_base, .te_v, .te_rdy, .te_op, .te_t, .te_c, .te_z, .te_cm, .te_cv, .te_zv, .te_tbf, .te_done,
     .te_sc, .te_sz, .tb_re, .tb_we, .tb_z, .tb_a, .tb_wd, .tb_rd, .tb_cw, .tb_zw, .av_a, .av_n, .av_rd, .av_wr, .av_wd,
     .av_be, .av_wait, .av_rv, .av_rd_d

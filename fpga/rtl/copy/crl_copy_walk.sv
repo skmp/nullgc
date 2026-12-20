@@ -410,9 +410,12 @@ module crl_copy_walk
   logic trc;
   initial trc = $test$plusargs("trace");
   always_ff @(posedge clk)
-    if (trc && adv && issue) $display("walk: issue g %0d i %0d m %0d hh %0d a %0d %0d %0d d %012x %012x %012x seq %0d need %0d", g, i, m, hh, rf_a[0], rf_a[1], rf_a[2], rf_d[0], rf_d[1], rf_d[2], rf_lseq, need);
+    if (trc && adv && issue)
+      $display("walk: issue g %0d i %0d m %0d hh %0d a %0d %0d %0d d %012x %012x %012x seq %0d need %0d", g, i, m, hh,
+               rf_a[0], rf_a[1], rf_a[2], rf_d[0], rf_d[1], rf_d[2], rf_lseq, need);
   always_ff @(posedge clk)
-    if (trc && |rg_we) $display("walk: ring %0d.%0d.%0d %b %08x %08x", it6.ra[7], it6.ra[6:3], it6.ra[2:0], rg_we, gd6[0], gd6[1]);
+    if (trc && |rg_we)
+      $display("walk: ring %0d.%0d.%0d %b %08x %08x", it6.ra[7], it6.ra[6:3], it6.ra[2:0], rg_we, gd6[0], gd6[1]);
 `endif
 
   always_ff @(posedge clk)

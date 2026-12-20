@@ -17,8 +17,10 @@ bugs = [
  ('te_done before the port took the last beat', 'crl_mem_te.sv', "wc == '0 && !o_mw;", "wc == '0;"),
  ('the vi never granted', 'crl_mem_arb.sv', "if (q[0]) r[0] = 1'b1;", "if (1'b0) r[0] = 1'b1;"),
  ('the master taken this clock granted w/o room', 'crl_mem_arb.sv', "rrp(ok & ~(gr & {NM{!room}}), ", "rrp(ok, "),
- ('rd_idle w/ bursts outstanding', 'crl_mem_arb.sv', "assign rd_idle = !rf_v && m_rv == '0;", "assign rd_idle = m_rv == '0;"),
- ('idle w/ an op running', 'crl_mem.sv', "assign idle = rd_idle && wr_idle && te_rdy;", "assign idle = rd_idle && wr_idle;"),
+ ('nv_idle w/ bursts outstanding', 'crl_mem_arb.sv', "assign nv_idle = nq == '0 && m_rv[NM-1:1] == '0;", "assign nv_idle = m_rv[NM-1:1] == '0;"),
+ ('idle w/ an op running', 'crl_mem.sv', "assign idle = nv_idle && wr_idle && te_rdy;", "assign idle = nv_idle && wr_idle;"),
+ ('the gate w/o the burst it is inside', 'crl_mem_arb.sv', "assign gm     = {NM{gate}} & GM & ~lmo;", "assign gm     = {NM{gate}} & GM;"),
+ ('the gate only on the next grant', 'crl_mem_arb.sv', "assign rqv    = ((m_wr & WRM) | (m_rd & ~m_wr)) & ~gm;", "assign rqv    = (m_wr & WRM) | (m_rd & ~m_wr);"),
  ('beat w/o the write beats', 'crl_mem_arb.sv', "beat <= av_rv || (av_wr && !av_wait);", "beat <= av_rv;"),
 ]
 sel = [int(x) for x in sys.argv[2:]] if len(sys.argv) > 2 else range(len(bugs))

@@ -5,13 +5,16 @@
 // go back to that master a clock later (m_rv / m_rd_d registered, no data buffering: masters take every beat).
 // m_wait is low only for the granted master in a clock the stage is free. The grant is a register, decided from the
 // requests of the clock before (a request waits a clock at least), so m_wait is av_wait and flops only. wr_idle: no
-// write beat held here and no write burst open; rd_idle: no read burst outstanding and its last beat given; beat: a
+// write beat held here and no write burst open; nv_idle (below); beat: a
 // beat moved on the port the clock before (PERF 31). Only the masters in WRM write (the others' m_wr is ignored).
+// gate (the cp's SOFT_RESET): the masters in GM get no new burst (a write burst they are inside goes on to its last
+// beat); nv_idle: no read burst of a master but 0 outstanding and its last beat given (the VI's run on).
 // after polly2-rtl polly2-core/rtl/peel_core.sv (the order FIFO that routes beats by issue order)
 module crl_mem_arb #(
   parameter  int           NM  = 5,
   parameter  int           RQ  = 16,
   parameter  logic [NM-1:0] WRM = 5'b11010,
+  parameter  logic [NM-1:0] GM  = 5'b10100,
   localparam int           MW  = $clog2(NM)
 ) (
   input  logic                   clk,
@@ -22,11 +25,12 @@ module crl_mem_arb #(
   input  logic [NM-1:0][7:0]     m_n,
   input  logic [NM-1:0][127:0]   m_wd,
   input  logic [NM-1:0][15:0]    m_be,
+  input  logic                   gate,
   output logic [NM-1:0]          m_wait,
   output logic [NM-1:0]          m_rv,
   output logic [127:0]           m_rd_d,
   output logic                   wr_idle,
-  output logic                   rd_idle,
+  output logic                   nv_idle,
   output logic                   beat,
   output logic [NM-1:0]          o_mw,     // the stage holds a write beat of master i
   output logic [27:0]            av_a,
@@ -46,14 +50,18 @@ module crl_mem_arb #(
   logic [4:0]    left, bc;
   logic [$clog2(RQ):0] rq;
   logic          free, take, tw, room;
-  logic [NM-1:0] gr, rqv, ok, g;
+  logic [NM-1:0] gr, rqv, ok, g, gm, lmo;
+  logic [$clog2(RQ):0] nq;
 
-  // gr / gi: this clock's grant, decided the clock before (m_wait from flops and av_wait only)
+  // gr / gi: this clock's grant, decided the clock before (m_wait from flops and av_wait only); gm: the gated
+  // masters but the one inside its write burst (gate a flop)
+  always_comb for (int i = 0; i < NM; i++) lmo[i] = lock && lm == MW'(i);
+  assign gm     = {NM{gate}} & GM & ~lmo;
   assign free   = !(av_rd || av_wr) || !av_wait;
-  assign rqv    = (m_wr & WRM) | (m_rd & ~m_wr);
+  assign rqv    = ((m_wr & WRM) | (m_rd & ~m_wr)) & ~gm;
   assign take   = free && |(gr & rqv);
   assign tw     = |(gr & m_wr & WRM);
-  assign m_wait = ~(gr & {NM{free}});
+  assign m_wait = ~(gr & {NM{free}} & ~gm);
 
   // the next grant: the locked writer, else the VI, else the first asking after the last winner (this clock's
   // included: ga if this clock's grant is taken, gb if not) ; a read only w/ room in the route FIFO (and a master
@@ -77,7 +85,7 @@ module crl_mem_arb #(
   logic [NM-1:0] ga, gb;
   assign lk   = lock ? !(take && left == 5'd1) : take && tw && n1(m_n[gi]) != 5'd0;
   assign room = rq < ($clog2(RQ) + 1)'(RQ - 1);
-  assign ok   = (m_wr & WRM) | (m_rd & ~m_wr & {NM{room}});
+  assign ok   = ((m_wr & WRM) | (m_rd & ~m_wr & {NM{room}})) & ~({NM{gate}} & GM);
   assign rn   = take && gi != '0 ? gi : rr;
   assign ga   = rrp(ok & ~(gr & {NM{!room}}), gi != '0 ? gi : rr);
   assign gb   = rrp(ok, rr);
@@ -128,6 +136,7 @@ module crl_mem_arb #(
       lock  <= 1'b0;
       rr    <= MW'(NM - 1);
       rq    <= '0;
+      nq    <= '0;
     end else begin
       if (free) begin
         av_rd <= take && !tw;
@@ -136,6 +145,7 @@ module crl_mem_arb #(
       lock <= lk;
       rr   <= rn;
       rq   <= rq + ($clog2(RQ) + 1)'(take && !tw) - ($clog2(RQ) + 1)'(rf_pop);
+      nq   <= nq + ($clog2(RQ) + 1)'(take && !tw && gi != '0) - ($clog2(RQ) + 1)'(rf_pop && rf_q[MW+4:5] != '0);
       if (take) begin
         if (lock) left <= left - 1'b1;
         else begin
@@ -151,7 +161,7 @@ module crl_mem_arb #(
   endfunction
 
   assign wr_idle = !av_wr && !lock;
-  assign rd_idle = !rf_v && m_rv == '0;
+  assign nv_idle = nq == '0 && m_rv[NM-1:1] == '0;
   always_comb for (int i = 0; i < NM; i++) o_mw[i] = av_wr && om == MW'(i);
 
   // the route FIFO: a read's master and beats - 1, popped by its last beat

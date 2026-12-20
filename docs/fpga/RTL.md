@@ -9,8 +9,8 @@ Specs it builds on: [COMMANDS.md](COMMANDS.md) (commands, segments, ISP/TSP/PE s
 textures 10, copies 7.3), [CACHES.md](CACHES.md) (r0 sizing from Rayman 3), [MODEL.md](MODEL.md) (the C model,
 `fpga/model`), [SIM.md](SIM.md) (the Verilator bench), docs/hw/GX_PIXEL.md and GX_RASTER.md (the hardware rules).
 
-Nothing here has run on a board or been through Quartus. Area and timing numbers come from yosys and
-nextpnr-mistral with the calibration of section 9.
+Nothing here has run on a board. Area and timing numbers come from yosys and nextpnr-mistral with the calibration
+of section 9, but for the Quartus fits of the whole core and of board + core (9.4, `results/quartus_*.txt`).
 
 ## 1. Decisions
 
@@ -1135,7 +1135,7 @@ tile state, TMEM loads, the registers.
   tsp_att); the state port (4.2) to every unit; the PE's tile commands (`tc_*`, 4.9) and its dirty bits; the tile
   engine (4.12); the copy (4.14) and its tile state port (4.13); tex_l1's invalidates (kinds 0-2), its
   `guest_top`, `guest_fwd`, `tmem_base`; tex_filt's TLUT port (`tl_*`) and `guest_fwd`; `front_idle`,
-  `pipe_idle` (4.16); `srst` (soft reset, 6.15).
+  `pipe_idle` (4.16); `srst` (soft reset, 6.15), `sgate` (its gate, to mem), mem's `idle` and `beat` (PERF 31).
 - **How:**
   - **Registers:** COMMANDS.md 2 plus 4.10's (DBG, the r0 PERF set); RING_WPTR is the doorbell. APER_DATA: a
     read waits for the word (`rg_rdv` late); x >= 640 or y >= 528 reads 0 / ignores a write; a write to a tile
@@ -1200,9 +1200,13 @@ tile state, TMEM loads, the registers.
   - **FENCE:** FENCE_DONE = value; FENCE_ADDR != 0: the value written there (a beat w/ 4 byte enables) after
     `wr_idle`; FLAGS bit 0: IRQ_STATUS bit 0. **MARK:** counted (PERF 0 ... and the bench's frame mark).
   - **Errors** (COMMANDS.md 11.5): stop fetching, STATUS.ERROR and the code, ERR_INFO (the command's ring offset),
-    ERR_DATA, IRQ_STATUS bit 1. **SOFT_RESET** (CTRL bit 1): stop issuing, raise `srst` (6.15), wait for mem to
-    finish its bursts, then RPTR = WPTR = 0, PERF, ERROR, IRQ_STATUS cleared, the tile states as EFB_RESET (a
-    340-clock pass, BUSY), the TLUT zeroed, tex_l1 invalidated (kind 2). Power-on reset does the same.
+    ERR_DATA, IRQ_STATUS bit 1. **SOFT_RESET** (CTRL bit 1): the gate: no new request of the cp's, no new tile
+    engine op or COPY hand over, `sgate` to mem (tex_l1 and the copy get no new burst; a write burst goes on to
+    its last beat), at least 256 clocks and until mem's `idle` (every burst of masters 1-4 finished, the tile
+    engine free) and the cp's own reads are done; then 16 clocks of `srst` (6.15: the units' reset; the units run
+    on through the gate, so a read they asked for comes back to the unit that asked), then RPTR = WPTR = 0, PERF,
+    ERROR, IRQ_STATUS cleared, the tile states as EFB_RESET (a 340-clock pass, BUSY), the TLUT zeroed, tex_l1
+    invalidated (kind 2). Power-on reset does the same.
   - The per tile state is a RAM of 340 x (74 + 8) bits (5 M10K at 512 x 20).
 - **Params:** `SETUP_SLOTS` 64, `PRIM_OUT` 8 (as built), `PR_LAT` 2, `TS_LAT` 2, `TYW` 5. STATE_SLOTS is 4 (every slot field
   is 2 bits). **Rate:** a ref a clock out when records are ready; on an idle port a 51-word record every 14
@@ -1261,7 +1265,8 @@ tile state, TMEM loads, the registers.
     RAM apart; the power-on / SOFT_RESET pass sets every tile pending as EFB_RESET. The copy's reads and the cp's
     own share the port; the cp keeps its own read's word (`tsx`).
   - **FENCE's IRQ_STATUS bit 0** needs IRQ_EN (COMMANDS.md 7.6: "if FLAGS bit 0 and IRQ_EN"), as built.
-  - **COPY** waits for `wr_idle` and `pipe_idle` (no tex_l1 idle input). PERF 31 counts the cp's own beats.
+  - **COPY** waits for `wr_idle` and `pipe_idle` (no tex_l1 idle input). PERF 31 counts mem's `beat` (every
+    beat on the port).
     A PERF read waits 2 clocks (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
   - **Rate:** a ref every 2-4 clocks from a loaded record (the dispatcher's states); a state slot resolved in 2
     clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` drain often (`cp_rand_big`: 130,866
@@ -1316,9 +1321,11 @@ tile state, TMEM loads, the registers.
   Of the text's planted bugs, `& 0xFFF` on the TLUT entry can't be written (the index is 12 bits wide); the
   setup slot ones are caught only w/ `SETUP_SLOTS` 8 (`cp_s8_*`).
 
-- **Numbers** (`fpga/synth/results/cp.txt`, `synth.sh --pnr --seeds 3`): 4,228 ALM (4,304 w/ whole LABs), 5,073
-  FF, 67 M10K, 0 DSP; 9.0 LUT levels; nextpnr-mistral 66.2 / 60.8 / 63.5 MHz (seeds 1-3, median 63.5). **Over
-  budget** (3,000 ALM) by 1,304 and a level over the 8-level rule: see Open. The first netlist that passed the
+- **Numbers** (`fpga/synth/results/cp.txt`, `synth.sh --pnr --seeds 3`, again after the drain SWAP fix and the
+  SOFT_RESET gate, 14): 4,219 ALM (4,295 w/ whole LABs), 5,074 FF, 67 M10K, 0 DSP; 9.0 LUT levels; nextpnr-mistral
+  72.3 / 33.6 / 70.5 MHz (seeds 1-3, median 70.5; the SWAP fix alone gave 10.0 levels, the gate's netlist 9.0 again).
+  Quartus (9.4, in the core): 4,736 ALMs, the worst slack of the core (-4.09 ns). **Over budget** (3,000 ALM) by
+  1,295 and a level over the 8-level rule: see Open. The first netlist that passed the
   tests was 6,230 ALM, 1 DSP and 25 levels; registering the requests (the ring's next burst, a token arbiter, the
   read beats, the write addresses), the state slot match (2 clocks), phase 1's size (2 stages), the PERF counters
   in a LUT RAM and the group pointers in one (a 16-clock plan) gave 5,389 and 13 levels. Then (the review): the
@@ -1344,8 +1351,10 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
   `mdl_tile_flush`.
 - **In / out:** masters (4.11): 0 board VI (read), 1 the tile engine (inside mem), 2 tex_l1 (read), 3 cp, 4 copy;
   the tile engine port (4.12) and the PE's other buffer (`tb_*`, 4.9: `TB_LAT` 2, `tb_cw`, `tb_zw`); `efb_base`;
-  `wr_idle`; `idle` (no read burst outstanding and its last beat given, `wr_idle`, the tile engine free: what the
-  cp's SOFT_RESET waits for before `srst` lets go, 6.12, 6.15, as mem itself runs on `rst` only); `beat` (a beat
+  `wr_idle`; `gate` (the cp's `sgate`: tex_l1 and the copy, `GM`, get no new burst, a write burst they are inside
+  goes on); `idle` (no read burst of masters 1-4 outstanding and its last beat given, the VI's run on; `wr_idle`;
+  the tile engine free: what the cp's SOFT_RESET gate waits for before `srst`, 6.12, 6.15, as mem itself runs on
+  `rst` only); `beat` (a beat
   moved on the port the clock before: PERF 31, 4.10); the port: `av_a` (28: the 16-byte word address, phys >> 4), `av_n` 8, `av_rd`, `av_wr`, `av_wd` 128,
   `av_be` 16, `av_wait`, `av_rv`, `av_rd_d` 128 (polly2 `sysmem.sv`'s `vbuf` port, the F2SDRAM 128-bit port
   through `f2sdram_safe_terminator`).
@@ -1354,7 +1363,9 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
     masters 1-4 round robin at burst grain. A write burst keeps the grant for its beats. Reads: a FIFO of (master,
     beats) a burst taken (16 deep) routes `av_rv` beats back in order; there is no read data buffering (4.11:
     masters take their beats). `m_wait` is high for every master but the granted one. `wr_idle`: no write beat
-    held in mem or its register stage.
+    held in mem or its register stage. `gate`: the masters in `GM` (2, 4) are left out of the grant and of `take`
+    (so of `m_wait` too) but for the one inside its write burst (`lock`); a count of the read bursts of masters 1-4
+    in the route FIFO (`nq`) gives `idle`.
   - **Tile engine:** LOAD reads the plane's rows in bursts of 32 beats (4 rows) from EFB_BASE (+0x200000 for z) +
     t * 4096 and writes each beat into `tb` (`tb_a` = the beat index y * 8 + x / 4, 4 pixels of 32 bits), the
     colour merged with `te_cm` / `te_cv`, as it arrives (`tb` has no stall); STORE reads `tb` (its dirty bits
@@ -1416,8 +1427,11 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
     after `te_tbf` or outside an op, and STORE's dirty bits changed after the op's start (ignored); no master's
     request waits over 20,000 clocks (the longest seen: 2,000, `mem_deep`) and none is still asking at the end,
     every master served; a tile in DDR3 equal to the expected image as its op starts (a stray write into it would
-    otherwise hide in the op's snapshot); `idle` only with no beat owed, no write beat held and no op, and high at
-    the end; `beat` = the clocks the port moved a beat. `crl_mem_arb` asserts a read taken with the route FIFO
+    otherwise hide in the op's snapshot); `idle` only with no beat owed to masters 1-4, no write beat held and no
+    op, and high at the end; `beat` = the clocks the port moved a beat; the gate now and then (but `mem_rate`) as
+    the cp's SOFT_RESET drives it (no new cp request or tile engine op under it, off 200-2,200 clocks on at
+    `idle`): tex_l1 and the copy take no new burst under it, and a write burst they are inside must go on (else
+    `idle` never comes and they starve). `crl_mem_arb` asserts a read taken with the route FIFO
     full. No golden
     vectors: mem has no model function and no hook reaches it.
   - **Planted bugs** (`fpga/sim/mem/plant.py`; failures of `mem_fuzz` seeds 1-3 at 400 ops, `--deep` seed 1 at 400
@@ -1426,21 +1440,24 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
 
     | bug | s1 | s2 | s3 | deep | rate |
     |-----|---:|---:|---:|---:|---:|
-    | the route FIFO's master swapped as it fills | 1307519 | 835351 | 842566 | 1502517 | 69795 |
-    | a write burst's grant released a beat early | assert | assert | assert | assert | assert |
-    | the merge's CMASK inverted | 178473 | 193789 | 162165 | 179029 | 116533 |
-    | tile 320 moved as 32 rows (a 17th row of a bottom tile) | 1841 | 409 | 1464 | 433 | 520 |
-    | a STORE ignoring `tb_zw` | 9794 | 7937 | 7650 | 6877 | 4348 |
-    | `wr_idle` w/o the open burst | 4566 | 4171 | 4827 | 4842 | 0 |
-    | `te_done` before the port took the last beat | 48 | 128 | 260 | 4 | 36 |
+    | the route FIFO's master swapped as it fills | 993 | 3400 | 608707 | 1716686 | 69795 |
+    | a write burst's grant released a beat early | 1945 | 1857 | 89 | assert | assert |
+    | the merge's CMASK inverted | 175437 | 192285 | 183589 | 189213 | 116533 |
+    | tile 320 moved as 32 rows (a 17th row of a bottom tile) | 929 | 265 | 1073 | 400 | 520 |
+    | a STORE ignoring `tb_zw` | 6243 | 9665 | 8069 | 8079 | 4348 |
+    | `wr_idle` w/o the open burst | 4089 | 3618 | 3909 | 3662 | 0 |
+    | `te_done` before the port took the last beat | 52 | 128 | 264 | 12 | 36 |
     | the VI never granted | 3 | 3 | 3 | 3 | 4 |
     | the master taken this clock granted w/o route FIFO room | 0 | 0 | assert | assert | assert |
-    | `rd_idle` w/ bursts outstanding | 1732 | 2264 | 2836 | 292 | 90 |
-    | `idle` w/ an op running | 0 | 0 | 0 | 1 | 1 |
+    | `nv_idle` w/ bursts outstanding | 2850 | 3235 | 6533 | 2792 | 85 |
+    | `idle` w/ an op running | 2898 | 7118 | 8133 | 18261 | 421 |
+    | the gate w/o the write burst it is inside (lock) | 10 | 5 | 5 | 5 | 0 |
+    | the gate only on the next grant (not on `take`) | 2 | 6 | 32446 | 2 | 0 |
     | `beat` w/o the write beats | 1 | 1 | 1 | 1 | 1 |
 
-  - **Synthesis** (`results/mem.txt`): 441 ALM (447 w/ whole LABs), 688 FF, 3 M10K, 0 DSP, 7.1 levels, nextpnr-mistral
-    99.9 MHz (the median of seeds 1-3: 103.8, 98.2, 99.9), routed. Under its budget by 553 ALM and 5 M10K; the
+  - **Synthesis** (`results/mem.txt`, again w/ the gate and `nv_idle`, 14): 448 ALM (454 w/ whole LABs), 693 FF,
+    3 M10K, 0 DSP, 8.0 levels, nextpnr-mistral 110.2 MHz (the median of seeds 1-3: 97.3, 111.4, 110.2), routed
+    (before the gate: 447, 7.1 levels, 99.9 MHz). Under its budget by 553 ALM and 5 M10K; the
     ledger (AREA.md, regenerated on the base branch after the merge) comes to 35520 ALM, 84.8%, with mem's result
     and the other wave 2 units at budget.
 
@@ -1647,7 +1664,7 @@ Who drives what between the units, in crl_core (6.16). Every port below is named
 | tex_l1 `inv_*` | cp, or the copy while a COPY runs | a mux on the copy's busy; `inv_rdy` to the owner |
 | tex_l1 `guest_top`, `guest_fwd`, `tmem_base` | cp's registers | static while RUN |
 | mem masters 0-4 | board VI (`vi_*`), tile engine, tex_l1 `m_*`, cp, copy | 4.11, 6.13 |
-| every unit's `rst` | `rst \|\| srst` | the cp's soft reset (6.12), held 16 clocks after mem finished its bursts (mem's `idle`); mem, the cp's registers and the board use `rst` only |
+| every unit's `rst` | `rst \|\| srst` | the cp's soft reset (6.12): `srst` 16 clocks, only after the gate saw mem's `idle` (`sgate` to mem's `gate` holds tex_l1's and the copy's new bursts back till then); mem, the cp's registers and the board use `rst` only |
 | `front_idle`, `pipe_idle` | the units' `idle` (4.16) | the glue adds an `idle` output to isp_raster, isp_hsr, tsp_att, tex_addr, tex_filt, tev and pe (tex_l1 has one): a few flops each, in the units' own files, by the core agent |
 
 What the wave 1 units assume and the cp now guarantees: a state slot is loaded only with none of its words in any
@@ -1717,7 +1734,7 @@ any warning, which moves between Verilator versions).
 ### 7.5 The full-core bench (`fpga/sim/core`, `core_sim`)
 
     core_sim file.ngv [-q] [-v] [--dump dir] [--frames n] [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f]
-                      [--fwd 0|1] [--model] [--max-clk n] [--seed n]
+                      [--fwd 0|1] [--model] [--max-clk n] [--seed n] [--sr n[:k]]
 
 crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COMMANDS.md 12), DDR3 in C.
 
@@ -1750,6 +1767,11 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
     states cleared (GOLDEN.md 4.7).
   The summary line `core_sim: <file> : <checks> checks , <n> mismatches` (the ctests match it), the first 20
   mismatches with tile, x, y, plane, DUT and expected words.
+- **`--sr n:k`:** a SOFT_RESET in the run: from clock n, between records, the bench steps up to 20,000 clocks
+  for a copy write beat taken (k 0), a tex_l1 or copy read taken (k 1) or any clock (k 2), then writes CTRL
+  bit 1; the reset must finish (STATUS.IDLE in 400,000 clocks, RPTR = WPTR = 0, no ERROR) with mem's `idle` high
+  every clock `srst` is (no burst of masters 1-4 in flight: a mismatch otherwise), then the vector runs again
+  from its start, every check bit for bit.
 - **`--model`:** gx_model runs the same records alongside; at a tile mismatch the bench prints the model's word
   too and which units' outputs it can tell apart (the model's tile against the expected one: a model bug, else the
   DUT's).
@@ -1768,11 +1790,13 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
   is polled, not watched).
 - **ctests** (labels as 7.1): `core_lint` (fails on any warning: glue_lint's rule for the whole core),
   `core_board_lint` (crl_board with `CORE_STUB` 0 and the real core); `core_unit` (the `gx_golden` vectors, `unit`), `core_unit_slow`
-  (`--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5`), `core_unit_fwd` (`--fwd 1`), `core_xr`; `core_cube_tex`,
+  (`--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5`), `core_unit_fwd` (`--fwd 1`), `core_xr`, `core_sr_wr`
+  (`--sr 200000:0` on a 150:400, 70% wait DDR3: a SOFT_RESET between a copy's write beats), `core_sr_rd`
+  (`--sr 1300000:1`, 150:400, 50% waits: reads in flight), `core_sr_any` (`--sr 500000:2 --fwd 1`); `core_cube_tex`,
   `core_fbo`, `core_3D_Light1`, `core_240p_menu` (`full`, recorded at test time as `sim_*`, each with its own DDR3
   timing or GUEST_FWD 1). Pass: 0 mismatches. A vector that ends inside a record, or without its END (or whose END
   record count is not the stream's), is a mismatch: a vector being recorded again under a run passed on the checks
-  before the cut; `core_cut` (the unit vectors cut inside a record and w/o END, both must fail).
+  before the cut; `core_cut` (the unit vectors cut inside a record at half the file and w/o END, both must fail).
 - **Rayman 3 (local only):** vectors recorded with `nullGC_headless --cpu jit --gx-inline --disc <image> [--input
   pads] --gx-golden <r3vec>/<name>.ngv --gx-golden-frames <f>:2` into `nullgc-build/rtl-scratch/r3vec/`, run with
   `core_sim -q --dump <r3vec>/rtl/<name>`; only numbers (checks, mismatches, clocks a frame, port MB a frame, the sim's
@@ -1799,6 +1823,10 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
 - Memories: a memory w/ `(* ramstyle = "M10K" *)` is mapped to M10K whatever its depth (`m10k.txt`, yosys's
   rules w/o the efficiency floor), so wide shallow stores need not take MLAB (half an ALM a 32x1 cell in the
   estimate); others as yosys chooses.
+- `fpga/synth/core.sh [--board] [synth.sh options]`: the whole core (`crl_core`, the files of the core bench's
+  `core_rtl`), or with `--board` crl_board around it (`CORE_STUB` 0, `SYNTH_1CLK` 1, key `board_core`), w/ a
+  12 GB cap: yosys runs out at the default 6 GB on the whole core (`std::bad_alloc` in AUTONAME).
+- `fpga/synth/quartus.sh [--board] [--save] [--report]`: the Quartus fit of the same tops (9.4).
 - Host limits: each job runs under `nice`, a 6 GB address-space cap (`NGC_SYNTH_MEM`), and at most 2 at a time
   on the host (`flock` on `NGC_SYNTH_LOCK`.0 / .1, default `/tmp/ngc-synth.lock`). yosys on a wave 1 module
   takes seconds; nextpnr-mistral 10-60 s and 1.3-1.7 GB.
@@ -1840,7 +1868,7 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
   ("1.1V 100C timing corner of sx120f", `mistral/delay.cc`) and routing delays from Mistral's analogue simulation
   of the routing nodes; it is not Quartus' model and does not know the DSP blocks (nextpnr-mistral has no DSP
   bels: the harness maps products to logic). Its fmax is a relative number. **No fmax in this repository is a
-  Quartus number.**
+  Quartus number** but `results/quartus_*.txt` (9.4) and copy's cross-check (6.11).
 - nextpnr-mistral's utilization counts `MISTRAL_COMB` cells (half ALMs) and flip-flops, not packed ALMs; at
   a few % of the device it spreads cells out, so a packed ALM count from its placement means little.
 
@@ -1863,8 +1891,8 @@ The Quartus numbers are polly2's own claims (commit messages; its standalone tim
 - nextpnr-mistral reads 0.56-0.80 of what Quartus reached on these stages, so **80 MHz in nextpnr-mistral is
   100 MHz or more in Quartus** at the worst of these data points (75 MHz would be 94 MHz there); 8 levels or less
   in `depth.py` is the other bound.
-  Three points, all Quartus claims from commit messages: treat it as a rule of thumb, and add a Quartus run of
-  one wave 1 module when a Quartus host is available.
+  Three points, all Quartus claims from commit messages: treat it as a rule of thumb. The whole core's Quartus
+  fit (9.4) is the first point of our own: 69.1 MHz in Quartus where its units read 41-110 MHz alone in nextpnr.
 - crl_pe / crl_tpe, as SIM.md 3 expected, are far from 100 MHz in one stage (27-28 levels): the pe module
   pipelines them.
 - Soft products: an 8x8 product in logic is 112-121 yosys LUT cells (about 56-62 estimated ALMs, booth or not)
@@ -1889,6 +1917,41 @@ places those products as logic (tsp_att alone is 17k COMB cells that way), which
 Results in `fpga/synth/results/fit.txt`, `fit_stub.txt` (the ledger does not read them), as the flow writes them:
 `NGC_PNR_TIMEOUT=60 fit.sh --pnr --save`, `NGC_PNR_TIMEOUT=30 fit.sh --stub --pnr --save`; a crl_fit result has a
 `levels by unit:` line (`depth.py --per`). Numbers: section 13.
+
+### 9.4 Quartus (`fpga/synth/quartus.sh`)
+
+    fpga/synth/quartus.sh [--board] [--save] [--report] [-o dir]
+
+Quartus Prime 25.1 Lite (it has the 5CSEBA6U23I7) on this host: sv2v's netlist of crl_core (or crl_board around
+it, `--board`: `SYNTH_1CLK` 1, `CORE_STUB` 0), every port but `clk` a virtual pin (the real top has the board's
+pins and the HPS atoms, not these), `clk` 10 ns, `quartus_sh --flow compile`. The result (`results/quartus_core.txt`,
+`quartus_board.txt`; the ledger does not read them): the fit's ALMs needed, registers, M10K, DSP blocks, the worst
+slow model's setup slack and its fmax (1000 / (10 - slack)), the ALMs of each unit (the fit's entity table, and
+the top's own: the glue and the virtual pins), each unit's worst setup slack (`quartus_sta`'s default model, the
+paths that end in it) and where the 100 worst paths end. One of synth.sh's two slots; about 16 minutes and 4 GB.
+Unlike nextpnr-mistral it places the products in DSP blocks and packs LABs itself, so it settles what 9.1-9.3
+could only estimate:
+
+- **crl_core** (`results/quartus_core.txt`): fits, **38,012 ALMs (91%)**, 47,126 registers, 435 M10K (79%:
+  Quartus takes M10K for memories yosys left in MLAB), 30 DSP blocks; **69.1 MHz** (slack -4.48 ns at 10 ns).
+  The flow's estimate of the same core is 36,276 ALMs w/ whole LABs: Quartus is 5% over it on the whole core,
+  where 9.2 had it under on polly2's stages. By unit (Quartus ALMs, the flow's in brackets): tev 6,622 (3,360),
+  cp 4,736 (4,295), tsp_att 4,243 (4,051), pe 3,811 (5,316), tex_addr 3,367 (3,309), copy 3,355 (3,925),
+  tex_l1 3,195 (3,551), tex_filt 3,120 (3,914), isp_hsr 2,143 (1,618), fog 1,370 (1,319), isp_raster 1,276
+  (1,482), mem 446 (454), the top's own 326 (the glue and 605 virtual pins). The tev is twice the flow's number
+  (its products and lane RAMs as Quartus maps them; open). Worst setup slack by unit: cp -4.09 ns, tex_addr
+  -3.68, tex_l1 -3.02, tex_filt -1.91, tev -1.80, copy -1.76, pe -1.50, isp_hsr -1.38, fog -1.38, isp_raster
+  -0.99, tsp_att -0.86, mem +0.01: every unit but mem misses 100 MHz, the cp most (`crl_cp_st`'s group pointer
+  into `crl_cp_mm`'s request address: the 100 worst paths).
+- **board + core** (`results/quartus_board.txt`): fits, **38,617 ALMs (92%)**, 48,407 registers, 446 M10K (81%),
+  30 DSP blocks; **70.4 MHz** (slack -4.20 ns). The core 37,644 of it, the board's units 708 (vi 299, vif 224, lw
+  117, aud 67) and its top 265 (the virtual pins, 527); the board's own paths all meet 10 ns (its worst +0.87 ns,
+  the lw bridge), the 100 worst end in the core. The real top (crl_de10: pins, the HPS atoms, the PLL) loses the
+  virtual pins and adds polly2's terminator and the PLL.
+- **What it says:** the design fits the device (8% left, where the 85% ledger rule wanted 15%), and it runs at
+  about 70 MHz, not 100: the units' nextpnr numbers (41-110 MHz) were the right warning. The flow's ALM estimate is
+  near Quartus' on the whole design (37,113 against 38,617 for board + core, 4% under), not the 2.5x over-count
+  of 9.2's logic products.
 
 ## 10. What comes from polly2-rtl
 
@@ -2096,39 +2159,43 @@ shown: nextpnr-mistral cannot place wave 1 alone.
 
 The five wave 2 branches (mem, board, fog, copy, cp) merged on `skmp/rtl-r0` (`--no-ff`; conflicts only in
 `mdl_fuzz.cpp`, both export blocks kept, and AREA.md, made again by `ledger.py`), then crl_core (6.16) and
-`core_sim` (7.5) built on them. Every number is the flow's (9.1: yosys estimate, nextpnr-mistral), not Quartus.
+`core_sim` (7.5) built on them. Every number is the flow's (9.1: yosys estimate, nextpnr-mistral) but the Quartus
+fits of the core and of board + core (9.4).
 
 **Modules against budget** (AREA.md; ALMs with whole LABs):
 
 | Module | ALM / budget | M10K / budget | DSP | LUT levels | fmax (nextpnr) |
 |---|---|---|---|---|---|
-| isp_raster | 1,486 / 1,500 | 0 / 0 | 5 | 8.7 | 63.9 * |
-| isp_hsr | 1,608 / 2,600 | 23 / 36 | 0 | 7.0 | 97.8 |
-| tsp_att | 4,038 / 4,200 | 71 / 72 | 13 | 8.0 | 62.9 * |
-| tex_addr | 3,292 / 2,800 | 30 / 30 | 0 | 9.0 | 70.9 |
-| tex_l1 | 3,567 / 2,600 | 48 / 52 | 0 | 10.0 | 55.0 |
-| tex_filt | 3,919 / 3,400 | 32 / 34 | 0 | 8.0 | 86.8 |
-| tev | 3,356 / 3,100 | 16 / 18 | 0 | 8.0 | 81.4 |
-| pe | 5,307 / 5,800 | 24 / 24 | 0 | 7.4 | 83.4 |
+| isp_raster | 1,482 / 1,500 | 0 / 0 | 5 | 8.8 | 62.7 * |
+| isp_hsr | 1,618 / 2,600 | 23 / 36 | 0 | 7.0 | 100.3 |
+| tsp_att | 4,051 / 4,200 | 71 / 72 | 13 | 8.0 | 64.1 * |
+| tex_addr | 3,309 / 2,800 | 30 / 30 | 0 | 9.0 | 61.9 |
+| tex_l1 | 3,551 / 2,600 | 48 / 52 | 0 | 10.0 | 41.5 |
+| tex_filt | 3,914 / 3,400 | 32 / 34 | 0 | 8.0 | 87.8 |
+| tev | 3,360 / 3,100 | 16 / 18 | 0 | 8.0 | 74.3 |
+| pe | 5,316 / 5,800 | 24 / 24 | 0 | 7.6 | 83.5 |
 | fog | 1,319 / 700 | 1 / 1 | 0 | 8.0 | 91.6 |
 | copy | 3,925 / 2,000 | 3 / 4 | 0 | 13.0 | 63.7 |
-| cp | 4,304 / 3,000 | 67 / 70 | 0 | 9.0 | 63.5 |
-| mem | 447 / 1,000 | 3 / 8 | 0 | 7.1 | 99.9 |
+| cp | 4,295 / 3,000 | 67 / 70 | 0 | 9.0 | 70.5 |
+| mem | 454 / 1,000 | 3 / 8 | 0 | 8.0 | 110.2 |
 | board | 955 / 2,800 | 11 / 16 | 0 | 6.0 | 112.5 |
-| **ledger** | **37,523 / 35,500 (89.5%)** | 329 (59.5%) | 18 | | |
+| **ledger** | **37,549 / 35,500 (89.6%)** | 329 (59.5%) | 18 | | |
 
 \* the DSP products as logic (13). Over budget: tex_addr, tex_l1, tex_filt, tev (wave 1, 13), fog +619, copy
 +1,925, cp +1,304. The ledger is 1,900 ALMs over the 85% line (35,623).
 
-**Whole core** (`synth.sh core crl_core <files>`; `results/core.txt`, informational, not a ledger key): 35,628
-estimated ALMs, 36,261 with whole LABs (86.5% of the device), 38,953 FF, 317 M10K (57%), 3,054 MLAB cells (216
-LABs), 18 DSP blocks, 13.0 LUT levels at its worst. The twelve units' results sum to 36,568 (whole LABs) and 317
-M10K: the core is 307 ALMs under its parts (yosys shares and drops logic across the ports once flattened), so the
-glue (the `zb` inverter, the idle ANDs, the inv mux, the reset OR) is lost in that, well under 100. crl_board with
-the real core (`CORE_STUB` 0, `SYNTH_1CLK` 1; scratch only): 36,502 ALMs, **37,135 with whole LABs, 88.6%**,
-40,495 FF, 328 M10K (59%), 18 DSP, 14.0 levels. Place and route (`--pnr`, `NGC_PNR_TIMEOUT` 40, nextpnr-mistral, products as logic: it has
-no DSP bels): crl_core is 79,520 of 83,820 COMB cells (94%), 39,558 FF, 317 M10K, and the placer stops after about
-40 minutes (`Unable to find legal placement`), as the wave 1 fit did at 76% (13). No fmax.
+**Whole core** (`core.sh --save`, 8: `results/core.txt`, informational, not a ledger key; it needs the 12 GB cap
+core.sh asks, yosys stops at the default 6 GB): 35,643 estimated ALMs, 36,276 with whole LABs (86.6% of the
+device), 38,960 FF, 317 M10K (57%), 3,054 MLAB cells (216 LABs), 18 DSP blocks, 13.0 LUT levels at its worst.
+The units' results sum to about 300 ALMs more: yosys shares and drops logic across the ports once flattened
+(mem's unused outputs among it), so this does not bound the glue; Quartus' entity table does (9.4: the top's own
+326 ALMs, the 605 virtual pins in them). Board + core (`core.sh --board --save`, `results/board_core.txt`:
+`CORE_STUB` 0, `SYNTH_1CLK` 1): 36,480 ALMs, **37,113 with whole LABs, 88.6%**, 40,502 FF, 328 M10K (59%), 18
+DSP, 13.1 levels. nextpnr-mistral cannot place the core (`--pnr`, `NGC_PNR_TIMEOUT` 40: 79,520 of 83,820 COMB
+cells, 94%, `Unable to find legal placement` after about 40 minutes), but synth.sh's harness maps all 22
+products to logic (`-nodsp`; tsp_att's alone are 17k COMB cells), so that is the flow's limit, not a fit
+verdict. **Quartus** (9.4) is the verdict: the core fits at 38,012 ALMs (91%) and 69.1 MHz; board + core at
+38,617 (92%) and 70.4 MHz.
 
 **core_sim** (7.5; Verilator 5.032, `-O3`, `CORE_THREADS` 2): every program 0 mismatches, bit for bit against
 the model (tiles, guest RAM including every copy's bytes, TMEM, aperture, registers):
@@ -2188,20 +2255,56 @@ cube_tex, fbo, 3D_Light1, 240p_menu; "abort" a `$error` / assertion in a unit):
   slow and forwarded timings). One run cut short (its vector recorded again under it) passed on its first 1,204
   checks; core_sim now fails a vector without its END (7.5).
 
-**Tests.** `-DNGC_WERROR=ON` RelWithDebInfo clean; `ctest -L sim` 201 / 201, `-L unit` 183 / 183, `-L fpga`
-(without gx_study) 217 / 217; `scripts/format_check.sh` clean.
+**Review fixes** (the second review of the branch):
+
+- **SOFT_RESET hung the core** when it came between a copy's two write beats: `srst` reset the copy at once, its
+  `m_wr` dropped mid burst, mem's arbiter kept `lock` (it waits for the locked master's last beat) and shut every
+  master out, the VI too, and the gate waited for `wr_idle` for ever (`core_sim --sr`, old RTL: "SOFT_RESET never
+  finished" on 3 of 4 DDR3 timings with 70-90% waits). And the units left reset with their reads in flight (the
+  gate did not wait on mem's `idle`, which nothing read): stale beats into a fresh copy and tex_l1 (67-398
+  mismatches on the vector run again after the reset). Now (6.12, 6.13, 6.15) the gate holds the cp's requests,
+  its tile engine ops and COPY hand over, and mem's new bursts for tex_l1 and the copy (`sgate` -> mem's `gate`,
+  a write burst going on), the units run on, and `srst` (16 clocks, the units' reset) comes only after mem's
+  `idle` (no burst of masters 1-4, the VI's run on). PERF 31 is mem's `beat`. Tests: `mem_fuzz` gates now and
+  then as the cp does (two new planted bugs fail it); `cp_tb` fails a tile engine op or COPY word under the gate
+  and an `srst` before mem's idle; `core_sim --sr` (7.5) and the ctests `core_sr_wr` / `_rd` / `_any`.
+- **Core coverage:** gx_golden's `more()` (GOLDEN.md) reaches what only the unit benches did: a tile LOAD of a
+  pending partial CMASK and a FLUSH of a pending ZVAL (the cp -> tile engine `te_cm` / `te_zv` wiring), the
+  copy's box filter, gamma 1.7 / 2.2, y scale, filter saturation and an RGBA6 clear's alpha, the fog's 320
+  clamp, the PE's blend saturation. Each of these one-line mutations, which passed every core ctest before, now
+  fails `core_unit` (mismatches of 1,616 checks): `te_zv` ^ 1: 5, `te_cm` bit 0: 10, the fog clamp at 319: 20,
+  copy filter saturation 0xFE: 2, box filter + 2: 2, the y scale lerp + 127: 1, gamma 1.7 ^ 1: 1, gamma 2.2 ^ 1:
+  2, the RGBA6 clear's alpha bit 0: 22, blend saturation 0xFE: 15, the filter's + 32 rounding: 2. An RGB565 clear
+  is left out: the model and sw disagree on its EFB words (gx_model's own mismatches on such a vector, the RTL
+  equal to the model), a model question, not the RTL's.
+- **Quartus** (9.4): the whole core fits at 91% and 69.1 MHz; board + core at 92% (38,617 ALMs, 446 M10K, 30
+  DSP) and 70.4 MHz. Every unit but mem misses 10 ns in the core, the cp by the most (-4.09 ns).
+- **Flow:** `core.sh` (the whole core w/ its 12 GB cap, `--board` for board + core, `results/board_core.txt`),
+  `quartus.sh`; AREA.md's status says `slow` past 8 levels or under 80 MHz; cp, mem and the wave 1 units whose
+  RTL changed after their results (the idle outputs) synthesized again (3 seeds each): the ledger 37,523 ->
+  37,549 ALMs (89.6%); cp 4,295 / 70.5 MHz, mem 454 / 8.0 levels / 110.2 MHz, tex_l1 3,551 / 41.5 MHz (seeds
+  41.5, 34.2, 48.2: the same 10 levels as the earlier 55.0, nextpnr's seed spread), tex_addr 61.9 (70.9), tev 74.3 (81.4), the rest
+  within 2 MHz and 20 ALMs. tex_l1's three `== '0` in a loop
+  became reductions (sv2v gave Quartus a non-constant replication; same logic).
+- **Style:** the lines over 120 columns the branch added are wrapped.
+- **Rayman 3** again (numbers only): the four scenes 1,463 checks each, 0 mismatches, the same clocks a frame;
+  with a SOFT_RESET mid run (`--sr`, 150:400 DDR3 w/ 50-70% waits, a read or a copy write in flight, one
+  forwarded) and the vector again: 1,744 checks each, 0 mismatches.
+
+**Tests.** `-DNGC_WERROR=ON` RelWithDebInfo clean; `ctest -L sim` 204 / 204, `-L unit` 186 / 186, `-L fpga`
+(without gx_study) 220 / 220; `scripts/format_check.sh` clean.
 
 **Open:**
 
-1. Area: the ledger is 89.5% and the measured board + core 88.6%, over the 85% rule by 1,500-1,900 ALMs. Wave 2 is
-   1,450 over its budgets (copy +1,925, cp +1,304, fog +619 against mem and board 2,398 under), wave 1 573 (13). Owner
-   decision: move budget, shrink copy / cp (copy's 13 levels and 63.7 MHz too), or accept it until a Quartus fit.
-2. Place and route of the whole core: nextpnr-mistral cannot place it (94% COMB with the 22 products as logic);
-   only Quartus (real DSP blocks, its LAB packing) can say whether it fits and at what clock.
+1. Area: the ledger is 37,549 ALMs (89.6%) and the flow's board + core 88.6%, over the 85% rule; Quartus fits
+   board + core at 92% (9.4), 8% of the device left. Wave 2 is over its budgets (copy +1,925, cp +1,295, fog
+   +619 against mem and board under), wave 1 too (13). Owner decision: move budget, shrink copy / cp, or take
+   Quartus' 92% as the line.
+2. Clock: Quartus closes board + core at 70.4 MHz, not 100 (9.4); every unit but mem misses 10 ns in the core,
+   the cp (-4.09 ns), tex_addr (-3.68) and tex_l1 (-3.02) most. Owner decision: retime toward 100 MHz, or bring
+   up at about 70 MHz first (the Rayman 3 rates of item 3 scale down with it).
 3. Rate: Rayman 3's level frames at 19-27 fps at 100 MHz; TEV `LANES` 4 is 13's open item 1.
-4. SOFT_RESET waits on the cp's own memory idle (`mm_idle && wr_idle`), not mem's `idle` (the cp has no port
-   for it): a tile engine op or a copy still running at a soft reset is not waited for. PERF 31 counts the cp's
-   own beats, not mem's `beat`.
+4. (closed: SOFT_RESET waits for mem's `idle`, review fixes above.)
 5. `t_tv` on every tap passes every vector (extra fills only): no test sees tex_l1's fill count against the
    model's misses in the core.
 6. 13's open items 3, 5, 6 and 7 stand.

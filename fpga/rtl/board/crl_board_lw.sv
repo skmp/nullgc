@@ -1,17 +1,14 @@
-// crl_board_lw: the HPS lightweight bridge's register window (0xFF200000, docs/fpga/RTL.md 4.15, 6.14): the AXI-3
-// slave side of the bridge atom (crl_de10 holds the atom), one transaction at a time, AW and W in either order, writes
-// first, every response OKAY. Bursts (awlen / arlen, e.g. a 64-bit strd / ldrd or a NEON copy: 32-bit beats, the
-// address up 4 a beat whatever awburst / awsize, wlast unused) are taken beat by beat as single accesses: a write's
-// beats each issued, one B after the last; a read's beats each read, rlast on the last. Byte offsets 0x000-0x0FC go to crl_core's register port (rg_*: held
-// until !rg_wait, a read's data rg_rdv any number of clocks later); 0x100-0x11C are the board's own registers;
-// everything else is taken and reads 0. Writes w/ wstrb != 0xF are taken and ignored (32-bit accesses only).
-//   0x100 VI_CTRL    RW  bit 0 scan out on, bit 1 line double
-//   0x104 VI_XFB     RW  the XFB's guest address (bits 5-31)
-//   0x108 VI_SIZE    RW  width bits 0-9, lines bits 16-25
-//   0x10C VI_STRIDE  RW  bytes a line (bits 5-15)
-//   0x110 AUDIO_DATA RW  a write pushes a sample (waits while the FIFO is full), a read gives the fill level
-//   0x114 VI_STATUS  RO  bits 0-10 the raster's line, bit 16 underrun (sticky, cleared by this read)
-//   0x11C BOARD_REV  RO  1
+// crl_board_lw: the HPS lightweight bridge's register window (0xFF200000, docs/fpga/RTL.md 4.15, 6.14): the AXI-3 slave
+// side of the bridge atom (crl_de10 holds the atom), one transaction at a time, AW and W in either order, writes first,
+// every response OKAY. Bursts (awlen / arlen, e.g. a 64-bit strd / ldrd or a NEON copy: 32-bit beats, the address up 4
+// a beat whatever awburst / awsize, wlast unused) are taken beat by beat as single accesses: a write's beats each
+// issued, one B after the last; a read's beats each read, rlast on the last. Byte offsets 0x000-0x0FC go to crl_core's
+// register port (rg_*: held until !rg_wait, a read's data rg_rdv any number of clocks later); 0x100-0x11C are the
+// board's own registers; everything else is taken and reads 0. Writes w/ wstrb != 0xF are taken and ignored (32-bit
+// accesses only). 0x100 VI_CTRL    RW  bit 0 scan out on, bit 1 line double 0x104 VI_XFB     RW  the XFB's guest
+// address (bits 5-31) 0x108 VI_SIZE    RW  width bits 0-9, lines bits 16-25 0x10C VI_STRIDE  RW  bytes a line (bits
+// 5-15) 0x110 AUDIO_DATA RW  a write pushes a sample (waits while the FIFO is full), a read gives the fill level 0x114
+// VI_STATUS  RO  bits 0-10 the raster's line, bit 16 underrun (sticky, cleared by this read) 0x11C BOARD_REV  RO  1
 // After polly2-rtl polly2-de10nano/rtl/hps_lw_bridge.sv (the AXI-3 FSM) and pvr_mmio.sv (the decode, AUDIO_DATA's
 // wait).
 module crl_board_lw (

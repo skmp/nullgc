@@ -1,14 +1,14 @@
 // crl_cp_seq: the tile sequencer (docs/fpga/RTL.md 4.9, 4.12, 6.12; COMMANDS.md 9), a process of its own that never
-// waits for the ref issue. For tile k of the table: (1) the PE's other buffer free (the previous STORE's te_tbf);
-// (2) BEGIN w/ tc_cc = CPEND && CMASK == 0xFFFFFF, tc_cv = CVAL, tc_zc = ZPEND, tc_zv = ZVAL, the PE's busy fallen,
-// then LOAD w/ te_c = !tc_cc, te_cm = CPEND ? CMASK : 0, te_cv = CVAL, te_z = !ZPEND (none when neither plane is
-// read) and its te_tbf: the tile is loaded (ld_cnt, the issuer's refs may go); (4) SWAP (n_sw counts them: tile j has
-// retired once n_sw >= j + 2); (5) STORE tile k - 1 w/ te_c 1, te_z = !ZDEAD (the tile wholly inside the segment's
-// rect, the bottom tiles ending at y 527), and at its te_done CPEND &= !te_sc, ZPEND &= !te_sz. After the last tile
-// the drain tile D: a SWAP once the STORE before it is done w/ tb (its eot comes from the issuer), then the last STORE; done at that STORE's te_done. The
-// tile's state is the tile state RAM's (crl_cp's tsx: read at Q_RD, the only read in a segment, held until the next);
-// a STORE writes only the pending bits (the RAM's fields have their own write enables). te_cm / te_cv / te_zv come
-// from the same output (crl_cp).
+// waits for the ref issue. For tile k of the table: (1) the PE's other buffer free (the previous STORE's te_tbf); (2)
+// BEGIN w/ tc_cc = CPEND && CMASK == 0xFFFFFF, tc_cv = CVAL, tc_zc = ZPEND, tc_zv = ZVAL, the PE's busy fallen, then
+// LOAD w/ te_c = !tc_cc, te_cm = CPEND ? CMASK : 0, te_cv = CVAL, te_z = !ZPEND (none when neither plane is read) and
+// its te_tbf: the tile is loaded (ld_cnt, the issuer's refs may go); (4) SWAP (n_sw counts them: tile j has retired
+// once n_sw >= j + 2); (5) STORE tile k - 1 w/ te_c 1, te_z = !ZDEAD (the tile wholly inside the segment's rect, the
+// bottom tiles ending at y 527), and at its te_done CPEND &= !te_sc, ZPEND &= !te_sz. After the last tile the drain
+// tile D: a SWAP once the STORE before it is done w/ tb (its eot comes from the issuer), then the last STORE; done at
+// that STORE's te_done. The tile's state is the tile state RAM's (crl_cp's tsx: read at Q_RD, the only read in a
+// segment, held until the next); a STORE writes only the pending bits (the RAM's fields have their own write enables).
+// te_cm / te_cv / te_zv come from the same output (crl_cp).
 module crl_cp_seq
   import crl_cp_pkg::*;
 (

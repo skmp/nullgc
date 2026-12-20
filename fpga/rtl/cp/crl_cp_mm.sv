@@ -1,11 +1,10 @@
 // crl_cp_mm: the cp's memory master (docs/fpga/RTL.md 4.11, 6.12). NR read clients ask for (a, n) bursts of up to 63
-// 16-byte beats from any 16-byte aligned address; one write client (the executor) gives beats of bursts it keeps
-// inside 4 KB. A request is taken whole and cut into commands of at most 32 beats that do not cross 4 KB; the beats
-// come back in command order (m_rv, no back pressure) and leave on rv_* with the client's number, from a route FIFO
-// of (client, beats) a request, a clock after the port (registered). Clients reserve room for their beats before
-// they ask. The write client first, then the read client the token points at (it moves a client a clock: a
-// client's rq_rdy is its turn, flops only; taken w/ its rq_v). Every output to the port is a flop; a command or beat holds while
-// m_wait.
+// 16-byte beats from any 16-byte aligned address; one write client (the executor) gives beats of bursts it keeps inside
+// 4 KB. A request is taken whole and cut into commands of at most 32 beats that do not cross 4 KB; the beats come back
+// in command order (m_rv, no back pressure) and leave on rv_* with the client's number, from a route FIFO of (client,
+// beats) a request, a clock after the port (registered). Clients reserve room for their beats before they ask. The
+// write client first, then the read client the token points at (it moves a client a clock: a client's rq_rdy is its
+// turn, flops only; taken w/ its rq_v). Every output to the port is a flop; a command or beat holds while m_wait.
 // Addresses are 28 bits: r0's DDR3 window 0x30000000 - 0x3FFFFFFF (RTL.md 4.10), m_a's bits 28-31 are 3.
 // After polly2-rtl polly2-core/rtl/spanner/record_fetcher.sv (a client asks for whole bursts, decodes beats as they
 // stream in).
