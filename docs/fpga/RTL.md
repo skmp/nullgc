@@ -894,6 +894,57 @@ The fog factor of a quad, between the TEV and the PE (4.17).
   dropped, the 255 hold, `x | 1` as x, the ROM slope's sign, type 6 / 7 as 4 / 5.
 - **polly2:** none (polly2 has no GX fog); the skid is `crl_skid`.
 
+**As built** (`fpga/rtl/fog/`: `crl_fog.sv`, `crl_fog_rcp.sv` the reciprocal table; `fpga/sim/fog/`). **Over its
+budget: 1,319 estimated ALMs against 700** (below).
+
+- **Shape:** the quad's other fields (247 bits) go into a FIFO of 32 (`QLG` 5) as it is taken, in MLAB; tile x, qx
+  and zf go down a free running pipe of `LAT` 18 (s0 - s17, the steps in the file's header: a product a stage, the
+  normalizers, fsub in 3, the curve in 3), whose factor goes into a 9 bit FIFO in order. The output register takes
+  the head word once its factor is in; `i_rdy` is a flop (free words), so the input waits only on the output. No
+  `crl_skid`: the FIFO and the output register are the skid. A quad a clock (`fog_rate`: 4,096 quads in 4,115
+  clocks), 19 clocks from a quad taken to `in_v`. `idle` (4.16): no quad in the FIFO or the output register.
+- **LAT 18, not 4-6:** with the payload in the FIFO a stage costs only its own registers (about 30 bits), so the
+  8 level rule sets `LAT`, not the payload. 6 stages would put two products or a product and its normalize in one.
+- **Memories:** the reciprocal table is one M10K (256 x 36 of a 256 x 40 block: rom(i), the slope and 3 times the
+  slope, so rcp12's 9 x 3 product is two picks and a sum). The FIFO is 25 slices of 10 bits: yosys maps the 247
+  bit wide memory to 7 M10K (its 5% floor), a 32 x 10 slice to MLAB. Per slot state (4.2) in 7 LABs (SCISSOR_OFS,
+  FOG_RANGE, b's low 20 bits, a, c, RANGE_K's halves at {slot, register}, each read at one stage) and in flops (b's
+  high 4 bits, bsh, ortho, type).
+- **Area** (`fpga/synth/results/fog.txt`): 1,290 ALM estimated, 1,319 with the MLABs as whole LABs (21 LABs: the FIFO
+  13, the factors 1, the state 7), 1,088 FF, 1 M10K, 0 DSP, 8.0 levels. Where it goes (each measured by taking it out
+  of the first full rate version): a R 142, m k 139, the square 107, the exp table 36; the range factor in all (d, the
+  k pair, the lerp, k's normalize, m k, its exponent) 377; fsub and the shift to r about 200; the MLABs 210. The FIFO,
+  the state and the five products are already about 650 before a subtract, shifter or normalizer, so no rewrite of
+  this unit at a quad a clock comes to 700. Tried and dropped: products as rows of carry chain adders (yosys makes LUT
+  trees of them: 159-328 against 131 for its booth 12 x 12), 11 x 11 w/ the leading ones folded (139, 11 levels), a
+  symmetric squarer (88 but 9 levels).
+- **What would fit, owner decisions** (6.9: the unit does not merge over its budget):
+  - the budget moves to about 1,320 (the ledger then about 620 more over the 85% line);
+  - a quad every 2 clocks (the TEV's own rate at `LANES` 2, 6.7: no loss in the default core) shares a R / m k,
+    the two normalizers and the two wide shifters: estimated 200 less, about 1,100 (not built);
+  - Rayman 3 (3 level vectors run locally, 2 frames each; only counts): fog on 17-50% of the written pixels, all
+    type 2 (linear), no range fog, no ortho. Range fog (377), exp / exp2 (about 150) are the unused parts there, but
+    leaving them out is not the model's bits for other programs.
+- **fmax** (nextpnr-mistral, its approximate model, 9.1): 91.6 MHz, the median of the seeds 1-3 (91.6, 88.1, 94.3).
+- **Tests:** `fog_fuzz` (4,000,000 quads), `fog_fuzz_stall` (`--stall` 70), `fog_fuzz_nostall`, `fog_xr_s1` /
+  `_s2` (random initial registers and inputs), `fog_rate`, `fog_lint`, `fog_xr_lint`. States from `mdl_fz_fog`
+  (fuzz_fog's registers; `rfog` moved out of fuzz_fog, the model fuzz's output byte for byte the same), every 4th w/
+  range fog, plus edges it seldom makes together: a small exponent, a's mantissa 0, b under 2^(24 - bsh) (den of
+  any width, den 0), k entries 0 or powers of 2, a cancel probe (ze within a step of c at a small exponent: 2047)
+  and a tiny ze probe (ze that is 0 by the e <= 0 rules against a negative c at 114-127); half the others w/ c's
+  exponent moved so that some z is in the curve. zf: 24 bits, the reciprocal's 2048 steps in turn, near b << bsh,
+  den 0, powers of 2, and half the quads bisected to where the factor crosses a random value (about 20% of the
+  factors are neither 0 nor 256). Slots reloaded between quads (4.2), shuffled w/ words of other units; random gaps
+  and back pressure; every out word against the model and every field passed through. 0 failures.
+- **Golden:** none. The `pe_px` hook gives the model's factor and the quad's x but not zf (the TEV's, or
+  `gx_fog_z`'s), so the vectors cannot drive the unit: the fuzz alone.
+- **Planted bugs** (`fpga/sim/fog/plant.py`, 400,000 quads, failures): the sticky bit dropped 1273; a R's exponent
+  not held at 255 821; x | 1 as x 1400; the rom slope's sign 1157; types 6 / 7 as 4 / 5 19119; e 0 w/ m 2048 kept
+  19; the round w/o the carry 1576; no 2047 when the difference wraps 852; ortho m kept at e <= 0 67; k 0 as 1 799;
+  the lerp w/o its + 16 330; k[2j + 2] from word j + 1 25523; c read from slot 0 92701; bsh 24-31 as bsh & 15 3697;
+  F + (F >> 7) w/o the >> 7 84011; `i_rdy` a word late (the FIFO overruns) 6603. Four of these were 0 before the
+  state edges above (the 255 hold, the 2048 rule, the wrap to 2047, ortho's m at e <= 0).
+
 ### 6.11 copy (wave 2)
 
 EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.3, 9.2).
