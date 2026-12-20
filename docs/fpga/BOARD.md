@@ -333,7 +333,7 @@ On the SD card's Linux (MiSTer's), as root, over ssh:
     killall MiSTer                         # the MiSTer main program: it owns the FPGA and its gp register otherwise
     ./clipper-load clipper.rbf
 
-`clipper-load` (build: `arm-linux-gnueabihf-gcc -O2 -o clipper-load fpga/board/de10nano/clipper-load.c`) does
+`clipper-load` (build: `arm-linux-gnueabihf-gcc -O2 -static -o clipper-load fpga/board/de10nano/clipper-load.c`; static, so the MiSTer image's glibc version does not matter) does
 what MiSTer's main program does around a core load, through the FPGA manager's registers on `/dev/mem` (the
 addresses and fields are the HPS technical reference manual's):
 
@@ -441,7 +441,7 @@ update `touch`, is fixed at the source: its variable is set before the loop; the
   (minicast); the FPGA owning the bus needs no Linux side tool. The values are from the ADV7513 programming guide,
   not yet checked on the board [U].
 - **Caches:** the ring, arenas and the readback through uncached `/dev/mem` mappings (COMMANDS.md 12.2).
-- **Running a test:** `clipper-dumpload` (`fpga/clipper-dumpload`).
+- **Running a test:** `clipper-dumpload` (`fpga/clipper-dumpload`), with `--mhz` set to the clock the bitstream was built for (75 by default, `build.sh --clk`): its timeouts and clock counts come from the wall clock.
 
 ### 9.7 Open
 
