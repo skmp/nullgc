@@ -23,6 +23,7 @@ module crl_board #(
   // the lightweight bridge's AXI-3 (the atom is the master)
   input  logic [11:0]  awid,
   input  logic [20:0]  awaddr,
+  input  logic [3:0]   awlen,
   input  logic         awvalid,
   output logic         awready,
   input  logic [31:0]  wdata,
@@ -34,10 +35,12 @@ module crl_board #(
   input  logic         bready,
   input  logic [11:0]  arid,
   input  logic [20:0]  araddr,
+  input  logic [3:0]   arlen,
   input  logic         arvalid,
   output logic         arready,
   output logic [11:0]  rid,
   output logic [31:0]  rdata,
+  output logic         rlast,
   output logic         rvalid,
   input  logic         rready,
   // the F2SDRAM 128-bit Avalon-MM master (16-byte word address)
@@ -80,9 +83,10 @@ module crl_board #(
   logic [31:0] aud_wd;
   logic [11:0] aud_level;
   crl_board_lw u_lw (
-    .clk(clk), .rst(rst), .awid(awid), .awaddr(awaddr), .awvalid(awvalid), .awready(awready), .wdata(wdata),
+    .clk(clk), .rst(rst), .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready), .wdata(wdata),
     .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid),
-    .araddr(araddr), .arvalid(arvalid), .arready(arready), .rid(rid), .rdata(rdata), .rvalid(rvalid),
+    .araddr(araddr), .arlen(arlen), .arvalid(arvalid), .arready(arready), .rid(rid), .rdata(rdata), .rlast(rlast),
+    .rvalid(rvalid),
     .rready(rready), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait), .rg_rdv(rg_rdv),
     .rg_rd_d(rg_rd_d), .vi_ctrl(vi_ctrl), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
     .vi_line(vi_line), .vi_urun(vi_urun), .aud_wr(aud_wr), .aud_wd(aud_wd), .aud_full(aud_full),
@@ -115,20 +119,21 @@ module crl_board #(
   end
 
   // the VI
-  logic         req_t, done_t, urun_t, lb_we;
-  logic [9:0]   req_line;
+  logic         req_t, req_first, done_t, urun_t, lb_we;
+  logic [9:0]   req_line, done_line, w_frm;
   logic [7:0]   lb_wa, lb_ra;
   logic [127:0] lb_wd, lb_rd;
   crl_board_vif u_vif (
-    .clk(clk), .rst(rst), .req_t(req_t), .req_line(req_line), .done_t(done_t), .urun_t(urun_t), .line_h(line_h),
-    .urun(vi_urun), .line(vi_line), .xfb(vi_xfb), .stride(vi_stride), .w(vi_w),
+    .clk(clk), .rst(rst), .req_t(req_t), .req_line(req_line), .req_first(req_first), .done_t(done_t),
+    .done_line(done_line), .urun_t(urun_t), .line_h(line_h), .urun(vi_urun), .line(vi_line), .xfb(vi_xfb),
+    .stride(vi_stride), .w(w_frm),
     .guest_top(guest_top), .guest_fwd(guest_fwd), .vi_rd(vi_rd), .vi_a(vi_a), .vi_n(vi_n), .vi_wait(vi_wait),
     .vi_rv(vi_rv), .vi_d(vi_d), .lb_we(lb_we), .lb_wa(lb_wa), .lb_wd(lb_wd)
   );
   crl_board_lbuf u_lbuf (.wclk(clk), .we(lb_we), .wa(lb_wa), .wd(lb_wd), .rclk(ch), .ra(lb_ra), .rd(lb_rd));
   crl_board_vi u_vi (
     .clk(ch), .rst(rh), .cfg_on(vi_ctrl[0]), .cfg_dbl(vi_ctrl[1]), .cfg_w(vi_w), .cfg_h(vi_h), .req_t(req_t),
-    .req_line(req_line), .done_t(done_t), .urun_t(urun_t), .line(line_h), .lb_ra(lb_ra),
+    .req_line(req_line), .req_first(req_first), .done_t(done_t), .done_line(done_line), .w_frm(w_frm), .urun_t(urun_t), .line(line_h), .lb_ra(lb_ra),
     .lb_rd(lb_rd), .hd(hdmi_d), .hs(hdmi_hs), .vs(hdmi_vs), .de(hdmi_de)
   );
 

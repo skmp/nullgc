@@ -136,14 +136,14 @@ module crl_de10 #(
   logic [2:0]  awsize, arsize, awprot, arprot;
   logic [1:0]  awburst, arburst, awlock, arlock;
   logic [31:0] wdata, rdata;
-  logic        awvalid, awready, wlast, wvalid, wready, bvalid, bready, arvalid, arready, rvalid, rready;
+  logic        awvalid, awready, wlast, wvalid, wready, bvalid, bready, arvalid, arready, rlast, rvalid, rready;
   cyclonev_hps_interface_hps2fpga_light_weight hps2fpga_light_weight (
     .clk(clk), .awid(awid), .awaddr(awaddr), .awlen(awlen), .awsize(awsize), .awburst(awburst), .awlock(awlock),
     .awcache(awcache), .awprot(awprot), .awvalid(awvalid), .awready(awready), .wid(wid), .wdata(wdata),
     .wstrb(wstrb), .wlast(wlast), .wvalid(wvalid), .wready(wready), .bid(bid), .bresp(2'b00), .bvalid(bvalid),
     .bready(bready), .arid(arid), .araddr(araddr), .arlen(arlen), .arsize(arsize), .arburst(arburst),
     .arlock(arlock), .arcache(arcache), .arprot(arprot), .arvalid(arvalid), .arready(arready), .rid(rid),
-    .rdata(rdata), .rresp(2'b00), .rlast(1'b1), .rvalid(rvalid), .rready(rready)
+    .rdata(rdata), .rresp(2'b00), .rlast(rlast), .rvalid(rvalid), .rready(rready)
   );
 
   // crl_board
@@ -158,9 +158,10 @@ module crl_de10 #(
   logic         sclk, lrclk, sd;
   crl_board #(.CORE_STUB(CORE_STUB)) u_board (
     .clk(clk), .rst(rst), .clk_hdmi(clk_hdmi), .rst_hdmi(rst_hdmi), .clk_aud(clk_aud), .rst_aud(rst_aud),
-    .awid(awid), .awaddr(awaddr), .awvalid(awvalid), .awready(awready), .wdata(wdata), .wstrb(wstrb),
-    .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid), .araddr(araddr),
-    .arvalid(arvalid), .arready(arready), .rid(rid), .rdata(rdata), .rvalid(rvalid), .rready(rready), .av_a(av_a),
+    .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready), .wdata(wdata),
+    .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid),
+    .araddr(araddr), .arlen(arlen), .arvalid(arvalid), .arready(arready), .rid(rid), .rdata(rdata), .rlast(rlast),
+    .rvalid(rvalid), .rready(rready), .av_a(av_a),
     .av_n(av_n), .av_rd(av_rd), .av_wr(av_wr), .av_wd(av_wd), .av_be(av_be), .av_wait(av_wait), .av_rv(av_rv),
     .av_rd_d(av_rd_d), .f2h_irq(f2h_irq), .hdmi_d(hd), .hdmi_hs(hs), .hdmi_vs(vs), .hdmi_de(de), .i2s_sclk(sclk),
     .i2s_lrclk(lrclk), .i2s_d(sd)

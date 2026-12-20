@@ -1,6 +1,8 @@
 // crl_board_lw: the HPS lightweight bridge's register window (0xFF200000, docs/fpga/RTL.md 4.15, 6.14): the AXI-3
-// slave side of the bridge atom (crl_de10 holds the atom), single beats, one transaction at a time, AW and W in either
-// order, writes first, every response OKAY. Byte offsets 0x000-0x0FC go to crl_core's register port (rg_*: held
+// slave side of the bridge atom (crl_de10 holds the atom), one transaction at a time, AW and W in either order, writes
+// first, every response OKAY. Bursts (awlen / arlen, e.g. a 64-bit strd / ldrd or a NEON copy: 32-bit beats, the
+// address up 4 a beat whatever awburst / awsize, wlast unused) are taken beat by beat as single accesses: a write's
+// beats each issued, one B after the last; a read's beats each read, rlast on the last. Byte offsets 0x000-0x0FC go to crl_core's register port (rg_*: held
 // until !rg_wait, a read's data rg_rdv any number of clocks later); 0x100-0x11C are the board's own registers;
 // everything else is taken and reads 0. Writes w/ wstrb != 0xF are taken and ignored (32-bit accesses only).
 //   0x100 VI_CTRL    RW  bit 0 scan out on, bit 1 line double
@@ -18,6 +20,7 @@ module crl_board_lw (
   // AXI-3 slave (the bridge atom is the master)
   input  logic [11:0] awid,
   input  logic [20:0] awaddr,
+  input  logic [3:0]  awlen,
   input  logic        awvalid,
   output logic        awready,
   input  logic [31:0] wdata,
@@ -29,10 +32,12 @@ module crl_board_lw (
   input  logic        bready,
   input  logic [11:0] arid,
   input  logic [20:0] araddr,
+  input  logic [3:0]  arlen,
   input  logic        arvalid,
   output logic        arready,
   output logic [11:0] rid,
   output logic [31:0] rdata,
+  output logic        rlast,
   output logic        rvalid,
   input  logic        rready,
   // crl_core's register port
@@ -61,8 +66,15 @@ module crl_board_lw (
 
   logic [20:0] a;
   logic [31:0] d;
-  logic        f, core, brd, us;
+  logic        f, core, brd, us, wgo;
+  logic [3:0]  bn;
   logic [31:0] br;
+  assign rlast = bn == 4'd0;
+  // a write beat issued (S_WISS)
+  always_comb
+    if (core && f) wgo = rg_wr && !rg_wait;
+    else if (brd && f && a[4:2] == 3'd4) wgo = !aud_full && !aud_wr;
+    else wgo = 1'b1;
   assign core  = a[20:8] == 13'd0;
   assign brd   = a[20:8] == 13'd1 && a[7:5] == 3'd0;
   assign rg_a  = {2'b0, a[7:2]};
@@ -85,24 +97,27 @@ module crl_board_lw (
         if (awvalid) begin
           bid <= awid;
           a <= awaddr;
+          bn <= awlen;
         end else if (wvalid) begin
           d <= wdata;
           f <= &wstrb;
         end else if (arvalid) begin
           rid <= arid;
           a <= araddr;
+          bn <= arlen;
         end
       S_WADDR:
         if (awvalid) begin
           bid <= awid;
           a <= awaddr;
+          bn <= awlen;
         end
       S_WDATA:
         if (wvalid) begin
           d <= wdata;
           f <= &wstrb;
         end
-      S_WISS:
+      S_WISS: begin
         if (brd && f && !(a[4:2] == 3'd4 && (aud_full || aud_wr)))
           case (a[4:2])
             3'd0: vi_ctrl <= d[1:0];
@@ -112,10 +127,20 @@ module crl_board_lw (
             3'd4: aud_wd <= d;
             default: ;
           endcase
+        if (wgo && bn != 4'd0) begin
+          a[20:2] <= a[20:2] + 1'b1;
+          bn <= bn - 1'b1;
+        end
+      end
       S_RISS:
         if (!core) rdata <= brd ? br : 32'd0;
       S_RWAIT:
         if (rg_rdv) rdata <= rg_rd_d;
+      S_RRESP:
+        if (rready && bn != 4'd0) begin
+          a[20:2] <= a[20:2] + 1'b1;
+          bn <= bn - 1'b1;
+        end
       default: ;
     endcase
     if (rst) begin
@@ -147,24 +172,17 @@ module crl_board_lw (
             wready <= 1'b1;
             st <= S_WISS;
           end
-        S_WISS:
-          if (core && f) begin
-            if (!rg_wr) rg_wr <= 1'b1;
-            else if (!rg_wait) begin
-              rg_wr <= 1'b0;
+        S_WISS: begin
+          if (core && f) rg_wr <= !rg_wr || rg_wait;
+          if (brd && f && a[4:2] == 3'd4 && wgo) aud_wr <= 1'b1;
+          if (wgo) begin
+            if (bn != 4'd0) st <= S_WDATA;
+            else begin
               bvalid <= 1'b1;
               st <= S_BRESP;
             end
-          end else if (brd && f && a[4:2] == 3'd4) begin
-            if (!aud_full && !aud_wr) begin
-              aud_wr <= 1'b1;
-              bvalid <= 1'b1;
-              st <= S_BRESP;
-            end
-          end else begin
-            bvalid <= 1'b1;
-            st <= S_BRESP;
           end
+        end
         S_BRESP:
           if (bready) begin
             bvalid <= 1'b0;
@@ -190,7 +208,7 @@ module crl_board_lw (
         default:
           if (rready) begin
             rvalid <= 1'b0;
-            st <= S_IDLE;
+            st <= bn != 4'd0 ? S_RISS : S_IDLE;
           end
       endcase
     end

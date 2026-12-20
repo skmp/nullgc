@@ -1,13 +1,16 @@
 // crl_board_vi: the VI's scan out side (docs/fpga/RTL.md 6.14), all on clk_hdmi: a 1080p raster (CEA-861: 2200 x
 // 1125, syncs positive; 148.5 MHz is 60 Hz), the XFB 2x nearest (4x vertically w/ line double) in a window centred
 // on the screen (x 960 - w .. 960 + w; the lines past 1080 output lines cropped), black elsewhere. A source line is
-// requested two output lines ahead of its first output line (a toggle w/ its payload, the source line, to the fetch,
-// crl_board_vif) and read from the line buffers as YUYV, a 16-byte beat every 16 output pixels, through
-// crl_board_yuv. The fetch toggles done_t a line; a line not done by its first output line is an underrun (urun_t
-// toggles). The config (on, dbl, w, h) comes from clk's registers through a 2-flop synchronizer w/ a stability
-// filter (adopted when two samples agree) and is latched once a frame at line 1080 (before the next frame's first
-// request, at line 1123 when the window starts at line 0). Video outputs are registered and aligned, 9 clocks
-// after the counters.
+// requested two output lines ahead of its first output line (a toggle w/ its payload, the source line and whether
+// it is the frame's first request, to the fetch, crl_board_vif) and read from the line buffers as YUYV, a 16-byte
+// beat every 16 output pixels, through crl_board_yuv. The fetch toggles done_t a line w/ the line it fetched
+// (done_line); each buffer keeps the last line done into it (cleared at line 1080), and a line that is not its
+// buffer's by its first output line is an underrun (urun_t toggles): a request the fetch dropped costs its line
+// only. The config (on, dbl, w, h) comes from clk's registers through a 2-flop synchronizer w/ a stability filter
+// (adopted when two samples agree) and is latched once a frame at line 1080 (before the next frame's first request,
+// at line 1123 when the window starts at line 0); the fetch takes the frame's width from here (w_frm, quasi-static:
+// it moves at line 1080, the fetch samples it w/ the frame's first request). Video outputs are registered and
+// aligned, 9 clocks after the counters.
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the raster, the two-line lookahead, the request toggle, the underrun).
 module crl_board_vi (
   input  logic         clk,      // clk_hdmi
@@ -20,7 +23,10 @@ module crl_board_vi (
   // the fetch (crl_board_vif)
   output logic         req_t,
   output logic [9:0]   req_line,
+  output logic         req_first,
   input  logic         done_t,
+  input  logic [9:0]   done_line,
+  output logic [9:0]   w_frm,
   output logic         urun_t,
   output logic [10:0]  line,
   // line buffers
@@ -90,41 +96,46 @@ module crl_board_vi (
     lin3 <= lin;
   end
 
-  // requests at hc 4, once a source line; tag: the request count that completes a buffer's line ; the underrun
-  // check at hc 8 of a source line's first output line
-  logic [2:0] nreq, ndone, tag0, tag1, tg, df;
-  logic [9:0] last;
-  logic       have, d1, d2, d3;
-  assign tg = dsrc[0] ? tag1 : tag0;
-  assign df = tg - ndone;
+  // requests at hc 4, once a source line; a buffer's line (bl0 / bl1, its parity's, valid bv) set by the fetch's done
+  // (done_line stable from its toggle); the underrun check at hc 8 of a source line's first output line
+  logic [9:0] last, bl0, bl1;
+  logic [1:0] bv;
+  logic       have, d1, d2, d3, ok;
+  assign ok = dsrc[0] ? bv[1] && bl1 == dsrc : bv[0] && bl0 == dsrc;
+  assign w_frm = w_f;
   always_ff @(posedge clk) begin
     d1 <= done_t;
     d2 <= d1;
     d3 <= d2;
     if (hc == 12'd4 && lin3 && (!have || lsrc != last)) begin
       req_line <= lsrc;
+      req_first <= !have;
       last <= lsrc;
-      if (lsrc[0]) tag1 <= nreq + 1'b1;
-      else tag0 <= nreq + 1'b1;
+    end
+    if (d2 ^ d3) begin
+      if (done_line[0]) bl1 <= done_line;
+      else bl0 <= done_line;
     end
     if (rst) begin
       req_t <= 1'b0;
-      nreq <= '0;
-      ndone <= '0;
       have <= 1'b0;
+      bv <= '0;
       urun_t <= 1'b0;
       d1 <= 1'b0;
       d2 <= 1'b0;
       d3 <= 1'b0;
     end else begin
-      if (d2 ^ d3) ndone <= ndone + 1'b1;
-      if (vc == 11'(VA) && hc == 12'd0) have <= 1'b0;
-      else if (hc == 12'd4 && lin3 && (!have || lsrc != last)) begin
-        have <= 1'b1;
-        nreq <= nreq + 1'b1;
-        req_t <= !req_t;
+      if (vc == 11'(VA) && hc == 12'd0) begin
+        have <= 1'b0;
+        bv <= '0;
+      end else begin
+        if (hc == 12'd4 && lin3 && (!have || lsrc != last)) begin
+          have <= 1'b1;
+          req_t <= !req_t;
+        end
+        if (d2 ^ d3) bv[done_line[0]] <= 1'b1;
       end
-      if (hc == 12'd8 && vin2 && dfirst && df != 3'd0 && !df[2])
+      if (hc == 12'd8 && vin2 && dfirst && !ok)
         urun_t <= !urun_t;
     end
   end

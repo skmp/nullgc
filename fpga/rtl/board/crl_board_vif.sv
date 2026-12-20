@@ -5,10 +5,13 @@
 // upwards and stored reversed (beat j of 2 nl into slot 2 nl - 1 - j, its 16 bytes reversed), so the line buffer
 // holds the line in guest order either way. The line's reads go out back to back (bursts of up to 32 beats, never
 // across 4 KB; the buffer has room for all of them), then its beats come back in order and are written into the
-// buffer, the last one toggles done_t. Source line 0 samples VI_XFB, VI_STRIDE, VI_SIZE's width, guest_top and
-// guest_fwd (the frame's start); the line's offset is the stride added once a line, a clock each, from the last line
-// fetched (requests come in order; a line that never came, after an underrun, is stepped over, not lost). A request
-// that comes while a line is fetched waits (the newest one; the buffer is the line's parity). Also the VI's status crossings: the raster's line (stability filter) and the underrun toggle.
+// buffer, the last one toggles done_t (done_line: the line). The frame's first request (req_first; kept when its
+// request is dropped for a newer one, so the frame restarts whatever line it asks for) samples VI_XFB, VI_STRIDE,
+// guest_top, guest_fwd and the raster's frame width (crl_board_vi's w_frm, quasi-static, so the fetch and the window
+// agree); the line's offset is the stride added once a line, a clock each, from the last line fetched (requests come
+// in order; a line that never came, after an underrun, is stepped over, not lost). A request that comes while a line
+// is fetched waits (the newest one; the buffer is the line's parity). Also the VI's status crossings: the raster's
+// line (stability filter) and the underrun toggle.
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the fetch FSM, the toggle crossings).
 module crl_board_vif (
   input  logic         clk,
@@ -16,7 +19,9 @@ module crl_board_vif (
   // the raster (clk_hdmi)
   input  logic         req_t,
   input  logic [9:0]   req_line,
+  input  logic         req_first,
   output logic         done_t,
+  output logic [9:0]   done_line,
   input  logic         urun_t,
   input  logic [10:0]  line_h,
   output logic         urun,     // a pulse: an underrun
@@ -24,7 +29,7 @@ module crl_board_vif (
   // registers
   input  logic [31:0]  xfb,
   input  logic [15:0]  stride,
-  input  logic [9:0]   w,
+  input  logic [9:0]   w,        // crl_board_vi's w_frm
   input  logic [31:0]  guest_top,
   input  logic         guest_fwd,
   // master 0
@@ -43,7 +48,7 @@ module crl_board_vif (
   st_t st;
 
   // crossings
-  logic       r1, r2, r3, u1, u2, u3, pend;
+  logic       r1, r2, r3, u1, u2, u3, pend, pf;
   logic [9:0] pl;
   logic [10:0] l1, l2, l3;
   assign urun = u2 ^ u3;
@@ -52,7 +57,10 @@ module crl_board_vif (
     l2 <= l1;
     l3 <= l2;
     if (l2 == l3) line <= l3;
-    if (r2 ^ r3) pl <= req_line;
+    if (r2 ^ r3) begin
+      pl <= req_line;
+      pf <= req_first || pf && pend && st != S_IDLE;
+    end
     if (rst) begin
       {r1, r2, r3, u1, u2, u3} <= '0;
       pend <= 1'b0;
@@ -85,14 +93,12 @@ module crl_board_vif (
         if (pend) begin
           bf <= pl[0];
           tl <= pl;
-          if (pl == 10'd0 || pl < cl) begin
+          if (pf) begin
             off <= '0;
             cl <= '0;
-          end
-          if (pl == 10'd0) begin
             xf <= {xfb[31:5], 5'b0};
             sf <= {stride[15:5], 5'b0};
-            wf <= w > 10'd640 ? 10'd640 : {w[9:1], 1'b0};
+            wf <= w;
             gt <= guest_top;
             fwd <= guest_fwd;
           end
@@ -143,6 +149,7 @@ module crl_board_vif (
         S_A2:
           if (nl == 6'd0) begin
             done_t <= !done_t;
+            done_line <= tl;
             st <= S_IDLE;
           end else st <= S_B0;
         S_B0: begin
@@ -157,6 +164,7 @@ module crl_board_vif (
         default:
           if (vi_rv && j == nb1) begin
             done_t <= !done_t;
+            done_line <= tl;
             st <= S_IDLE;
           end
       endcase

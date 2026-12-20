@@ -1205,13 +1205,26 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     (1080 - lines) / 2, lines = 2 h (4 h with line double) cropped to 1080. The frame's config (on, double, w, h:
     clk registers through a synchronizer with polly2's stability filter) is latched at line 1080, before the next
     frame's first request (line 1123 when the window starts at line 0). A width over 640 is taken as 640, odd as
-    even (the buffer slot index cannot overrun either way).
+    even (the buffer slot index cannot overrun either way). The fetch takes the frame's width from the raster's
+    latch (quasi-static: it moves at line 1080, the fetch samples it with the frame's first request), so a VI_SIZE
+    write between the latch and the first request cannot scan one frame at one width over lines fetched at the
+    other (`board_vi_wchg`).
   - A request carries its source line (not polly2's sof / buffer bits): the fetch keeps the offset of the last
     line it fetched and adds the stride a clock a line up to the requested one, so a request lost to a late line
     (only the newest waiting one is kept, as polly2) costs that line, not the rest of the frame (`board_vi_hole`;
-    with polly2's accumulate-per-request every line after a lost one was fetched one stride short).
-  - The underrun check is exact per line: each buffer keeps the request count that completes its line, checked
-    against the done count at clock 8 of the line's first output line (polly2: two or more outstanding).
+    with polly2's accumulate-per-request every line after a lost one was fetched one stride short). A request also
+    carries whether it is the frame's first; a dropped first request passes the flag to the newer one, which
+    restarts the frame (offset 0, VI_XFB, VI_STRIDE, guest_top / fwd sampled) whatever line it asks for
+    (`board_vi_restart`).
+  - The underrun check is exact per line: the fetch's done toggle carries the line it fetched, each buffer keeps
+    the last line done into it (cleared at line 1080), and a line that is not its buffer's at clock 8 of its first
+    output line is flagged (polly2: two or more outstanding). A dropped request costs only its own line's flag; the
+    first version counted requests against completions, which a dropped request put out of step until the next
+    reset (the bit set every frame after 1-3 drops, never again after 4-7; `board_vi_hole` now reads clean frames
+    after the hole).
+  - The LW slave takes bursts (a 64-bit strd / ldrd, a NEON copy): awlen / arlen beats, each a single access at
+    the address up 4 a beat (awburst, awsize and wlast not looked at), one B after the last write beat, rlast on
+    the last read beat (polly2's slave assumes single beats: a burst would hang the bus).
   - A line's reads go out back to back (bursts of up to 32 beats, split at 4 KB; polly2 waited for each burst's
     beats); its beats are written as they come, stored in guest order (GUEST_FWD 0: the phys range read upwards,
     beat j into slot 2 nl - 1 - j, its bytes reversed), so the read side does not know the byte order.
@@ -1226,30 +1239,35 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
   - The stub (`crl_board_cstub`) echoes: a write stores the word, a read returns it XOR the offset; CTRL, IRQ_STATUS
     (plain RW), IRQ_MASK and GUEST_TOP are kept for irq and the VI; wait states and the read latency come from an
     LFSR; the VI master goes to `av_*` through one command register, its beats a clock later.
-- **Synthesis** (`results/board.txt`, `-P SYNTH_1CLK=1 -P CORE_STUB=1`, 3 seeds): **936 ALMs** (the FF floor: 1,872
-  FFs; the LUTs alone are 858), **11 M10K** (line buffers 4, audio FIFO 7), 0 DSP, 6.0 LUT levels, **117.4 MHz**
-  (seeds 117.4, 92.1, 124.3). Against the budget: 1,864 ALMs and 5 M10K under, which by itself takes the wave 1
-  ledger (13: 36,073, 450 over the 85% line) to about 34,200 (81.6%) once AREA.md is regenerated. The number
-  includes the stub (`--hier`: about 180 estimated ALMs, all FFs); by module (`--hier`, logic only: its run maps
-  the two buffers to MLAB, so they are left out) lw 109, vi 234, vif 265, yuv 147. The three seeds' worst paths
+- **Synthesis** (`results/board.txt`, `-P SYNTH_1CLK=1 -P CORE_STUB=1`, 3 seeds): **955 ALMs** (the FF floor: 1,909
+  FFs), **11 M10K** (line buffers 4, audio FIFO 7), 0 DSP, 6.0 LUT levels, **112.5 MHz** (seeds 115.2, 112.5,
+  103.9; before the review fixes 936 ALMs, 117.4 MHz). Against the budget: 1,845 ALMs and 5 M10K under, which by
+  itself takes the wave 1 ledger (13: 36,073, 450 over the 85% line) to about 34,230 (81.7%) once AREA.md is
+  regenerated. The number includes the stub (`--hier`: about 180 estimated ALMs, all FFs); by module (`--hier`,
+  logic only: its run maps the two buffers to MLAB, so they are left out) lw 111, vi 239, vif 276, yuv 147. The three seeds' worst paths
   are all on clk (the register read mux into `rdata`, the fetch's 32-bit address add), mostly routing; the clk_hdmi
   side (148.5 MHz on the board, one clock with the rest here) is not on them, and its stages are 2-input adds and
   compares (polly2's spg, deeper, closed 148.5 MHz in Quartus).
 - **Tests** (`fpga/sim/board`, `board_sim`: crl_board with the stub, the three clocks at their rates in
-  picoseconds, `tb_ddr3.h` on `av_*`; 18 ctests, 15 and 3 lint, about 4 s with `-j4` once the vectors are
+  picoseconds, `tb_ddr3.h` on `av_*`; 20 ctests, 17 and 3 lint, about 4 s with `-j6` once the vectors are
   recorded):
-  - `board_lw` (20,000 ops, 40% stalls), `board_lw_nostall`: random single beats over the core window, the board
-    registers, the reserved and outside offsets, 10% partial writes; AW / W in either order with random gaps, the
+  - `board_lw` (20,000 ops, 40% stalls), `board_lw_nostall`: random single beats and 15% bursts (2 to 16 beats,
+    rlast checked) over the core window, the board registers, the reserved and outside offsets, 10% partial writes; AW / W in either order with random gaps, the
     next request offered while a response is pending, random bready / rready; every read against a C model of
     the window, ids, and `f2h_irq[1]` after each op.
   - `board_irq`: IRQ_EN / MASK / STATUS combinations -> `f2h_irq[1]`; `f2h_irq[0]` = vsync.
   - `board_vi_*`: a frame after the first (2,475,000 clk_hdmi clocks) of a random XFB at a random 32-byte aligned
     guest address, every active pixel against `board_yuv_rgb` or black, hs period / width, vs with hs, 1,080 de
-    lines of 1,920; then VI_STATUS: no underrun. `640_f0`, `640_f1`, `320_f0_dbl`, `320_f1`, `f1_dbl` (640 x 240),
+    lines of 1,920, where the syncs sit (hs 88 after a line's de, de 148 after hs; vs 5 lines + 88 after the last
+    de, 5 lines wide, de 36 lines - 2,008 after it); then VI_STATUS: no underrun. `640_f0`, `640_f1`, `320_f0_dbl`, `320_f1`, `f1_dbl` (640 x 240),
     `f0_crop` (338 x 576, stride 1024: a width not a multiple of 16, 540 lines shown); DDR3 latency 200 with 30%
     waits (others 100-200 / 30%, 20-200 / 10%, 40-80): 0 mismatches, no underrun. `board_vi_urun` (latency 4,000,
     50% waits: the bit set, wrong pixels, cleared by a VI_STATUS read and not by another board read),
-    `board_vi_hole` (the port held for 120 us mid frame: the bit set, the frame right again after the hole).
+    `board_vi_hole` (the port held for 120 us mid frame: the bit set, the frame right again after the hole, then
+    three reads two clean frames apart: the bit clear). `board_vi_wchg` (VI_SIZE 640 -> 320 at a vsync: two
+    frames, each right at its own width). `board_vi_restart` (VI_XFB moved, then the port held from line 950 to
+    the next frame's line 60, so its line 0 request is dropped: that frame from source line 2 on is the new XFB,
+    the bit set, then clear after two clean frames).
   - `board_aud`: 2,200 samples through AUDIO_DATA: the pushes past a full FIFO wait (the longest 4,167 clocks),
     the level read back (>= 2,040), the I2S pins decoded (sampled on sclk's rising edge, a sclk after each lrclk
     edge, 16 bits MSB first): silence, then every sample once in order, then the last one repeated; the level 0.
@@ -1268,6 +1286,14 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
   | g's 208 e as 192 e | 9 |
   | AUDIO_DATA not waiting on a full FIFO | `aud` |
   | a write's address not taken when W came first | 10: `lw`, `irq`, `xr`, the VI setups |
+
+  Review mutants (each alone): hs porches 100 / 44 / 136 and vs 7 / 34 fail `board_vi_640_f0` (the sync placement: every frame);
+  the dropped first request's flag not kept, or VI_XFB sampled only at line 0, fail `board_vi_restart`; the fetch
+  on the register's width (not the raster's) fails `board_vi_wchg`; awlen ignored, or rlast tied to 1, fail
+  `board_lw` / `_nostall`; the first version's request count (with the new hole check) fails `board_vi_hole`
+  (the bit back after every clean frame). Clearing the buffers' lines at line 1080 is not caught by a test (it
+  only matters when a buffer's line from the last frame has the same number and both lines that would have
+  replaced it were dropped).
   | the underrun tags written to the other buffer | 6: the 2x `vi_*` (a false underrun every line), both `xfb` |
   | the underrun bit cleared by any board read | `vi_urun`, `vi_hole` |
   | a lost line not stepped over (the offset a stride short) | `vi_hole` |

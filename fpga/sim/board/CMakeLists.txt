@@ -37,6 +37,13 @@ set_tests_properties(board_vi_urun PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
 #a 120 us hole in the port mid frame : a few lines late (flagged) , the rest of the frame right
 add_test(NAME board_vi_hole COMMAND board_sim --vi 640:480:0:0 --lat 200:200 --wait 30 --urun --hole 2400000:12000)
 set_tests_properties(board_vi_hole PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
+#VI_SIZE's width changed after the raster's frame latch : the fetch and the window agree each frame
+add_test(NAME board_vi_wchg COMMAND board_sim --wchg --lat 200:200 --wait 30 --seed 4)
+#VI_XFB moved , then the frame's line 0 request dropped (a hole across the frame start) : line 1 restarts the frame
+#at the new xfb , line 0 flagged , clean frames after it flag nothing
+add_test(NAME board_vi_restart COMMAND board_sim --restart --lat 40:80 --wait 0 --seed 6)
+set_tests_properties(board_vi_wchg board_vi_restart PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 #a homebrew frame on the vi : golden vectors recorded at test time (never committed) , their last xfb copy scanned
 #out w/ both guest byte orders (the second w/ line double when it is 288 lines or less)
 set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
