@@ -5,8 +5,9 @@
 // before the strip, for the chroma's left). Stages, all moved by one enable (adv), bubbles where a row waits for its
 // source rows:
 //   S0  the walker: row decision (the fetcher's slots), pair, lane; the row file read (3 taps, async)
-//   S1  mdl_efb_dec of the 3 taps (z copies: the z word as RGB8)
-//   S2  the filter's 3 x 3 products as nibble tables (MLAB, a * w for a 0..15, written by the top per copy): lo, hi
+//   S1  the 3 taps' EFB words
+//   S2  mdl_efb_dec of the taps (z copies: the z word as RGB8), the filter's 3 x 3 products as nibble tables (MLAB,
+//       a * w for a 0..15, written by the top per copy): lo, hi
 //   S3  lo + 16 hi cut to 15 bits, >> 6, 255
 //   S4  gamma (crl_copy_gam: 3 PX lookups an item, a clock each plus one, when on; else a clock)
 //   S5  y u v (XFB; texture w/ intensity), the ring read for the item
@@ -232,7 +233,7 @@ module crl_copy_walk
     end
   end
 
-  // ---- S1: decode
+  // ---- S1: the taps' words
   typedef struct packed {
     logic        pre, cmp, first, last, cpl;
     logic [3:0]  m;
@@ -255,44 +256,43 @@ module crl_copy_walk
 
   logic        v1, v2, v3, v4, v5, v6;
   it_t         it1, it2, it3, it4, it5, it6;
-  logic [L-1:0][2:0][23:0] t1;      // taps p c n (r g b) per lane
-  logic [L-1:0][7:0]       a1, a2, a3, a4, a5;
+  logic [L-1:0][2:0][23:0] t1;      // taps p c n per lane, the EFB words (decoded in S1: the tables' address is
+                                    // logic, not a register yosys would move behind their read)
+  logic [L-1:0][7:0]       a2, a3, a4, a5;
 
-  logic [L-1:0][2:0][23:0] dec;
+  logic [L-1:0][2:0][23:0] raw, dec;
   logic [L-1:0][7:0]       deca;
   always_comb
     for (int l = 0; l < L; l++)
       for (int t = 0; t < 3; t++) begin
-        logic [23:0] w;
         logic [31:0] d;
-        w = (L == 2 ? l == 1 : hh) ? rf_d[t][47:24] : rf_d[t][23:0];
-        d = efb_dec(cfg.fmt, w);
+        raw[l][t] = (L == 2 ? l == 1 : hh) ? rf_d[t][47:24] : rf_d[t][23:0];
+        d = efb_dec(cfg.fmt, t1[l][t]);
         dec[l][t] = d[23:0];
         if (t == 1) deca[l] = d[31:24];
       end
 
-  // ---- S2: nibble tables
-  logic [11:0] tp [16];
-  logic [11:0] tc [16];
-  logic [11:0] tn [16];
-  always_ff @(posedge clk)
-    if (tw_we) begin
-      tp[tw_a] <= tw_p;
-      tc[tw_a] <= tw_c;
-      tn[tw_a] <= tw_n;
+  // ---- S2: decode, nibble tables
+  // a table copy a read port (crl_copy_ar, MLAB): tap t, lane l, channel c, nibble h
+  logic [11:0] tq [18 * L];          // ((l 3 + c) 2 + h) 3 + t (flat: sv2v mistranslates a 4-d packed slice)
+  for (genvar l = 0; l < L; l++) begin : g_tl
+    for (genvar c = 0; c < 3; c++) begin : g_tc
+      for (genvar h = 0; h < 2; h++) begin : g_th
+        for (genvar t = 0; t < 3; t++) begin : g_tt
+          crl_copy_ar #(.W(12), .D(16)) u_t (.clk(clk), .we(tw_we), .wa(tw_a), .wd(t == 0 ? tw_p : t == 1 ? tw_c : tw_n),
+            .ra(dec[l][t][8 * c + 4 * h +: 4]), .rd(tq[((l * 3 + c) * 2 + h) * 3 + t]));
+        end
+      end
     end
+  end
 
   logic [L-1:0][2:0][13:0] lo2, hi2;
   logic [L-1:0][2:0][13:0] lo_n, hi_n;
   always_comb
     for (int l = 0; l < L; l++)
       for (int c = 0; c < 3; c++) begin
-        logic [7:0] p, o, n;
-        p = t1[l][0][8 * c +: 8];
-        o = t1[l][1][8 * c +: 8];
-        n = t1[l][2][8 * c +: 8];
-        lo_n[l][c] = 14'(tp[p[3:0]]) + 14'(tc[o[3:0]]) + 14'(tn[n[3:0]]);
-        hi_n[l][c] = 14'(tp[p[7:4]]) + 14'(tc[o[7:4]]) + 14'(tn[n[7:4]]);
+        lo_n[l][c] = 14'(tq[(l * 3 + c) * 6]) + 14'(tq[(l * 3 + c) * 6 + 1]) + 14'(tq[(l * 3 + c) * 6 + 2]);
+        hi_n[l][c] = 14'(tq[(l * 3 + c) * 6 + 3]) + 14'(tq[(l * 3 + c) * 6 + 4]) + 14'(tq[(l * 3 + c) * 6 + 5]);
       end
 
   // ---- S3: the sum cut to 15 bits, >> 6, 255
@@ -418,12 +418,11 @@ module crl_copy_walk
   always_ff @(posedge clk)
     if (adv) begin
       it1 <= s0_it;
-      t1  <= dec;
-      a1  <= deca;
+      t1  <= raw;
       it2 <= it1;
       lo2 <= lo_n;
       hi2 <= hi_n;
-      a2  <= a1;
+      a2  <= deca;
       it3 <= it2;
       f3  <= f_n;
       a3  <= a2;

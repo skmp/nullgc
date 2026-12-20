@@ -33,7 +33,7 @@ module crl_copy_xfb
 );
   localparam int C = 4 / LL;       // chunks a group
 
-  logic [31:0] lb [32];
+  (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] lb [32];   // async reads (MLAB by ramstyle in Quartus)
   always_ff @(posedge clk)
     if (lb_we) lb[lb_wa] <= lb_wd;
 

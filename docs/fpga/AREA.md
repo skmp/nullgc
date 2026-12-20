@@ -17,13 +17,13 @@ nextpnr-mistral's approximate model, not a sign-off (RTL.md 9).
 | tev | 1 | 3356 / 3100 | 16 / 18 | 0 / 0 | 2878 | 8.0 | 81.4 | over (alm) | tev : LANES 2 (4 is the plan's rate , over : an owner decision) , a stage a clock , bump , z texture , alpha test |
 | pe | 1 | 5307 / 5800 | 24 / 24 | 0 / 0 | 3204 | 7.4 | 83.4 | ok | pe : 4 lanes , tile buffers , late z , blend , dither , format |
 | fog | 2 | (700) | (1) | (0) | - | - | - | - | fog factor , a quad a clock |
-| copy | 2 | (2000) | (4) | (0) | - | - | - | - | efb copies , clears |
+| copy | 2 | 3925 / 2000 | 3 / 4 | 0 / 0 | 3659 | 13.0 | 63.7 | over (alm) | efb copies , clears |
 | cp | 2 | (3000) | (70) | (0) | - | - | - | - | command ring , segments , tile sequencer , setup and state stores |
 | mem | 2 | (1000) | (8) | (0) | - | - | - | - | ddr3 arbiter , avalon masters , tile load / store |
 | board | 2 | (2800) | (16) | (0) | - | - | - | - | reserve : hps bridges , vi scan out , audio , regs (polly2-de10nano) |
-| **total** | | **36073** | **343** | **18** | | | | | |
+| **total** | | **37998** | **342** | **18** | | | | | |
 
-- ALM: 36073 of 41910, 86.1% (limit 85%)
-- M10K: 343 of 553, 62.0% (limit 85%)
+- ALM: 37998 of 41910, 90.7% (limit 85%)
+- M10K: 342 of 553, 61.8% (limit 85%)
 - DSP: 18 of 112, 16.1% (limit 85%)
-- ALM with half an ALM an MLAB cell (the plain estimate): 35659, 85.1%
+- ALM with half an ALM an MLAB cell (the plain estimate): 37483, 89.4%

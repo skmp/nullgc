@@ -138,11 +138,12 @@ module crl_copy_clr
     end
   end
 
-  // a word of the beat, modified
+  // a word of the beat (taken from the FIFO into bw), modified
+  logic [3:0][23:0] bw;
   logic [23:0] w, nw;
   logic        wok;
   always_comb begin
-    w   = rdr ? fq_d[32 * q +: 24] : 24'd0;
+    w   = bw[q];
     if (zp) begin
       wok = cov_r[q] && ztest(zfn, zv, w);
       nw  = wok ? zv : w;
@@ -153,7 +154,7 @@ module crl_copy_clr
   end
   logic [3:0] be4;                 // the beat's written words
 
-  assign fq_pop = rdr && ((st == C_GRP && qq == 4'd3 && (!g_v || g_rdy)) || (st == C_BEAT && fq_v && cov_r == 4'd0));
+  assign fq_pop = rdr && st == C_BEAT && fq_v;
 
   always_ff @(posedge clk)
     cov_r <= cov;
@@ -267,6 +268,7 @@ module crl_copy_clr
         C_BEAT:
           // a beat w/ covered pixels goes out as 4 words and 4 fillers
           if (!rdr || fq_v) begin
+            for (int k = 0; k < 4; k++) bw[k] <= rdr ? fq_d[32 * k +: 24] : 24'd0;
             if (cov_r != 4'd0) begin
               st  <= C_GRP;
               q   <= '0;

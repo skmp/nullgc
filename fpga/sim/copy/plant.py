@@ -19,8 +19,15 @@ bugs = [
  ('clear pair parity', 'crl_copy_clr.sv', "par <= 1'((n + kk - 13'sd1) & 13'sd1);", "par <= 1'((n + kk) & 13'sd1);"),
  ('box filter >> 1', 'crl_copy_tex.sv', "if (a_h4[0]) bp[0][8 * c +: 8] <= 8'((s0[c] + sum) >> 2);", "if (a_h4[0]) bp[0][8 * c +: 8] <= 8'((s0[c] + sum) >> 1);"),
  ('box filter overlap w/o staging', 'crl_copy.sv', "cn.stg    = !w_cp[14] && w_cp[9] && 15'({w_str, 5'd0}) < rowb;", "cn.stg    = 1'b0;"),
- ('invalidate range a line short', 'crl_copy.sv', "inv_hi   <= {4'd0, ra} + 32'(rowb);", "inv_hi   <= {4'd0, ra} + 32'(rowb) - 32'd32;"),
+ ('invalidate range a line short', 'crl_copy.sv', "inv_hi   <= {4'd0, ra} + 32'(rowb_r);", "inv_hi   <= {4'd0, ra} + 32'(rowb_r) - 32'd32;"),
+ ('cy_done w/o wr_idle', 'crl_copy.sv', "if (wr_idle && lr_empty && m_idle)", "if (lr_empty && m_idle)"),
+ ('staging copy-back w/o the write wait', 'crl_copy_tex.sv', "if (cbi || wq_idle)", "if (1'b1)"),
+ ('clear z test greater as less', 'crl_copy_pkg.sv', "3'd4: return z > o;", "3'd4: return z < o;"),
+ ('clear whole rows to yf >= by1', 'crl_copy_clr.sv', "yf > by1", "yf >= by1"),
+ ('rule (a) w/o the end of ram', 'crl_copy_xfb.sv', "pn <= 20'(h8) && okn;", "pn <= 20'(h8);"),
+ ('rule (a) w/o the field step', 'crl_copy_xfb.sv', "(cfg.fm != 2'd0 ? {10'd0, cfg.s, 1'b0} : {11'd0, cfg.s})", "{11'd0, cfg.s}"),
 ]
+ND = 567
 sel = [int(x) for x in sys.argv[2:]] if len(sys.argv) > 2 else range(len(bugs))
 
 
@@ -34,7 +41,7 @@ def num(o):
 	return m.group(1) if m else '?'
 
 
-print('| bug | copy_fuzz (60) | directed (449) |')
+print('| bug | copy_fuzz (60) | directed (%d) |' % ND)
 print('|-----|---------------:|--------------:|')
 for i in sel:
 	name, f, a, b = bugs[i]

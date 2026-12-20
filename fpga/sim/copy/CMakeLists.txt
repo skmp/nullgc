@@ -1,6 +1,6 @@
 #fpga/rtl/copy : crl_copy , the r0 copy unit (docs/fpga/RTL.md 6.11) . copy_fuzz : random copies , the corner cases and
 #the golden vectors' copies in lockstep w/ the model's copy unit (mdl_copy) , GUEST_FWD 1 and 0
-set(copy_rtl common/crl_sdp.sv common/crl_fifo.sv copy/crl_copy_pkg.sv copy/crl_copy_fq.sv copy/crl_copy_gam.sv copy/crl_copy_walk.sv
+set(copy_rtl common/crl_sdp.sv common/crl_fifo.sv copy/crl_copy_pkg.sv copy/crl_copy_ar.sv copy/crl_copy_fq.sv copy/crl_copy_gam.sv copy/crl_copy_walk.sv
 	copy/crl_copy_fetch.sv copy/crl_copy_rf.sv copy/crl_copy_xfb.sv copy/crl_copy_tex.sv copy/crl_copy_clr.sv copy/crl_copy.sv)
 crl_bench(copy_fuzz TOP crl_copy LINT copy_lint RTL ${copy_rtl} SRCS copy_fuzz.cpp)
 

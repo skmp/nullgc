@@ -3,7 +3,7 @@
 // from the read FIFO in order, pair by pair: a pixel past the EFB's right edge is pixel 639 (the last beat's word 3),
 // each pixel w/ its tile's pending clear merged ((w & ~M) | (V & M), the fetcher's set: colour CMASK / CVAL w/ CPEND, z
 // ZVAL w/ ZPEND, mdl_efb_rd). A slot is written once the decisions that read its old row are past the walker's S0.
-// Reads: 3 async ports (the taps), MLAB.
+// Reads: 3 async ports (the taps), an MLAB copy each (crl_copy_ar).
 module crl_copy_rf (
   input  logic              clk,
   input  logic              rst,
@@ -72,11 +72,9 @@ module crl_copy_rf (
     end
   end
 
-  logic [47:0] mem [64];
-  always_ff @(posedge clk)
-    if (wr) mem[{sl, m}] <= pr;
-  always_comb
-    for (int k = 0; k < 3; k++) rd[k] = mem[ra[k]];
+  for (genvar k = 0; k < 3; k++) begin : g_m
+    crl_copy_ar #(.W(48), .D(64)) u_m (.clk(clk), .we(wr), .wa({sl, m}), .wd(pr), .ra(ra[k]), .rd(rd[k]));
+  end
 
 `ifndef SYNTHESIS
   logic trc;

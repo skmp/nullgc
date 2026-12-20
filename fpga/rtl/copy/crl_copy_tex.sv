@@ -99,7 +99,7 @@ module crl_copy_tex
   logic        a_lg, b_lg, a_ln, b_ln;
   assign en    = !g_v || g_rdy;
   assign busy  = st != T_IDLE;
-  assign issue = st == T_GEN && en && lv;
+  assign issue = st == T_GEN && en;
   assign r_re  = issue;
 
   always_comb begin
@@ -151,29 +151,21 @@ module crl_copy_tex
     endcase
   end
 
-  logic [25:0] line_a, line_r;     // the line's address (guest pa or phys), registered
-  logic        lv;                 // line_r is the line's (a clock after the counters move)
+  // the line's address (guest pa, or the staging offset): a row's lines are 32 bytes apart in every mode (RGBA8's
+  // GB line at + 32, the copy back's left half ends where the row's own blocks start), so it is set at the row and
+  // moves 32 a line
+  logic [25:0] line_r, lrow;
   logic        line_g;
   always_comb begin
-    if (st == T_CBW || st == T_CBR || st == T_CBD) begin
-      line_g = 1'b1;
-      line_a = 26'(ra) + 26'({bx0 - 9'(nbl >> b64), 5'd0} << b64) + 26'({bc, 5'd0});
-    end else if (sst) begin
-      line_g = 1'b0;
-      line_a = {4'd0, 22'h380000 | {6'd0, by, 7'd0} | 22'({bc, 5'd0} << b64) | {16'd0, ln, 5'd0}};
-    end else begin
-      line_g = 1'b1;
-      line_a = 26'(ra) + 26'({bx0 + 9'(bc), 5'd0} << b64) + {20'd0, ln, 5'd0};
-    end
+    logic [8:0] b0;
+    b0   = scb ? bx0 - 9'(nbl >> b64) : bx0;
+    lrow = sst ? {4'd0, 22'h380000 | {6'd0, by, 7'd0}} : 26'(ra) + 26'({b0, 5'd0} << b64);
   end
-
-  always_ff @(posedge clk)
-    line_r <= line_a;
+  assign line_g = !sst;
 
   always_ff @(posedge clk) begin
     if (rst) begin
       st      <= T_IDLE;
-      lv      <= 1'b0;
       tt_done <= 1'b0;
       rq_v    <= 1'b0;
       ra_v    <= 1'b0;
@@ -181,7 +173,6 @@ module crl_copy_tex
       g_v     <= 1'b0;
     end else begin
       tt_done <= 1'b0;
-      lv      <= 1'b1;
       case (st)
         T_IDLE:
           if (tt_v) begin
@@ -210,9 +201,9 @@ module crl_copy_tex
         T_ROW:
           if (br == nbr || by >= nr) st <= T_END;
           else begin
+            line_r <= lrow;
             bc <= '0;
             ln <= 1'b0;
-            lv <= 1'b0;
             q  <= '0;
             k  <= '0;
             h4 <= '0;
@@ -237,9 +228,9 @@ module crl_copy_tex
           if (fq_v && en) begin
             q <= q + 3'd1;
             if (q == 3'd7) begin
+              line_r <= line_r + 26'd32;
               if (bc + 5'd1 == nbl) begin
                 bc <= '0;
-                lv <= 1'b0;
                 st <= T_GEN;
                 q  <= '0;
               end else begin
@@ -256,7 +247,7 @@ module crl_copy_tex
                 k <= '0;
                 q <= q + 3'd1;
                 if (q == 3'd7) begin
-                  lv <= 1'b0;
+                  line_r <= line_r + 26'd32;
                   if (b64 && !ln) ln <= 1'b1;
                   else begin
                     ln <= 1'b0;

@@ -102,7 +102,7 @@ module crl_copy
 
   // ---- the static state
   cfg_t cfg, cn;
-  logic [14:0] rowb;               // a texture block row's bytes
+  logic [14:0] rowb, rowb_r;       // a texture block row's bytes (registered at setup)
   always_comb begin
     logic [10:0] w0, h0, ow, oh;
     logic [8:0]  nbx, nby;
@@ -195,6 +195,7 @@ module crl_copy
           end
         P_SET: begin
           cfg     <= cn;
+          rowb_r  <= rowb;
           ta      <= '0;
           ap      <= '0;
           ac      <= '0;
@@ -213,7 +214,7 @@ module crl_copy
             an <= an + 12'(cfg.wn);
           end
           if (!nr_done) begin
-            if (nr != cfg.nby && {5'd0, ra} + 33'(rowb) <= {1'b0, guest_size}) begin
+            if (nr != cfg.nby && {5'd0, ra} + 33'(rowb_r) <= {1'b0, guest_size}) begin
               nr <= nr + 9'd1;
               ra <= ra + 28'(cfg.stride);
             end else nr_done <= 1'b1;
@@ -246,7 +247,7 @@ module crl_copy
             inv_v    <= 1'b1;
             inv_kind <= 3'd3;
             inv_lo   <= {4'd0, ra};
-            inv_hi   <= {4'd0, ra} + 32'(rowb);
+            inv_hi   <= {4'd0, ra} + 32'(rowb_r);
             ra       <= ra + 28'(cfg.stride);
             nr       <= nr - 9'd1;
             nr_done  <= nr == 9'd1;
@@ -411,8 +412,8 @@ module crl_copy
     if (g_v && lr_rdy) begin
       lr <= {g_d, lr[255:32]};
       if (g_last) begin
-        // guest: GUEST_FWD 1 top + pa, 0 top - 32 - pa; else an EFB offset
-        ld_a  <= (g_guest ? guest_top : efb_base) + (!g_guest || guest_fwd ? {6'd0, g_a} : ~{6'd0, g_a} - 32'd31);
+        // guest: GUEST_FWD 1 top + pa, 0 top - 32 - pa; else an EFB offset (EFB_BASE is 4 MB aligned)
+        ld_a  <= g_guest ? guest_top + (guest_fwd ? {6'd0, g_a} : ~{6'd0, g_a} - 32'd31) : {efb_base[31:22], g_a[21:0]};
         ld_n1 <= g_n1;
         ld_be <= g_be;
       end
@@ -460,7 +461,7 @@ module crl_copy
           m_wd <= lr[127:0];
           wb2  <= lr[255:128];
         end else if (grant) begin
-          m_a <= efb_base + {10'd0, f_go ? f_rq_a : t_go ? t_rq_a : c_rq_a};
+          m_a <= {efb_base[31:22], f_go ? f_rq_a : t_go ? t_rq_a : c_rq_a};
           m_n <= 8'(gn);
         end
       end else if (taken && m_wr) begin

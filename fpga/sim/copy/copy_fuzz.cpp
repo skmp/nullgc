@@ -4,7 +4,10 @@
 //  ddr3       tb_ddr3 , random latency and waitrequest ; guest ram at GUEST_TOP (GUEST_FWD 1 up , 0 down w/ the bytes
 //             of a line reversed) , the efb at EFB_BASE (colour , z + 0x200000)
 //  tile state the cp's table (4.13) : reads TS_LAT 2 , writes , flushes (fl_*) after a random delay , applied to ddr3
-//  wr_idle    high a random time after the last write beat
+//  wr_idle    the port's write queue : a taken write beat reaches ddr3 a random time later (in order ; a read taken
+//             before that sees the old bytes : stricter than the port , RTL.md 4.10) , wr_idle once the queue is
+//             empty (now and then a beat waits up to 2000 clocks , half the staging area's beats) ; cy_done w/ a write
+//             in the queue or on the port is a failure
 //  inv        tex_l1's port , random ready ; the invalidates compared w/ the model's (mdl_tc_drop) as a multiset
 //then guest ram (every byte the model changed or the dut wrote) , every efb tile and tile state and the ring are
 //compared . modes :
@@ -13,16 +16,17 @@
 //  copy_fuzz --directed [--fwd 0|1]                            the corner cases (dir_cases)
 //  copy_fuzz --gold file.ngv [--fwd 0|1]                       a golden vector's copies : the model runs the
 //                                                              vector , before each COPY its state goes into the dut
+//  copy_fuzz --rate [--stall p]                                full screen copies , clocks each (RTL.md 6.11's rates)
 #include "tb.h"
 #include "tb_ddr3.h"
 #include "Vcrl_copy.h"
 #include "mdl.h"
 #include <algorithm>
+#include <deque>
 #include <tuple>
 #include <vector>
 
 void mdl_fz_copy(u32 seed, gx_snap* st);
-u32 mdl_fz_rnd();
 
 static const u32 RAM_BYTES = 24u << 20;
 static const u32 GUEST_TOP = 0x35800000u, EFB_BASE = 0x32C00000u;
@@ -58,6 +62,25 @@ struct bench
 	std::vector<u8> old;
 	std::vector<u32> gw;//guest bytes the dut wrote (pa)
 	std::vector<inv_t> d_inv;
+	//the port's write queue : a beat , its clock in ddr3
+	struct pw
+	{
+		u64 t, a;
+		u32 wd[4];
+		u16 be;
+	};
+	std::deque<pw> wq;
+	void wq_run(u64 now)
+	{
+		while (!wq.empty() && wq.front().t <= now)
+		{
+			const pw& w = wq.front();
+			for (u32 k = 0; k < 16; k++)
+				if (w.be >> k & 1)
+					d->wr(w.a + k, (const u8*)w.wd + k, 1);
+			wq.pop_front();
+		}
+	}
 	u64 clocks = 0, copies = 0, cyc_max = 0;
 	u32 fails = 0;
 
@@ -218,7 +241,8 @@ struct bench
 			v->fl_rdy = fl_t < 0 && !r.pct(stall);
 			v->fl_done = fl_pulse;
 			v->inv_rdy = !r.pct(stall);
-			v->wr_idle = idle_cnt >= idle_need;
+			wq_run(t->clk);
+			v->wr_idle = wq.empty() && idle_cnt >= idle_need;
 			tb_ddr3::out o;
 			d->pre(&o);
 			v->m_wait = o.wait;
@@ -259,6 +283,15 @@ struct bench
 			if (i.wr && !o.wait)
 			{
 				u64 a = (u64)(d->wb ? d->wa + d->wi : i.a) << 4;
+				//into the write queue , not ddr3 (the port's beat w/o its bytes)
+				pw w;
+				w.t = t->clk + 1 + r.u32n(8 + stall) + (r.pct(1) || (a >> 16 == (EFB_BASE + 0x380000) >> 16 && r.pct(50)) ? r.u32n(2000) : 0);
+				if (!wq.empty() && wq.back().t > w.t)
+					w.t = wq.back().t;
+				w.a = a;
+				memcpy(w.wd, i.wd, 16);
+				w.be = i.be;
+				wq.push_back(w);
 				if (trace)
 					printf("wr %08llx be %04x %08x %08x %08x %08x\n", (unsigned long long)a, i.be, i.wd[0], i.wd[1], i.wd[2], i.wd[3]);
 				for (u32 k = 0; k < 16; k++)
@@ -273,13 +306,18 @@ struct bench
 					else if (b < EFB_BASE || b >= (u64)EFB_BASE + 0x400000)
 						d->err("a write outside guest ram and the efb");
 				}
+				i.be = 0;
 				idle_cnt = 0;
 				idle_need = r.u32n(stall / 2 + 1);
 			}
 			else
 				idle_cnt++;
 			if (v->cy_done)
+			{
 				done = true;
+				if (!wq.empty() || v->m_wr)
+					d->err("cy_done w/ a write not taken by the port");
+			}
 			d->post(i);
 			t->tick();
 			if (t->clk - c0 > lim)
@@ -297,10 +335,12 @@ struct bench
 					t->tick();
 				v->rst = 0;
 				*d = tb_ddr3(d->c);
+				wq.clear();
 				ram_load();
 				return false;
 			}
 		}
+		wq_run(~0ull);
 		u64 cyc = t->clk - c0;
 		clocks += cyc;
 		cyc_max = cyc > cyc_max ? cyc : cyc_max;
@@ -482,6 +522,22 @@ static void dir_cases(std::vector<gx_snap>& v)
 	//end of ram : the last lines
 	set(&s, 0, 0, 64, 30, RAM_BYTES - 32 * 10 * 4, 4, X);
 	v.push_back(s);
+	//end of ram w/ overlapping lines (S < gw / 16 , rule (a)) : line k + 1 not in ram , chunk (g , k) written
+	for (u32 S : { 1u, 2u, 3u })
+		for (u32 fm : { 0u, 2u })
+		{
+			set(&s, 0, 0, 64, 20, RAM_BYTES - 128 - 32 * S * 5, S, X | fm << 12);
+			v.push_back(s);
+		}
+	//overlapping lines w/ field modes and y scales
+	for (u32 S : { 1u, 2u, 3u })
+		for (u32 fm : { 2u, 3u })
+			for (u32 ys : { 200u, 256u, 300u })
+			{
+				set(&s, 4, 2, 60, 24, D, S, X | fm << 12 | 1 << 10);
+				s.bp[BP_COPY_YSCALE] = ys;
+				v.push_back(s);
+			}
 	set(&s, 0, 0, 64, 64, RAM_BYTES - 32 * 9, 1, 1 << 4);
 	v.push_back(s);
 	//every texture format , box filter , z sources , gamma , intensity
@@ -512,6 +568,52 @@ static void dir_cases(std::vector<gx_snap>& v)
 					s.bp[BP_BLEND] = (pe * 8) & 0x18;
 					v.push_back(s);
 				}
+	//every z function w/ update (at equality a test passed or not writes the same word) , and the clears whose
+	//whole rows end on a tile's last row (yf == by1 : 31 , 63 , the bottom tiles' 527)
+	for (u32 f = 0; f < 8; f++)
+		for (auto sh : { std::make_tuple(0u, 0u, 64u, 64u), std::make_tuple(3u, 1u, 40u, 33u), std::make_tuple(0u, 1u, 64u, 63u),
+		                 std::make_tuple(0u, 449u, 64u, 79u) })
+			for (u32 pe : { 0u, 3u })
+			{
+				set(&s, std::get<0>(sh), std::get<1>(sh), std::get<2>(sh), std::get<3>(sh), D, 8, X | 1 << 11, pe);
+				s.bp[BP_ZMODE] = 0x11 | f << 1;
+				v.push_back(s);
+			}
+	for (u32 cb = 0; cb < 2; cb++)
+		for (auto sh : { std::make_tuple(0u, 1u, 64u, 63u), std::make_tuple(0u, 3u, 64u, 61u), std::make_tuple(32u, 449u, 64u, 79u),
+		                 std::make_tuple(0u, 451u, 96u, 77u), std::make_tuple(0u, 3u, 64u, 63u) })
+			for (u32 zm : { 0x00u, 0x17u, 0x1Fu })
+			{
+				set(&s, std::get<0>(sh), std::get<1>(sh) + cb * 2, std::get<2>(sh), std::get<3>(sh), D, 8, X | 1 << 11 | cb << 1);
+				s.bp[BP_ZMODE] = zm;
+				v.push_back(s);
+			}
+}
+
+//full screen copies for the rates : {name , copy registers}
+static void rate_cases(std::vector<std::pair<const char*, gx_snap>>& v)
+{
+	gx_snap s;
+	const u32 D = 0x100000, X = 0x4000;
+	set(&s, 0, 0, 640, 448, D, 40, X);
+	v.push_back({ "xfb 640x448", s });
+	set(&s, 0, 0, 640, 448, D, 40, X | 1 << 7);
+	v.push_back({ "xfb 640x448 gamma 1.7", s });
+	set(&s, 0, 0, 640, 448, D, 40, X | 1 << 10);
+	s.bp[BP_COPY_YSCALE] = 239;
+	v.push_back({ "xfb 640x448 to 480 lines", s });
+	set(&s, 0, 0, 640, 448, D, 160, 6 << 4);
+	v.push_back({ "tex rgba8 640x448", s });
+	set(&s, 0, 0, 640, 448, D, 80, 4 << 4);
+	v.push_back({ "tex rgb565 640x448", s });
+	set(&s, 0, 0, 640, 448, D, 20, 1 << 4 | 1 << 9);
+	v.push_back({ "tex i8 640x448 box", s });
+	set(&s, 0, 0, 640, 448, D, 40, X | 1 << 11);
+	s.bp[BP_ZMODE] = 0x1F;
+	v.push_back({ "xfb 640x448 + clear (z always)", s });
+	set(&s, 0, 0, 640, 448, D, 40, X | 1 << 11);
+	s.bp[BP_ZMODE] = 0x17;
+	v.push_back({ "xfb 640x448 + clear (z test)", s });
 }
 
 //a golden vector : the model runs it (gx_model's loop) , each COPY goes through the dut too , w/ the model's state
@@ -581,7 +683,7 @@ int main(int argc, char** argv)
 {
 	setvbuf(stdout, 0, _IOLBF, 0);
 	tb_args a;
-	bool dir = false;
+	bool dir = false, rate = false;
 	const char* gold = 0;
 	u32 fwd = 1;
 	bool pa = false;
@@ -592,6 +694,8 @@ int main(int argc, char** argv)
 	{
 		if (!strcmp(argv[i], "--directed"))
 			dir = true;
+		else if (!strcmp(argv[i], "--rate"))
+			rate = true;
 		else if (i + 1 < argc && !strcmp(argv[i], "--fwd"))
 			fwd = (u32)strtoul(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--from"))
@@ -618,6 +722,23 @@ int main(int argc, char** argv)
 		b.m->ram[i] = (u8)r.next();
 	b.ram_load();
 	char tag[64];
+	if (rate)
+	{
+		std::vector<std::pair<const char*, gx_snap>> rc;
+		rate_cases(rc);
+		for (auto& c : rc)
+		{
+			b.rnd_efb();
+			u64 c0 = b.clocks;
+			b.run(&c.second, c.first);
+			const u32* bp = c.second.bp;
+			u32 px = ((bp[BP_COPY_SIZE] & 0x3FF) + 1) * ((bp[BP_COPY_SIZE] >> 10 & 0x3FF) + 1);
+			printf("copy_fuzz: %-36s %9llu clocks , %.2f a pixel , %.2f ms at 100 MHz\n", c.first, (unsigned long long)(b.clocks - c0),
+			       (double)(b.clocks - c0) / px, (double)(b.clocks - c0) / 1e5);
+		}
+		printf("copy_fuzz: %zu copies (rate , GUEST_FWD %u) : %u failures\n", rc.size(), fwd, b.fails);
+		return b.fails != 0;
+	}
 	std::vector<gx_snap> cs;
 	if (dir)
 		dir_cases(cs);
