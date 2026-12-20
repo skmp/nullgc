@@ -46,14 +46,15 @@ class GameDirectoryTests(Sandbox):
         self.assertEqual(L.resolve_game_dirs(make_cfg()),
                          [str(self.system_dir)])
 
-    def test_extensions_case_insensitive_raw_only(self):
+    def test_extensions_case_insensitive_gcm_only(self):
         for name in ("a.iso", "B.ISO", "c.gcm", "d.GcM", "e.nkit.iso",
                      "f.NKIT.GCM", "g.rvz", "h.ciso", "i.gcz", "j.wbfs",
                      "k.iso.txt", ".hidden.iso"):
             self.touch(self.system_dir / name)
         games = L.scan_games([str(self.system_dir)])
         self.assertEqual([g[0] for g in games],
-                         ["a.iso", "B.ISO", "c.gcm", "d.GcM"])
+                         ["a.iso", "B.ISO", "c.gcm", "d.GcM", "e.nkit.iso",
+                          "f.NKIT.GCM"])
         self.assertTrue(all(os.path.isabs(g[1]) for g in games))
 
     def test_subdirs_and_pruning(self):

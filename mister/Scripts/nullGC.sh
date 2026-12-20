@@ -549,14 +549,13 @@ PRUNED_DIR_NAMES = frozenset((
     "#recycle", "$recycle.bin", "recycle", ".trash-1000", ".trash-0",
     ".trash", "lost+found", ".system_volume_info", ".fseventsd",
 ))
-# raw images only: what --disc reads (no nkit, ciso, gcz, rvz)
+# what --disc reads: gcm images, nkit .iso / .gcm included (its fst is a
+# gcm's; the retail images nullGC boots are nkit), no ciso, gcz, rvz
 GAME_EXTENSIONS = (".iso", ".gcm")
-NOT_RAW_SUFFIXES = (".nkit.iso", ".nkit.gcm")
 
 
 def is_game_file(name):
-    low = name.lower()
-    return low.endswith(GAME_EXTENSIONS) and not low.endswith(NOT_RAW_SUFFIXES)
+    return name.lower().endswith(GAME_EXTENSIONS)
 
 
 def scan_games(game_dirs):

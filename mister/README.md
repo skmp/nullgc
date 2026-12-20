@@ -11,7 +11,7 @@ games are slow.
 ## Setup
 
 1. Unzip `nullGC-r<N>.zip` at the root of the SD card (`/media/fat`): it holds `Scripts/nullGC.sh` and `nullGC/`.
-2. Put raw GameCube images (`.iso`, `.gcm`; not nkit, ciso, gcz or rvz: what `--disc` reads) in
+2. Put GameCube images (`.iso`, `.gcm`, NKit `.nkit.iso` included; not ciso, gcz or rvz: what `--disc` reads) in
    `/media/fat/games/GameCube`, or `games/GameCube` on a USB / NVMe drive (the first one found is used instead of
    the SD card's; at boot the launcher waits up to 30 s of uptime for it, as DreamSTer).
 3. From the MiSTer menu: Scripts, `nullGC`. Or over ssh, as root: `/media/fat/Scripts/nullGC.sh`.
