@@ -36,6 +36,9 @@ module crl_cp_ring
   logic [8:0]  infl, drop;
   logic [9:0]  rsv;      // beats in the FIFO and in flight (kept ones) ; a beat popped counted a clock late (dp)
   logic        dp;
+  logic [3:0]  rd, id;   // id : infl's change       // rsv's change : a burst asked , less the beats popped / dropped
+  assign id = 4'(rq_v && rq_rdy ? nb_r : 3'd0) - 4'(rv_v);
+  assign rd = 4'(rq_v && rq_rdy ? nb_r : 3'd0) - 4'(dp) - 4'(rv_v && drop != 0);
   logic [9:0]  cnt;
   // the next burst
   logic [23:0] av;
@@ -61,7 +64,8 @@ module crl_cp_ring
   logic [1:0]  ew;
   assign ew = 2'(5'(sw) + nw - 5'd1);
   always_ff @(posedge clk) begin
-    rq_r <= !rst && !fl && !(rq_v && rq_rdy) && av[23:2] != 0 && 11'(rsv) + 11'(nb) <= 11'd256;
+    // (room for the most beats a burst has)
+    rq_r <= !rst && !fl && !(rq_v && rq_rdy) && ((wptr ^ fp) & mask) >> 2 != 0 && rsv <= 10'd252;
     rq_a <= {base[27:12] + 16'(fp[23:12]), fp[11:4], 4'd0};
     nb_r <= nb;
     nw_r <= nw;
@@ -115,9 +119,8 @@ module crl_cp_ring
       dp    <= 1'b0;
     end else begin
       dp   <= ip && wl;
-      infl <= infl + 9'(rq_v && rq_rdy ? nb_r : 3'd0) - 9'(rv_v);
-      rsv  <= fl ? 10'(infl - 9'(rv_v)) : rsv + 10'(rq_v && rq_rdy ? nb_r : 3'd0) - 10'(dp) -
-                     10'(rv_v && drop != 0);
+      infl <= infl + {{5{id[3]}}, id};
+      rsv  <= fl ? 10'(infl - 9'(rv_v)) : rsv + {{6{rd[3]}}, rd};
       if (fl) begin
         fp    <= fl_p;
         wp    <= fl_p;

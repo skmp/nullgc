@@ -155,7 +155,8 @@ module crl_cp
   logic       ir, mm_idle, hold;
   always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;  // the units' reset , a flop (a clock after)
   assign srst = sr_s != 2'd0;
-  assign hold = sr_s != 2'd0;
+  // hold : sr_s != 0 a flop (set w/ the request , cleared a clock after sr_s)
+  always_ff @(posedge clk) hold <= !rst && (sr_s != 2'd0 || sr_w);
   always_ff @(posedge clk) begin
     sr_clr <= 1'b0;
     if (rst) begin
@@ -428,9 +429,8 @@ module crl_cp
   endfunction
 
   logic        h_zbad, x_last;
-  logic [8:0]  xb;
+  logic [8:0]  xb;       // payload word wi's address byte (bit 8 : checked) , registered as wi moves
   assign h_zbad = zd_pend && !w_k[2];
-  assign xb     = xbyte(op, wi[3:0]);
   assign x_last = wi == nw1;
   assign w_pop  = w_v && go && run && (es == E_PL || (es == E_IDLE && !sl_v));  // sl_v : held a clock after sl_done
 
@@ -474,6 +474,7 @@ module crl_cp
   logic        tm_tl;      // TLUT_LOAD
   logic [1:0]  tm_ty;
   logic [16:0] tm_n, rj, wj;
+  logic        rje, wje, rz, jbad;  // rj == tm_n , wj == tm_n , rj == 0 (flops)
   logic [25:0] tm_pm;
   logic [19:0] tm_ev, tm_od;
   logic [9:0]  tm_r;
@@ -552,10 +553,12 @@ module crl_cp
   assign ax   = aper[9:0];
   assign ay   = aper[19:10];
   assign az   = aper[20];
-  assign aout = ax >= 10'd640 || ay >= 10'd528;
   // registered (aper changes only at a register write or an access's end , clocks before the next access uses them) ;
   // EFB_BASE is 4 MB aligned in r0 (RTL.md 4.10)
-  always_ff @(posedge clk) at <= 9'({ay[9:5], 4'd0}) + 9'({ay[9:5], 2'd0}) + 9'(ax[9:5]);
+  always_ff @(posedge clk) begin
+    at   <= 9'({ay[9:5], 4'd0}) + 9'({ay[9:5], 2'd0}) + 9'(ax[9:5]);
+    aout <= ax >= 10'd640 || ay >= 10'd528;
+  end
   assign aa = {efb_base[27:22], az, at, ay[4:0], ax[4:0], 2'd0};
   assign dtg  = dbg[31:28];
   assign a_w  = dq_od[32*ax[1:0]+:32];
@@ -595,7 +598,7 @@ module crl_cp
       wq_a  = {tmem_base[27:20], 1'b1, w_rl, wg, w_i, 5'd0};
       wq_n  = 6'd2;
       wq_be = 16'hFFFF;
-    end else if ((es == E_INITW || es == E_INIT) && in_tm && tz != 12'd2048) begin
+    end else if ((es == E_INITW || es == E_INIT) && in_tm && !tz[11]) begin  // (tz stops at 2048)
       wq_v  = 1'b1;
       wq_a  = {tmem_base[27:20], tz[10:0], 9'd0};
       wq_n  = 6'd32;
@@ -692,9 +695,7 @@ module crl_cp
   assign pv[5] = p_tm;
 
   // segment parse (gold_seg_parse)
-  logic seg_bad;
-  assign seg_bad = hdr != 32'h10000008 || s_pb[4:0] != 0 || s_sb[4:0] != 0 || s_tt[4:0] != 0 || s_nt == 0 ||
-                   s_nt > 9'd340;
+  logic seg_bad;  // (registered at E_PLX)
 
   always_ff @(posedge clk) begin
     x_err_v  <= 1'b0;
@@ -740,7 +741,7 @@ module crl_cp
             tzb <= tzb + 5'd1;
             if (tzb == 5'd31) tz <= tz + 12'd1;
           end
-          if (ic[12] && (!in_tm || tz == 12'd2048) && wdone && !inv_done) begin
+          if (ic[12] && (!in_tm || tz[11]) && wdone && !inv_done) begin
             inv_v    <= 1'b1;
             inv_kind <= 3'd2;
             if (inv_v && inv_rdy) begin
@@ -766,6 +767,7 @@ module crl_cp
             op       <= w_d[31:24];
             fl8      <= w_d[23:16];
             nw1      <= w_d[15:0] - 16'd1;
+            xb       <= xbyte(w_d[31:24], 4'd0);
             cp_off   <= w_p;
             wi       <= '0;
             abad     <= 1'b0;
@@ -804,6 +806,7 @@ module crl_cp
         E_PL:
           if (w_pop) begin
             wi <= wi + 16'd1;
+            xb <= xbyte(op, wi[3:0] + 4'd1);
             case (wi)
               16'd0: s_pb <= w_d;
               16'd1: s_ps <= w_d;
@@ -866,7 +869,7 @@ module crl_cp
             endcase
         // ---------------------------------------------------- JUMP
         E_JMP:
-          if (s_pb[1:0] != 0 || (s_pb & ~{8'd0, ring_mask}) != 0) begin  // RING_SIZE a power of 2
+          if (jbad) begin
             x_err_v <= 1'b1;
             es      <= E_ERR;
             x_err_c <= 8'h08;
@@ -908,7 +911,7 @@ module crl_cp
           // reader
           case (rs)
             2'd0:
-              if (rj != tm_n) begin
+              if (!rje) begin
                 // the guest line pa + 32 rj (type 3 : PA_MASK'd , below) ; dst : ev / od + 32 (rj >> 1) , else ev + 32 rj
                 r_src <= 27'(tm_pm) + {5'd0, rj[16:0], 5'd0};
                 r_dst <= tm_tl ? 20'(rj) : (t3 && rj[0] ? tm_od : tm_ev) + (t3 ? {rj[15:1], 5'd0} : {rj[14:0], 5'd0});
@@ -922,8 +925,10 @@ module crl_cp
             end
             default:
               if (go && !li_full && (!r_ok || x_rq) && (!r_ok || rq_rdy[4])) begin
-                rj <= rj + 17'd1;
-                rs <= 2'd0;
+                rj  <= rj + 17'd1;
+                rje <= rj + 17'd1 == tm_n;
+                rz  <= 1'b0;
+                rs  <= 2'd0;
               end
           endcase
           // writer : a line's 2 guest beats ; W_NX pops the beat written (a clock after its last write)
@@ -937,7 +942,7 @@ module crl_cp
                 wk    <= 1'b0;
                 w_i   <= '0;
                 ws    <= tm_tl ? W_TL0 : W_PB;
-              end else if (wj == tm_n && rj == tm_n && wdone && !m_wr) begin
+              end else if (wje && rje && wdone && !m_wr) begin
                 // done : invalidate the TMEM lines
                 es       <= E_INV;
                 inv_kind <= 3'd1;
@@ -967,7 +972,8 @@ module crl_cp
               ws <= tm_tl ? W_TL0 : W_PB;
               if (wlast) begin
                 ws <= W_IDLE;
-                wj <= wj + 17'd1;
+                wj  <= wj + 17'd1;
+                wje <= wj + 17'd1 == tm_n;
               end
             end
           endcase
@@ -1124,8 +1130,16 @@ module crl_cp
         end
       end
       // the range check of type 0-2 and TLUT (one clock after the parameters)
-      if (es == E_PLX) tm_end <= 28'(tm_pm) + {6'd0, tm_n, 5'd0};
-      if (es == E_TM && rj == 0 && rs == 2'd0) tm_ok <= tm_end <= 28'(gsz);
+      if (es == E_PLX) begin
+        jbad   <= s_pb[1:0] != 0 || (s_pb & ~{8'd0, ring_mask}) != 0;  // JUMP's target (RING_SIZE a power of 2)
+        seg_bad <= hdr != 32'h10000008 || s_pb[4:0] != 0 || s_sb[4:0] != 0 || s_tt[4:0] != 0 || s_nt == 0 ||
+                   s_nt > 9'd340;
+        tm_end <= 28'(tm_pm) + {6'd0, tm_n, 5'd0};
+        rje    <= tm_n == 0;
+        wje    <= tm_n == 0;
+        rz     <= 1'b1;
+      end
+      if (es == E_TM && rz && rs == 2'd0) tm_ok <= tm_end <= 28'(gsz);
     end
   end
 endmodule

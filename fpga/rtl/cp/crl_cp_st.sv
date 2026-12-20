@@ -124,14 +124,25 @@ module crl_cp_st
   assign gn[2] = 7'd24;
   assign gn[3] = 7'd64;
 
-  logic       pm;
-  assign pm = gv[v][pc] && gpm[{v, pc}] == np[pc];
-  always_ff @(posedge clk) if (st == L_END) gpm[{v, pc}] <= np[pc];
+  // the skip compared a clock after L_PLAN's (sk_g[3] lands in L_GRQ's first clock , wanted from its fourth)
+  logic        pv, pg;
+  logic [1:0]  pcq;
+  logic [22:0] pgm, pnq;
+  always_ff @(posedge clk) begin
+    if (st == L_END) gpm[{v, pc}] <= np[pc];
+    pv  <= st == L_PLAN;
+    pg  <= gv[v][pc];
+    pgm <= gpm[{v, pc}];
+    pnq <= np[pc];
+    pcq <= pc;
+    if (pv) sk_g[pcq] <= pg && pgm == pnq;
+  end
 
   // group bounds : (ptr + units) * 32 > STATE_SIZE , summed in L_PLAN a group a clock (ps) , compared the clock after
   // (chk) ; a pointer of 2^23 or more (big) is past it , its raw word kept for ERR_DATA (the first of them)
   logic [3:0]  big;
-  logic        bk, perr, chk, pbig;
+  logic        bk, perr, chk, pbig, chk2, pov;
+  logic [31:0] pd2;
   logic [23:0] ps;
   logic [22:0] pnp;
   logic [31:0] braw, p0, p1;
@@ -140,8 +151,11 @@ module crl_cp_st
 
   logic       anyh_r, anyf_r, hok_r;
   logic [1:0] hs_r, fs_r;
+  // the drain : the issuer's dr_ok and pipe_idle a clock old (drq ; both hold while R_DRAIN : nothing is issued)
+  logic       drq;
+  always_ff @(posedge clk) drq <= !rst && st == R_DRAIN && dr_ok && pipe_idle;
   assign sr_done = st == R_ACT && go && (anyh_r || (hok_r && anyf_r)) ||
-                   st == R_DRAIN && dr_ok && pipe_idle && go;
+                   st == R_DRAIN && drq && go;
   assign sr_slot = st == R_DRAIN ? lr : anyh_r ? hs_r : fs_r;
   assign dr_req  = st == R_DRAIN;
 
@@ -179,8 +193,12 @@ module crl_cp_st
       p_dclk  <= 1'b0;
       c_v     <= 1'b0;
       chk     <= 1'b0;
+      chk2    <= 1'b0;
     end else begin
       chk     <= st == L_PLAN;
+      chk2    <= chk;
+      pov     <= pbig || ps > ssu;
+      pd2     <= pbig ? braw : {9'd0, pnp};
       bp_v    <= 1'b0;
       bp_h    <= 1'b0;
       err_v   <= 1'b0;
@@ -202,11 +220,12 @@ module crl_cp_st
       end
       // past STATE_SIZE : 0x03 (the model's error string names the address byte) , the first (a group the slot keeps
       // was checked when loaded : this segment's size)
-      if (chk && !perr && (pbig || ps > ssu)) begin
+      // (compared at chk , raised at chk2)
+      if (chk2 && !perr && pov) begin
         perr  <= 1'b1;
         err_v <= 1'b1;
         err_c <= 4'h3;
-        err_d <= pbig ? braw : {9'd0, pnp};
+        err_d <= pd2;
       end
       if (seg) begin
         sv <= '0;
@@ -291,7 +310,6 @@ module crl_cp_st
           end
         L_PLAN: begin
           // group pc : the slot holds it at the same pointer : skipped ; its bound summed
-          sk_g[pc] <= pm;
           ps       <= 24'(np[pc]) + 24'(gu[pc]);
           pbig     <= big[pc];
           pnp      <= np[pc];

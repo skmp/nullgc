@@ -46,6 +46,9 @@ module crl_cp_list
   logic [8:0]  ntiles;
   logic [7:0]  cur;
   logic [8:0]  ca;     // clear pass address , pass entries asked
+  logic [8:0]  pl;     // pass entries left to ask
+  logic [5:0]  pn;     // the pass's next read : min(pl , 32)
+  assign pn = pl > 9'd32 ? 6'd32 : 6'(pl);
   logic [8:0]  pin;    // pass beats in
   // tags
   logic        tw, va, vb, vc, bad;
@@ -56,10 +59,10 @@ module crl_cp_list
   logic [8:0]  ne, ek;
   logic [3:0]  ert, erc, ert_n, erc_n;
   logic [8:0]  ne_n;
-  logic        e_ok;   // registered : an entries read fits both fifos , entries left (not the clock after one)
+  logic        e_ok;   // registered : an entries read fits both fifos , entries left
   logic        eg;     // an entries read taken , counted a clock late (en_q entries)
   logic [2:0]  en_q;
-  logic        ce_v, ce_pop, ce_lt;
+  logic        ce_v, ce_pop, ce_lt, ce_b;
   logic [8:0]  ce_k;
   logic [9:0]  ce_xy, exy;
   assign exy = txy(rv_d[8:0]);  // an entry's tile (checked by the pass)
@@ -71,6 +74,8 @@ module crl_cp_list
   logic [9:0]  kt;
   logic        klt;
   logic [4:0]  lres;
+  logic [3:0]  ldl;
+  logic        lr_ok;  // lres <= 12 , a flop    // lres's change : 4 a chunk asked , less the beats w/o refs and the beats of refs gone
   logic        ch_rq, en_rq, ci_full, ci_v, ci_lt;
   logic [1:0]  cb;
   logic [23:0] ci_q;
@@ -94,7 +99,8 @@ module crl_cp_list
   assign twd = st == S_CLR ? 8'd0 : cur;
 
   assign rc    = crem > 32'd15 ? 4'd15 : crem[3:0];
-  assign ch_rq = st == S_RUN && go && cw && !cwait && lres <= 5'd12 && !ci_full;
+  // (u_ci can't fill : lres holds 4 a chunk until its beats are used , 4 chunks at most)
+  assign ch_rq = st == S_RUN && go && cw && !cwait && lr_ok;
   assign en_rq = st == S_RUN && go && !ch_rq && e_ok;
   assign ne_n  = ne + (eg ? 9'(en_q) : 9'd0);
   assign ert_n = ert + (eg ? 4'(en_q) : 4'd0) - 4'(tq_pop && tq_v);
@@ -106,7 +112,7 @@ module crl_cp_list
     if (st == S_PRE) begin
       rq_v = go;
       rq_a = tt[27:0] + {15'd0, ca, 4'd0};
-      rq_n = ntiles - ca > 9'd32 ? 6'd32 : 6'(ntiles - ca);
+      rq_n = pn;
     end else if (ch_rq) begin
       rq_v = 1'b1;
       rq_a = {cc[27:6], 6'd0};
@@ -133,6 +139,7 @@ module crl_cp_list
     if (cb == 2'd3 && nr > 4'd3) nr = 4'd3;
     lb = ci_q[19] && {1'b0, ci_q[23:20]} <= {1'b0, cb, 2'd0} + 5'd4;
   end
+  assign ldl = (ch_rq && rq_rdy ? 4'd4 : 4'd0) - 4'(chb && nr == 0) - 4'(lpop);
   crl_fifo #(.W(136), .LG(4)) u_lq (.clk, .rst, .push(chb && nr != 0), .d({rv_d[123:96], rv_d[91:64], rv_d[59:32],
     rv_d[27:0], nr[2:0], lb, ci_q[18:0], ci_lt}), .full(lq_full), .pop(lpop), .v(lq_v), .q(lq_q));
   assign r_v   = lq_v;
@@ -143,8 +150,10 @@ module crl_cp_list
   assign r_lr  = lq_q[20] && 3'(ln) + 3'd1 == lq_q[23:21];
   assign lpop  = r_v && r_rdy && 3'(ln) + 3'd1 == lq_q[23:21];
 
-  crl_fifo #(.W(84), .LG(3)) u_ce (.clk, .rst, .push(enb), .d({exy, ek, rv_d[63:32], rv_d[95:64],
-    ek + 9'd1 == ntiles}), .full(ce_full), .pop(ce_pop), .v(ce_v), .q({ce_xy, ce_k, ce_c, ce_n, ce_lt}));
+  // (ce_b : the entry's chain is bad , 0x04)
+  crl_fifo #(.W(85), .LG(3)) u_ce (.clk, .rst, .push(enb), .d({exy, ek, rv_d[63:32], rv_d[95:64],
+    ek + 9'd1 == ntiles, rv_d[95:64] == 0 || rv_d[63:32] == 0 || rv_d[37:32] != 0}), .full(ce_full), .pop(ce_pop),
+    .v(ce_v), .q({ce_xy, ce_k, ce_c, ce_n, ce_lt, ce_b}));
   crl_fifo #(.W(20), .LG(3)) u_tq (.clk, .rst, .push(enb), .d({rv_d[8:0], exy, ek + 9'd1 == ntiles}), .full(tq_full),
     .pop(tq_pop), .v(tq_v), .q({tq_t, tq_xy, tq_last}));
   assign ce_pop = st == S_RUN && go && !cw && ce_v;
@@ -164,7 +173,7 @@ module crl_cp_list
       kt   <= ce_xy;
       klt  <= ce_lt;
     end else begin
-      if (ch_rq && rq_rdy) crem <= crem - 32'(rc);
+      if (ch_rq && rq_rdy) crem <= crem > 32'd15 ? crem - 32'd15 : 32'd0;
       if (chb && cb == 2'd3 && !ci_q[19]) cc <= rv_d[127:96];
     end
     if (rst) begin
@@ -181,6 +190,7 @@ module crl_cp_list
       e_ok   <= 1'b0;
       eg     <= 1'b0;
       lres   <= '0;
+      lr_ok  <= 1'b1;
       cb     <= '0;
       ln     <= '0;
       rb     <= '0;
@@ -195,6 +205,7 @@ module crl_cp_list
       if (start) begin
         pre_ok <= 1'b0;
         ca     <= '0;
+        pl     <= nt_i;
         ek     <= '0;
         if (cur == 8'd255) st <= S_CLR;
         else begin
@@ -212,8 +223,9 @@ module crl_cp_list
           end
           S_PRE:
             if (rq_v && rq_rdy) begin
-              ca <= ca + 9'(rq_n);
-              if (ca + 9'(rq_n) == ntiles) st <= S_PREW;
+              ca <= ca + 9'(pn);
+              pl <= pl - 9'(pn);
+              if (pl <= 9'd32) st <= S_PREW;
             end
           S_PREW:
             if (pin == ntiles && !vb && !vc && go && !err_v) begin
@@ -236,11 +248,12 @@ module crl_cp_list
       erc  <= erc_n;
       eg   <= !start && en_rq && rq_rdy;
       en_q <= rq_n[2:0];
-      e_ok <= !start && !(en_rq && rq_rdy) && ne_n != ntiles && ert_n <= 4'd4 && erc_n <= 4'd4;
+      // (not 2 clocks after a read taken : ne , ert , erc have every read before)
+      e_ok <= !start && !(en_rq && rq_rdy) && !eg && ne != ntiles && ert <= 4'd4 && erc <= 4'd4;
       if (enb) ek <= ek + 9'd1;
       if (ce_pop) begin
         cw <= 1'b1;
-        if (ce_n == 0 || ce_c == 0 || ce_c[5:0] != 0) begin
+        if (ce_b) begin
           err_v <= 1'b1;
           err_c <= 4'h4;
           err_d <= ce_c;
@@ -259,7 +272,8 @@ module crl_cp_list
           err_d <= rv_d[127:96];
         end
       end
-      lres <= lres + (ch_rq && rq_rdy ? 5'd4 : 5'd0) - 5'(chb && nr == 0) - 5'(lpop);
+      lres  <= lres + {ldl[3], ldl};
+      lr_ok <= 5'(lres + {ldl[3], ldl}) <= 5'd12;
       if (r_v && r_rdy) ln <= lpop ? 2'd0 : ln + 2'd1;
     end
   end

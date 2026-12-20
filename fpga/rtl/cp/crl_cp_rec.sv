@@ -220,15 +220,18 @@ module crl_cp_rec #(
     rf = x == 0 ? o : x <= 6'd3 ? o + 2'd2 : x <= 6'd11 ? o + 2'd3 : o + 2'd1;
   endfunction
 
-  // a beat shifted in while quad q waits for its last beat (hq) , or , as q leaves , for q + 1's (hn) ; the compares in
-  // parallel
+  // a beat shifted in while quad q waits for its last beat (hq) , or , as q leaves , for q + 1's (hn) ; the compares
+  // flops (f_hq cn <= hq , f_hn cn <= hn , f_shr cn < unb , qv q != QD , qnv qn != QD) , their next values from
+  // compares of flops (hnn : hn's next , hif(qnn))
   logic rdy, adv, sh, shr, last, c_hq;
-  assign c_hq = cn <= hq;
-  assign rdy  = ua && q != QD && !c_hq;
+  logic f_hq, f_hn, f_shr, qv, qnv;
+  logic [5:0] hnn, qn3;  // qn3 : nxf(qnn)
+  assign c_hq = f_hq;
+  assign rdy  = ua && qv && !c_hq;
   assign adv  = rdy;
-  assign last = adv && qn == QD;
-  assign shr  = cn < unb;
-  assign sh   = ua && (!shr || dq_v) && (c_hq || (q != QD && qn != QD && cn <= hn));
+  assign last = adv && !qnv;
+  assign shr  = f_shr;
+  assign sh   = ua && (!shr || dq_v) && (c_hq || (qv && qnv && f_hn));
   assign dq_pop = sh && shr;
   assign ud_pop = !ua && ud_v && go;
 
@@ -278,19 +281,33 @@ module crl_cp_rec #(
       qn   <= 6'd1;
       qnn  <= 6'd2;           // nxf(1) : ce >= 5 , te >= 11
       hn   <= hif(6'd1, ud_q[57:56], ud_q[55:54]);
+      hnn  <= hif(6'd2, ud_q[57:56], ud_q[55:54]);
+      qn3  <= 6'd3;           // nxf(2)
+      f_hq <= 1'b1;
+      f_hn <= 1'b1;
+      f_shr <= ud_q[49:44] != 0;
+      qv   <= 1'b1;
+      qnv  <= 1'b1;
       rq   <= rf(6'd0, ud_q[57:56]);
       rn   <= rf(6'd1, ud_q[57:56]);
       uce  <= cef(ud_q[55:54]);
       ute  <= tef(ud_q[53:50]);
       cn   <= '0;
     end else begin
+      f_hq  <= adv ? (sh ? cn < hn : f_hn) : (sh ? cn < hq : f_hq);
+      f_hn  <= adv ? (sh ? cn < hnn : cn <= hnn) : (sh ? cn < hn : f_hn);
+      f_shr <= sh ? cn + 6'd1 < unb : f_shr;
       if (adv) begin
         q   <= qn;
         hq  <= hn;
         rq  <= rn;
         qn  <= qnn;
-        qnn <= nxf(qnn, uce, ute, unt);
-        hn  <= hif(qnn, uo, unc);
+        qv  <= qnv;
+        qnv <= qnn != QD;
+        qnn <= qn3;
+        qn3 <= nxf(qn3, uce, ute, unt);
+        hn  <= hnn;
+        hnn <= hif(qn3, uo, unc);
         rn  <= rf(qnn, uo);
       end
       if (sh) begin
