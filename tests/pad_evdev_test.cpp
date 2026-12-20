@@ -26,7 +26,7 @@ static const char map_txt[] =
 "DpadUp = abs:17:-1\n"
 "DpadDown = abs:17:1\n"
 "ButtonA = key:304\n"
-"ButtonB = key:305:junk:9\n"//extra fields ignored ... a junk one makes it bad
+"ButtonB = key:305:junk:9\n"//extra fields ignored , from the first non numeric one
 "ButtonX = key:307:1\n"//extra field
 "ButtonY = key:abc\n"//bad , unmapped
 "ButtonZ =\n"//empty , unmapped
@@ -37,6 +37,9 @@ static const char map_txt[] =
 "CStickY = keys:-1:31\n"
 "TriggerL = abs:2:1\n"
 "Bogus = key:1\n"
+"DpadLeft = abs:16:1:extra\n"//extra , no range
+"DpadRight = abs:4:-1:0:255:x\n"//range , extra
+"ButtonR = key:30x\n"//junk code , unmapped
 "ButtonExit = rel:0:1\n"//no rel , unmapped
 "\n"
 "[input3]\n"
@@ -67,7 +70,10 @@ static void t_parse()
 	CHECK(s->b[PE_UP].kind == PE_ABS && s->b[PE_UP].code == 17 && s->b[PE_UP].dir == -1 && !s->b[PE_UP].range);
 	CHECK(s->b[PE_DOWN].kind == PE_ABS && s->b[PE_DOWN].dir == 1);
 	CHECK(s->b[PE_A].kind == PE_KEY && s->b[PE_A].code == 304);
-	CHECK(s->b[PE_B].kind == PE_NONE);
+	CHECK(s->b[PE_B].kind == PE_KEY && s->b[PE_B].code == 305);
+	CHECK(s->b[PE_LEFT].kind == PE_ABS && s->b[PE_LEFT].code == 16 && s->b[PE_LEFT].dir == 1 && !s->b[PE_LEFT].range);
+	CHECK(s->b[PE_RIGHT].kind == PE_ABS && s->b[PE_RIGHT].code == 4 && s->b[PE_RIGHT].dir == -1 && s->b[PE_RIGHT].range && s->b[PE_RIGHT].max == 255);
+	CHECK(s->b[PE_R].kind == PE_NONE);
 	CHECK(s->b[PE_X].kind == PE_KEY && s->b[PE_X].code == 307);
 	CHECK(s->b[PE_Y].kind == PE_NONE);
 	CHECK(s->b[PE_Z].kind == PE_NONE);
@@ -78,6 +84,8 @@ static void t_parse()
 	CHECK(s->b[PE_CY].kind == PE_KEYS && s->b[PE_CY].code == -1 && s->b[PE_CY].pos == 31);
 	CHECK(s->b[PE_TRIG_L].kind == PE_ABS && s->b[PE_TRIG_L].code == 2);
 	CHECK(s->b[PE_EXIT].kind == PE_NONE && s->b[PE_L].kind == PE_NONE);
+	static pe_map m2;
+	CHECK(pe_map_parse(&m2, "[input0]\nDeviceId = x\nButtonA = key:304:name\n") && m2.sec[0].b[PE_A].kind == PE_KEY && m2.sec[0].b[PE_A].code == 304);
 	s = pe_map_find(&m, "0003:045e:028e:0110:aa:bb#event5");
 	CHECK(s && s->port == 0 && s->deadzone == 12 && s->b[PE_L].kind == PE_KEY && s->b[PE_L].code == 310);
 	s = pe_map_find(&m, "kbd");
@@ -256,7 +264,104 @@ static void t_events()
 	CHECK(p[0].buttons == PAD_B && p[0].stick_x == 0x80 + 72 && p[0].trig_l == 100);
 }
 
+//replugged twins : the exact id , else a free section for the same device
+static void t_pick()
+{
+	static pe_map m;
+	CHECK(pe_map_parse(&m, "[input0]\nDeviceId = base\nPort = 0\n[input1]\nDeviceId = base#event5\nPort = 1\n"
+	                       "[input2]\nDeviceId = basex\nPort = 2\n[input3]\nDeviceId = other\nPort = 3\n"));
+	bool used[PE_SECTIONS];
+	memset(used, 0, sizeof(used));
+	CHECK(pe_pick(&m, "base", "base", used) == 0);
+	CHECK(pe_pick(&m, "base#event5", "base", used) == 1);
+	//pad1 (event3 , "base") replugged as event7 while pad2 (event5) is open : base#event7 , takes "base"
+	used[1] = true;
+	CHECK(pe_pick(&m, "base#event7", "base", used) == 0);
+	//pad2 replugged as event7 while pad1 is open
+	used[0] = true;
+	used[1] = false;
+	CHECK(pe_pick(&m, "base#event7", "base", used) == 1);
+	//both taken , a third : none ; basex is another device
+	used[1] = true;
+	CHECK(pe_pick(&m, "base#event9", "base", used) == -1);
+	CHECK(pe_pick(&m, "nope", "nope", used) == -1);
+	CHECK(pe_pick(&m, "other", "other", used) == 3);
+	used[3] = true;
+	CHECK(pe_pick(&m, "other", "other", used) == -1);
+}
+
+//EVIOCGKEY bitmaps (a resync , keys held when it opens)
+static void t_keys()
+{
+	static pe_map m;
+	CHECK(pe_map_parse(&m, "[input0]\nDeviceId = pad\nButtonA = key:304\nStickX = keys:30:32\nButtonExit = key:316\nTriggerR = key:311\n"));
+	pe_dev d;
+	pe_dev_init(&d, &m.sec[0]);
+	u8 kb[PE_KEY_CODES / 8];
+	memset(kb, 0, sizeof(kb));
+	kb[304 / 8] |= 1 << (304 & 7);
+	kb[32 / 8] |= 1 << (32 & 7);
+	kb[316 / 8] |= 1 << (316 & 7);
+	CHECK(pe_dev_keys(&d, kb, sizeof(kb)));
+	CHECK(d.v[PE_A] == 1 && d.v[PE_SX] == 127 && d.v[PE_EXIT] == 1 && d.v[PE_TRIG_R] == 0);
+	CHECK(!pe_dev_keys(&d, kb, sizeof(kb)));
+	//the release lost w/ a SYN_DROPPED
+	memset(kb, 0, sizeof(kb));
+	kb[30 / 8] |= 1 << (30 & 7);
+	CHECK(pe_dev_keys(&d, kb, sizeof(kb)));
+	CHECK(d.v[PE_A] == 0 && d.v[PE_SX] == -127 && d.v[PE_EXIT] == 0);
+	//a short bitmap : the codes past it untouched
+	CHECK(!pe_dev_keys(&d, kb, 8));
+}
+
 #ifdef __linux__
+#include <sys/stat.h>
+#include <stdlib.h>
+static void put_file(const char* dir, const char* name, const char* text)
+{
+	char p[512];
+	snprintf(p, sizeof(p), "%s/%s", dir, name);
+	FILE* f = fopen(p, "wb");
+	CHECK(f != 0);
+	if (f)
+	{
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+//the ids from sysfs , the same as the ioctls' (DreamSTer's)
+static void t_sysfs()
+{
+	char dir[] = "/tmp/pe_sysfs_XXXXXX", sub[64];
+	CHECK(mkdtemp(dir) != 0);
+	snprintf(sub, sizeof(sub), "%s/id", dir);
+	CHECK(mkdir(sub, 0700) == 0);
+	char id[PE_ID_MAX];
+	CHECK(!pe_sysfs_id(dir, id, sizeof(id)));
+	put_file(dir, "id/bustype", "0003\n");
+	put_file(dir, "id/vendor", "045e\n");
+	put_file(dir, "id/product", "028e\n");
+	put_file(dir, "id/version", "0110\n");
+	put_file(dir, "uniq", "\n");
+	CHECK(pe_sysfs_id(dir, id, sizeof(id)) && !strcmp(id, "0003:045e:028e:0110"));
+	put_file(dir, "uniq", "aa:bb:cc\n");
+	CHECK(pe_sysfs_id(dir, id, sizeof(id)) && !strcmp(id, "0003:045e:028e:0110:aa:bb:cc"));
+	//uniq cut at 64 like EVIOCGUNIQ(64)
+	put_file(dir, "uniq", "0123456789012345678901234567890123456789012345678901234567890123456789\n");
+	CHECK(pe_sysfs_id(dir, id, sizeof(id)) && !strcmp(id, "0003:045e:028e:0110:0123456789012345678901234567890123456789012345678901234567890123"));
+	put_file(dir, "id/vendor", "zz\n");
+	CHECK(!pe_sysfs_id(dir, id, sizeof(id)));
+	const char* fs[6] = { "id/bustype", "id/vendor", "id/product", "id/version", "uniq", "id" };
+	for (u32 i = 0; i < 6; i++)
+	{
+		char p[128];
+		snprintf(p, sizeof(p), "%s/%s", dir, fs[i]);
+		CHECK((i < 5 ? unlink(p) : rmdir(p)) == 0);
+	}
+	CHECK(rmdir(dir) == 0);
+}
+
 static volatile int exits;
 static void on_exit_cb()
 {
@@ -302,6 +407,7 @@ static void t_thread()
 	pad_evdev_stop();
 	CHECK(pad_evdev_init(NGC_TEST_DATA "/pad_evdev/map.ini", "none"));
 	CHECK(pad_evdev_ports() == 3);
+	CHECK(pad_evdev_fed() == 4);
 	int pf[2];
 	CHECK(pipe(pf) == 0);
 	CHECK(!pad_evdev_attach(pf[0], "test:pipe"));//the suffix is part of the id
@@ -319,6 +425,16 @@ static void t_thread()
 	for (u32 i = 0; i < 400 && !exits; i++)
 		plat_sleep_ms(5);
 	CHECK(exits == 1);
+	//SYN_DROPPED : skipped up to the next SYN_REPORT (then the state read back , a pipe has none)
+	put(pf[1], EV_SYN, SYN_DROPPED, 0);
+	put(pf[1], EV_KEY, 304, 0);
+	put(pf[1], EV_SYN, SYN_REPORT, 0);
+	put(pf[1], EV_KEY, 316, 1);
+	put(pf[1], EV_SYN, SYN_REPORT, 0);
+	for (u32 i = 0; i < 400 && exits == 1; i++)
+		plat_sleep_ms(5);
+	CHECK(exits == 2);
+	CHECK(wait_pad(is_a_up));
 	//unplugged (eof) : the port neutral
 	close(pf[1]);
 	CHECK(wait_pad(is_neutral));
@@ -334,7 +450,10 @@ static int pad_evdev_tests()
 	fails = 0;
 	t_parse();
 	t_events();
+	t_pick();
+	t_keys();
 #ifdef __linux__
+	t_sysfs();
 	t_thread();
 #endif
 	return fails;

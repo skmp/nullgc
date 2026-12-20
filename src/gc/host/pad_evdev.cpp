@@ -36,7 +36,7 @@ static char* pe_trim(char* s)
 	return s;
 }
 
-//decimal ints split by ':' , false on junk
+//the leading decimal ints split by ':' , up to the first junk field (it and the rest ignored)
 static u32 pe_ints(const char* s, s32* v, u32 max)
 {
 	u32 n = 0;
@@ -45,7 +45,7 @@ static u32 pe_ints(const char* s, s32* v, u32 max)
 		char* e;
 		long x = strtol(s, &e, 10);
 		if (e == s || (*e && *e != ':'))
-			return 0;
+			return n;
 		v[n++] = (s32)x;
 		s = *e ? e + 1 : e;
 	}
@@ -223,6 +223,24 @@ const pe_section* pe_map_find(const pe_map* m, const char* id)
 	return 0;
 }
 
+//base , or base#event<n>
+static bool pe_same_dev(const char* id, const char* base)
+{
+	u32 l = (u32)strlen(base);
+	return strncmp(id, base, l) == 0 && (!id[l] || strncmp(id + l, "#event", 6) == 0);
+}
+
+s32 pe_pick(const pe_map* m, const char* id, const char* base, const bool* used)
+{
+	const pe_section* s = pe_map_find(m, id);
+	if (s && !used[s - m->sec])
+		return (s32)(s - m->sec);
+	for (u32 i = 0; i < m->cnt; i++)
+		if (!used[i] && pe_same_dev(m->sec[i].id, base))
+			return (s32)i;
+	return -1;
+}
+
 void pe_dev_id(char* out, u32 sz, u16 bus, u16 vendor, u16 product, u16 version, const char* uniq, s32 dup_event)
 {
 	int n = snprintf(out, sz, "%04x:%04x:%04x:%04x", bus, vendor, product, version);
@@ -321,6 +339,60 @@ bool pe_dev_event(pe_dev* d, u32 type, u32 code, s32 value, bool* exit)
 	return changed;
 }
 
+bool pe_dev_keys(pe_dev* d, const u8* bits, u32 bytes)
+{
+	if (!d->s)
+		return false;
+	bool changed = false;
+	for (u32 t = 0; t < PE_TARGETS; t++)
+	{
+		const pe_bind* b = &d->s->b[t];
+		s32 c[2] = { b->code, b->kind == PE_KEYS ? b->pos : -1 };
+		if (b->kind != PE_KEY && b->kind != PE_KEYS)
+			continue;
+		for (u32 k = 0; k < 2; k++)
+			if (c[k] >= 0 && (u32)c[k] / 8 < bytes)
+				changed |= pe_dev_event(d, 1, c[k], (bits[c[k] / 8] >> (c[k] & 7)) & 1, 0);
+	}
+	return changed;
+}
+
+//a sysfs attribute's first line , false if missing
+static bool pe_attr(const char* dir, const char* name, char* out, u32 sz)
+{
+	char p[512];
+	snprintf(p, sizeof(p), "%s/%s", dir, name);
+	FILE* f = fopen(p, "rb");
+	if (!f)
+		return false;
+	u32 n = (u32)fread(out, 1, sz - 1, f);
+	fclose(f);
+	out[n] = 0;
+	out[strcspn(out, "\n")] = 0;
+	return true;
+}
+
+bool pe_sysfs_id(const char* dir, char* base, u32 sz)
+{
+	static const char* const nm[4] = { "id/bustype", "id/vendor", "id/product", "id/version" };
+	u32 v[4];
+	char t[PE_UNIQ_MAX + 1];
+	for (u32 i = 0; i < 4; i++)
+	{
+		char* e;
+		if (!pe_attr(dir, nm[i], t, sizeof(t)))
+			return false;
+		unsigned long x = strtoul(t, &e, 16);
+		if (e == t || *e || x > 0xFFFF)
+			return false;
+		v[i] = (u32)x;
+	}
+	if (!pe_attr(dir, "uniq", t, sizeof(t)))
+		t[0] = 0;
+	pe_dev_id(base, sz, (u16)v[0], (u16)v[1], (u16)v[2], (u16)v[3], t, -1);
+	return true;
+}
+
 static void pe_axis(u8* out, s32 v)
 {
 	s32 cur = (s32)*out - 0x80;
@@ -368,24 +440,30 @@ void pe_merge(const pe_dev* const* d, u32 n, pad_state out[PAD_PORTS])
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <string.h>
 
 #define PE_SLOTS 16
 #define PE_PATHS 8
+#define PE_NODES 256
 
 struct pe_slot
 {
 	int fd;//-1 free
 	char path[64];//"" : attached (tests)
 	char base[PE_ID_MAX];//the id w/o the #event suffix (duplicate counting)
+	bool drop;//SYN_DROPPED : the events up to the next SYN_REPORT skipped , then the state read back
 	pe_dev d;
 };
 
 static pe_map* pe_cfg;
 static bool pe_auto, pe_none;
-static char pe_paths[PE_PATHS][64];
+static char pe_paths[PE_PATHS][PATH_MAX];
+static char pe_bad[PE_PATHS][PATH_MAX];//the node a listed path is , told it isn't usable , not waited for
 static u32 pe_npaths;
 static pe_slot pe_slots[PE_SLOTS];
 static u32 pe_ports_fed;
+static bool pe_told[PE_SECTIONS];//"no device yet" printed
+static u8 pe_denied[PE_NODES / 8];//an open failure printed
 static int pe_wake[2] = { -1, -1 };
 static plat_thread* pe_thr;
 static void (*pe_on_exit)();
@@ -399,6 +477,11 @@ u32 pad_evdev_ports()
 	return n;
 }
 
+u32 pad_evdev_fed()
+{
+	return pe_ports_fed;
+}
+
 bool pad_evdev_init(const char* map_file, const char* devs)
 {
 	if (!map_file)
@@ -408,6 +491,9 @@ bool pad_evdev_init(const char* map_file, const char* devs)
 	}
 	for (u32 i = 0; i < PE_SLOTS; i++)
 		pe_slots[i].fd = -1;
+	memset(pe_told, 0, sizeof(pe_told));
+	memset(pe_denied, 0, sizeof(pe_denied));
+	memset(pe_bad, 0, sizeof(pe_bad));
 	pe_cfg = (pe_map*)calloc(1, sizeof(pe_map));
 	if (!pe_map_load(pe_cfg, map_file))
 		return false;
@@ -437,6 +523,27 @@ bool pad_evdev_init(const char* map_file, const char* devs)
 	return true;
 }
 
+//the mapped axes' values and the mapped keys' states , now
+static bool pe_sync(pe_slot* sl)
+{
+	const pe_section* s = sl->d.s;
+	bool changed = false;
+	for (u32 t = 0; t < PE_TARGETS; t++)
+	{
+		struct input_absinfo ai;
+		if (s->b[t].kind == PE_ABS && ioctl(sl->fd, EVIOCGABS(s->b[t].code), &ai) == 0)
+		{
+			pe_dev_absinfo(&sl->d, s->b[t].code, ai.minimum, ai.maximum);
+			changed |= pe_dev_event(&sl->d, EV_ABS, s->b[t].code, ai.value, 0);
+		}
+	}
+	u8 kb[PE_KEY_CODES / 8];
+	memset(kb, 0, sizeof(kb));
+	if (ioctl(sl->fd, EVIOCGKEY(sizeof(kb)), kb) >= 0)
+		changed |= pe_dev_keys(&sl->d, kb, sizeof(kb));
+	return changed;
+}
+
 static pe_slot* pe_slot_new(int fd, const char* path, const char* base, const pe_section* s)
 {
 	for (u32 i = 0; i < PE_SLOTS; i++)
@@ -445,19 +552,11 @@ static pe_slot* pe_slot_new(int fd, const char* path, const char* base, const pe
 		if (sl->fd >= 0)
 			continue;
 		sl->fd = fd;
+		sl->drop = false;
 		snprintf(sl->path, sizeof(sl->path), "%s", path);
 		snprintf(sl->base, sizeof(sl->base), "%s", base);
 		pe_dev_init(&sl->d, s);
-		//the ranges and the current values of the axes it maps
-		for (u32 t = 0; t < PE_TARGETS; t++)
-		{
-			struct input_absinfo ai;
-			if (s->b[t].kind == PE_ABS && ioctl(fd, EVIOCGABS(s->b[t].code), &ai) == 0)
-			{
-				pe_dev_absinfo(&sl->d, s->b[t].code, ai.minimum, ai.maximum);
-				pe_dev_event(&sl->d, EV_ABS, s->b[t].code, ai.value, 0);
-			}
-		}
+		pe_sync(sl);
 		return sl;
 	}
 	return 0;
@@ -472,21 +571,28 @@ bool pad_evdev_attach(int fd, const char* id)
 	return true;
 }
 
-//the id w/o the duplicate suffix , -1 if it isn't an input device
-static int pe_open(const char* path, char* base, u32 sz)
+//the id w/o the duplicate suffix , -1 if it isn't an input device ; a failed open (eacces) told once a node
+static int pe_open(const char* path, u32 num, char* base, u32 sz)
 {
 	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0)
+	{
+		if (errno != ENOENT && num < PE_NODES && !(pe_denied[num / 8] & (1 << (num & 7))))
+		{
+			pe_denied[num / 8] |= 1 << (num & 7);
+			printf("pad: can't open %s (%s)\n", path, strerror(errno));
+		}
 		return -1;
+	}
 	struct input_id iid;
-	char uniq[64];
+	char uniq[PE_UNIQ_MAX + 1];
 	memset(uniq, 0, sizeof(uniq));
 	if (ioctl(fd, EVIOCGID, &iid) < 0)
 	{
 		close(fd);
 		return -1;
 	}
-	if (ioctl(fd, EVIOCGUNIQ(sizeof(uniq) - 1), uniq) < 0)
+	if (ioctl(fd, EVIOCGUNIQ(PE_UNIQ_MAX), uniq) < 0)
 		uniq[0] = 0;
 	pe_dev_id(base, sz, iid.bustype, iid.vendor, iid.product, iid.version, uniq, -1);
 	return fd;
@@ -498,20 +604,22 @@ static int pe_num_cmp(const void* a, const void* b)
 	return x < y ? -1 : x > y;
 }
 
-static bool pe_wanted(const char* path)
+static bool pe_listed(u32 i, const char* path)
 {
-	if (pe_auto)
-		return true;
-	for (u32 i = 0; i < pe_npaths; i++)
-	{
-		char rp[PATH_MAX];
-		if (strcmp(pe_paths[i], path) == 0 || (realpath(pe_paths[i], rp) && strcmp(rp, path) == 0))
-			return true;
-	}
-	return false;
+	char rp[PATH_MAX];
+	return strcmp(pe_paths[i], path) == 0 || (realpath(pe_paths[i], rp) && strcmp(rp, path) == 0);
 }
 
-//true if a section (auto) or a listed path has no open device
+static bool pe_wanted(const char* path)
+{
+	bool w = pe_auto;
+	for (u32 i = 0; i < pe_npaths && !w; i++)
+		w = pe_listed(i, path);
+	return w;
+}
+
+//true if a section (auto) or a listed path has no open device ; listed paths that aren't event nodes or no
+//section names aren't waited for (told once)
 static bool pe_missing()
 {
 	if (pe_none)
@@ -524,28 +632,55 @@ static bool pe_missing()
 		if (!open)
 			return true;
 	}
+	bool miss = false;
 	for (u32 i = 0; i < pe_npaths; i++)
 	{
-		char rp[PATH_MAX];
-		const char* p = realpath(pe_paths[i], rp) ? rp : pe_paths[i];
+		char rp[PATH_MAX], c;
+		u32 n;
+		//not there (yet , a replug) : wait
+		if (!realpath(pe_paths[i], rp))
+		{
+			miss = true;
+			continue;
+		}
+		if (strcmp(pe_bad[i], rp) == 0)
+			continue;
+		if (sscanf(rp, "/dev/input/event%u%c", &n, &c) != 1)
+		{
+			printf("pad: %s isn't an evdev node (%s)\n", pe_paths[i], rp);
+			snprintf(pe_bad[i], sizeof(pe_bad[i]), "%s", rp);
+			continue;
+		}
 		bool open = false;
 		for (u32 k = 0; k < PE_SLOTS; k++)
-			open |= pe_slots[k].fd >= 0 && strcmp(pe_slots[k].path, p) == 0;
-		if (!open)
-			return true;
+			open |= pe_slots[k].fd >= 0 && strcmp(pe_slots[k].path, rp) == 0;
+		miss |= !open;
 	}
-	return false;
+	return miss;
 }
 
-//every /dev/input/eventN in N order , the ids (duplicates get #event<N>) , opens the wanted ones a section names
+//a listed node w/o a section : told once , not waited for
+static void pe_unmatched(const char* path, const char* id)
+{
+	for (u32 i = 0; i < pe_npaths; i++)
+	{
+		if (!pe_listed(i, path) || strcmp(pe_bad[i], path) == 0)
+			continue;
+		printf("pad: %s (%s) , no section names it\n", path, id);
+		snprintf(pe_bad[i], sizeof(pe_bad[i]), "%s", path);
+	}
+}
+
+//every /dev/input/eventN in N order , the ids from sysfs (duplicates get #event<N>) , opens only the wanted ones a
+//section takes (the node itself when sysfs isn't there)
 static void pe_scan()
 {
 	DIR* dir = opendir("/dev/input");
 	if (!dir)
 		return;
-	u32 nums[256], cnt = 0;
+	u32 nums[PE_NODES], cnt = 0;
 	struct dirent* de;
-	while ((de = readdir(dir)) && cnt < 256)
+	while ((de = readdir(dir)) && cnt < PE_NODES)
 	{
 		char* e;
 		if (strncmp(de->d_name, "event", 5) == 0 && isdigit((u8)de->d_name[5]))
@@ -557,12 +692,18 @@ static void pe_scan()
 	}
 	closedir(dir);
 	qsort(nums, cnt, sizeof(nums[0]), pe_num_cmp);
-	static char seen[256][PE_ID_MAX];
+	bool used[PE_SECTIONS];
+	memset(used, 0, sizeof(used));
+	for (u32 k = 0; k < PE_SLOTS; k++)
+		if (pe_slots[k].fd >= 0 && pe_slots[k].d.s)
+			used[pe_slots[k].d.s - pe_cfg->sec] = true;
+	static char seen[PE_NODES][PE_ID_MAX];
 	u32 nseen = 0;
 	for (u32 i = 0; i < cnt; i++)
 	{
-		char path[64], base[PE_ID_MAX], id[PE_ID_MAX];
+		char path[64], sys[64], base[PE_ID_MAX], id[PE_ID_MAX];
 		snprintf(path, sizeof(path), "/dev/input/event%u", nums[i]);
+		snprintf(sys, sizeof(sys), "/sys/class/input/event%u/device", nums[i]);
 		pe_slot* open = 0;
 		for (u32 k = 0; k < PE_SLOTS; k++)
 			if (pe_slots[k].fd >= 0 && strcmp(pe_slots[k].path, path) == 0)
@@ -570,7 +711,7 @@ static void pe_scan()
 		int fd = -1;
 		if (open)
 			snprintf(base, sizeof(base), "%s", open->base);
-		else if ((fd = pe_open(path, base, sizeof(base))) < 0)
+		else if (!pe_sysfs_id(sys, base, sizeof(base)) && (fd = pe_open(path, nums[i], base, sizeof(base))) < 0)
 			continue;
 		bool dup = false;
 		for (u32 k = 0; k < nseen && !dup; k++)
@@ -585,12 +726,39 @@ static void pe_scan()
 			u32 l = (u32)strlen(id);
 			snprintf(id + l, sizeof(id) - l, "#event%u", nums[i]);
 		}
-		const pe_section* s = pe_map_find(pe_cfg, id);
-		pe_slot* sl = s && pe_wanted(path) ? pe_slot_new(fd, path, base, s) : 0;
-		if (sl)
-			printf("pad: %s (%s) on port %u\n", path, id, s->port + 1);
-		else
-			close(fd);
+		s32 si = pe_wanted(path) ? pe_pick(pe_cfg, id, base, used) : -1;
+		if (si >= 0 && fd < 0)
+		{
+			char b2[PE_ID_MAX];
+			fd = pe_open(path, nums[i], b2, sizeof(b2));
+			//sysfs and the node disagree (replaced mid scan) : the next scan
+			if (fd >= 0 && strcmp(b2, base) != 0)
+			{
+				close(fd);
+				fd = -1;
+			}
+			if (fd < 0)
+				continue;
+		}
+		pe_slot* sl = si >= 0 ? pe_slot_new(fd, path, base, &pe_cfg->sec[si]) : 0;
+		if (!sl)
+		{
+			if (fd >= 0)
+				close(fd);
+			if (si < 0 && !pe_auto)
+				pe_unmatched(path, id);
+			continue;
+		}
+		used[si] = true;
+		const pe_section* s = sl->d.s;
+		printf("pad: %s (%s) on port %u%s%s\n", path, id, s->port + 1, strcmp(id, s->id) ? " , as " : "", strcmp(id, s->id) ? s->id : "");
+	}
+	for (u32 k = 0; k < pe_cfg->cnt; k++)
+	{
+		if (used[k] || pe_told[k])
+			continue;
+		pe_told[k] = true;
+		printf("pad: no device for %s (port %u) yet\n", pe_cfg->sec[k].id, pe_cfg->sec[k].port + 1);
 	}
 }
 
@@ -612,6 +780,7 @@ static void pe_close(pe_slot* sl)
 		printf("pad: %s gone\n", sl->path);
 	close(sl->fd);
 	sl->fd = -1;
+	sl->drop = false;
 	sl->d.s = 0;
 }
 
@@ -651,7 +820,15 @@ static u32 pe_thread(void*)
 		}
 		int r = poll(pf, n, pe_none ? -1 : 250);
 		if (r < 0 && errno != EINTR)
+		{
+			//no more input : the ports neutral , not stuck
+			printf("pad: the evdev reader stops (%s)\n", strerror(errno));
+			for (u32 i = 0; i < PE_SLOTS; i++)
+				if (pe_slots[i].fd >= 0)
+					pe_close(&pe_slots[i]);
+			pe_publish();
 			break;
+		}
 		if (r <= 0)
 			continue;
 		if (pf[0].revents)
@@ -660,20 +837,32 @@ static u32 pe_thread(void*)
 		{
 			if (!pf[i].revents)
 				continue;
+			pe_slot* sl = ps[i];
 			struct input_event ev[64];
-			ssize_t got = read(ps[i]->fd, ev, sizeof(ev));
+			ssize_t got = read(sl->fd, ev, sizeof(ev));
 			if (got < 0 && (errno == EAGAIN || errno == EINTR))
 				continue;
 			if (got <= 0)
 			{
 				//ENODEV (unplugged) , eof (a test pipe) , errors : neutral until it's back
-				pe_close(ps[i]);
+				pe_close(sl);
 				dirty = true;
 				continue;
 			}
 			bool exit = false;
 			for (u32 k = 0; k < (u32)got / sizeof(ev[0]); k++)
-				dirty |= pe_dev_event(&ps[i]->d, ev[k].type, ev[k].code, ev[k].value, &exit);
+			{
+				const struct input_event* e = &ev[k];
+				if (e->type == EV_SYN && e->code == SYN_DROPPED)
+					sl->drop = true;
+				else if (!sl->drop)
+					dirty |= pe_dev_event(&sl->d, e->type, e->code, e->value, &exit);
+				else if (e->type == EV_SYN && e->code == SYN_REPORT)
+				{
+					sl->drop = false;
+					dirty |= pe_sync(sl);
+				}
+			}
 			if (exit && pe_on_exit)
 				pe_on_exit();
 		}
@@ -732,6 +921,10 @@ bool pad_evdev_init(const char*, const char*)
 	return false;
 }
 u32 pad_evdev_ports()
+{
+	return 0;
+}
+u32 pad_evdev_fed()
 {
 	return 0;
 }

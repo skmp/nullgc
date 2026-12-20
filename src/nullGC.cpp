@@ -22,6 +22,18 @@
 #define T_MAGIC		0x4E474354
 #define T_LOG_MAX	64
 
+#ifndef __PSL1GHT__
+//SIGINT / SIGTERM / SIGHUP : before the cpu is reset only noted , gc_stop once it can be (then the run ends at
+//once , the backend's term and the launcher's restore as usual)
+static volatile sig_atomic_t sig_seen, sig_live;
+static void on_sig(int)
+{
+	sig_seen = 1;
+	if (sig_live)
+		gc_stop();//a store to cpu_running , signal safe
+}
+#endif
+
 static void usage()
 {
 	printf("usage: nullGC [options] [file.dol]\n");
@@ -152,6 +164,7 @@ int main(int argc, char* argv[])
 	bool headless = false;
 	bool test = false;
 	bool halt_invalid = false;
+	bool pads_given = false;
 	u32 core = GC_CPU_INTERPRETER;
 	u64 max_cycles = 0;
 	const char* ram_file = 0;
@@ -273,6 +286,7 @@ int main(int argc, char* argv[])
 		else if (strcmp(a, "--pads") == 0 && more && num_arg(argv[i + 1], &n) && n <= 4)
 		{
 			cfg->pads = (u32)n;
+			pads_given = true;
 			i++;
 		}
 		else if (strcmp(a, "--rtc") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
@@ -334,6 +348,22 @@ int main(int argc, char* argv[])
 			cfg->gx_sw_threads = 8;
 	}
 
+#ifndef __PSL1GHT__
+	//from here on , init (the clipper backend's on the board) and the pads included ; a second one kills ; sdl
+	//leaves a handler that isn't the default alone (its quit event does the same)
+	static const int sigs[3] = { SIGINT, SIGTERM, SIGHUP };
+	struct sigaction sa_old[3];
+	{
+		struct sigaction sa;
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = on_sig;
+		sa.sa_flags = SA_RESETHAND | SA_RESTART;
+		sigemptyset(&sa.sa_mask);
+		for (u32 i = 0; i < 3; i++)
+			sigaction(sigs[i], &sa, &sa_old[i]);
+	}
+#endif
+
 	//tests must end , even if they never reach 'b .'
 	if (test && max_cycles == 0)
 		max_cycles = 1000000000;
@@ -361,9 +391,6 @@ int main(int argc, char* argv[])
 	bool evdev = cfg->pad_map || cfg->pad_evdev;
 	if (evdev)
 	{
-		bool pads_given = false;
-		for (int i = 1; i < argc; i++)
-			pads_given |= strcmp(argv[i], "--pads") == 0;
 		if (!pad_evdev_init(cfg->pad_map, cfg->pad_evdev))
 		{
 			pad_evdev_stop();
@@ -380,32 +407,18 @@ int main(int argc, char* argv[])
 	(void)headless;
 #endif
 
+	//the cpu is reset (bootrom_boot too) : a signal noted until now stops it before its first slice
+#ifndef __PSL1GHT__
+	sig_live = 1;
+	if (sig_seen)
+		gc_stop();
+#endif
+
 	//emulation on its own thread , the window (if any) on this one
 	gc_start();
 
 	if (evdev && !pad_evdev_start(gc_stop))
 		printf("pad: can't start the evdev reader\n");
-#ifndef __PSL1GHT__
-	//headless : SIGINT / SIGTERM end the run like the end of it (the backend's term , the launcher's restore) ,
-	//a second one kills
-	struct sigaction sa_old[2];
-#ifdef NGC_FRONTEND_SDL
-	bool sig = !sdl;
-#else
-	bool sig = true;
-#endif
-	if (sig)
-	{
-		struct sigaction sa;
-		memset(&sa, 0, sizeof(sa));
-		sa.sa_handler = [](int) { gc_stop(); };//a store to cpu_running , signal safe
-		sa.sa_flags = SA_RESETHAND;
-		sigemptyset(&sa.sa_mask);
-		sigaction(SIGINT, &sa, &sa_old[0]);
-		sigaction(SIGTERM, &sa, &sa_old[1]);
-	}
-#endif
-
 #ifdef NGC_FRONTEND_SDL
 	if (sdl)
 		sdl_frontend_run();
@@ -414,11 +427,9 @@ int main(int argc, char* argv[])
 	gc_waitend();
 
 #ifndef __PSL1GHT__
-	if (sig)
-	{
-		sigaction(SIGINT, &sa_old[0], 0);
-		sigaction(SIGTERM, &sa_old[1], 0);
-	}
+	sig_live = 0;
+	for (u32 i = 0; i < 3; i++)
+		sigaction(sigs[i], &sa_old[i], 0);
 #endif
 	if (evdev)
 		pad_evdev_stop();
