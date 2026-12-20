@@ -334,7 +334,7 @@ the HPS DDR3, and its own top (6.14). Every other rule of COMMANDS.md holds.
   register, so the ARM writes 24 MB.
 - **PERF:** r0 counts PERF 0 (busy clocks), 1 (segments), 2 (tiles), 3 (prim refs), 26 (copies), 27 (TMEM loads)
   and its own 28 (setup drains, 6.12), 29 (state slot drains), 30 (drain clocks), 31 (port busy clocks: a beat
-  moved); the others read 0. The full-core bench counts the rest from the streams (7.5).
+  moved, mem's `beat`); the others read 0. The full-core bench counts the rest from the streams (7.5).
 - **STATUS.IDLE** = RING_RPTR == RING_WPTR, no command executing, the copy done, every accepted write of the core
   accepted by the port (mem's `wr_idle`).
 - **Error 0x07** is never raised (the F2SDRAM port has no error response).
@@ -1090,7 +1090,9 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
   `mdl_tile_flush`.
 - **In / out:** masters (4.11): 0 board VI (read), 1 the tile engine (inside mem), 2 tex_l1 (read), 3 cp, 4 copy;
   the tile engine port (4.12) and the PE's other buffer (`tb_*`, 4.9: `TB_LAT` 2, `tb_cw`, `tb_zw`); `efb_base`;
-  `wr_idle`; the port: `av_a` (28: the 16-byte word address, phys >> 4), `av_n` 8, `av_rd`, `av_wr`, `av_wd` 128,
+  `wr_idle`; `idle` (no read burst outstanding and its last beat given, `wr_idle`, the tile engine free: what the
+  cp's SOFT_RESET waits for before `srst` lets go, 6.12, 6.15, as mem itself runs on `rst` only); `beat` (a beat
+  moved on the port the clock before: PERF 31, 4.10); the port: `av_a` (28: the 16-byte word address, phys >> 4), `av_n` 8, `av_rd`, `av_wr`, `av_wd` 128,
   `av_be` 16, `av_wait`, `av_rv`, `av_rd_d` 128 (polly2 `sysmem.sv`'s `vbuf` port, the F2SDRAM 128-bit port
   through `f2sdram_safe_terminator`).
 - **How:**
@@ -1116,7 +1118,8 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
   4), `n`, `wd`, `be` as the edge does. A read sees memory as it is when the read is taken. `rd` / `wr` / `r32` /
   `w32` byte access for the bench; `stats()` (beats each way, busy clocks, the longest wait); the protocol checked
   (`n` 1-32, no 4 KB crossing, a write burst's address and count held, no read inside a write burst): `errs`.
-- **Params:** `NM` 5 (masters), `RQ` 16 (bursts in flight), `SF` 32 (store FIFO beats). **Latency:** a command
+- **Params:** `NM` 5 (masters), `RQ` 16 (bursts in flight), `SF` 256 (store FIFO beats; the plan's 32 works but
+  misses the rate rule: `mem_rate` 0.946 at 32, 0.958 at 64, 0.955 at 256; 256 costs the same M10K, as built). **Latency:** a command
   one clock after it is taken (the register stage); a beat a clock both ways with no wait states.
 - **Budget:** 1,000 ALM, 8 M10K (the store FIFO, the read route FIFO), 0 DSP. The 128-bit write data mux of 3
   writing masters and the merge (4 x 24 bit muxes) are the bulk.
@@ -1152,25 +1155,40 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
     longest wait for a grant with the stage free and another master granted: 31-38 clocks (a locked write burst of
     32, the route FIFO), bound 48; its longest wait in all (the port busy returning reads) 215-263.
   - **Tests:** `mem_fuzz_s1`-`s5` (3,000 ops each, about 1,000 of each kind, 39% on bottom tiles, waits 0-50%,
-    latency 20-200, `bw` 0.5-1, 16 or 32 reads in flight), `mem_rate`, `mem_xr_s1`/`s2`, `mem_lint`, `mem_xr_lint`.
+    latency 20-200, `bw` 0.5-1, 16 or 32 reads in flight), `mem_deep_s1`/`s2` (latency 150-200, every master
+    asking every clock: the route FIFO full most of the time), `mem_rate`, `mem_xr_s1`/`s2`, `mem_stray` (the
+    bench's own check: a word of DDR3 changed behind mem's back must fail), `mem_lint`, `mem_xr_lint`.
     Besides 6.13's checks the bench checks `te_rdy` low while an op runs, `te_tbf` before `te_done`, no tb access
-    after `te_tbf` or outside an op, and STORE's dirty bits changed after the op's start (ignored). No golden
+    after `te_tbf` or outside an op, and STORE's dirty bits changed after the op's start (ignored); no master's
+    request waits over 20,000 clocks (the longest seen: 2,000, `mem_deep`) and none is still asking at the end,
+    every master served; a tile in DDR3 equal to the expected image as its op starts (a stray write into it would
+    otherwise hide in the op's snapshot); `idle` only with no beat owed, no write beat held and no op, and high at
+    the end; `beat` = the clocks the port moved a beat. `crl_mem_arb` asserts a read taken with the route FIFO
+    full. No golden
     vectors: mem has no model function and no hook reaches it.
-  - **Planted bugs** (`fpga/sim/mem/plant.py`; failures of `mem_fuzz` seeds 1-3 at 400 ops and `mem_rate`;
-    assert: the bench's assertion, a read beat with no burst outstanding, stopped it):
+  - **Planted bugs** (`fpga/sim/mem/plant.py`; failures of `mem_fuzz` seeds 1-3 at 400 ops, `--deep` seed 1 at 400
+    ops and `mem_rate`; assert: an RTL assertion, a read beat with no burst outstanding or a read taken with the
+    route FIFO full, stopped it):
 
-    | bug | s1 | s2 | s3 | rate |
-    |-----|---:|---:|---:|---:|
-    | the route FIFO's master swapped as it fills | 1307519 | 835351 | 842566 | 69795 |
-    | a write burst's grant released a beat early | assert | assert | assert | assert |
-    | the merge's CMASK inverted | 178037 | 193333 | 161677 | 116289 |
-    | tile 320 moved as 32 rows (a 17th row of a bottom tile) | 1821 | 401 | 1436 | 516 |
-    | a STORE ignoring `tb_zw` | 9702 | 7865 | 7594 | 4324 |
-    | `wr_idle` w/o the open burst | 4566 | 4171 | 4827 | 0 |
-    | `te_done` before the port took the last beat | 48 | 128 | 260 | 36 |
+    | bug | s1 | s2 | s3 | deep | rate |
+    |-----|---:|---:|---:|---:|---:|
+    | the route FIFO's master swapped as it fills | 1307519 | 835351 | 842566 | 1502517 | 69795 |
+    | a write burst's grant released a beat early | assert | assert | assert | assert | assert |
+    | the merge's CMASK inverted | 178473 | 193789 | 162165 | 179029 | 116533 |
+    | tile 320 moved as 32 rows (a 17th row of a bottom tile) | 1841 | 409 | 1464 | 433 | 520 |
+    | a STORE ignoring `tb_zw` | 9794 | 7937 | 7650 | 6877 | 4348 |
+    | `wr_idle` w/o the open burst | 4566 | 4171 | 4827 | 4842 | 0 |
+    | `te_done` before the port took the last beat | 48 | 128 | 260 | 4 | 36 |
+    | the VI never granted | 3 | 3 | 3 | 3 | 4 |
+    | the master taken this clock granted w/o route FIFO room | 0 | 0 | assert | assert | assert |
+    | `rd_idle` w/ bursts outstanding | 1732 | 2264 | 2836 | 292 | 90 |
+    | `idle` w/ an op running | 0 | 0 | 0 | 1 | 1 |
+    | `beat` w/o the write beats | 1 | 1 | 1 | 1 | 1 |
 
-  - **Synthesis** (`results/mem.txt`): 442 ALM (448 w/ whole LABs), 687 FF, 3 M10K, 0 DSP, 7.5 levels, nextpnr-mistral
-    100.6 MHz (the median of seeds 1-3: 93.8, 100.6, 115.3), routed. Under its budget by 552 ALM and 5 M10K.
+  - **Synthesis** (`results/mem.txt`): 441 ALM (447 w/ whole LABs), 688 FF, 3 M10K, 0 DSP, 7.1 levels, nextpnr-mistral
+    99.9 MHz (the median of seeds 1-3: 103.8, 98.2, 99.9), routed. Under its budget by 553 ALM and 5 M10K; the
+    ledger (AREA.md, regenerated on the base branch after the merge) comes to 35520 ALM, 84.8%, with mem's result
+    and the other wave 2 units at budget.
 
 ### 6.14 board (wave 2)
 
@@ -1261,7 +1279,7 @@ Who drives what between the units, in crl_core (6.16). Every port below is named
 | tex_l1 `inv_*` | cp, or the copy while a COPY runs | a mux on the copy's busy; `inv_rdy` to the owner |
 | tex_l1 `guest_top`, `guest_fwd`, `tmem_base` | cp's registers | static while RUN |
 | mem masters 0-4 | board VI (`vi_*`), tile engine, tex_l1 `m_*`, cp, copy | 4.11, 6.13 |
-| every unit's `rst` | `rst \|\| srst` | the cp's soft reset (6.12), held 16 clocks after mem finished its bursts; mem, the cp's registers and the board use `rst` only |
+| every unit's `rst` | `rst \|\| srst` | the cp's soft reset (6.12), held 16 clocks after mem finished its bursts (mem's `idle`); mem, the cp's registers and the board use `rst` only |
 | `front_idle`, `pipe_idle` | the units' `idle` (4.16) | the glue adds an `idle` output to isp_raster, isp_hsr, tsp_att, tex_addr, tex_filt, tev and pe (tex_l1 has one): a few flops each, in the units' own files, by the core agent |
 
 What the wave 1 units assume and the cp now guarantees: a state slot is loaded only with none of its words in any
@@ -1510,6 +1528,7 @@ Results in `fpga/synth/results/fit.txt`, `fit_stub.txt` (the ledger does not rea
 | pe | `tsp/tsp_blend.sv`, `buffers/color_tile_buffer.sv` (main); `rtl/v1/tsp/p2_pp_blend.sv`, the P10 forward (r8) | 2-stage blend, banked tile buffers, forwarding |
 | cp | `spanner/record_fetcher.sv`, `lists/` (main); `polly2-de10nano/rtl/pvr_mmio.sv` (main) | record bursts and realign, the list chunk walker, the register decode |
 | mem, board | `mister/sysmem.sv`, `f2sdram_safe_terminator.sv`, `polly2-de10nano/rtl/*` (main); clock options (r7/dual-peeling-4) | the F2SDRAM port, HPS bridge, scan out, audio |
+| mem (arbiter) | `polly2-core/rtl/peel_core.sv` (main) | the order FIFO that routes read beats by issue order |
 
 polly2 is a PowerVR2 renderer in floats; r0 is GX in the integers of COMMANDS.md 6.8. The structure carries over,
 the arithmetic does not. The table lists the sources a file of r0 derives from, each credited by an `after

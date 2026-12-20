@@ -5,7 +5,8 @@
 // go back to that master a clock later (m_rv / m_rd_d registered, no data buffering: masters take every beat).
 // m_wait is low only for the granted master in a clock the stage is free. The grant is a register, decided from the
 // requests of the clock before (a request waits a clock at least), so m_wait is av_wait and flops only. wr_idle: no
-// write beat held here and no write burst open. Only the masters in WRM write (the others' m_wr is ignored).
+// write beat held here and no write burst open; rd_idle: no read burst outstanding and its last beat given; beat: a
+// beat moved on the port the clock before (PERF 31). Only the masters in WRM write (the others' m_wr is ignored).
 // after polly2-rtl polly2-core/rtl/peel_core.sv (the order FIFO that routes beats by issue order)
 module crl_mem_arb #(
   parameter  int           NM  = 5,
@@ -25,6 +26,8 @@ module crl_mem_arb #(
   output logic [NM-1:0]          m_rv,
   output logic [127:0]           m_rd_d,
   output logic                   wr_idle,
+  output logic                   rd_idle,
+  output logic                   beat,
   output logic [NM-1:0]          o_mw,     // the stage holds a write beat of master i
   output logic [27:0]            av_a,
   output logic [7:0]             av_n,
@@ -148,6 +151,7 @@ module crl_mem_arb #(
   endfunction
 
   assign wr_idle = !av_wr && !lock;
+  assign rd_idle = !rf_v && m_rv == '0;
   always_comb for (int i = 0; i < NM; i++) o_mw[i] = av_wr && om == MW'(i);
 
   // the route FIFO: a read's master and beats - 1, popped by its last beat
@@ -161,7 +165,9 @@ module crl_mem_arb #(
     if (rst) begin
       bc   <= '0;
       m_rv <= '0;
+      beat <= 1'b0;
     end else begin
+      beat <= av_rv || (av_wr && !av_wait);
       for (int i = 0; i < NM; i++) m_rv[i] <= av_rv && rf_q[MW+4:5] == MW'(i);
       if (av_rv) bc <= rf_pop ? 5'd0 : bc + 1'b1;
     end
@@ -170,5 +176,6 @@ module crl_mem_arb #(
 `ifndef SYNTHESIS
   always_ff @(posedge clk)
     if (!rst && av_rv && !rf_v) $error("crl_mem_arb: a read beat with no burst outstanding");
+    else if (!rst && take && !tw && rf_full) $error("crl_mem_arb: a read taken w/ the route FIFO full");
 `endif
 endmodule

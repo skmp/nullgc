@@ -3,7 +3,8 @@
 // (read), 3 the cp, 4 the copy. The port (av_*) is polly2's sysmem vbuf through f2sdram_safe_terminator (the board's
 // top): av_a the 16-byte word address (phys >> 4). No model function: bytes move unchanged; the tile engine's words
 // are mdl_tile_get's pending rule and mdl_tile_flush. Latency: a command one clock to the port, a read beat one
-// clock back; a beat a clock both ways.
+// clock back; a beat a clock both ways. idle: no read burst outstanding, no write beat held or burst open, the tile
+// engine free (the cp's SOFT_RESET waits for it before srst lets go, 6.12); beat: a beat moved on the port (PERF 31).
 // after polly2-rtl mister/sysmem.sv (the vbuf port)
 module crl_mem #(
   parameter int NM = 5,
@@ -23,6 +24,8 @@ module crl_mem #(
   output logic [NM-1:0]          m_rv,
   output logic [127:0]           m_rd_d,
   output logic                   wr_idle,
+  output logic                   idle,
+  output logic                   beat,
   // the tile engine (cp)
   input  logic [31:0]            efb_base,
   input  logic                   te_v,
@@ -68,6 +71,7 @@ module crl_mem #(
   logic [7:0]             t_n;
   logic [127:0]           t_wd;
   logic [15:0]            t_be;
+  logic                   rd_idle;
 
   always_comb begin
     a_rd     = m_rd;
@@ -86,7 +90,7 @@ module crl_mem #(
 
   crl_mem_arb #(.NM(NM), .RQ(RQ), .WRM(NM'(5'b11010))) u_arb (
     .clk(clk), .rst(rst), .m_rd(a_rd), .m_wr(a_wr), .m_a(a_a), .m_n(a_n), .m_wd(a_wd), .m_be(a_be),
-    .m_wait(m_wait), .m_rv(m_rv), .m_rd_d(m_rd_d), .wr_idle(wr_idle), .o_mw(a_mw),
+    .m_wait(m_wait), .m_rv(m_rv), .m_rd_d(m_rd_d), .wr_idle(wr_idle), .rd_idle(rd_idle), .beat(beat), .o_mw(a_mw),
     .av_a(av_a), .av_n(av_n), .av_rd(av_rd), .av_wr(av_wr), .av_wd(av_wd), .av_be(av_be), .av_wait(av_wait),
     .av_rv(av_rv), .av_rd_d(av_rd_d)
   );
@@ -98,4 +102,6 @@ module crl_mem #(
     .tb_rd(tb_rd), .tb_cw(tb_cw), .tb_zw(tb_zw), .m_rd(t_rd), .m_wr(t_wr), .m_a(t_a), .m_n(t_n), .m_wd(t_wd),
     .m_be(t_be), .m_wait(m_wait[1]), .m_rv(m_rv[1]), .m_rd_d(m_rd_d), .o_mw(a_mw[1])
   );
+
+  assign idle = rd_idle && wr_idle && te_rdy;
 endmodule

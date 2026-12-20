@@ -11,6 +11,11 @@
 //the expected image byte for byte . --stall p : the ddr3's waitrequest % (latency 20-200 , bw 0.5-1 , from --seed)
 //mem --rate : no wait states , every master busy (the vi a line every 1000 clocks or so) : port beats a clock
 //(>= 0.95) , the vi's longest wait and the clocks of it the grant was another master's (bound 48)
+//every mode : no master's request waits over SB clocks (a starved master fails , and so does one still asking at
+//the end) , idle only w/ nothing owed , no write beat held and no op , idle at the end , beat = the clocks a beat moved
+//--deep : latency 150-200 , every master asking every clock (the route fifo full most of the time)
+//--stray : the bench writes a word of the ddr3 (not the expected image) in the tile of a new op now and then : must
+//fail (the tile is checked against the expected image as the op starts)
 #include "Vcrl_mem.h"
 #include "tb.h"
 #include "tb_ddr3.h"
@@ -26,6 +31,7 @@
 #define WSH 0x31400000u
 #define WSZ 0x10000u
 #define SSZ 0x4000u
+#define SB 20000
 
 typedef Vcrl_mem V;
 
@@ -54,7 +60,7 @@ struct cmaster
 	bool gap = false;
 	std::deque<std::vector<u8>> owe;//beats owed , in order
 	u64 reads = 0, writes = 0, beats = 0;
-	u32 wait = 0, wmax = 0, awmax = 0, aw = 0;//vi : clocks a request waited , and lost to another master
+	u32 wait = 0, wmax = 0, awmax = 0, aw = 0;//clocks a request waited (vi : and lost to another master)
 	bool busy() const
 	{
 		return rd || wr;
@@ -64,7 +70,8 @@ struct cmaster
 struct mem_tb
 {
 	tb_args a;
-	bool rate;
+	bool rate, deep, stray;
+	bool busy_all;//every master asking every clock (rate , deep)
 	tb<V>* t;
 	V* v;
 	tb_ddr3* d;
@@ -100,8 +107,9 @@ struct mem_tb
 	u64 idle[4] = { 0, 0, 0, 0 };//clocks w/o a beat : the stage empty , a read held , a read taken , a write held
 	bool stop = false;
 
-	mem_tb(const tb_args& aa, bool rt) : a(aa), rate(rt), r(aa.seed * 7 + 3)
+	mem_tb(const tb_args& aa, bool rt, bool dp, bool sy) : a(aa), rate(rt), deep(dp), stray(sy), r(aa.seed * 7 + 3)
 	{
+		busy_all = rate || deep;
 		t = new tb<V>([](V* v) {
 			v->m_rd = 0;
 			v->m_wr = 0;
@@ -114,6 +122,14 @@ struct mem_tb
 		if (rate)
 		{
 			c.lat_min = c.lat_max = 40;
+			c.wait_pct = 0;
+			c.bw = 1;
+			c.max_rd = 32;
+		}
+		else if (deep)
+		{
+			c.lat_min = 150;
+			c.lat_max = 200;
 			c.wait_pct = 0;
 			c.bw = 1;
 			c.max_rd = 32;
@@ -192,7 +208,8 @@ struct mem_tb
 		static u32 vleft = 0, va = 0;
 		if (!vi.busy() && !stop)
 		{
-			if (!vleft && r.u32n(rate ? 1000 : 300) == 0)
+			if (!vleft && r.u32n(rate ? 1000 : deep ? 30
+			                                        : 300) == 0)
 			{
 				va = WVI + r.u32n(WSZ / 16 - 80) * 16;
 				vleft = 80;
@@ -220,7 +237,7 @@ struct mem_tb
 		}
 		//tex_l1 : 2-beat reads , 32-byte aligned
 		cmaster& tx = m[2];
-		if (!tx.busy() && !stop && (rate || r.pct(30)))
+		if (!tx.busy() && !stop && (busy_all || r.pct(30)))
 		{
 			tx.rd = true;
 			tx.a = WTX + r.u32n(WSZ / 32) * 32;
@@ -231,7 +248,7 @@ struct mem_tb
 		for (int i = 3; i <= 4; i++)
 		{
 			cmaster& c = m[i];
-			if (c.busy() || stop || !(rate || r.pct(i == 3 ? 20 : 25)))
+			if (c.busy() || stop || !(busy_all || r.pct(i == 3 ? 20 : 25)))
 				continue;
 			bool sh = sho == i && !shrel && r.pct(30);
 			u32 w = sh ? WSH : i == 3 ? WCP
@@ -345,6 +362,12 @@ struct mem_tb
 		}
 		cw = r.pct(60);
 		zw = r.pct(60);
+		//a stray write of the ddr3 the tile engine did not make
+		if (stray && r.pct(5))
+		{
+			u32 ad = efb(r.u32n(2), o.t, r.u32n(1024));
+			d->w32(ad, d->r32(ad) ^ 0x10000);
+		}
 	}
 	void te_drive()
 	{
@@ -374,6 +397,13 @@ struct mem_tb
 			for (u32 i = 0; i < 1024; i++)
 				o.pre[z][i] = d->r32(efb(z, o.t, i));
 		memset(o.wrn, 0, sizeof(o.wrn));
+		//the tile in ddr3 is the expected one (a stray write into it before would hide in pre)
+		u32 bad = 0;
+		for (u32 z = 0; z < 2; z++)
+			for (u32 i = 0; i < 1024; i++)
+				if (o.pre[z][i] != x->r32(efb(z, o.t, i)) && bad++ < 4)
+					FAIL("mem: op %u tile %u plane %u word %u at the op's start : ddr3 %08x , expected %08x\n", ops, o.t, z,
+					     i, o.pre[z][i], x->r32(efb(z, o.t, i)));
 		opn[o.op]++;
 		bot += o.t >= 320;
 	}
@@ -459,6 +489,8 @@ struct mem_tb
 		u64 rb0 = 0, rw0 = 0;
 		u32 idle_w = 0;
 		u32 opwait = 0;
+		u64 beats = 0, bclk = 0;//beat , clocks the port moved a beat (PERF 31)
+		bool starved[NM] = {};
 		for (u64 clk = 0; clk < lim; clk++)
 		{
 			if (!stop && (rate ? clk >= 150000 : ops >= a.iters))
@@ -477,7 +509,7 @@ struct mem_tb
 			plan(clk);
 			drive();
 			//a new op once the last one is done and the engine is free
-			if (!op.v && !op.run && !stop && (rate || opwait++ > r.u32n(200)))
+			if (!op.v && !op.run && !stop && (busy_all || opwait++ > r.u32n(200)))
 			{
 				te_new();
 				opwait = 0;
@@ -507,6 +539,16 @@ struct mem_tb
 						c.owe.pop_front();
 					}
 				}
+			//idle : nothing owed to any master , no write beat held , no op
+			if (v->idle)
+			{
+				bool ow = false;
+				for (int i = 0; i < NM; i++)
+					ow |= !m[i].owe.empty();
+				if (ow || op.run || c_acc != c_port || !v->wr_idle)
+					FAIL("mem: clock %llu : idle w/ beats owed %d , op %d , %llu beats taken , %llu on the port\n",
+					     (unsigned long long)clk, ow, op.run, (unsigned long long)c_acc, (unsigned long long)c_port);
+			}
 			//wr_idle : every beat mem took is on the port , and no c master is inside a write burst
 			if (v->wr_idle)
 			{
@@ -535,22 +577,21 @@ struct mem_tb
 				bool req = c.rd || (c.wr && !c.gap);
 				if (req && !(mw >> i & 1))
 				{
-					if (i == 0)
-					{
-						if (c.aw > c.awmax)
-							c.awmax = c.aw;
-						if (c.wait > c.wmax)
-							c.wmax = c.wait;
-						c.wait = c.aw = 0;
-					}
+					c.wait = c.aw = 0;
 					took(c);
 				}
-				else if (req && i == 0)
+				else if (req)
 				{
-					c.wait++;
-					//lost to another master : the stage is free and granted to someone else this clock
-					if ((!o.wait || !(v->av_rd || v->av_wr)) && (mw & 0x1E) != 0x1E)
-						c.aw++;
+					if (++c.wait > c.wmax)
+						c.wmax = c.wait;
+					if (c.wait > SB && !starved[i])
+					{
+						starved[i] = true;
+						FAIL("mem: clock %llu : master %d waited %u clocks (starved)\n", (unsigned long long)clk, i, SB);
+					}
+					//vi lost to another master : the stage is free and granted to someone else this clock
+					if (i == 0 && (!o.wait || !(v->av_rd || v->av_wr)) && (mw & 0x1E) != 0x1E && ++c.aw > c.awmax)
+						c.awmax = c.aw;
 				}
 			}
 			//the tile engine
@@ -577,8 +618,10 @@ struct mem_tb
 				                                  : 3]++;
 			if (pi.wr && !o.wait && ((u64)pi.a << 4 < EFB || (u64)pi.a << 4 >= EFB + 0x400000))
 				c_port++;
+			bclk += o.rv || (pi.wr && !o.wait);
 			d->post(pi);
 			t->tick();
+			beats += v->beat;
 
 			te_tb(re, we, tz, ta, twd);
 			if (acc)
@@ -603,12 +646,19 @@ struct mem_tb
 			if (stop && !op.v && !op.run && d->idle() && !m[0].busy() && !m[2].busy() && !m[3].busy() && !m[4].busy() && m[0].owe.empty() && m[2].owe.empty() && m[3].owe.empty() && m[4].owe.empty() && v->wr_idle)
 				break;
 		}
-		bool done = !op.v && !op.run && d->idle();
+		bool done = !op.v && !op.run && d->idle() && v->idle;
 		for (int i = 0; i < NM; i++)
-			if (!m[i].owe.empty())
+			if (!m[i].owe.empty() || m[i].busy())
 				done = false;
 		if (!done)
-			FAIL("mem: not drained (op %d %d , ddr3 idle %d)\n", op.v, op.run, d->idle());
+			FAIL("mem: not drained (op %d %d , ddr3 idle %d , idle %d , masters asking %d%d%d%d)\n", op.v, op.run,
+			     d->idle(), v->idle, m[0].busy(), m[2].busy(), m[3].busy(), m[4].busy());
+		if (beats != bclk)
+			FAIL("mem: beat %llu , clocks the port moved a beat %llu\n", (unsigned long long)beats, (unsigned long long)bclk);
+		//every master was served
+		for (int i = 0; i < NM; i++)
+			if (i != 1 && !m[i].reads && !m[i].writes)
+				FAIL("mem: master %d never served\n", i);
 		//ddr3 = the expected image , every page
 		u32 bad = 0;
 		for (auto& p : d->pg)
@@ -629,8 +679,9 @@ struct mem_tb
 			d->stats("mem");
 			for (int i = 0; i < NM; i++)
 				if (i != 1)
-					printf("mem: master %d : %llu reads , %llu writes , %llu beats\n", i, (unsigned long long)m[i].reads,
-					       (unsigned long long)m[i].writes, (unsigned long long)m[i].beats);
+					printf("mem: master %d : %llu reads , %llu writes , %llu beats , longest wait %u\n", i,
+					       (unsigned long long)m[i].reads, (unsigned long long)m[i].writes, (unsigned long long)m[i].beats,
+					       m[i].wmax);
 		}
 		if (rate)
 		{
@@ -661,16 +712,20 @@ struct mem_tb
 
 int main(int argc, char** argv)
 {
-	bool rate = false;
+	bool rate = false, deep = false, stray = false;
 	std::vector<char*> av;
 	for (int i = 0; i < argc; i++)
 		if (!strcmp(argv[i], "--rate"))
 			rate = true;
+		else if (!strcmp(argv[i], "--deep"))
+			deep = true;
+		else if (!strcmp(argv[i], "--stray"))
+			stray = true;
 		else
 			av.push_back(argv[i]);
 	tb_args a;
 	if (!tb_parse(&a, (int)av.size(), av.data()))
 		return 2;
-	mem_tb b(a, rate);
+	mem_tb b(a, rate, deep, stray);
 	return b.run();
 }

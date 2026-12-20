@@ -10,6 +10,15 @@ foreach(c "1|0" "2|20" "3|50" "4|35" "5|10")
 	set_tests_properties(mem_fuzz_s${seed} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
 		PASS_REGULAR_EXPRESSION "mem: .* : 0 failures")
 endforeach()
+#the route fifo full most of the time (latency 150-200 , every master asking every clock)
+foreach(s 1 2)
+	add_test(NAME mem_deep_s${s} COMMAND mem_fuzz --deep --iters 1000 --seed ${s})
+	set_tests_properties(mem_deep_s${s} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+		PASS_REGULAR_EXPRESSION "mem: .* : 0 failures")
+endforeach()
+#the bench's own check : a stray ddr3 write into a tile is seen as its next op starts
+add_test(NAME mem_stray COMMAND mem_fuzz --stray --iters 400 --seed 1)
+set_tests_properties(mem_stray PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "at the op's start")
 add_test(NAME mem_rate COMMAND mem_fuzz --rate)
 set_tests_properties(mem_rate PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "mem rate: .* : 0 failures")
 #random initial registers and inputs
