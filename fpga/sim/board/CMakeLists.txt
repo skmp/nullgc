@@ -1,0 +1,54 @@
+#board (docs/fpga/RTL.md 6.14) : crl_board w/ its core stub , three clocks , the ddr3 model (tb_ddr3.h) on the
+#f2sdram port ; the lightweight bridge , the vi (a frame of 1080p each) , audio , irq
+set(BOARD_RTL board/crl_board_aud.sv board/crl_board_yuv.sv board/crl_board_lbuf.sv board/crl_board_vi.sv
+	board/crl_board_vif.sv board/crl_board_lw.sv board/crl_board_cstub.sv board/crl_board.sv)
+crl_bench(board_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1)
+add_test(NAME board_lw COMMAND board_sim --lw --iters 20000 --stall 40)
+add_test(NAME board_lw_nostall COMMAND board_sim --lw --iters 5000 --stall 0 --seed 2)
+add_test(NAME board_irq COMMAND board_sim --irq)
+#the vi : DDR3 latency 200 w/ 30 % waits (no underrun) ; widths 640 / 320 (and one not a multiple of 16 w/ a wider
+#stride) , both guest byte orders , line double , a crop (576 lines)
+foreach(c "640_f0|640:480:0:0|200:200|30" "640_f1|640:480:1:0|200:200|30" "320_f0_dbl|320:240:0:1|200:200|30"
+	"320_f1|320:240:1:0|100:200|30" "f1_dbl|640:240:1:1|20:200|10" "f0_crop|338:576:0:0:1024|40:80|0")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 vi)
+	list(GET c 2 lat)
+	list(GET c 3 wt)
+	add_test(NAME board_vi_${n} COMMAND board_sim --vi ${vi} --lat ${lat} --wait ${wt} --seed 3)
+endforeach()
+add_test(NAME board_aud COMMAND board_sim --aud 2200)
+set_tests_properties(board_lw board_lw_nostall board_irq board_vi_640_f0 board_vi_640_f1 board_vi_320_f0_dbl
+	board_vi_320_f1 board_vi_f1_dbl board_vi_f0_crop board_aud PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
+#random initial registers and inputs
+crl_bench(board_xr TOP crl_board LINT board_xr_lint RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h
+	VARGS -GCORE_STUB=1 --x-initial unique)
+add_test(NAME board_xr COMMAND board_xr --lw --irq --vi 320:240:0:1 --aud 300 --iters 3000 --seed 5 --lat 200:200
+	--wait 30 +verilator+rand+reset+2 +verilator+seed+5)
+set_tests_properties(board_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
+#crl_de10 (quartus only) against the stub atoms
+add_test(NAME de10_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} -GCORE_STUB=1 --top-module crl_de10
+	board/stub/crl_de10_stub.sv board/crl_board_rsync.sv ${BOARD_RTL} board/crl_de10.sv WORKING_DIRECTORY ${CRL_RTL})
+set_tests_properties(de10_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120)
+#the underrun : DDR3 latency 40 us , VI_STATUS bit 16 must be set , and cleared by a read
+add_test(NAME board_vi_urun COMMAND board_sim --vi 640:480:0:0 --lat 4000:4000 --wait 50 --urun)
+set_tests_properties(board_vi_urun PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
+#a 120 us hole in the port mid frame : a few lines late (flagged) , the rest of the frame right
+add_test(NAME board_vi_hole COMMAND board_sim --vi 640:480:0:0 --lat 200:200 --wait 30 --urun --hole 2400000:12000)
+set_tests_properties(board_vi_hole PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
+#a homebrew frame on the vi : golden vectors recorded at test time (never committed) , their last xfb copy scanned
+#out w/ both guest byte orders (the second w/ line double when it is 288 lines or less)
+set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
+foreach(e "cube_tex|opengx/cube_tex/cube_tex.dol|31|20:2" "240p_menu|240p/240pSuite-1.10b.dol|141|60:2")
+	string(REPLACE "|" ";" e "${e}")
+	list(GET e 0 t)
+	list(GET e 1 dol)
+	list(GET e 2 nf)
+	list(GET e 3 fr)
+	if(EXISTS ${NGC_HB}/${dol})
+		add_test(NAME board_xfb_${t} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $2 --gx-golden \"$3\" --gx-golden-frames $4 \"$5\" > /dev/null && \"$6\" --xfb \"$3\" --lat 200:200 --wait 30" sh
+			$<TARGET_FILE:nullGC_headless> ${nf} ${CMAKE_CURRENT_BINARY_DIR}/board_xfb_${t}.ngv ${fr} ${NGC_HB}/${dol} $<TARGET_FILE:board_sim>)
+		set_tests_properties(board_xfb_${t} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
+	endif()
+endforeach()
