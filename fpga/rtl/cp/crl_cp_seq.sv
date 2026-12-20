@@ -5,7 +5,10 @@
 // read) and its te_tbf: the tile is loaded (ld_cnt, the issuer's refs may go); (4) SWAP (n_sw counts them: tile j has
 // retired once n_sw >= j + 2); (5) STORE tile k - 1 w/ te_c 1, te_z = !ZDEAD (the tile wholly inside the segment's
 // rect, the bottom tiles ending at y 527), and at its te_done CPEND &= !te_sc, ZPEND &= !te_sz. After the last tile
-// the drain tile D: a SWAP (its eot comes from the issuer), then the last STORE; done at that STORE's te_done.
+// the drain tile D: a SWAP (its eot comes from the issuer), then the last STORE; done at that STORE's te_done. The
+// tile's state is the tile state RAM's (crl_cp's tsx: read at Q_RD, the only read in a segment, held until the next);
+// a STORE writes only the pending bits (the RAM's fields have their own write enables). te_cm / te_cv / te_zv come
+// from the same output (crl_cp).
 module crl_cp_seq
   import crl_cp_pkg::*;
 (
@@ -18,14 +21,15 @@ module crl_cp_seq
   input  logic        tq_v,
   output logic        tq_pop,
   input  logic [8:0]  tq_t,
+  input  logic [9:0]  tq_xy,
   input  logic        tq_last,
-  // tile state ram (TS_LAT 2)
+  // tile state ram (TS_LAT 2) ; the write : the pending bits
   output logic        ts_re,
   output logic [8:0]  ts_ra,
   input  logic [73:0] ts_rd,
   output logic        ts_we,
   output logic [8:0]  ts_wa,
-  output logic [73:0] ts_wd,
+  output logic [1:0]  ts_wd,
   // pe tile commands
   output logic        tc_v,
   input  logic        tc_rdy,
@@ -42,9 +46,6 @@ module crl_cp_seq
   output logic [8:0]  te_t,
   output logic        te_c,
   output logic        te_z,
-  output logic [23:0] te_cm,
-  output logic [23:0] te_cv,
-  output logic [23:0] te_zv,
   input  logic        te_tbf,
   input  logic        te_done,
   input  logic        te_sc,
@@ -58,22 +59,20 @@ module crl_cp_seq
   st_t         st;
   logic        ofree, have, lastt, spend;
   logic [8:0]  t, pt, stt;
-  logic [73:0] cs, ps, sts;
+  logic [1:0]  ps, sts;     // the previous tile's pending bits , the STORE's
   logic [1:0]  rc;
   // the tile's pending state
   logic        cpend, zpend, cc;
   logic [23:0] cmask, cval, zval;
-  assign {zval, cval, cmask, zpend, cpend} = cs;
+  assign {zval, cval, cmask, zpend, cpend} = ts_rd;
   assign cc = cpend && cmask == 24'hFFFFFF;
-  // ZDEAD : tile pt wholly inside the rect
-  logic [9:0]  pxy;
-  logic [9:0]  x0, y0, y1;
-  logic        dead;
-  assign pxy  = txy(pt);
-  assign x0   = {pxy[4:0], 5'd0};
-  assign y0   = {pxy[9:5], 5'd0};
-  assign y1   = pxy[9:5] == 5'd16 ? 10'd527 : y0 + 10'd31;
-  assign dead = zdead && x0 >= zx0 && x0 + 10'd31 <= zx1 && y0 >= zy0 && y1 <= zy1;
+  // ZDEAD : tile pt wholly inside the rect ; in tiles (the segment's , at start) : tx >= ceil(zx0 / 32) , tx <
+  // (zx1 + 1) / 32 , the same in y but for the bottom tiles (ty 16 , ending at y 527)
+  logic [9:0]  xy, pxy;
+  logic [5:0]  txa, txc, tya, tyc;
+  logic        y16, dead;
+  assign dead = zdead && 6'(pxy[4:0]) >= txa && 6'(pxy[4:0]) < txc && 6'(pxy[9:5]) >= tya &&
+                (pxy[9:5] == 5'd16 ? y16 : 6'(pxy[9:5]) < tyc);
 
   assign tq_pop  = st == Q_T && tq_v && go;
   assign ts_re   = st == Q_RD && rc == 0;
@@ -91,13 +90,10 @@ module crl_cp_seq
   assign te_t    = st == Q_LD ? t : pt;
   assign te_c    = st == Q_LD ? !cc : 1'b1;
   assign te_z    = st == Q_LD ? !zpend : !dead;
-  assign te_cm   = cpend ? cmask : 24'd0;
-  assign te_cv   = cval;
-  assign te_zv   = zval;
   // a STORE's te_done : its tile's pending bits , cleared for the planes it wrote
   assign ts_we   = spend && te_done;
   assign ts_wa   = stt;
-  assign ts_wd   = {sts[73:2], sts[1] && !te_sz, sts[0] && !te_sc};
+  assign ts_wd   = {sts[1] && !te_sz, sts[0] && !te_sc};
 
   always_ff @(posedge clk) begin
     if (rst) begin
@@ -119,6 +115,11 @@ module crl_cp_seq
       case (st)
         Q_IDLE:
           if (start) begin
+            txa    <= 6'((11'(zx0) + 11'd31) >> 5);
+            txc    <= 6'((11'(zx1) + 11'd1) >> 5);
+            tya    <= 6'((11'(zy0) + 11'd31) >> 5);
+            tyc    <= 6'((11'(zy1) + 11'd1) >> 5);
+            y16    <= zy1 >= 10'd527;
             ld_cnt <= '0;
             n_sw   <= '0;
             have   <= 1'b0;
@@ -128,6 +129,7 @@ module crl_cp_seq
         Q_T:
           if (tq_pop) begin
             t     <= tq_t;
+            xy    <= tq_xy;
             lastt <= tq_last;
             st    <= Q_FREE;
           end
@@ -138,10 +140,7 @@ module crl_cp_seq
           end
         Q_RD: begin
           rc <= rc + 2'd1;
-          if (rc == 2'd2) begin
-            cs <= ts_rd;
-            st <= Q_BEG;
-          end
+          if (rc == 2'd3) st <= Q_BEG;
         end
         Q_BEG:
           if (tc_v && tc_rdy) begin
@@ -175,7 +174,8 @@ module crl_cp_seq
             end
             have <= 1'b1;
             pt   <= t;
-            ps   <= cs;
+            pxy  <= xy;
+            ps   <= ts_rd[1:0];
             st   <= lastt ? Q_DSW : Q_T;
           end
         Q_DSW:

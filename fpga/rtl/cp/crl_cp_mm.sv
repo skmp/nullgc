@@ -4,7 +4,7 @@
 // come back in command order (m_rv, no back pressure) and leave on rv_* with the client's number, from a route FIFO
 // of (client, beats) a request, a clock after the port (registered). Clients reserve room for their beats before
 // they ask. The write client first, then the read client the token points at (it moves a client a clock: a
-// client's rq_rdy is its own rq_v and flops). Every output to the port is a flop; a command or beat holds while
+// client's rq_rdy is its turn, flops only; taken w/ its rq_v). Every output to the port is a flop; a command or beat holds while
 // m_wait.
 // Addresses are 28 bits: r0's DDR3 window 0x30000000 - 0x3FFFFFFF (RTL.md 4.10), m_a's bits 28-31 are 3.
 // After polly2-rtl polly2-core/rtl/spanner/record_fetcher.sv (a client asks for whole bursts, decodes beats as they
@@ -17,7 +17,7 @@ module crl_cp_mm #(
   input  logic               rst,
   input  logic               hold,    // take no new request (soft reset, error)
   input  logic [NR-1:0]      rq_v,
-  output logic [NR-1:0]      rq_rdy,  // the request is taken this clock
+  output logic [NR-1:0]      rq_rdy,  // the request (rq_v) is taken this clock
   input  logic [NR-1:0][27:0] rq_a,
   input  logic [NR-1:0][5:0] rq_n,
   input  logic               wq_v,    // a write beat (the burst's first beat carries the command)
@@ -63,10 +63,14 @@ module crl_cp_mm #(
   logic idle_c, wq_vr;
   assign idle_c = !cv && wl == 0 && !hold;
   assign sel_w  = idle_c && wq_v && fr;
-  logic rq_ok;
-  assign rq_ok = idle_c && !wq_vr && !rf_full;
+  // the route fifo's room registered : rf_n entries , a request taken when 2 are free (one may be taken meanwhile)
+  // a client's rq_rdy is its turn (registers only) ; taken (tkr) w/ its rq_v
+  logic       rq_ok, rf_ok, tkr;
+  logic [4:0] rf_n;
+  assign rq_ok = idle_c && !wq_vr && rf_ok;
+  assign tkr   = rq_ok && rq_v[sel];
   always_comb
-    for (int i = 0; i < NR; i++) rq_rdy[i] = rq_ok && sel == CW'(i) && rq_v[i];
+    for (int i = 0; i < NR; i++) rq_rdy[i] = rq_ok && sel == CW'(i);
   assign wq_rdy = fr && wq_v && (wl != 0 || (idle_c && wq_vr));
 
   // the command : n = min(cn , 32 , beats to the 4 KB boundary)
@@ -91,7 +95,7 @@ module crl_cp_mm #(
         m_be <= wq_be;
       end
     end
-    if (|rq_rdy) begin
+    if (tkr) begin
       ca <= rq_a[sel];
       cn <= rq_n[sel];
     end else if (cv && fr) begin
@@ -106,21 +110,28 @@ module crl_cp_mm #(
       rb   <= '0;
       sel  <= '0;
       wq_vr <= 1'b0;
+      rf_n  <= '0;
+      rf_ok <= 1'b1;
+      idle  <= 1'b1;
     end else begin
+      rf_n  <= rf_n + 5'(tkr) - 5'(m_rv && rb + 6'd1 == rf_q[5:0]);
+      rf_ok <= rf_n + 5'(tkr) <= 5'd14;
+      // idle : the next clock's (a request or write taken now : not idle) ; it rises a clock late
+      idle  <= !cv && wl == 0 && !rf_v && !m_rd && !m_wr && !rv_v && !tkr && !wq_rdy;
       wq_vr <= wq_v;
       sel <= sel == CW'(NR - 1) ? '0 : sel + 1'b1;
       if (fr) begin
         m_rd <= cv;
         m_wr <= !cv && wq_rdy;
       end
-      if (|rq_rdy) cv <= 1'b1;
+      if (tkr) cv <= 1'b1;
       else if (cv && fr && cn == nc) cv <= 1'b0;
       if (wq_rdy) wl <= (wl != 0 ? wl : wq_n) - 6'd1;
       if (m_rv) rb <= (rb + 6'd1 == rf_q[5:0]) ? 6'd0 : rb + 6'd1;
     end
   end
 
-  crl_fifo #(.W(CW + 6), .LG(4)) u_rf (.clk, .rst, .push(|rq_rdy), .d({sel, rq_n[sel]}), .full(rf_full),
+  crl_fifo #(.W(CW + 6), .LG(4)) u_rf (.clk, .rst, .push(tkr), .d({sel, rq_n[sel]}), .full(rf_full),
     .pop(m_rv && rb + 6'd1 == rf_q[5:0]), .v(rf_v), .q(rf_q));
 
   always_ff @(posedge clk) begin
@@ -128,6 +139,6 @@ module crl_cp_mm #(
     rv_c <= rf_q[CW+5:6];
     rv_d <= m_rd_d;
   end
-  assign idle = !cv && wl == 0 && !rf_v && !m_rd && !m_wr && !rv_v;
+
   assign beat = m_rv || (m_wr && !m_wait);
 endmodule

@@ -27,13 +27,15 @@ module crl_cp_ring
   output logic        w_v,
   output logic [31:0] w_d,
   output logic [23:0] w_p,    // its ring byte offset
+  output logic [23:0] w_np,   // the next word's ((w_p + 4) & mask)
   output logic [3:0]  w_k,    // its decode as a header (crl_cp_pkg hdk)
   input  logic        w_pop
 );
   logic        bi_full;
   logic [23:0] fp;
   logic [8:0]  infl, drop;
-  logic [9:0]  rsv;      // beats in the FIFO and in flight (kept ones)
+  logic [9:0]  rsv;      // beats in the FIFO and in flight (kept ones) ; a beat popped counted a clock late (dp)
+  logic        dp;
   logic [9:0]  cnt;
   // the next burst
   logic [23:0] av;
@@ -84,6 +86,7 @@ module crl_cp_ring
   // the word out through a register (o_*) : the next word taken when it is empty or popped
   logic        iv, ip, o_v;
   logic [23:0] wp;
+  assign w_np = wp;
   assign iv = f_v && !fl;
   assign ip = iv && (!o_v || (w_pop && w_v));
   crl_cp_bfifo #(.W(132), .LG(8)) u_q (.clk, .rst, .clr(fl), .push(keep), .d({fs, fe, rv_d}), .o_v(f_v), .o_d(f_d),
@@ -109,9 +112,11 @@ module crl_cp_ring
       fresh <= 1'b1;
       ln    <= '0;
       wp    <= '0;
+      dp    <= 1'b0;
     end else begin
+      dp   <= ip && wl;
       infl <= infl + 9'(rq_v && rq_rdy ? nb_r : 3'd0) - 9'(rv_v);
-      rsv  <= fl ? 10'(infl - 9'(rv_v)) : rsv + 10'(rq_v && rq_rdy ? nb_r : 3'd0) - 10'(ip && wl) -
+      rsv  <= fl ? 10'(infl - 9'(rv_v)) : rsv + 10'(rq_v && rq_rdy ? nb_r : 3'd0) - 10'(dp) -
                      10'(rv_v && drop != 0);
       if (fl) begin
         fp    <= fl_p;

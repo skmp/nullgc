@@ -1540,6 +1540,7 @@ struct gprim
 };
 //safe : states of zeros (the model's state setup) , prims w/o colours , texcoords or pixels (the model's run is cheap)
 //big : many tiles and refs
+static u32 x_rep;
 static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 {
 	gold_ddr_write(&GD, 0, 0, 0);
@@ -1591,8 +1592,19 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		su++;
 	}
 	u32 ssize = su * 32 + (R.pct(50) ? 0 : R.u32n(64));
+	//a group past STATE_SIZE whose words are good (only the bound catches it) : a copy of a tex group after the arena ,
+	//or a good one's pointer w/ a bit 23-31 set (x_rep's bit 0)
 	if (brk == X_GPTR)
-		put32(SB + h0 * 32 + 8 + 12, su + 4);
+	{
+		if (!(x_rep & 1))
+		{
+			for (u32 i = 0; i < GV_TEX_WORDS; i++)
+				put32(SB + su * 32 + i * 4, D->r32(SB + gp[3][0] * 32 + i * 4));
+			put32(SB + h0 * 32 + 8 + 12, su);
+		}
+		else
+			put32(SB + h0 * 32 + 8 + 12, gp[3][0] | 1u << (23 + R.u32n(9)));
+	}
 	//prims , per tile its refs (some prims in several tiles)
 	std::vector<gprim> pr;
 	std::vector<std::vector<u32>> refs(nt);
@@ -1905,6 +1917,7 @@ static int directed_t()
 		for (u32 rep = 0; rep < 6; rep++)
 		{
 			u32 cmd[9];
+			x_rep = rep;
 			gen_seg(cmd, true, b, false);
 			mdl_cfg cfg;
 			mdl_cfg_default(&cfg);
@@ -1935,7 +1948,8 @@ static int directed_t()
 				fail("SEGMENT , %s : error 0x%02X (ERR_INFO %X , ERR_DATA %08X) , model 0x%02X (%s)", x_name[b], c, ei, reg_rd(R_EDATA), ec,
 				     MX->errs);
 			mdl_term(MX);
-			break;
+			if (b != X_GPTR || rep)//X_GPTR : both kinds
+				break;
 		}
 	}
 	//ZDEAD : the next command must be a matching COPY

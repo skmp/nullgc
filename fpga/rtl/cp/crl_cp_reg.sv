@@ -86,8 +86,10 @@ module crl_cp_reg (
       8'h3F: pi = 4'd9;
       default: ;
     endcase
-    pq = pi == 4'd15 ? 32'd0 : (pz[pi] ? 32'd0 : pm[pi]) + 32'(pa[pi]);
   end
+  // a PERF read : its index registered (pr) , the sum registered (pq_r) , taken the clock after (2 wait clocks)
+  logic [3:0] pr;
+  assign pq = pr == 4'd15 ? 32'd0 : (pz[pr] ? 32'd0 : pm[pr]) + 32'(pa[pr]);
   always_ff @(posedge clk) pm[pt] <= (pz[pt] ? 32'd0 : pm[pt]) + 32'(5'(pa[pt]) + 5'(pv[pt]));
   logic             acc, sl;
   assign acc = (rg_rd || rg_wr) && !rg_wait;
@@ -95,10 +97,9 @@ module crl_cp_reg (
   assign run    = ctrl[0];
   assign fwd    = ctrl[2];
   assign irq_en = ctrl[4];
-  // a PERF read waits a clock (pw) : its value registered (pq_r)
-  logic        pw;
+  logic [1:0]  pw;
   logic [31:0] pq_r;
-  assign rg_wait = sl_v || (rg_rd && pi != 4'd15 && !pw);
+  assign rg_wait = sl_v || (rg_rd && pi != 4'd15 && pw != 2'd2);
   assign irq = |(ist & imk) && ctrl[4];
 
   logic [31:0] rv;
@@ -149,13 +150,14 @@ module crl_cp_reg (
       pz         <= '1;
       pt         <= '0;
       rg_rdv     <= 1'b0;
-      pw         <= 1'b0;
+      pw         <= 2'd0;
       sl_v       <= 1'b0;
       sr         <= 1'b0;
     end else begin
       sr     <= 1'b0;
       rg_rdv <= 1'b0;
-      pw     <= rg_rd && pi != 4'd15 && !pw;
+      pw     <= rg_rd && pi != 4'd15 && pw != 2'd2 ? pw + 2'd1 : 2'd0;
+      pr     <= pi;
       pq_r   <= pq;
       pt <= pt == 4'd9 ? 4'd0 : pt + 4'd1;
       for (int i = 0; i < 10; i++) pa[i] <= 4'(i) == pt ? 4'd0 : pa[i] + 4'(pv[i]);

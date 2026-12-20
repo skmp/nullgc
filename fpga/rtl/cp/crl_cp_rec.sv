@@ -220,14 +220,15 @@ module crl_cp_rec #(
     rf = x == 0 ? o : x <= 6'd3 ? o + 2'd2 : x <= 6'd11 ? o + 2'd3 : o + 2'd1;
   endfunction
 
-  logic rdy, adv, sh, shr, last;
-  logic [5:0] tgt;
-  assign rdy  = ua && q != QD && cn > hq;
+  // a beat shifted in while quad q waits for its last beat (hq) , or , as q leaves , for q + 1's (hn) ; the compares in
+  // parallel
+  logic rdy, adv, sh, shr, last, c_hq;
+  assign c_hq = cn <= hq;
+  assign rdy  = ua && q != QD && !c_hq;
   assign adv  = rdy;
   assign last = adv && qn == QD;
-  assign tgt  = adv ? hn : hq;
   assign shr  = cn < unb;
-  assign sh   = ua && !last && cn <= tgt && (!shr || dq_v);
+  assign sh   = ua && (!shr || dq_v) && (c_hq || (q != QD && qn != QD && cn <= hn));
   assign dq_pop = sh && shr;
   assign ud_pop = !ua && ud_v && go;
 
@@ -244,10 +245,10 @@ module crl_cp_rec #(
     else if (q == 6'd3) qd = {{8'd0, rw[1][23:0]}, rw[3], {29'd0, rw[1][26:24]}, rw[0]};
     else if (q == 6'd11) qd = {tk1, tk0, rw[1], rw[0]};
   end
-  // the bbox's tiles : (x0 , y0) , (x1 , y1) halves of words 0 , 1
-  logic bbad;
-  assign bbad = 11'(ut[4:0]) < rw[0][15:5] || 11'(ut[4:0]) > rw[1][15:5] || 11'(ut[9:5]) < rw[0][31:21] ||
-                11'(ut[9:5]) > rw[1][31:21];
+  // the bbox's tiles : (x0 , y0) , (x1 , y1) halves of words 0 , 1 : quad 0 as written (wd , a clock after)
+  logic bbad, w0q;
+  assign bbad = 11'(ut[4:0]) < wd[15:5] || 11'(ut[4:0]) > wd[79:69] || 11'(ut[9:5]) < wd[47:37] ||
+                11'(ut[9:5]) > wd[111:101];
 
   logic        ww, wa_v;
   logic [11:0] wb;
@@ -264,6 +265,7 @@ module crl_cp_rec #(
 
   always_ff @(posedge clk) begin
     ww   <= adv;
+    w0q  <= adv && q == 0;
     wa_v <= adv && q <= 6'd5;
     wb   <= 12'({us, 5'd0}) + 12'({us, 4'd0}) + 12'(q);
     waa  <= {us, q[2:0]};
@@ -343,7 +345,8 @@ module crl_cp_rec #(
         ua   <= 1'b1;
         ubad <= 1'b0;
       end
-      if (adv && q == 0 && bbad) begin
+      // (the record's last quad comes 6 or more after quad 0 : ubad is set by then)
+      if (w0q && bbad) begin
         ubad  <= 1'b1;
         err_v <= 1'b1;
         err_c <= 4'h4;
@@ -351,7 +354,7 @@ module crl_cp_rec #(
       end
       if (last) begin
         ua <= 1'b0;
-        if (!ubad && !(q == 0 && bbad)) wr_cnt <= wr_cnt + 8'd1;
+        if (!ubad) wr_cnt <= wr_cnt + 8'd1;
       end
     end
   end

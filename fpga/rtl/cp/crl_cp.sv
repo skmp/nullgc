@@ -153,7 +153,7 @@ module crl_cp
   logic [1:0] sr_s;
   logic [8:0] sr_n;
   logic       ir, mm_idle, hold;
-  assign ir   = rst || sr_s == 2'd2;
+  always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;  // the units' reset , a flop (a clock after)
   assign srst = sr_s != 2'd0;
   assign hold = sr_s != 2'd0;
   always_ff @(posedge clk) begin
@@ -214,23 +214,26 @@ module crl_cp
   // the requests taken counted a clock late (dq_an) , the clients see it registered , less 128 (the two requests
   // taken meanwhile fit)
   logic [5:0]   dq_an;
+  logic         dq_pq;    // a pop , counted a clock late (the free count only ever low)
   always_ff @(posedge clk) dq_free <= dq_fr >= 10'd128 ? 9'(dq_fr - 10'd128) : 9'd0;
   crl_cp_bfifo #(.W(130), .LG(8)) u_dq (.clk, .rst(ir), .clr(1'b0), .push(rv_v && rv_c >= 3'd2 && rv_c <= 3'd4),
     .d({2'(rv_c - 3'd2), rv_d}), .o_v(dq_ov), .o_d(dq_od), .pop(dq_pop), .cnt(dq_cnt));
   always_ff @(posedge clk) begin
     logic [5:0] an;
     an = 6'd0;
-    for (int i = 2; i <= 4; i++) if (rq_v[i] && rq_rdy[i]) an = rq_n[i];
+    for (int i = 2; i <= 4; i++) if (rq_v[i] && rq_rdy[i]) an = rq_n[i];  // (one turn a clock)
     dq_an <= dq_acc ? an : 6'd0;
+    dq_pq <= dq_pop;
     if (ir) begin
       dq_fr <= 10'd256;
       dq_an <= '0;
-    end else dq_fr <= dq_fr - 10'(dq_an) + 10'(dq_pop);
+      dq_pq <= 1'b0;
+    end else dq_fr <= dq_fr - 10'(dq_an) + 10'(dq_pq);
   end
 
   // ============================================================ executor state (declared here , used below)
   typedef enum logic [4:0] {
-    E_INIT, E_INITW, E_IDLE, E_PL, E_JMP, E_FEN, E_FENW, E_SEG, E_SEGW, E_TM, E_INV, E_CPY0, E_CPY1, E_CPY2, E_CPYW,
+    E_INIT, E_INITW, E_IDLE, E_PL, E_PLX, E_JMP, E_FEN, E_FENW, E_SEG, E_SEGW, E_TM, E_INV, E_CPY0, E_CPY1, E_CPY2, E_CPYW,
     E_RET, E_ERR, E_SL, E_SLR, E_SLW, E_FL, E_FLW, E_FLT, E_FLD, E_FLC
   } es_t;
   es_t         es;
@@ -241,12 +244,12 @@ module crl_cp
   // ============================================================ ring
   logic        w_v, w_pop, r_fl;
   logic [31:0] w_d;
-  logic [23:0] w_p, r_flp;
+  logic [23:0] w_p, w_np, r_flp;
   logic [3:0]  w_k;     // the ring's decode of w_d as a header (crl_cp_pkg hdk)
   assign rgo = go && run;
   crl_cp_ring u_ring (.clk, .rst(ir), .go(rgo), .base(ring_base), .mask(ring_mask), .wptr, .fl(r_fl), .fl_p(r_flp),
     .rq_v(rq_v[5]), .rq_rdy(rq_rdy[5]), .rq_a(rq_a[5]), .rq_n(rq_n[5]), .rv_v(rv_v && rv_c == 3'd5), .rv_d,
-    .w_v, .w_d, .w_p, .w_k, .w_pop);
+    .w_v, .w_d, .w_p, .w_np, .w_k, .w_pop);
 
   // ============================================================ segment
   logic        seg_go, seg_on;
@@ -260,13 +263,14 @@ module crl_cp
   logic [31:0] l_err_d;
   logic        tq_v, tq_pop, tq_last;
   logic [8:0]  tq_t;
+  logic [9:0]  tq_xy;
   logic        lr_v, lr_rdy, lr_lr, lr_lt;
   logic [27:0] lr_ref;
   logic [8:0]  lr_k;
   logic [9:0]  lr_xy;
   crl_cp_list u_list (.clk, .rst(ir), .go, .start(seg_go), .tt_i(s_tt), .nt_i(s_nt), .pre_ok(l_pre_ok),
     .err_v(l_err_v), .err_c(l_err_c), .err_d(l_err_d), .rq_v(rq_v[0]), .rq_rdy(rq_rdy[0]), .rq_a(rq_a[0]),
-    .rq_n(rq_n[0]), .rv_v(rv_v && rv_c == 3'd0), .rv_d, .tq_v, .tq_pop, .tq_t, .tq_last, .r_v(lr_v), .r_rdy(lr_rdy),
+    .rq_n(rq_n[0]), .rv_v(rv_v && rv_c == 3'd0), .rv_d, .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .r_v(lr_v), .r_rdy(lr_rdy),
     .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy), .r_lr(lr_lr), .r_lt(lr_lt));
   // records
   logic [6:0]  fr_p;
@@ -304,22 +308,24 @@ module crl_cp
   // tile sequencer
   logic        q_ts_re, q_ts_we, q_te_v, q_te_c, q_te_z, q_done, q_tile;
   logic [8:0]  q_ts_ra, q_ts_wa, q_te_t;
-  logic [73:0] q_ts_wd, ts_q;
-  logic [1:0]  q_te_op;
-  logic [23:0] q_te_cm, q_te_cv, q_te_zv;
+  logic [73:0] ts_q, tsx;
+  logic [1:0]  q_ts_wd, q_te_op;
   crl_cp_seq u_seq (.clk, .rst(ir), .go, .start(seg_go), .zdead(s_zd), .zx0(s_zx0), .zy0(s_zy0), .zx1(s_zx1),
-    .zy1(s_zy1), .tq_v, .tq_pop, .tq_t, .tq_last, .ts_re(q_ts_re), .ts_ra(q_ts_ra), .ts_rd(ts_q), .ts_we(q_ts_we),
+    .zy1(s_zy1), .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .ts_re(q_ts_re), .ts_ra(q_ts_ra), .ts_rd(tsx), .ts_we(q_ts_we),
     .ts_wa(q_ts_wa), .ts_wd(q_ts_wd), .tc_v, .tc_rdy, .tc_swap, .tc_cc, .tc_zc, .tc_cv, .tc_zv, .busy, .te_v(q_te_v),
-    .te_rdy, .te_op(q_te_op), .te_t(q_te_t), .te_c(q_te_c), .te_z(q_te_z), .te_cm(q_te_cm), .te_cv(q_te_cv),
-    .te_zv(q_te_zv), .te_tbf, .te_done, .te_sc, .te_sz, .ld_cnt, .n_sw, .done(q_done), .p_tile(q_tile));
+    .te_rdy, .te_op(q_te_op), .te_t(q_te_t), .te_c(q_te_c), .te_z(q_te_z), .te_tbf, .te_done, .te_sc, .te_sz, .ld_cnt, .n_sw, .done(q_done), .p_tile(q_tile));
 
   // ============================================================ tile state ram : the sequencer (segment) , the copy
-  // (its port , while a COPY runs) , the executor (the passes , DBG , the flushes)
+  // (its port , while a COPY runs) , the executor (the passes , DBG , the flushes) . 4 RAMs , a field each ({ZPEND ,
+  // CPEND} , CMASK , CVAL , ZVAL) w/ its own write enable : the sequencer's STORE and a flush write the pending bits ,
+  // DBG a field , w/o a read first
   logic        cmode;
   logic        x_re, x_we, x_rgo, x_wgo;
   logic [8:0]  x_ra, x_wa;
   logic [73:0] x_wd;
-  logic        t_re, t_we;
+  logic [3:0]  x_wf;
+  logic        t_re;
+  logic [3:0]  t_we;
   logic [8:0]  t_ra, t_wa;
   logic [73:0] t_wd;
   assign x_rgo = x_re && !seg_on && !(cmode && ts_re);
@@ -327,60 +333,61 @@ module crl_cp
   always_comb begin
     t_re = x_rgo;
     t_ra = x_ra;
-    t_we = x_wgo;
+    t_we = x_wgo ? x_wf : 4'd0;
     t_wa = x_wa;
     t_wd = x_wd;
     if (seg_on) begin
       t_re = q_ts_re;
       t_ra = q_ts_ra;
-      t_we = q_ts_we;
+      t_we = {3'd0, q_ts_we};
       t_wa = q_ts_wa;
-      t_wd = q_ts_wd;
+      t_wd = {72'd0, q_ts_wd};
     end else if (cmode) begin
       if (ts_re) begin
         t_re = 1'b1;
         t_ra = ts_t;
       end
       if (ts_we) begin
-        t_we = 1'b1;
+        t_we = 4'hF;
         t_wa = ts_wt;
         t_wd = ts_wd;
       end
     end
   end
-  crl_cp_ram #(.W(74), .D(512), .LAT(2)) u_ts (.clk, .we(t_we), .wa(t_wa), .wd(t_wd), .re(t_re), .ra(t_ra), .rd(ts_q));
+  crl_cp_ram #(.W(2), .D(512), .LAT(2)) u_tsp (.clk, .we(t_we[0]), .wa(t_wa), .wd(t_wd[1:0]), .re(t_re), .ra(t_ra),
+    .rd(ts_q[1:0]));
+  crl_cp_ram #(.W(24), .D(512), .LAT(2)) u_tsm (.clk, .we(t_we[1]), .wa(t_wa), .wd(t_wd[25:2]), .re(t_re), .ra(t_ra),
+    .rd(ts_q[25:2]));
+  crl_cp_ram #(.W(24), .D(512), .LAT(2)) u_tsc (.clk, .we(t_we[2]), .wa(t_wa), .wd(t_wd[49:26]), .re(t_re), .ra(t_ra),
+    .rd(ts_q[49:26]));
+  crl_cp_ram #(.W(24), .D(512), .LAT(2)) u_tsz (.clk, .we(t_we[3]), .wa(t_wa), .wd(t_wd[73:50]), .re(t_re), .ra(t_ra),
+    .rd(ts_q[73:50]));
   assign ts_rd = ts_q;
+  // tsx : the state of the last read that wasn't the copy's , a clock after ts_q (the sequencer's tile , the flushed
+  // tile ; the copy may read while a flush runs)
+  logic [1:0] t_own;
+  always_ff @(posedge clk) begin
+    t_own <= {t_own[0], t_re && (seg_on || !(cmode && ts_re))};
+    if (t_own[1]) tsx <= ts_q;
+  end
 
-  // tile engine : the sequencer in a segment , else the executor's FLUSH
+  // tile engine : the sequencer in a segment , else the executor's FLUSH ; the values from tsx
   logic        x_te_v;
   logic [8:0]  x_te_t;
-  logic [73:0] x_ts;      // the state the executor holds
-  always_comb begin
-    if (seg_on) begin
-      te_v  = q_te_v;
-      te_op = q_te_op;
-      te_t  = q_te_t;
-      te_c  = q_te_c;
-      te_z  = q_te_z;
-      te_cm = q_te_cm;
-      te_cv = q_te_cv;
-      te_zv = q_te_zv;
-    end else begin
-      te_v  = x_te_v;
-      te_op = 2'd2;
-      te_t  = x_te_t;
-      te_c  = x_ts[0];
-      te_z  = x_ts[1];
-      te_cm = x_ts[25:2];
-      te_cv = x_ts[49:26];
-      te_zv = x_ts[73:50];
-    end
-  end
+  assign te_v  = seg_on ? q_te_v : x_te_v;
+  assign te_op = seg_on ? q_te_op : 2'd2;
+  assign te_t  = seg_on ? q_te_t : x_te_t;
+  assign te_c  = seg_on ? q_te_c : tsx[0];
+  assign te_z  = seg_on ? q_te_z : tsx[1];
+  assign te_cm = tsx[0] ? tsx[25:2] : 24'd0;
+  assign te_cv = tsx[49:26];
+  assign te_zv = tsx[73:50];
 
   // ============================================================ the executor
   logic [7:0]  op;
   logic [7:0]  fl8;
-  logic [15:0] nw, wi;
+  logic [15:0] nw1, wi;   // NW - 1 , the payload word
+  logic        lw11;      // the last payload word's bit 11 (COPY : the clear)
   logic [23:0] cp_off;
   logic        zd_pend;
   logic        abad;
@@ -424,7 +431,7 @@ module crl_cp
   logic [8:0]  xb;
   assign h_zbad = zd_pend && !w_k[2];
   assign xb     = xbyte(op, wi[3:0]);
-  assign x_last = wi + 16'd1 == nw;
+  assign x_last = wi == nw1;
   assign w_pop  = w_v && go && run && (es == E_PL || (es == E_IDLE && !sl_v));  // sl_v : held a clock after sl_done
 
   // error capture : the first one
@@ -471,6 +478,7 @@ module crl_cp
   logic [19:0] tm_ev, tm_od;
   logic [9:0]  tm_r;
   logic        tm_ok;      // the whole range in RAM (type 0-2 , TLUT)
+  logic [27:0] tm_end;
   logic [26:0] gsz;
   // reader : line rj -> src , dst (stage 1) , ok and the guest line's DDR3 address (stage 2) , the read (stage 3)
   logic [1:0]  rs;
@@ -488,19 +496,24 @@ module crl_cp
   ws_t          ws;
   logic [19:0]  w_dst;
   logic [9:0]   w_rl;      // TLUT : the line's entries' TMEM line / 16 (tm_r + line)
-  logic         w_ok, wb, wk, wlast;
+  logic         w_ok, wb, wk, wlast, t3;
   logic [2:0]   w_i;
   logic         wg, t0, w_in;
   logic [27:0]  ga;        // the guest line's DDR3 address
-  logic [27:0]  gt32;      // GUEST_TOP - 32 (registered , the bases are static)
+  logic [27:0]  gbs;       // GUEST_TOP , GUEST_FWD 0 : GUEST_TOP - 32 (registered , the bases are static)
+  logic [26:0]  gs32;      // gsz - 32 (gs_lo : gsz < 32)
+  logic         gs_lo;
   always_ff @(posedge clk) begin
-    gt32 <= guest_top[27:0] - 28'd32;
-    gsz  <= guest_size[31:27] != 0 ? 27'h7FFFFFF : guest_size[26:0];
+    gbs   <= guest_top[27:0] - (guest_fwd ? 28'd0 : 28'd32);
+    gsz   <= guest_size[31:27] != 0 ? 27'h7FFFFFF : guest_size[26:0];
+    gs32  <= gsz - 27'd32;
+    gs_lo <= gsz < 27'd32;
   end
   // the guest beat in guest byte order : DDR3 beat wb of the line is guest beat wg (GUEST_FWD 0 : the line reversed)
   logic [127:0] gq, px;
   assign wg   = w_ok && !guest_fwd ? !wb : wb;
   assign t0   = !tm_tl && tm_ty == 2'd0 && w_ok;
+  assign t3   = !tm_tl && tm_ty == 2'd3;
   assign w_in = !w_ok || (dq_ov && dq_tag == 2'd2);
   always_comb begin
     for (int b = 0; b < 16; b++) gq[8*b+:8] = !w_ok ? 8'd0 : guest_fwd ? dq_od[8*b+:8] : dq_od[8*(15-b)+:8];
@@ -568,41 +581,33 @@ module crl_cp
   assign li_pop   = ws == W_IDLE && li_v && es == E_TM && go;
 
   // the write client : TMEM line (2 beats) , TLUT entry (2 beats) , TMEM zero (32) , the fence word , the aperture
-  logic [15:0] bsel;
+  // the data : a word in its lane (FENCE's value , the aperture's) , a TLUT entry's , a TMEM beat (0 w/o w_ok : a line
+  // not in RAM , EFB_RESET's zeroes)
+  assign wq_d = es == E_FEN ? {4{s_pb}} : es == E_SLW ? {4{8'd0, sl_wd[23:0]}} : tm_tl ? {8{gq[16*w_i+:16]}} : px;
   always_comb begin
     wq_v  = 1'b0;
     wq_a  = {tmem_base[27:20], w_dst[19:5], t0 ? wk : wg, 4'd0};
     wq_n  = 6'd1;
-    wq_d  = px;
     wq_be = t0 ? (wg ? 16'hFF00 : 16'h00FF) : 16'hFFFF;
-    bsel  = '0;
     if (es == E_TM && ws == W_PB) wq_v = go && w_in;
     else if (es == E_TM && (ws == W_TL0 || ws == W_TL1)) begin
       wq_v  = go && w_in;
       wq_a  = {tmem_base[27:20], 1'b1, w_rl, wg, w_i, 5'd0};
       wq_n  = 6'd2;
-      wq_d  = {8{gq[16*w_i+:16]}};
       wq_be = 16'hFFFF;
     end else if ((es == E_INITW || es == E_INIT) && in_tm && tz != 12'd2048) begin
       wq_v  = 1'b1;
       wq_a  = {tmem_base[27:20], tz[10:0], 9'd0};
       wq_n  = 6'd32;
-      wq_d  = '0;
       wq_be = 16'hFFFF;
     end else if (es == E_FEN && fence_addr != 0) begin
       wq_v  = go && wdone;
       wq_a  = {fence_addr[27:4], 4'd0};
-      wq_n  = 6'd1;
-      wq_d  = {4{s_pb}};
-      bsel  = 16'hF << {fence_addr[3:2], 2'd0};
-      wq_be = bsel;
-    end else if (es == E_SLW && !sl_dbg && xrc == 2'd2 && !a_beat) begin
+      wq_be = 16'hF << {fence_addr[3:2], 2'd0};
+    end else if (es == E_SLW && xrc == 2'd2 && !a_beat) begin
       wq_v  = go;
       wq_a  = {aa[27:4], 4'd0};
-      wq_n  = 6'd1;
-      wq_d  = {4{8'd0, sl_wd[23:0]}};
-      bsel  = 16'hF << {ax[1:0], 2'd0};
-      wq_be = bsel;
+      wq_be = 16'hF << {ax[1:0], 2'd0};
     end
   end
 
@@ -619,7 +624,7 @@ module crl_cp
     end else if (es == E_TM && ws == W_TL0 && wq_rdy) begin
       tl_we = 1'b1;
       tl_a  = {w_rl[7:0], wg, w_i};
-      tl_d  = {gq[16*w_i+:8], gq[16*w_i+8+:8]};
+      tl_d  = {wq_d[7:0], wq_d[15:8]};  // the entry's big-endian halfword (the TMEM line's data)
     end
   end
 
@@ -645,20 +650,22 @@ module crl_cp
     x_ra = at;
     x_we = 1'b0;
     x_wa = at;
-    x_wd = x_ts;
+    x_wf = 4'b0001;
+    x_wd = {sl_wd[23:0], sl_wd[23:0], sl_wd[23:0], es == E_FLC ? 2'b00 : sl_wd[1:0]};
     if (es == E_INIT || es == E_INITW) begin
       x_we = ic < 13'd340;
       x_wa = ic[8:0];
+      x_wf = 4'hF;
       x_wd = {24'd0, 24'd0, 24'hFFFFFF, 1'b1, 1'b1};
     end else if (es == E_SL && sl_dbg && dtg == 4'd2) begin
-      x_re = 1'b1;
+      x_re = !sl_wr;
       x_ra = dix[10:2];
+      x_we = sl_wr;
+      x_wa = dix[10:2];
+      x_wf = 4'b0001 << dix[1:0];
     end else if (es == E_SL && !sl_dbg && !aout) x_re = 1'b1;
     else if (es == E_FL) x_re = 1'b1;
-    else if (es == E_SLW && sl_dbg) begin
-      x_we = a_beat;
-      x_wa = dix[10:2];
-    end else if (es == E_FLC) x_we = 1'b1;
+    else if (es == E_FLC) x_we = 1'b1;
     if (es == E_FL || es == E_FLC) begin
       x_ra = fl_cp ? flt : at;
       x_wa = fl_cp ? flt : at;
@@ -758,14 +765,14 @@ module crl_cp
             hdr      <= w_d;
             op       <= w_d[31:24];
             fl8      <= w_d[23:16];
-            nw       <= w_d[15:0];
+            nw1      <= w_d[15:0] - 16'd1;
             cp_off   <= w_p;
             wi       <= '0;
             abad     <= 1'b0;
             dbg_ev_v <= 1'b1;
             dbg_ev_op <= w_d[31:24];
             dbg_ev_end <= 1'b0;
-            if (w_k[3]) rptr <= (w_p + 24'd4) & ring_mask;
+            if (w_k[3]) rptr <= w_np;
             if (h_zbad) begin
               x_err_v <= 1'b1;
               es      <= E_ERR;
@@ -790,6 +797,7 @@ module crl_cp
               in_tm <= 1'b1;
               tz    <= '0;
               tzb   <= '0;
+              w_ok  <= 1'b0;
             end else es <= E_RET;  // NOP w/o payload
           end
         // ---------------------------------------------------- the payload
@@ -814,48 +822,51 @@ module crl_cp
               adat <= w_d;
             end
             if (x_last) begin
-              rptr <= (w_p + 24'd4) & ring_mask;
-              es   <= E_RET;
-              // ZDEAD : this COPY clears (bit 11) , writes z (ZMODE bit 4) , not Z24
-              if (zd_pend) begin
-                zd_pend <= 1'b0;
-                if (!(w_d[11] && pc12z && !pc10z)) begin
-                  x_err_v <= 1'b1;
-            es      <= E_ERR;
-                  x_err_c <= 8'h05;
-                  x_err_d <= hdr;
-                end else if (abad) begin
-                  x_err_v <= 1'b1;
-            es      <= E_ERR;
-                  x_err_c <= 8'h03;
-                  x_err_d <= adat;
-                end else es <= E_CPY0;
-              end else if (abad || (xb[8] && w_d[31:24] != xb[7:0])) begin
-                x_err_v <= 1'b1;
-            es      <= E_ERR;
-                x_err_c <= 8'h03;
-                x_err_d <= abad ? adat : w_d;
-              end else
-                case (op)
-                  8'h01: es <= E_JMP;
-                  8'h02: es <= E_FEN;
-                  8'h10: es <= E_SEG;
-                  8'h20, 8'h21: begin
-                    es    <= E_TM;
-                    tm_tl <= op == 8'h21;
-                  end
-                  8'h22: begin
-                    es       <= E_INV;
-                    inv_kind <= 3'd0;
-                  end
-                  8'h30: es <= E_CPY0;
-                  default: es <= E_RET;  // NOP , MARK
-                endcase
+              rptr <= w_np;
+              lw11 <= w_d[11];
+              es   <= E_PLX;
             end
           end
+        // ---------------------------------------------------- the payload's checks (abad : a word's address byte)
+        E_PLX:
+          // ZDEAD : this COPY clears (bit 11) , writes z (ZMODE bit 4) , not Z24
+          if (zd_pend) begin
+            zd_pend <= 1'b0;
+            if (!(lw11 && pc12z && !pc10z)) begin
+              x_err_v <= 1'b1;
+              es      <= E_ERR;
+              x_err_c <= 8'h05;
+              x_err_d <= hdr;
+            end else if (abad) begin
+              x_err_v <= 1'b1;
+              es      <= E_ERR;
+              x_err_c <= 8'h03;
+              x_err_d <= adat;
+            end else es <= E_CPY0;
+          end else if (abad) begin
+            x_err_v <= 1'b1;
+            es      <= E_ERR;
+            x_err_c <= 8'h03;
+            x_err_d <= adat;
+          end else
+            case (op)
+              8'h01: es <= E_JMP;
+              8'h02: es <= E_FEN;
+              8'h10: es <= E_SEG;
+              8'h20, 8'h21: begin
+                es    <= E_TM;
+                tm_tl <= op == 8'h21;
+              end
+              8'h22: begin
+                es       <= E_INV;
+                inv_kind <= 3'd0;
+              end
+              8'h30: es <= E_CPY0;
+              default: es <= E_RET;  // NOP , MARK
+            endcase
         // ---------------------------------------------------- JUMP
         E_JMP:
-          if (s_pb[1:0] != 0 || s_pb > {8'd0, ring_mask}) begin
+          if (s_pb[1:0] != 0 || (s_pb & ~{8'd0, ring_mask}) != 0) begin  // RING_SIZE a power of 2
             x_err_v <= 1'b1;
             es      <= E_ERR;
             x_err_c <= 8'h08;
@@ -898,18 +909,15 @@ module crl_cp
           case (rs)
             2'd0:
               if (rj != tm_n) begin
-                if (!tm_tl && tm_ty == 2'd3) begin
-                  r_src <= {1'b0, tm_pm + 26'({rj[16:1], rj[0], 5'd0})};
-                  r_dst <= (rj[0] ? tm_od : tm_ev) + {rj[15:1], 5'd0};
-                end else begin
-                  r_src <= 27'(tm_pm) + {5'd0, rj[16:0], 5'd0};
-                  r_dst <= tm_tl ? 20'(rj) : tm_ev + {rj[14:0], 5'd0};
-                end
-                rs <= 2'd1;
+                // the guest line pa + 32 rj (type 3 : PA_MASK'd , below) ; dst : ev / od + 32 (rj >> 1) , else ev + 32 rj
+                r_src <= 27'(tm_pm) + {5'd0, rj[16:0], 5'd0};
+                r_dst <= tm_tl ? 20'(rj) : (t3 && rj[0] ? tm_od : tm_ev) + (t3 ? {rj[15:1], 5'd0} : {rj[14:0], 5'd0});
+                rs    <= 2'd1;
               end
             2'd1: begin
-              ga   <= guest_fwd ? guest_top[27:0] + 28'(r_src) : gt32 - 28'(r_src);
-              r_ok <= !tm_tl && tm_ty == 2'd3 ? 28'(r_src) + 28'd32 <= 28'(gsz) : tm_ok;
+              // GUEST_FWD 0 : GUEST_TOP - 32 - src as GUEST_TOP - 32 + ~src + 1
+              ga   <= gbs + (28'(t3 ? {1'b0, r_src[25:0]} : r_src) ^ {28{!guest_fwd}}) + 28'(!guest_fwd);
+              r_ok <= t3 ? !gs_lo && {1'b0, r_src[25:0]} <= gs32 : tm_ok;
               rs   <= 2'd2;
             end
             default:
@@ -1009,7 +1017,12 @@ module crl_cp
                   es      <= E_IDLE;
                 end else es <= E_SLR;
               end
-              4'd2: es <= sl_wr ? E_SLW : E_SLR;
+              4'd2:
+                if (sl_wr) begin
+                  // DBG tile state word : the field written (x_wgo : no copy , no segment now)
+                  sl_done <= 1'b1;
+                  es      <= E_IDLE;
+                end else es <= E_SLR;
               default: begin
                 sl_rd   <= '0;
                 sl_done <= 1'b1;
@@ -1045,38 +1058,16 @@ module crl_cp
           end
         end
         E_SLW: begin
-          if (sl_dbg) begin
-            // DBG tile state word : read , then the field written
-            xrc <= xrc + 2'd1;
-            if (xrc == 2'd1) begin
-              x_ts <= ts_q;
-              case (dix[1:0])
-                2'd0: x_ts[1:0] <= sl_wd[1:0];
-                2'd1: x_ts[25:2] <= sl_wd[23:0];
-                2'd2: x_ts[49:26] <= sl_wd[23:0];
-                default: x_ts[73:50] <= sl_wd[23:0];
-              endcase
-              a_beat <= 1'b1;
-            end
-            if (a_beat) begin
-              sl_done <= 1'b1;
-              es      <= E_IDLE;
-            end
-          end else begin
-            // the aperture : a tile w/ pending state is flushed first , then the word
-            if (xrc != 2'd2) xrc <= xrc + 2'd1;
-            if (xrc == 2'd1) begin
-              x_ts <= ts_q;
-              if (ts_q[1:0] != 0) begin
-                fl_cp <= 1'b0;
-                es    <= E_FLT;
-              end
-            end
-            if (wq_v && wq_rdy) a_beat <= 1'b1;
-            if (a_beat && mm_idle && !m_wr) begin
-              sl_done <= 1'b1;
-              es      <= E_IDLE;
-            end
+          // the aperture : a tile w/ pending state is flushed first (E_FLT a clock later : tsx) , then the word
+          if (xrc != 2'd2) xrc <= xrc + 2'd1;
+          if (xrc == 2'd1 && ts_q[1:0] != 0) begin
+            fl_cp <= 1'b0;
+            es    <= E_FLT;
+          end
+          if (wq_v && wq_rdy) a_beat <= 1'b1;
+          if (a_beat && mm_idle && !m_wr) begin
+            sl_done <= 1'b1;
+            es      <= E_IDLE;
           end
         end
         // ---------------------------------------------------- a flush (the copy's fl_v , an aperture write) : its
@@ -1085,7 +1076,6 @@ module crl_cp
         E_FLW: begin
           xrc <= xrc + 2'd1;
           if (xrc == 2'd1) begin
-            x_ts <= ts_q;
             if (ts_q[1:0] == 0) begin
               fl_done <= 1'b1;
               fl_cp   <= 1'b0;
@@ -1095,10 +1085,7 @@ module crl_cp
         end
         E_FLT: if (te_rdy) es <= E_FLD;
         E_FLD:
-          if (te_done) begin
-            x_ts[1:0] <= 2'b00;
-            es        <= E_FLC;
-          end
+          if (te_done) es <= E_FLC;
         E_FLC:
           if (x_wgo) begin
             if (fl_cp) begin
@@ -1137,7 +1124,8 @@ module crl_cp
         end
       end
       // the range check of type 0-2 and TLUT (one clock after the parameters)
-      if (es == E_TM && rj == 0 && rs == 2'd0) tm_ok <= 28'(tm_pm) + {6'd0, tm_n, 5'd0} <= 28'(gsz);
+      if (es == E_PLX) tm_end <= 28'(tm_pm) + {6'd0, tm_n, 5'd0};
+      if (es == E_TM && rj == 0 && rs == 2'd0) tm_ok <= tm_end <= 28'(gsz);
     end
   end
 endmodule

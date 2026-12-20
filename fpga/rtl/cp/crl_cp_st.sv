@@ -57,9 +57,14 @@ module crl_cp_st
   logic [1:0]       pc;       // L_PLAN's / L_END's group
   logic [23:0]      ssu;      // STATE_SIZE / 32 , at most 2^23
   logic [7:0]       lru;      // slot order , [1:0] least recently used
-  always_ff @(posedge clk) ssu <= state_size[31:28] != 0 ? 24'h800000 : {1'b0, state_size[27:5]};
+  always_ff @(posedge clk) begin
+    ssu   <= state_size[31:28] != 0 ? 24'h800000 : {1'b0, state_size[27:5]};
+    nsw2  <= n_sw - 10'd2;
+    fre_r <= fre;
+  end
   // resolve
-  logic [3:0] hit, fre;
+  logic [3:0] hit, fre, fre_r;
+  logic [9:0] nsw2;       // n_sw - 2 : slot s retired once nsw2 >= its last tile (n_sw >= 2)
   logic [1:0] hs, fs, lr;
   logic       anyh, anyf;
   logic [31:0] sq;        // the ref's header offset , registered
@@ -73,15 +78,15 @@ module crl_cp_st
     fs   = '0;
     for (int s = 0; s < 4; s++) begin
       hit[s] = sv[s] && hdr[s] == sq[22:0] && sq[31:23] == 0;
-      fre[s] = !sv[s] || n_sw >= 10'(lst[s]) + 10'd2;
+      fre[s] = !sv[s] || n_sw >= 10'd2 && nsw2 >= 10'(lst[s]);
       if (hit[s]) begin
         anyh = 1'b1;
         hs   = 2'(s);
       end
     end
-    // the least recently used free slot
+    // the least recently used free slot (fre registered : a slot given out shows a clock later , R_RES comes 2 after)
     for (int j = 3; j >= 0; j--)
-      if (fre[lru[2*j+:2]]) begin
+      if (fre_r[lru[2*j+:2]]) begin
         anyf = 1'b1;
         fs   = lru[2*j+:2];
       end
@@ -103,7 +108,6 @@ module crl_cp_st
   typedef enum logic [3:0] {R_IDLE, R_RES, R_ACT, R_DRAIN, L_HRQ, L_HW, L_PLAN, L_GRQ, L_HB, L_G, L_END} st_t;
   st_t         st;
   logic [1:0]  v;          // the slot being loaded
-  logic [22:0] lh;
   logic [3:0][22:0] np;    // the new header's group pointers
   logic [3:0]  sk_g;       // the group is skipped (the slot holds it)
   logic [1:0]  g, rg;      // group being sent , being asked
@@ -124,13 +128,15 @@ module crl_cp_st
   assign pm = gv[v][pc] && gpm[{v, pc}] == np[pc];
   always_ff @(posedge clk) if (st == L_END) gpm[{v, pc}] <= np[pc];
 
-  // group bounds : (ptr + units) * 32 > STATE_SIZE , the two groups of a header beat
-  logic [1:0]  gb;
-  logic [31:0] p0, p1;
-  assign p0    = hb ? dq_d[31:0] : dq_d[95:64];
-  assign p1    = hb ? dq_d[63:32] : dq_d[127:96];
-  assign gb[0] = p0[31:23] != 0 || 24'(p0[22:0]) + 24'(hb ? gu[2] : gu[0]) > ssu;
-  assign gb[1] = p1[31:23] != 0 || 24'(p1[22:0]) + 24'(hb ? gu[3] : gu[1]) > ssu;
+  // group bounds : (ptr + units) * 32 > STATE_SIZE , summed in L_PLAN a group a clock (ps) , compared the clock after
+  // (chk) ; a pointer of 2^23 or more (big) is past it , its raw word kept for ERR_DATA (the first of them)
+  logic [3:0]  big;
+  logic        bk, perr, chk, pbig;
+  logic [23:0] ps;
+  logic [22:0] pnp;
+  logic [31:0] braw, p0, p1;
+  assign p0 = hb ? dq_d[31:0] : dq_d[95:64];
+  assign p1 = hb ? dq_d[63:32] : dq_d[127:96];
 
   logic       anyh_r, anyf_r, hok_r;
   logic [1:0] hs_r, fs_r;
@@ -142,7 +148,7 @@ module crl_cp_st
   // memory : the header , then each ddr group
   always_comb begin
     rq_v = 1'b0;
-    rq_a = {state_base[27:5] + lh, 5'd0};
+    rq_a = {state_base[27:5] + sq[22:0], 5'd0};
     rq_n = 6'd2;
     if (st == L_HRQ) rq_v = go && dq_free >= 9'd2;
     else if (st == L_GRQ) begin
@@ -172,7 +178,9 @@ module crl_cp_st
       p_drain <= 1'b0;
       p_dclk  <= 1'b0;
       c_v     <= 1'b0;
+      chk     <= 1'b0;
     end else begin
+      chk     <= st == L_PLAN;
       bp_v    <= 1'b0;
       bp_h    <= 1'b0;
       err_v   <= 1'b0;
@@ -191,6 +199,14 @@ module crl_cp_st
         bp_v    <= c_w[31:24] != 8'hFF;
         bp_slot <= v;
         bp_d    <= c_w;
+      end
+      // past STATE_SIZE : 0x03 (the model's error string names the address byte) , the first (a group the slot keeps
+      // was checked when loaded : this segment's size)
+      if (chk && !perr && (pbig || ps > ssu)) begin
+        perr  <= 1'b1;
+        err_v <= 1'b1;
+        err_c <= 4'h3;
+        err_d <= pbig ? braw : {9'd0, pnp};
       end
       if (seg) begin
         sv <= '0;
@@ -223,7 +239,6 @@ module crl_cp_st
               err_d <= sq;
             end else if (anyf_r) begin
               v  <= fs_r;
-              lh <= sq[22:0];
               st <= L_HRQ;
               hdr[fs_r]     <= sq[22:0];
               sv[fs_r]      <= 1'b1;
@@ -233,14 +248,13 @@ module crl_cp_st
             end else begin
               st      <= R_DRAIN;
               p_drain <= 1'b1;
-              lh      <= sq[22:0];
             end
           end
         R_DRAIN:
           if (sr_done) begin
             v  <= lr;
             st <= L_HRQ;
-            hdr[lr]     <= lh;
+            hdr[lr]     <= sq[22:0];
             sv[lr]      <= 1'b1;
             lst[lr]     <= sk;
             loading[lr] <= 1'b1;
@@ -250,6 +264,7 @@ module crl_cp_st
           if (rq_v && rq_rdy) begin
             st <= L_HW;
             hb <= 1'b0;
+            bk <= 1'b0;
           end
         L_HW:
           if (dq_v && go) begin
@@ -266,17 +281,20 @@ module crl_cp_st
               st    <= L_PLAN;
               pc    <= '0;
             end
-            // a group past STATE_SIZE : 0x03 (the model's error string names the address byte) , the first ; a group
-            // the slot keeps was checked when loaded (the same STATE_SIZE : a segment's)
-            if (gb != 0) begin
-              err_v <= 1'b1;
-              err_c <= 4'h3;
-              err_d <= gb[0] ? p0 : p1;
+            big[{hb, 1'b0}] <= p0[31:23] != 0;
+            big[{hb, 1'b1}] <= p1[31:23] != 0;
+            if (!bk && (p0[31:23] != 0 || p1[31:23] != 0)) begin
+              bk   <= 1'b1;
+              braw <= p0[31:23] != 0 ? p0 : p1;
             end
+            perr <= 1'b0;
           end
         L_PLAN: begin
-          // group pc : the slot holds it at the same pointer : skipped
+          // group pc : the slot holds it at the same pointer : skipped ; its bound summed
           sk_g[pc] <= pm;
+          ps       <= 24'(np[pc]) + 24'(gu[pc]);
+          pbig     <= big[pc];
+          pnp      <= np[pc];
           pc       <= pc + 2'd1;
           if (pc == 2'd3) begin
             rg    <= '0;
@@ -286,7 +304,7 @@ module crl_cp_st
         end
         L_GRQ:
           if (!go) ;
-          else if (sk_g[rg] || rq_rdy) begin
+          else if (sk_g[rg] || (rq_v && rq_rdy)) begin
             rg <= rg + 2'd1;
             if (rg == 2'd3) st <= L_HB;
           end
