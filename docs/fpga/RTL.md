@@ -1091,17 +1091,32 @@ tile state, TMEM loads, the registers.
     Not checked: the ISP word and WMASK against the groups (`gold_state_get`'s 0x04, an ARM-side rule). ERR_DATA:
     the header (0x01, 0x02, 0x05, a SEGMENT's parse 0x04), the bad word (0x03), the ref or pointer (0x04), the
     table's word 0 (0x06), the target (0x08). DBG and the aperture are served in the error state too.
-  - **State groups past STATE_SIZE** are 0x03 (the model's `gold_state_get`), the header past it 0x04.
+  - **State groups past STATE_SIZE** are 0x03 (the model's `gold_state_get`), the header past it 0x04. The bound
+    is checked a group a clock after the header (a pointer of 2^23 units or more is past it; STATE_SIZE is taken
+    as at most 256 MB), whether or not the slot keeps the group; ERR_DATA the pointer.
+  - **No state store:** a group the slot already holds at the same pointer (a 16 x 23 LUT RAM of the pointers each
+    slot loaded) is skipped, not broadcast again; any other group comes from DDR3. Groups never move between
+    slots (the 3 M10K of the text are not there).
+  - **Addresses** are 28 bits, r0's DDR3 window (4.10): every base register keeps bits 0-27 and reads back bits
+    28-31 as 3. TMEM_BASE is taken 1 MB aligned and EFB_BASE 4 MB aligned (bits below ignored); RING_SIZE a power
+    of 2 (JUMP's range check is `target & ~mask`).
+  - **The count registers** that pace requests are updated a clock late where that is safe (the ring's room, the
+    list's entry FIFOs, dq's free count, mem's route FIFO room): the ring asks for a burst at most every 2 clocks
+    with room for 4 beats, the list for table entries every 3 clocks. A drain's `dr_ok` / `pipe_idle` are taken
+    a clock late, the units' reset (`ir`) and mem's `hold` are flops.
   - **`PRIM_OUT` 8:** phase 1 reads the two beats holding words 11-14 (ncol, ntex, the header), 8 refs in flight;
     the body read waits for a setup slot and room in dq. dq (256 beats) is shared by the state loads, the bodies
     and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
-  - **Tile state:** 512 x 74 (4 M10K) and the list's 512 x 8 tag RAM (1 M10K) apart; the power-on / SOFT_RESET
-    pass sets every tile pending as EFB_RESET.
+  - **Tile state:** 4 RAMs of 512 words, a field each ({ZPEND, CPEND}, CMASK, CVAL, ZVAL) w/ its own write enable
+    (a STORE or a flush writes the pending bits, DBG one field, neither reads first), and the list's 512 x 8 tag
+    RAM apart; the power-on / SOFT_RESET pass sets every tile pending as EFB_RESET. The copy's reads and the cp's
+    own share the port; the cp keeps its own read's word (`tsx`).
+  - **FENCE's IRQ_STATUS bit 0** needs IRQ_EN (COMMANDS.md 7.6: "if FLAGS bit 0 and IRQ_EN"), as built.
   - **COPY** waits for `wr_idle` and `pipe_idle` (no tex_l1 idle input). PERF 31 counts the cp's own beats.
-    A PERF read waits a clock (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
+    A PERF read waits 2 clocks (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
   - **Rate:** a ref every 2-4 clocks from a loaded record (the dispatcher's states); a state slot resolved in 2
-    clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` drain often (`cp_rand_big`: 125,009
-    refs, 30,967 state drains, 13.1 M clocks).
+    clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` drain often (`cp_rand_big`: 130,866
+    refs, 29,462 state drains, 14.2 M clocks).
 - **Tests** (`fpga/sim/cp/cp_tb.cpp`, ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
   refs, 1,518 checks); `cp_rand_s1` / `_long` / `_lat` / `_fwd` / `_big` (random segments: 1-340 random tiles,
   shared and fresh prims of any alignment, ncol 0-2, ntex 0-8, random refs' upper bits, 1-9 states from shared
@@ -1123,7 +1138,14 @@ tile state, TMEM loads, the registers.
   `cp_3D_Light1` (20,650 refs, DDR3 20-200), `cp_240pSuite-1.10b` (66 segments). Also run by hand: 30 seeds each of
   random / directed `_xr` / `SETUP_SLOTS` 8 and the four homebrew vectors w/ stalls, long delays, DDR3 waits and
   GUEST_FWD both ways; a retail game's 4 frames locally (111,133 refs, 2,240 tiles: 0 failures; no vector, image
-  or byte of it in the repository). The bench stops at a hang (a register access or idle never coming).
+  or byte of it in the repository). The bench stops at a hang (a register access or idle never coming). Order
+  checks on every run: no ref of a tile before that tile's LOAD `te_tbf` (or, w/o a LOAD, its BEGIN's fill); a
+  segment SWAPs its tiles + 1 times (D); `wr_idle` (the stubs' writes too, held up to 80 clocks by `wr_slow`)
+  high in the clock before any command retires and before a COPY's first word, and no fence word while a write is
+  held; a group past STATE_SIZE w/ good words (a copy after the arena, or a good pointer w/ a bit 23-31 set: only
+  the bound catches it). PERF: 0 (frames) still over 500 idle clocks, then 24 x [EFB_RESET, FENCE, COPY, MARK]
+  w/ slow writes and an aperture poke, 0 between 24 x 65,536 and the clocks; 26 (copies) and 27 (TMEM loads)
+  against the commands run, in `gold` too.
 - **Planted bugs** (each caught; the tests that failed):
 
   | Bug | Caught by |
@@ -1135,24 +1157,35 @@ tile state, TMEM loads, the registers.
   | a chunk's last beat compared in 4 bits (beat 3 + 4 wraps) | `cp_unit`, `cp_rand_*`, `cp_directed*`, `cp_s8_*`, `cp_xr*`, `cp_3D_Light1` |
   | setup slots freed w/ a ref in the output register | `cp_s8_rand`, `cp_s8_unit` |
   | a TLUT entry's index w/o the line base (`r << 4`) | `cp_directed`, `cp_directed_lat`, `cp_xr_directed` |
+  | the LOAD count taken at BEGIN (refs before `te_tbf`) | 8 tests |
+  | FENCE's word w/o `wdone` | `cp_directed`, `_lat`, `cp_xr_directed` |
+  | a command retired w/o `wr_idle` | `cp_directed`, `_lat`, `cp_xr_directed` |
+  | a COPY started w/o `wdone` | `cp_directed`, `_lat`, `cp_xr_directed` |
+  | PERF 0 / 26 / 27 never counted (`pv` bits) | 3, 6 and 4 tests |
+  | the group bound w/o the sum (`ps > ssu`), w/o the big pointer | `cp_directed`, `_lat`, `cp_xr_directed` (each) |
 
-- **Numbers** (`fpga/synth/results/cp.txt`, `synth.sh --pnr --seeds 3`): 5,315 ALM (5,389 w/ whole LABs), 5,675
-  FF, 68 M10K (B store 39, A 7, dq 4, ring 4, tile state 4, state store 3, tags 1, payload 1, the FIFOs' rest), 0
-  DSP; 13.0 LUT levels; nextpnr-mistral 62.1 / 29.3 / 55.2 MHz (seeds 1-3, median 55.2). **Over budget** (3,000
-  ALM) by 2,389 and over the 8-level rule: see Open. The first netlist that passed the tests was 6,230 ALM, 1 DSP
-  and 25 levels; registering the requests (the ring's next burst, a token arbiter, the read beats, the write
-  addresses), the state slot match (2 clocks), phase 1's size (2 stages), the PERF counters in a LUT RAM and the
-  group pointers in one (a 16-clock plan) gave the rest.
-- **Open:** (1) area: 5,389 against 3,000; the big parts are the executor's 256-bit TMEM line (`wl`, the
-  reversal and `pre_nib`'s nibble mux), the unpacker's two-beat window, quad and tk words (448 FF), phase
-  1's stages, 32-bit base / pointer registers everywhere (the FF floor is 2,838 alone); a TMEM path a beat wide
-  (the nibble permutation as two passes) and 28-bit DDR3 offsets are the next steps. (2) levels 13 (the module
-  alone): the unpacker's pop into dq's read pointer (`u_rec.cn` -> `u_dq.rp`, the compare chain `cn` / `hq` /
-  `hn`), the executor's payload checks (`op` -> `es`), the list's request accounting (`ert` -> `pin`), mem's route
-  FIFO into the ring's room count, the state load's address byte (`src` -> `c_a`); each wants its compare
-  registered a clock ahead. (3) a ref every 2-4 clocks (the dispatcher's states, the setup slot ring), 4 state
-  slots: fine for the homebrew (cube_tex 1,744 refs in 115,634 clocks with the stub's delays), slow for many
-  states a tile.
+  Of the text's planted bugs, `& 0xFFF` on the TLUT entry can't be written (the index is 12 bits wide); the
+  setup slot ones are caught only w/ `SETUP_SLOTS` 8 (`cp_s8_*`).
+
+- **Numbers** (`fpga/synth/results/cp.txt`, `synth.sh --pnr --seeds 3`): 4,228 ALM (4,304 w/ whole LABs), 5,073
+  FF, 67 M10K, 0 DSP; 9.0 LUT levels; nextpnr-mistral 66.2 / 60.8 / 63.5 MHz (seeds 1-3, median 63.5). **Over
+  budget** (3,000 ALM) by 1,304 and a level over the 8-level rule: see Open. The first netlist that passed the
+  tests was 6,230 ALM, 1 DSP and 25 levels; registering the requests (the ring's next burst, a token arbiter, the
+  read beats, the write addresses), the state slot match (2 clocks), phase 1's size (2 stages), the PERF counters
+  in a LUT RAM and the group pointers in one (a 16-clock plan) gave 5,389 and 13 levels. Then (the review): the
+  TMEM path a beat wide (`pre_nib` type 0 as two writes w/ half byte enables), 28-bit addresses, no state store,
+  the tile state as field RAMs w/o a read-modify-write, the list's tile x / y to the sequencer (ZDEAD in tiles,
+  its bounds at the segment's start): 4,304; mem's `rq_rdy` a client's turn (flops only), the unpacker's compares
+  and the payload checks (JUMP, SEGMENT, TMEM counts, address bytes) as flops, the counts by deltas: 9 levels.
+- **Open:** (1) area: 4,304 against 3,000, and the ledger at 37,377 (89.2 %, over the 85 % line) w/ it; the big
+  parts left are the executor (TMEM reader / writer, the 128-bit write data mux, the aperture, DBG: about 1,750 by
+  cone), the record unpacker (560), the state loader (520), mem and the list (340 each), the ring (220), the
+  registers and PERF (190). 3,000 wants features out, not more retiming: the owner's call (e.g. the TMEM loads by
+  the ARM into DDR3 TMEM, DBG / the aperture by a slower path, PERF 8 counters). (2) levels 9 (the module alone):
+  the register read mux (`rptr` -> `rg_rd_d`), the ring's header decode on the word mux (`f_d` -> `w_k`), the
+  executor's aperture / copy port arbitration (`es` -> `xrc`, the copy's `ts_re` combinational); each wants a
+  clock. (3) a ref every 2-4 clocks (the dispatcher's states, the setup slot ring), 4 state slots: fine for the
+  homebrew (cube_tex 1,744 refs in 111,300 clocks with the stub's delays), slow for many states a tile.
 
 ### 6.13 mem (wave 2)
 

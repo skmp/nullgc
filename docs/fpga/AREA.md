@@ -18,12 +18,12 @@ nextpnr-mistral's approximate model, not a sign-off (RTL.md 9).
 | pe | 1 | 5307 / 5800 | 24 / 24 | 0 / 0 | 3204 | 7.4 | 83.4 | ok | pe : 4 lanes , tile buffers , late z , blend , dither , format |
 | fog | 2 | (700) | (1) | (0) | - | - | - | - | fog factor , a quad a clock |
 | copy | 2 | (2000) | (4) | (0) | - | - | - | - | efb copies , clears |
-| cp | 2 | (3000) | (70) | (0) | - | - | - | - | command ring , segments , tile sequencer , setup and state stores |
+| cp | 2 | 4304 / 3000 | 67 / 70 | 0 / 0 | 5073 | 9.0 | 63.5 | over (alm) | command ring , segments , tile sequencer , setup and state stores |
 | mem | 2 | (1000) | (8) | (0) | - | - | - | - | ddr3 arbiter , avalon masters , tile load / store |
 | board | 2 | (2800) | (16) | (0) | - | - | - | - | reserve : hps bridges , vi scan out , audio , regs (polly2-de10nano) |
-| **total** | | **36073** | **343** | **18** | | | | | |
+| **total** | | **37377** | **340** | **18** | | | | | |
 
-- ALM: 36073 of 41910, 86.1% (limit 85%)
-- M10K: 343 of 553, 62.0% (limit 85%)
+- ALM: 37377 of 41910, 89.2% (limit 85%)
+- M10K: 340 of 553, 61.5% (limit 85%)
 - DSP: 18 of 112, 16.1% (limit 85%)
-- ALM with half an ALM an MLAB cell (the plain estimate): 35659, 85.1%
+- ALM with half an ALM an MLAB cell (the plain estimate): 36887, 88.0%
