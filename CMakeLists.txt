@@ -185,6 +185,10 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	add_subdirectory(fpga/study)
 	add_subdirectory(fpga/common)
 	add_subdirectory(fpga/model)
+	#clipper-dumpload : the board's test program (linux , /dev/mem) , its run shared w/ core_sim
+	if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		add_subdirectory(fpga/clipper-dumpload)
+	endif()
 endif()
 #the verilator bench (fpga/sim) : host builds only , skipped w/o verilator
 if(NOT CMAKE_CROSSCOMPILING)

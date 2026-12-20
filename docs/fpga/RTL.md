@@ -1738,6 +1738,12 @@ any warning, which moves between Verilator versions).
 
 crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COMMANDS.md 12), DDR3 in C.
 
+- **The ARM's side** is `fpga/clipper-dumpload/clipper.cpp`, shared with the board's test program (clipper-dumpload,
+  its README): core_sim supplies the io (the register port, `tb_ddr3`) and hooks (`--model`, `--sr`), so the
+  sequence that passes here is the one that runs on the board. `core_sim [--ddr-*] --dumpload <args>` runs
+  clipper-dumpload's main on the verilated core (ctests `dumpload_sim_unit`, `dumpload_sim_selftest`,
+  `dumpload_sim_cube_tex`).
+
 - **Build:** `crl_bench(core_sim TOP crl_core RTL ... VARGS -O3 --x-assign fast --x-initial fast [--threads
   N])`; `core_xr` the same with `--x-initial unique` and `+verilator+rand+reset+2`. `CORE_THREADS` (cache, default
   2): on `gold_unit` 1 thread runs 245 k clocks a second, 2 and 4 threads 280 k each (14).
