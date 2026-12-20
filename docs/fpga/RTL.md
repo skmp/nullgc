@@ -2328,5 +2328,8 @@ setup and hold slack on all four corners (`clk` 0.581 / 0.062 ns at its worst, f
 unconstrained path. Quartus found one latch, in the cp (`crl_cp_st`'s `touch`: its result variable not set on
 every path, an LRU order that never occurs): set before its loop, the same logic (the cp and core ctests pass).
 crl_de10 changed (6.14, as built): its own `altera_pll` instances (`CLK_FREQ`), `crl_de10_term` and
-`crl_de10_adv` (ctests `de10_term`, `_nostall`, `de10_adv`). `clipper-load` loads the rbf from the board's Linux.
+`crl_de10_adv` (ctests `de10_term`, `_nostall`, `de10_adv`). `clipper-load` loads the rbf from the board's Linux;
+`clipper-dumpload` (`fpga/clipper-dumpload`, its README; 7.5) runs a golden vector or `--selftest` on the board through
+`/dev/mem` with core_sim's ARM side (`--mhz` 75, the bitstream's clock). A clean checkout's compile gives the same rbf
+bit for bit. Tests: `-DNGC_WERROR=ON` clean, `ctest -L 'sim|unit|fpga' -E gx_study` 233 / 233, format_check clean.
 Not run on hardware yet.
