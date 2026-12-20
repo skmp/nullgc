@@ -549,6 +549,35 @@ static void fuzz_pe(mdl* m, u32 iters)
 	sw_shade_hook = 0;
 }
 
+//the fog registers (0xE8 - 0xF2) : random , a and c near each other most of the time
+static void rfog(gx_snap* sp)
+{
+	gx_snap& st = *sp;
+	memset(&st, 0, sizeof(st));
+	for (u32 r = 0xE8; r <= 0xF2; r++)
+		st.bp[r] = rnd() & 0xFFFFFF;
+	u32 e = 110 + rn(40);
+	if (rn(4))
+	{
+		st.bp[BP_FOG0] = (st.bp[BP_FOG0] & ~(0xFFu << 11)) | e << 11;
+		st.bp[BP_FOG0 + 3] = (st.bp[BP_FOG0 + 3] & ~(0xFFu << 11)) | (e - 8 + rn(16)) << 11;
+	}
+	if (!rn(16))
+		st.bp[BP_FOG0 + (rn(2) ? 3 : 0)] &= ~0x7FFFFu;
+	//the exponent range's ends : held at 255 , carries out of it , wraps under 0
+	for (u32 k = 0; k < 4; k += 3)
+		if (!rn(8))
+			st.bp[BP_FOG0 + k] = (st.bp[BP_FOG0 + k] & ~(0xFFu << 11)) | (rn(2) ? rn(24) : 232 + rn(24)) << 11;
+	if (!rn(32))//ze = c or a step off : b a power of 2 , z 0
+	{
+		st.bp[BP_FOG0 + 1] = 0x800000;
+		st.bp[BP_FOG0 + 3] = (st.bp[BP_FOG0] & 0x7FFFF) + rn(3) + (st.bp[BP_FOG0 + 3] & 0xF00000);
+		st.bp[BP_FOG_RANGE] &= ~0x400u;
+	}
+	if (!rn(4))
+		st.bp[0xE9 + rn(5)] = rn(16) << (rn(2) * 12);
+}
+
 //fog : the factor alone , random registers , a and c near each other half of the time
 static void fuzz_fog(u32 iters)
 {
@@ -567,29 +596,7 @@ static void fuzz_fog(u32 iters)
 	for (u32 it = 0; it < iters; it++)
 	{
 		gx_snap st;
-		memset(&st, 0, sizeof(st));
-		for (u32 r = 0xE8; r <= 0xF2; r++)
-			st.bp[r] = rnd() & 0xFFFFFF;
-		u32 e = 110 + rn(40);
-		if (rn(4))
-		{
-			st.bp[BP_FOG0] = (st.bp[BP_FOG0] & ~(0xFFu << 11)) | e << 11;
-			st.bp[BP_FOG0 + 3] = (st.bp[BP_FOG0 + 3] & ~(0xFFu << 11)) | (e - 8 + rn(16)) << 11;
-		}
-		if (!rn(16))
-			st.bp[BP_FOG0 + (rn(2) ? 3 : 0)] &= ~0x7FFFFu;
-		//the exponent range's ends : held at 255 , carries out of it , wraps under 0
-		for (u32 k = 0; k < 4; k += 3)
-			if (!rn(8))
-				st.bp[BP_FOG0 + k] = (st.bp[BP_FOG0 + k] & ~(0xFFu << 11)) | (rn(2) ? rn(24) : 232 + rn(24)) << 11;
-		if (!rn(32))//ze = c or a step off : b a power of 2 , z 0
-		{
-			st.bp[BP_FOG0 + 1] = 0x800000;
-			st.bp[BP_FOG0 + 3] = (st.bp[BP_FOG0] & 0x7FFFF) + rn(3) + (st.bp[BP_FOG0 + 3] & 0xF00000);
-			st.bp[BP_FOG_RANGE] &= ~0x400u;
-		}
-		if (!rn(4))
-			st.bp[0xE9 + rn(5)] = rn(16) << (rn(2) * 12);
+		rfog(&st);
 		gx_fog f;
 		gx_fog_setup(&f, &st);
 		for (u32 i = 0; i < 16; i++)
@@ -883,4 +890,11 @@ void mdl_fz_tri(gx_tri* t, gx_rs* r)
 	rtri(t, r);
 	if (!rn(3))
 		rthin(t, r);
+}
+
+//fog exports (fpga/sim/fog , mdl_fog.h) : fuzz_fog's random fog registers
+void mdl_fz_fog(u32 seed, gx_snap* st)
+{
+	rs = 0x9E3779B97F4A7C15ull ^ seed;
+	rfog(st);
 }
