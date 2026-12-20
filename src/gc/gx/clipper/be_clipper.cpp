@@ -280,9 +280,9 @@ struct drv_io : cb_io
 	{
 		return c()->board && !dead;
 	}
-	//as the driver's xfb_vi : 640 x 576 at most , lines doubled up to 288 . VI_XFB 32 byte aligned (RTL.md 6.14) : an
-	//xfb that isn't (XOF , a base w/o the shift) starts at the 32 byte boundary before it , the width grown by the
-	//pixels in front
+	//as the driver's xfb_vi : 640 x 576 at most , lines doubled up to 270 (1080p shows 540 source lines) . VI_XFB 32
+	//byte aligned (RTL.md 6.14) : an xfb that isn't (XOF , a base w/o the shift) starts at the 32 byte boundary before
+	//it , the width grown by the pixels in front
 	void vi(u32 pa, u32 w, u32 nl, u32 st) override
 	{
 		if (!pa)
@@ -297,7 +297,7 @@ struct drv_io : cb_io
 		c()->wr(CLIPPER_VI_XFB, pa);
 		c()->wr(CLIPPER_VI_SIZE, w | nl << 16);
 		c()->wr(CLIPPER_VI_STRIDE, st);
-		c()->wr(CLIPPER_VI_CTRL, 1 | (nl <= 288 ? 2 : 0));
+		c()->wr(CLIPPER_VI_CTRL, 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0));
 	}
 	void stop() override
 	{
@@ -475,8 +475,21 @@ static void sync_range(u32 lo, u32 hi)
 	}
 }
 
+//the same destination again (an xfb a frame) : the one entry . a game that never syncs (no DRAW_DONE , no token : a
+//GXFlush and a VI callback) adds one a copy w/o end : past OW_MAX the copies read back there (cb_op) , so the list ,
+//owned()'s scan and the uploads stay short
+#define OW_MAX 64
 static void own_add(u32 lo, u32 hi, u32 rows, u32 rb, u32 stride, bool tex)
 {
+	for (u32 i = 0; i < ow_n; i++)
+	{
+		cb_own* o = &ow[i];
+		if (o->lo == lo && o->hi == hi && o->rows == rows && o->rb == rb && o->stride == stride)
+		{
+			o->tex |= tex;
+			return;
+		}
+	}
 	if (ow_n == ow_cap)
 	{
 		u32 c = ow_cap * 2 + 16;
@@ -601,7 +614,7 @@ static bool cb_init()
 		char why[160];
 		if (!clipper_hw_ready(why, sizeof(why)))
 		{
-			printf("gx: clipper : no clipper core to talk to : %s , not touching the bridge (load_fpga_bitstream "
+			printf("gx: clipper : no clipper core to talk to : %s , not touching the bridge (clipper-load "
 			       "clipper.rbf , clipper-load --post)\n",
 			       why);
 			return false;
@@ -730,6 +743,7 @@ static void cb_draw(const gx_snap* st, const gx_tri* t, u32 n)
 	plat_mutex_unlock(mx);
 }
 
+static void efb_idle();
 static void cb_op(const gx_snap* st, u32 reg)
 {
 	plat_mutex_lock(mx);
@@ -747,6 +761,8 @@ static void cb_op(const gx_snap* st, u32 reg)
 			own_add(lo, hi, rows, rb, stride, !xfb);
 		if (xfb)
 			crl_enc_mark_eof(n_xfb++);
+		if (ow_n >= OW_MAX)
+			efb_idle();
 	}
 	else if (reg == BP_PRELOAD || reg == BP_TLUT_LOAD)
 	{
@@ -831,6 +847,11 @@ static void cb_bbox_get(u16 v[4])
 		printf("gx: clipper : the game reads the pe bounding box , the core doesn't count it (the values written)\n");
 	bb_warn = true;
 	gx_bbox_out(bb, v);
+}
+
+u32 gx_clipper_owned()
+{
+	return ow_n;
 }
 
 gx_backend gx_be_clipper = {

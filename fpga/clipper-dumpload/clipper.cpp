@@ -165,7 +165,7 @@ static void xfb_vi(clipper_run* r, const xfb* x)
 	io->wr(CLIPPER_VI_XFB, x->pa);
 	io->wr(CLIPPER_VI_SIZE, w | nl << 16);
 	io->wr(CLIPPER_VI_STRIDE, x->st);
-	io->wr(CLIPPER_VI_CTRL, 1 | (nl <= 288 ? 2 : 0));
+	io->wr(CLIPPER_VI_CTRL, 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0));
 }
 
 //============================================================ frames

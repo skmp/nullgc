@@ -30,8 +30,7 @@ def load():
 
 L = load()
 
-PAYLOAD = ("nullGC_headless", "clipper.rbf", "clipper-load",
-           "load_fpga_bitstream")
+PAYLOAD = ("nullGC_headless", "clipper.rbf", "clipper-load")
 
 # a MiSTer like memory map: linux below 0x20000000, the cores' range free
 IOMEM_MISTER = """\

@@ -2332,4 +2332,5 @@ crl_de10 changed (6.14, as built): its own `altera_pll` instances (`CLK_FREQ`), 
 `clipper-dumpload` (`fpga/clipper-dumpload`, its README; 7.5) runs a golden vector or `--selftest` on the board through
 `/dev/mem` with core_sim's ARM side (`--mhz` 75, the bitstream's clock). A clean checkout's compile gives the same rbf
 bit for bit. Tests: `-DNGC_WERROR=ON` clean, `ctest -L 'sim|unit|fpga' -E gx_study` 233 / 233, format_check clean.
-Not run on hardware yet.
+On hardware: `clipper-load` loaded it and `clipper-dumpload` ran a recorded vector on a DE10-Nano: 1463 checks, 0
+mismatches, 2 frames at about 4.5 M core clocks a frame (owner, 2026-12-20).

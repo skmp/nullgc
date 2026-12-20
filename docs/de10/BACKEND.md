@@ -38,7 +38,10 @@ state samples (all reachable levels, `tex_map_ram_span`), once an epoch (TEX_INV
 source before it; a copy's destination before the COPY.
 
 A copy's destination rows are owned by the core until sync, peek, poke or term read them back into gmem (row by row
-when the stride leaves gaps), with `gmem_dirty` and, for texture copies, `tex_ram_written`.
+when the stride leaves gaps), with `gmem_dirty` and, for texture copies, `tex_ram_written`. One entry a destination
+(the same XFB every frame is one); past 64 w/o a sync (a game that never writes DRAW_DONE or a token: GXFlush and a
+VI callback) the copy that reaches it reads them all back as peek does, so the list and the per line scan of uploads
+stay short.
 
 **Differs from DE10.md 3**: an upload that overlaps owned lines skips them instead of reading them back first. The
 core's bytes are the newer ones until the next sync, so the window is right and no extra idle wait is needed.
@@ -58,19 +61,20 @@ call returns at once, the aperture reads a zero word.
   goes through the core's aperture, a 24 bit word (the core stores z & 0xFFFFFF and compares z & 0xFFFF00, AA not
   modelled: COMMANDS.md 13.9).
 - The board VI: VI_XFB must be 32 byte aligned (RTL.md 6.14). An XFB that isn't (XOF, a base w/o the shift flag)
-  is shown from the 32 byte boundary before it, the width grown by the pixels in front (to 640 at most).
+  is shown from the 32 byte boundary before it, the width grown by the pixels in front (to 640 at most). Line double
+  (4x) only up to 270 lines: the 1080p out shows 540 source lines (RTL.md 6.14), a 288 line PAL field is at 2x.
 
 ## Tests
 
 | ctest | Label | What |
 |---|---|---|
-| `gold_unit_sha` | unit;fpga | The gx_golden unit vector's sha256 as of 44eadf8 (the recorder after the encoder moved out of it). Host dependent: the fog test's prims differ in a few planes between x86-64 and armhf (libm, as at 44eadf8), both hashes accepted; only on gcc x86-64 and armhf, where the hashes were taken |
+| `gold_unit_sha` | unit;fpga | The gx_golden unit vector's sha256 as of 44eadf8 (the recorder after the encoder moved out of it). One hash on x86-64 and armhf: the test draws its random vertices in a fixed order (V()'s arguments, unspecified in C++, were evaluated right to left by gcc on x86-64 and left to right on arm, so the fog test's prims differed). Only on gcc x86-64 and armhf, where it was checked (not i686: x87) |
 | `ngc_unit clipper_drv_ring` | unit | The driver against a fake core that queues and parses the ring: a ZDEAD SEGMENT + COPY w/ 40 bytes left (a JUMP before both), a plain SEGMENT that fits and a JUMP before the COPY, a NOP for a last word, an exact fit, four wraps w/o waits (room from RPTR, never over queued bytes) |
-| `ngc_unit gx_clipper_fake` | unit | The backend against the same fake: DDR3 writes / reads and aperture accesses w/ commands queued are faults. 6000 draws w/ ZDEAD xfb copies, texture copies, TEX_INVAL + changed lines, syncs every 50 (segments and uploads w/ commands queued, ring wraps); an epoch a sync (a line changed w/o TEX_INVAL uploaded after a sync); owned lines (a cpu write in a copy's destination not uploaded when sampled, the core's bytes read back at sync); BP_COPY bit 3; the VI's aligned XFB; three errors and a hang, each SOFT_RESET; term reads copies back |
+| `ngc_unit gx_clipper_fake` | unit | The backend against the same fake: DDR3 writes / reads and aperture accesses w/ commands queued are faults. 6000 draws w/ ZDEAD xfb copies, texture copies, TEX_INVAL + changed lines, syncs every 50 (segments and uploads w/ commands queued, ring wraps); an epoch a sync (a line changed w/o TEX_INVAL uploaded after a sync); owned lines (a cpu write in a copy's destination not uploaded when sampled, the core's bytes read back at sync); 500 XFB copies w/o a sync one entry, 100 destinations w/o a sync read back past 64; BP_COPY bit 3; the VI's aligned XFB, line double at 270 lines, not at 288; three errors and a hang, each SOFT_RESET; term reads copies back |
 | `ngc_unit gx_clipper` | unit | One sequence (ram / ci / preloaded maps, TLUT loads with and without a conflict, a texture changed w/o and w/ TEX_INVAL, a copy to a texture then sampled, ZDEAD copies, peek / poke, reset) through the sw backend w/ the recorder and through the clipper backend's tape: the same CMD and DDR records; then the tape's MEM records (once an epoch, only changed lines, TMEM sources, copy destinations, owned lines skipped, all again after reset) |
 | `gx_clipper_tape_<prog>` | full;fpga | cube_tex, fbo, 3D_Light1 (31 fields), 240p_menu (141): the tape vs the recorder's `--gx-golden-frames 0:0` vector of the same run, `gold_cmp`: the same CMD and DDR records (346 + 84, 386 + 261, 179 + 87, 10795 + 15822) |
 | `gx_clipper_tape_core` | unit;fpga;sim | 8 fields of cube_tex's tape run by `core_sim`: no error, the fence |
-| `gx_clipper_sim_smoke` | unit;fpga;sim | `nullGC_clipsim` cube_tex, 8 fields, frame crcs = the sw backend's (about 20 s) |
+| `gx_clipper_sim_smoke` | unit;fpga;sim | `nullGC_clipsim` cube_tex, 8 fields, frame crcs = the sw backend's (about 20 s); the sim run's exit status 0 and no core error line (the driver's "stopped", the backend's recovery), so an error after the last crc fails too |
 | `gx_clipper_sim_<prog>` | full;fpga;sim | The same over every field: cube_tex, 3D_Light1, fbo (31), 240p_menu (141) |
 | `gx_clipper_hw_none` | unit;fpga | `--clipper-io hw` where there is no board (a PC, qemu in CI): exit 2 with the reason |
 

@@ -4,9 +4,10 @@ The launcher, its tests and the release zip for nullGC on clipper-rtl-lite (desi
 launcher is `Scripts/nullGC.sh`: Python 3.9 despite the name (as DreamSTer.sh), stdlib only, a curses menu driven
 from the keyboard (console or ssh) or a gamepad.
 
-**Status:** the bitstream has not run on hardware yet (`docs/fpga/BOARD.md` 9.7). Before trying a release on a
-board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9 nullGC runs the interpreter:
-games are slow.
+**Status:** on a DE10-Nano the bitstream loaded with `clipper-load` and ran a recorded vector with
+`clipper-dumpload`, 0 mismatches (`docs/fpga/BOARD.md` 9); nullGC itself and this launcher have not run on a board
+yet. Before trying a release on a board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9
+nullGC runs the interpreter: games are slow.
 
 ## Setup
 
@@ -16,7 +17,9 @@ games are slow.
    the SD card's; at boot the launcher waits up to 30 s of uptime for it, as DreamSTer).
 3. From the MiSTer menu: Scripts, `nullGC`. Or over ssh, as root: `/media/fat/Scripts/nullGC.sh`.
 
-The menu: Configure (global settings), Exit To MiSTer, and the games. Picking a game opens its settings (each one
+The menu: Configure (global settings), Last Run (after a launch: its exit status and log tail, kept in
+`/tmp/nullGC` until a reboot; from the HDMI the only place to see them, MiSTer is back right after a run), Exit To
+MiSTer, and the games. Picking a game opens its settings (each one
 "Use Global" until changed) with Launch on top. The settings:
 
 | Setting | Values | nullGC |
@@ -32,16 +35,19 @@ The menu: Configure (global settings), Exit To MiSTer, and the games. Picking a 
 moving them right / up (an axis), or by two keys (right / up first). A gamepad without a mapping uses the defaults:
 hat d-pad, BTN_SOUTH A, BTN_EAST B, BTN_NORTH X, BTN_WEST Y, BTN_TR Z, BTN_START, ABS_Z / ABS_RZ triggers,
 ABS_X / ABS_Y stick, ABS_RX / ABS_RY C-stick, BTN_MODE (the guide button) exits. In the menus the mapped d-pad
-moves and A confirms.
+moves and A confirms; a gamepad also takes BTN_DPAD_*, the hat and BTN_SOUTH / BTN_TRIGGER / BTN_THUMB (confirm)
+when its map leaves them free, so a pad w/o a hat or a DirectInput one (no BTN_MODE: map its Exit) gets to Pad
+Mapping w/o a keyboard. Launch refuses when no connected device has Exit Emulator mapped (the game could not be
+left), except over ssh.
 
 ## What it does to the box
 
-1. Before anything: the payload (`/media/fat/nullGC/{nullGC_headless,clipper.rbf,clipper.mhz,clipper-load,
-   load_fpga_bitstream}`, `/media/fat/menu.rbf`, `/media/fat/MiSTer`) and `/proc/iomem`: when any System RAM range
+1. Before anything: the payload (`/media/fat/nullGC/{nullGC_headless,clipper.rbf,clipper.mhz,clipper-load}`,
+   `/media/fat/menu.rbf`, `/media/fat/MiSTer`) and `/proc/iomem`: when any System RAM range
    reaches the core's memory (0x30000000-0x3FFFFFFF, BOARD.md 9.6) it refuses to start. On any failure here it
    prints why and exits; MiSTer keeps running, nothing is written.
 2. Kills MiSTer's main program (its parent when started from the Scripts menu, else `killall MiSTer`).
-3. The menu. Launch: `load_fpga_bitstream nullGC/clipper.rbf`, `clipper-load --post` (stops when it fails: not
+3. The menu. Launch: `clipper-load nullGC/clipper.rbf`, `clipper-load --post` (stops when it fails: not
    the clipper bitstream, or the core does not answer), then
 
        nullGC_headless --gx-backend clipper --clipper-io hw --clipper-mhz <clipper.mhz> [--pad-map /tmp/nullGC/pads.cfg]
@@ -53,7 +59,7 @@ moves and A confirms.
    launcher only, which stops nullGC with SIGTERM.
 4. On every way out (Exit, a failed launch, an exception, SIGTERM / SIGHUP, Ctrl-C, a dropped ssh: output to the
    dead tty is dropped, never raised): nullGC stopped if it still runs, the CPU clock put back,
-   `load_fpga_bitstream /media/fat/menu.rbf`, MiSTer started again. Signals on the way back are caught and
+   `clipper-load /media/fat/menu.rbf`, MiSTer started again. Signals on the way back are caught and
    dropped (a handler, not SIG_IGN, so MiSTer does not inherit them ignored); the loads have timeouts (60 s,
    `clipper-load --post` 20 s).
 
@@ -62,32 +68,31 @@ It writes only `/media/fat/config/nullGC.CFG` (the settings and mappings, throug
 
 ## The loader
 
-`load_fpga_bitstream` is mister-utils' (GPLv3, derived from Main_MiSTer). It is **not part of nullGC** (MIT): the
-release ships the unmodified program next to nullGC with its license (`nullGC/LICENSE.load_fpga_bitstream`) and
-where its source is (`nullGC/SOURCE.txt`: the repository and commit it was built from), and the launcher runs it as
-a separate program. It programs the FPGA, does the gp reset handshake and takes the bridges and the FPGA-to-SDRAM
-ports out of reset. `clipper-load --post` (`fpga/board/de10nano/clipper-load.c`, ours) checks what is left: the
-FPGA in user mode, the lightweight bridge out of reset, the FPGA-to-SDRAM ports out of reset (it releases them
-when they are not), and the core's `CLIPPER_ID` (NGX1) and `BOARD_REV` through the bridge; exit 0 only on NGX1.
-`clipper-load clipper.rbf` (the whole load, BOARD.md 9.3) is the alternative w/o mister-utils.
+`clipper-load` (`fpga/board/de10nano/clipper-load.c`, MIT, ours) loads both rbfs through the FPGA manager on
+`/dev/mem` (BOARD.md 9.3): the core held in reset, the bridges and the FPGA-to-SDRAM ports into reset, the
+bitstream, then all of them out of reset and the core released (gpo 31:30: 01, then 00, 10). A file that starts
+"MiSTer" (menu.rbf) has a 16 byte header, the bitstream's byte count at 12; `clipper-load --check <rbf>` tells what
+it would send without touching the board. `clipper-load --post` checks the core: the FPGA in user mode, the
+lightweight bridge out of reset, the FPGA-to-SDRAM ports out of reset (released when they are not), and the core's
+`CLIPPER_ID` (NGX1) and `BOARD_REV`; exit 0 only on NGX1. No GPL loader ships.
 
 ## The release
 
-    MISTER_UTILS=<mister-utils checkout> [RBF=clipper.rbf] [CLIPPER_MHZ=75] [MEM_WC_KO=mem_wc.ko] \
-      mister/make-dist.sh [--dry-run] <release>
+    [RBF=clipper.rbf] [CLIPPER_MHZ=75] [MEM_WC_KO=mem_wc.ko] mister/make-dist.sh [--dry-run] <release>
 
 Builds `nullGC_headless` (armhf, static, Release, `cmake/toolchains/armhf-mister.cmake`, the MiSTer toolchain from
-~/toolchains or /opt), `clipper-load` (its Makefile) and `load_fpga_bitstream` (from the checkout, built out of its
-tree) in a temp dir (or `BUILD_DIR`), takes the rbf as given (default `/tmp/ngc-board-$USER/output_files/
-clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus) and writes `nullGC-r<release>.zip` to
-`DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the inputs only. load_fpga_bitstream's
-toolchain.cmake hardcodes /opt; with the toolchain only in ~/toolchains ours builds it (SOURCE.txt says so). The
-mister-utils commit must be on a remote branch (SOURCE.txt names it), `LFB_UNPUBLISHED_OK=1` to override.
+~/toolchains or /opt) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given
+(default `/tmp/ngc-board-$USER/output_files/clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus)
+and writes `nullGC-r<release>.zip` to `DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the
+inputs only. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
+launcher in the zip says `r<release> <commit>` under its title. Both binaries link glibc statically: the zip has
+the LGPL 2.1 (`COPYING.LIB`, from `LGPL_TEXT`, default `/usr/share/common-licenses/LGPL-2.1`) and `SOURCE.txt`
+(nullGC's repository and commit, the toolchain and its glibc, how to relink). NOTICE's font licenses ship too.
 
     Scripts/nullGC.sh
     nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
-    nullGC/load_fpga_bitstream  nullGC/LICENSE.load_fpga_bitstream  nullGC/SOURCE.txt
-    nullGC/LICENSE  nullGC/NOTICE  [nullGC/mem_wc.ko]
+    nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
+    nullGC/COPYING.LIB  nullGC/SOURCE.txt  [nullGC/mem_wc.ko]
 
 ## Tests
 
@@ -96,6 +101,7 @@ mister-utils commit must be on a remote branch (SOURCE.txt names it), `LFB_UNPUB
 The config store and its per game overrides, the game scan (SD / USB dirs, extensions, pruning), the mapping
 codec, the pads.cfg writer (against DE10.md 5's example), device id suffixing, the nullGC command line, the
 `/proc/iomem` check, and MiSTer restored on every path (fakes for the processes: an exception in the UI and in
-the launch, a failed `clipper-load --post`, SIGTERM / SIGHUP, a dead tty (EIO stdout), a missing payload never
-killing MiSTer), signal dispositions not inherited, the children's sessions, the timeouts. They parse
+the launch, a failed `clipper-load` or `--post`, SIGTERM / SIGHUP, a dead tty (EIO stdout), a missing payload never
+killing MiSTer), Last Run (status and tail, a failed load's reason, a stale one cleared), the Exit Emulator check
+(defaults, a map w/o it, ssh), the gamepad navigation fallbacks, signal dispositions not inherited, the children's sessions, the timeouts. They parse
 as Python 3.9 (MiSTer's).

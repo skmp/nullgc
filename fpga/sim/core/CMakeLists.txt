@@ -138,8 +138,10 @@ add_executable(nullGC_clipsim ${CMAKE_SOURCE_DIR}/src/nullGC.cpp clipsim.cpp)
 target_compile_definitions(nullGC_clipsim PRIVATE NGC_CLIPPER_SIM=1)
 target_link_libraries(nullGC_clipsim core_vl ngc_core)
 #its frame crcs vs the sw backend's , every field (measured : 0.2-0.27 M core clocks a second alone , cube_tex 24.9 M
-#clocks , 3D_Light1 19.7 M , fbo 89.3 M , 240p_menu 56.5 M) : name , dol , fields , label
-set(cs_cmp "a=$(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 --gx-backend clipper --clipper-io sim \"$4\" | grep 'vi: field'); b=$(\"$2\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 \"$4\" | grep 'vi: field'); if [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"clipsim: $(echo \"$a\" | wc -l) fields the same\"; else echo 'clipsim: differ'; fi")
+#clocks , 3D_Light1 19.7 M , fbo 89.3 M , 240p_menu 56.5 M) : name , dol , fields , label .
+#the sim run's exit status 0 and no core error (the driver's 'stopped' , the backend's recovery) , not only the crcs : an
+#error after the last crc , or in a segment drawn over , fails too
+set(cs_cmp "o=$(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 --gx-backend clipper --clipper-io sim \"$4\"); s=$?; a=$(printf '%s\\n' \"$o\" | grep 'vi: field'); e=$(printf '%s\\n' \"$o\" | grep -E ': stopped$|^gx: clipper : (the core|SOFT_RESET)'); b=$(\"$2\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 \"$4\" | grep 'vi: field'); if [ $s -ne 0 ] || [ -n \"$e\" ]; then printf '%s\\n' \"$e\"; echo \"clipsim: exit $s , differ\"; elif [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"clipsim: $(echo \"$a\" | wc -l) fields the same\"; else echo 'clipsim: differ'; fi")
 foreach(c "smoke|opengx/cube_tex/cube_tex|8|unit;fpga;sim" "cube_tex|opengx/cube_tex/cube_tex|31|full;fpga;sim"
 		"3D_Light1|grrlib/3D_Light1/3D_Light1|31|full;fpga;sim" "fbo|opengx/fbo/fbo|31|full;fpga;sim"
 		"240p_menu|240p/240pSuite-1.10b|141|full;fpga;sim")

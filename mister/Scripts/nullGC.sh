@@ -35,9 +35,10 @@ import sys
 import time
 
 TITLE = "nullGC"
-NULLGC_VERSION = "r1"
-# [nullgc] Version; a store without exactly this value is reset (after a
-# warning) before the UI runs
+# the release: make-dist.sh stamps the zip's copy (r<release> <commit>)
+NULLGC_VERSION = "dev"
+# [nullgc] Version, the store's format (not the release); a store without
+# exactly this value is reset (after a warning) before the UI runs
 CFG_VERSION = "r1"
 
 # every path a module constant, so the tests point them elsewhere; derived
@@ -91,10 +92,6 @@ def clipper_load():
     return nullgc_path("clipper-load")
 
 
-def load_bitstream():
-    return nullgc_path("load_fpga_bitstream")
-
-
 def mem_wc_ko():
     return nullgc_path("mem_wc.ko")
 
@@ -115,7 +112,7 @@ def launch_files():
     """Everything a launch and the way back need, checked before MiSTer is
     killed."""
     return (nullgc_bin(), clipper_rbf(), clipper_mhz_path(), clipper_load(),
-            load_bitstream(), MENU_RBF, MISTER_BIN)
+            MENU_RBF, MISTER_BIN)
 
 
 _FONT = {
@@ -1212,6 +1209,9 @@ class PadState:
 # --------------------------------------------------------- evdev menu nav ---
 # after DreamSTer Scripts/DreamSTer.sh NavPump: the mapped dpad moves, A
 # confirms. Keyboards are not read here (their keys reach the tty already).
+# A gamepad also takes the fallbacks below whose codes its map leaves free:
+# a pad w/ BTN_DPAD_* instead of a hat, or a DirectInput pad (BTN_TRIGGER ..,
+# no BTN_SOUTH) gets to Pad Mapping w/o a keyboard.
 
 NAV_KEYS = {
     "DpadUp": curses.KEY_UP,
@@ -1220,9 +1220,47 @@ NAV_KEYS = {
     "DpadRight": curses.KEY_RIGHT,
     "ButtonA": 10,
 }
+NAV_FALLBACK_KEYS = (
+    (0x220, "DpadUp"), (0x221, "DpadDown"),             # BTN_DPAD_*
+    (0x222, "DpadLeft"), (0x223, "DpadRight"),
+    (0x130, "ButtonA"), (0x120, "ButtonA"),             # BTN_SOUTH, TRIGGER
+    (0x121, "ButtonA"),                                 # BTN_THUMB
+)
+NAV_FALLBACK_ABS = (
+    ("DpadUp", _abs(17, -1)), ("DpadDown", _abs(17, 1)),    # ABS_HAT0Y
+    ("DpadLeft", _abs(16, -1)), ("DpadRight", _abs(16, 1)),  # ABS_HAT0X
+)
 NAV_REPEAT = ("DpadUp", "DpadDown", "DpadLeft", "DpadRight")
 NAV_REPEAT_DELAY = 0.40
 NAV_REPEAT_RATE = 0.11
+
+
+def nav_fallbacks(mappings):
+    """([(key code, target)], [(target, abs mapping)]): the fallbacks whose
+    codes the map does not use."""
+    keys, axes = set(), set()
+    for m in mappings.values():
+        if m["kind"] == "key":
+            keys.add(m["code"])
+        elif m["kind"] == "keypair":
+            keys.update(c for c in (m["neg"], m["pos"]) if c is not None)
+        elif m["kind"] == "abs":
+            axes.add(m["code"])
+    return ([(c, t) for c, t in NAV_FALLBACK_KEYS if c not in keys],
+            [(t, m) for t, m in NAV_FALLBACK_ABS if m["code"] not in axes])
+
+
+def nav_state(dev, fd, mappings):
+    """The PadState the menus read: the map, plus the fallbacks on a
+    gamepad."""
+    st = PadState(dev, fd, mappings)
+    if dev.kind == "gamepad":
+        keys, axes = nav_fallbacks(mappings)
+        for code, target in keys:
+            st.by_key.setdefault(code, []).append((target, None))
+        for target, m in axes:
+            st.by_abs.setdefault(m["code"], []).append((target, m))
+    return st
 
 
 class NavPump:
@@ -1234,14 +1272,15 @@ class NavPump:
             if dev.kind == "keyboard":
                 continue
             mappings = PADS.effective(dev)
-            if not any(t in mappings for t in NAV_KEYS):
+            if dev.kind != "gamepad" and \
+                    not any(t in mappings for t in NAV_KEYS):
                 continue
             try:
                 fd = os.open(dev.path, os.O_RDONLY | os.O_NONBLOCK)
             except OSError:
                 continue
             drain(fd)
-            self.states[fd] = PadState(dev, fd, mappings)
+            self.states[fd] = nav_state(dev, fd, mappings)
 
     def close(self):
         for fd in self.states:
@@ -1432,6 +1471,18 @@ def error_screen(scr, lines):
     nav_getch(scr)
 
 
+def text_screen(scr, subtitle, lines):
+    """Lines as they are (cut at the width), any button back."""
+    draw_title(scr, subtitle)
+    h, w = scr.getmaxyx()
+    for i, line in enumerate(lines[:max(0, h - 5)]):
+        safe_addstr(scr, 3 + i, 1, line[:max(0, w - 2)],
+                    curses.A_BOLD if i == 0 else 0)
+    safe_addstr(scr, h - 1, 1, "Press any button", color(C_DIM))
+    scr.refresh()
+    nav_getch(scr)
+
+
 def confirm_screen(scr, lines, subtitle="Are you sure?", yes="Yes", no="No"):
     """Two-way dialog, True on yes; starts on no."""
     sel = 1
@@ -1499,8 +1550,12 @@ def list_screen(scr, subtitle, rows, render, sel=0, footer=""):
 
 
 def main_menu_screen(scr, games, game_dirs):
-    """("configure",), ("game", label, path) or None to exit."""
-    system_rows = [("configure", "Configure"), ("exit", "Exit To MiSTer")]
+    """("configure",), ("lastrun",), ("game", label, path) or None to
+    exit."""
+    system_rows = [("configure", "Configure")]
+    if last_run_lines():
+        system_rows.append(("lastrun", "Last Run"))
+    system_rows.append(("exit", "Exit To MiSTer"))
     sel = len(system_rows) if games else 0
     game_top = 0
     while True:
@@ -1856,6 +1911,23 @@ def ui(scr):
             NAV[0] = None
 
 
+NO_EXIT_ERROR = [
+    "No connected controller has Exit Emulator mapped:",
+    "the game could only be stopped over ssh.",
+    "Configure -> Pad Mapping: map Exit Emulator first.",
+]
+
+
+def exit_mapped(view):
+    """A connected device w/ Exit Emulator in view's map (PADS left as
+    launch() sets it up)."""
+    PADS.clear()
+    load_input_config(view)
+    devices = scan_devices()
+    PADS.materialize(devices)
+    return bool(exit_devices(devices))
+
+
 def ui_loop(scr):
     store = open_store()
     cfg = global_view(store)
@@ -1893,10 +1965,16 @@ def ui_loop(scr):
         if res[0] == "configure":
             configure_screen(scr, cfg, "Configure")
             continue
+        if res[0] == "lastrun":
+            text_screen(scr, "Last Run (%s)" % log_path(), last_run_lines())
+            continue
         view = game_view(store, res[2])
         PADS.clear()
         load_input_config(view)
         if configure_screen(scr, view, res[1], launch=True):
+            if not over_ssh() and not exit_mapped(view):
+                error_screen(scr, NO_EXIT_ERROR)
+                continue
             return store, res[2]
 
 
@@ -2058,14 +2136,15 @@ def kill_mister():
 
 
 def restart_mister():
-    """menu.rbf back in the FPGA, MiSTer back up. Never raises."""
+    """menu.rbf back in the FPGA (clipper-load: any rbf, MiSTer's header
+    too), MiSTer back up. Never raises."""
     say("\nrestarting MiSTer...")
     try:
-        if run([load_bitstream(), MENU_RBF], timeout=LOAD_TIMEOUT,
+        if run([clipper_load(), MENU_RBF], timeout=LOAD_TIMEOUT,
                cwd=NULLGC_DIR):
-            say("menu core reload failed")
+            say("menu core reload failed (a reboot gives MiSTer back)")
     except Exception as e:
-        say("menu core reload failed: %s" % e)
+        say("menu core reload failed: %s (a reboot gives MiSTer back)" % e)
     mister = MISTER["exe"] or MISTER_BIN
     try:
         if mister_running():
@@ -2174,29 +2253,87 @@ def signal_name(n):
         return "?"
 
 
+def status_path():
+    return os.path.join(TMP_DIR, "status")
+
+
+def status_text(status):
+    """launch()'s status (a signal already the shell's 128 + N) told."""
+    if status > 128 and signal_name(status - 128) != "?":
+        return "nullGC was killed by signal %d (%s)" % (
+            status - 128, signal_name(status - 128))
+    return "nullGC exited with status %d%s" % (
+        status, (": " + EXIT_MEANINGS[status]) if status in EXIT_MEANINGS
+        else "")
+
+
+def last_run_lines(n=15):
+    """The last launch's status and log tail (TMP_DIR, kept until a
+    reboot): what an HDMI user never sees, MiSTer is back right after.
+    [] when there was none."""
+    try:
+        with open(status_path()) as f:
+            status = int(f.read().strip())
+    except (OSError, ValueError):
+        return []
+    return [status_text(status), ""] + log_tail(log_path(), n)
+
+
+def launch_failed(status, msg):
+    """A launch that ends before nullGC runs: told, and kept for Last
+    Run."""
+    say(msg)
+    try:
+        os.makedirs(TMP_DIR, exist_ok=True)
+    except OSError:
+        pass
+    write_text_file(log_path(), msg + "\n")
+    write_text_file(status_path(), "%d\n" % status)
+    return status
+
+
+def over_ssh():
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
+
+
+def exit_devices(devices, pads=None):
+    """The connected devices whose map has Exit Emulator (materialized:
+    the defaults of a device w/o an entry count)."""
+    pads = pads or PADS
+    return [d for d in devices
+            if (pads.config.get(d.id) or {}).get("ButtonExit")]
+
+
 def launch(store, game):
     say("\n=== %s ===" % TITLE)
     say("Launching: %s\n" % game)
+    for path in (status_path(), log_path()):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
     view = game_view(store, game)
     PADS.clear()
     load_input_config(view)
-    PADS.materialize(scan_devices())
+    devices = scan_devices()
+    PADS.materialize(devices)
     entries = PADS.entries()
     mhz = read_mhz()
     if mhz is None:
-        say("ERROR: %s is not a clock in MHz" % clipper_mhz_path())
-        return 1
+        return launch_failed(1, "ERROR: %s is not a clock in MHz"
+                             % clipper_mhz_path())
     try:
         os.makedirs(TMP_DIR, exist_ok=True)
         os.makedirs(SAVES_DIR, exist_ok=True)
     except OSError as e:
-        say("ERROR: %s" % e)
-        return 1
+        return launch_failed(1, "ERROR: %s" % e)
     if not write_text_file(pads_cfg_path(), pads_cfg_text(entries)):
-        say("ERROR: cannot write %s" % pads_cfg_path())
-        return 1
+        return launch_failed(1, "ERROR: cannot write %s" % pads_cfg_path())
     if not entries:
         say("warning: no pad mapped (Configure -> Pad Mapping)")
+    if not exit_devices(devices):
+        say("warning: no connected device has Exit Emulator mapped: stop "
+            "nullGC over ssh (pkill -f Scripts/nullGC.sh)")
     cmd = nullgc_command(view, game, mhz,
                          pads_count(PADS_OPT.current(view), entries),
                          pad_map=bool(entries))
@@ -2206,17 +2343,17 @@ def launch(store, game):
         if os.path.isfile(mem_wc_ko()) and not os.path.isdir(MEM_WC_SYS):
             run(["insmod", mem_wc_ko()], timeout=POST_TIMEOUT,
                 cwd=NULLGC_DIR)
-        status = run([load_bitstream(), clipper_rbf()], timeout=LOAD_TIMEOUT,
+        status = run([clipper_load(), clipper_rbf()], timeout=LOAD_TIMEOUT,
                      cwd=NULLGC_DIR)
         if status:
-            say("ERROR: load_fpga_bitstream failed (%d)" % status)
-            return status
+            return launch_failed(status, "ERROR: clipper-load %s failed (%d)"
+                                 % (clipper_rbf(), status))
         status = run([clipper_load(), "--post"], timeout=POST_TIMEOUT,
                      cwd=NULLGC_DIR)
         if status:
-            say("ERROR: clipper-load --post failed (%d): not the clipper "
-                  "bitstream, or the core does not answer" % status)
-            return status
+            return launch_failed(status, "ERROR: clipper-load --post failed "
+                                 "(%d): not the clipper bitstream, or the "
+                                 "core does not answer" % status)
         say("log: %s" % log_path())
         with open(log_path(), "w") as log:
             status = run(cmd, cwd=NULLGC_DIR, stdout=log,
@@ -2228,14 +2365,9 @@ def launch(store, game):
         say("  | " + line)
     if status < 0:
         # Popen's -N: killed by signal N; the shell's 128 + N from here on
-        say("nullGC was killed by signal %d (%s)" % (-status,
-                                                     signal_name(-status)))
         status = 128 - status
-    else:
-        say("nullGC exited with status %d%s" % (
-            status, (": " + EXIT_MEANINGS[status]) if status in EXIT_MEANINGS
-            else ""))
-    write_text_file(os.path.join(TMP_DIR, "status"), "%d\n" % status)
+    say(status_text(status))
+    write_text_file(status_path(), "%d\n" % status)
     return status
 
 

@@ -257,5 +257,55 @@ class PadStateTests(unittest.TestCase):
         self.assertEqual(st.analog["StickX"], -127)
 
 
+class NavFallbackTests(unittest.TestCase):
+    def nav(self, kind, mappings):
+        d = L.Device("/dev/input/event0", "pad", PAD, kind)
+        st = L.nav_state(d, -1, mappings)
+        st.absrange.update({16: (-1, 1), 17: (-1, 1)})
+        return st
+
+    def test_dpad_buttons_and_first_button(self):
+        # BTN_DPAD_* instead of a hat; the default map's BTN_SOUTH stays A
+        st = self.nav("gamepad", L.default_mappings("gamepad"))
+        st.feed(L.EV_KEY, 0x221, 1)
+        self.assertIn("DpadDown", st.buttons)
+        st.feed(L.EV_KEY, 0x221, 0)
+        self.assertNotIn("DpadDown", st.buttons)
+        st.feed(L.EV_KEY, 0x130, 1)
+        self.assertIn("ButtonA", st.buttons)
+
+    def test_directinput_pad(self):
+        # BTN_TRIGGER .. and a hat, nothing of the default map but the hat
+        st = self.nav("gamepad", L.default_mappings("gamepad"))
+        st.feed(L.EV_KEY, 0x120, 1)
+        self.assertIn("ButtonA", st.buttons)
+        st.feed(L.EV_KEY, 0x120, 0)
+        st.feed(L.EV_KEY, 0x121, 1)
+        self.assertIn("ButtonA", st.buttons)
+
+    def test_hat_when_the_map_has_none(self):
+        st = self.nav("gamepad", {"ButtonA": L._key(0x131)})
+        st.feed(L.EV_ABS, 16, 1)
+        self.assertIn("DpadRight", st.buttons)
+
+    def test_codes_the_map_uses_are_left_alone(self):
+        m = {"ButtonB": L._key(0x120), "DpadUp": L._key(0x220),
+             "StickX": L._abs(16, 1)}
+        keys, axes = L.nav_fallbacks(m)
+        self.assertNotIn(0x120, [c for c, _ in keys])
+        self.assertNotIn(0x220, [c for c, _ in keys])
+        self.assertIn(0x121, [c for c, _ in keys])
+        self.assertEqual([t for t, _ in axes], ["DpadUp", "DpadDown"])
+        st = self.nav("gamepad", m)
+        st.feed(L.EV_KEY, 0x120, 1)
+        self.assertNotIn("ButtonA", st.buttons)
+
+    def test_not_on_other_kinds(self):
+        st = self.nav("keyboard", L.default_mappings("keyboard"))
+        st.feed(L.EV_KEY, 0x220, 1)
+        st.feed(L.EV_KEY, 0x120, 1)
+        self.assertEqual(st.buttons, set())
+
+
 if __name__ == "__main__":
     unittest.main()

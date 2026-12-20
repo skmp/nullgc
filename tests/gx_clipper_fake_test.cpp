@@ -3,7 +3,8 @@
 //SEGMENT's COPY right after it) . the ARM's ddr3 writes and reads outside the ring , and the aperture , while
 //commands are queued count as faults (the backend's idle before arenas , uploads , readback) ; ring writes over the
 //queued bytes too . then : the ring's ends (driver) , thousands of segments and copies over a few wraps , guest ram
-//(an epoch a sync , owned lines skipped , read back at sync and term , BP_COPY bit 3) , the board VI's xfb aligned , errors and a
+//(an epoch a sync , owned lines skipped , read back at sync and term , one entry a destination , read back past 64 w/o a
+//sync , BP_COPY bit 3) , the board VI's xfb aligned and its line double , errors and a
 //hang recovered every time
 #include "unit.h"
 #include "gx_util.h"
@@ -32,7 +33,7 @@ struct fk_io : clipper_io
 	bool err = false, hang = false, zd = false;
 	int arm = 0;//doorbells until an error
 	u32 nsoft = 0, nbusy = 0, nfault = 0, njump = 0, nnop = 0, nseg = 0, nzd = 0, ncopy = 0;
-	u32 vi_xfb = 0, vi_size = 0;
+	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0;
 	u32 wlo = 0, whi = 0, nwatch = 0;//ddr3 writes into [wlo , whi)
 	u64 c = 0;
 	fk_io() : m(CLIPPER_DDR_SPAN)
@@ -141,6 +142,8 @@ struct fk_io : clipper_io
 			vi_xfb = v;
 		else if (r == CLIPPER_VI_SIZE)
 			vi_size = v;
+		else if (r == CLIPPER_VI_CTRL)
+			vi_ctrl = v;
 	}
 	void mwr(u32 pa, const void* s, u32 n) override
 	{
@@ -263,6 +266,7 @@ UNIT_TEST(clipper_drv_ring, t_ring);
 #define CPY 0x00740000//efb copy to rgba8 32x32 , 4096 bytes
 #define CPY2 0x00750000
 #define XFB 0x00780000
+#define CPYN 0x00800000//copies to 100 places
 
 static gx_snap S;
 static u32 seqc = 0x70000000;
@@ -459,6 +463,21 @@ static int t_fake()
 	gx_be_clipper.sync();
 	CHECK(same(CPY, 4096));
 
+	//no sync (a game w/o DRAW_DONE or tokens) : the same xfb copy each frame is one owned entry ; past OW_MAX
+	//destinations the copies are read back w/o a sync
+	for (u32 i = 0; i < 500; i++)
+		xfb_clear(16);
+	CHECK_EQ(gx_clipper_owned(), 1u);
+	tex_copy(CPY);
+	pattern(CPY, 4096, 0x5C);
+	CHECK(!same(CPY, 4096));
+	for (u32 i = 0; i < 100; i++)
+		tex_copy(CPYN + i * 4096);
+	CHECK(gx_clipper_owned() < 64);
+	CHECK(same(CPY, 4096));
+	gx_be_clipper.sync();
+	CHECK_EQ(gx_clipper_owned(), 0u);
+
 	//BP_COPY bit 3 doesn't change the blocks (copy_tex) : read back the same
 	tex_copy(CPY, 1);
 	pattern(CPY, 4096, 0x45);
@@ -478,6 +497,16 @@ static int t_fake()
 		vo_post_hook(&f);
 	CHECK_EQ(io->vi_xfb, XFB);
 	CHECK_EQ(io->vi_size, 638 | 240 << 16);
+	CHECK_EQ(io->vi_ctrl, 3u);
+	//line double only up to 270 lines (1080p shows 540) : a 288 line pal field at 2x
+	f.xfb = XFB;
+	f.height = 288;
+	vo_post_hook(&f);
+	CHECK_EQ(io->vi_size, 634 | 288 << 16);
+	CHECK_EQ(io->vi_ctrl, 1u);
+	f.height = 270;
+	vo_post_hook(&f);
+	CHECK_EQ(io->vi_ctrl, 3u);
 	io->board = false;
 
 	//errors : each one SOFT_RESET , the core out of ERROR after the sync ; a hang the same

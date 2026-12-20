@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 import os
 import signal
 import subprocess
@@ -148,7 +149,7 @@ class Fakes:
         return L.main()
 
 
-RESTORE = ["run load_fpga_bitstream menu.rbf", "spawn MiSTer"]
+RESTORE = ["run clipper-load menu.rbf", "spawn MiSTer"]
 
 
 class MainBase(Sandbox):
@@ -184,7 +185,7 @@ class MainTests(MainBase):
         n = self.paths["NULLGC_DIR"]
         for path in [os.path.join(n, x) for x in (
                 "nullGC_headless", "clipper.rbf", "clipper.mhz",
-                "clipper-load", "load_fpga_bitstream")] + [
+                "clipper-load")] + [
                 self.paths["MENU_RBF"], self.paths["MISTER_BIN"]]:
             os.rename(path, path + ".away")
             f = Fakes(self)
@@ -250,7 +251,7 @@ class MainTests(MainBase):
         self.assertEqual(f.main(), 3)
         self.assertEqual(f.events, [
             "kill", "ui",
-            "run load_fpga_bitstream clipper.rbf",
+            "run clipper-load clipper.rbf",
             "run clipper-load --post",
             "run nullGC_headless --gx-backend"] + RESTORE)
         pads = read(os.path.join(self.paths["TMP_DIR"], "pads.cfg"))
@@ -267,17 +268,17 @@ class MainTests(MainBase):
                   codes={("clipper-load", "--post"): 1})
         self.assertEqual(f.main(), 1)
         self.assertEqual(f.events, [
-            "kill", "ui", "run load_fpga_bitstream clipper.rbf",
+            "kill", "ui", "run clipper-load clipper.rbf",
             "run clipper-load --post"] + RESTORE)
 
     def test_failed_bitstream_load(self):
         self.quiet()
         self.payload()
         f = Fakes(self, ui=self.pick,
-                  codes={("load_fpga_bitstream", "clipper.rbf"): 1})
+                  codes={("clipper-load", "clipper.rbf"): 1})
         self.assertEqual(f.main(), 1)
         self.assertEqual(f.events, [
-            "kill", "ui", "run load_fpga_bitstream clipper.rbf"] + RESTORE)
+            "kill", "ui", "run clipper-load clipper.rbf"] + RESTORE)
 
     def test_exception_in_launch(self):
         self.quiet()
@@ -346,7 +347,7 @@ class MainTests(MainBase):
         seen = {}
 
         def on_run(name, arg):
-            if name == "clipper-load":
+            if name == "clipper-load" and arg == "--post":
                 seen["max"] = read(cf / "scaling_max_freq")
         f = Fakes(self, ui=self.pick, on_run=on_run,
                   codes={("clipper-load", "--post"): 1})
@@ -463,6 +464,75 @@ class MoreLaunchTests(MainBase):
         with mock.patch.object(L.curses, "wrapper", wrapper):
             with self.assertRaises(L.curses.error):
                 L.run_ui()
+
+
+    def test_last_run(self):
+        self.quiet()
+        self.payload()
+        self.assertEqual(L.last_run_lines(), [])
+        f = Fakes(self, ui=self.pick,
+                  codes={("nullGC_headless", "--gx-backend"): 3})
+        self.assertEqual(f.main(), 3)
+        lines = L.last_run_lines()
+        self.assertIn("status 3", lines[0])
+        self.assertIn("clipper backend failed", lines[0])
+
+    def test_last_run_of_a_failed_load(self):
+        self.quiet()
+        self.payload()
+        (Path(self.paths["TMP_DIR"])).mkdir(parents=True)
+        Path(L.status_path()).write_text("0\n")
+        f = Fakes(self, ui=self.pick, codes={("clipper-load", "--post"): 1})
+        self.assertEqual(f.main(), 1)
+        lines = L.last_run_lines()
+        self.assertIn("status 1", lines[0])
+        self.assertIn("clipper-load --post failed", "\n".join(lines))
+
+    def test_status_text(self):
+        self.assertIn("SIGSEGV", L.status_text(139))
+        self.assertIn("invalid instruction", L.status_text(4))
+        self.assertEqual(L.status_text(0), "nullGC exited with status 0")
+
+    def test_no_exit_mapped_warns(self):
+        self.quiet()
+        self.payload()
+        f = Fakes(self, ui=self.pick)
+        f.devices = [L.Device("/dev/input/event0", "pad", PAD, "other")]
+        f.main()
+        self.assertIn("no connected device has Exit Emulator",
+                      sys.stdout.getvalue())
+
+
+class ExitMappedTests(Sandbox):
+    def view(self):
+        return L.game_view(L.open_store(), GAME)
+
+    def test_gamepad_defaults_exit(self):
+        dev = L.Device("/dev/input/event0", "pad", PAD, "gamepad")
+        with mock.patch.object(L, "scan_devices", lambda: [dev]):
+            self.assertTrue(L.exit_mapped(self.view()))
+
+    def test_none_without_exit(self):
+        for devs in ([], [L.Device("/dev/input/event0", "x", PAD, "other")]):
+            with mock.patch.object(L, "scan_devices", lambda: devs):
+                self.assertFalse(L.exit_mapped(self.view()))
+
+    def test_a_map_without_exit(self):
+        m = L.default_mappings("gamepad")
+        del m["ButtonExit"]
+        dev = L.Device("/dev/input/event0", "pad", PAD, "gamepad")
+        L.PADS.config[PAD] = m
+        self.assertEqual(L.exit_devices([dev]), [])
+        L.PADS.config[PAD]["ButtonExit"] = L._key(0x12b)
+        self.assertEqual(L.exit_devices([dev]), [dev])
+
+    def test_ssh(self):
+        with mock.patch.dict(os.environ, {"SSH_CONNECTION": "a b c d"}):
+            self.assertTrue(L.over_ssh())
+        env = dict((k, v) for k, v in os.environ.items()
+                   if not k.startswith("SSH_"))
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertFalse(L.over_ssh())
 
 
 class RunTests(Sandbox):

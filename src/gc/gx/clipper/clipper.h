@@ -10,3 +10,6 @@
 //the sim io , set (before gc_init) by nullGC_clipsim (fpga/sim/core/clipsim.cpp) , 0 elsewhere . returns a clipper_io
 //(fpga/clipper-dumpload/clipper_drv.h) or 0
 extern void* (*gx_clipper_sim_open)();
+
+//tests : the copy destinations not read back yet
+u32 gx_clipper_owned();
