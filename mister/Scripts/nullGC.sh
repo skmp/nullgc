@@ -2152,10 +2152,11 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
 
 
 EXIT_MEANINGS = {
-    1: "bad arguments or the image could not be loaded",
-    2: "the clipper io (/dev/mem, no NGX1 core?) or the pad map / evdev "
-       "devices could not open",
+    # nullGC.cpp's: 2 for anything before the run, 3 for a failed backend
+    2: "bad arguments, the image could not load, the clipper io (/dev/mem, "
+       "no NGX1 core?) or the pad map / evdev devices could not open",
     3: "the clipper backend failed during the run (core error / timeout)",
+    4: "the cpu hit an invalid instruction",
 }
 
 
