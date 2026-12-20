@@ -9,6 +9,10 @@
 #include "gc/gx/backend.h"
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
+#include "gc/host/pad_evdev.h"
+#ifndef __PSL1GHT__
+#include <signal.h>
+#endif
 #ifdef NGC_FRONTEND_SDL
 #include "frontend/sdl/sdl_frontend.h"
 #endif
@@ -17,6 +21,18 @@
 #define T_RESULT	0x80002000
 #define T_MAGIC		0x4E474354
 #define T_LOG_MAX	64
+
+#ifndef __PSL1GHT__
+//SIGINT / SIGTERM / SIGHUP : before the cpu is reset only noted , gc_stop once it can be (then the run ends at
+//once , the backend's term and the launcher's restore as usual)
+static volatile sig_atomic_t sig_seen, sig_live;
+static void on_sig(int)
+{
+	sig_seen = 1;
+	if (sig_live)
+		gc_stop();//a store to cpu_running , signal safe
+}
+#endif
 
 static void usage()
 {
@@ -37,6 +53,8 @@ static void usage()
 	printf("  --unthrottled       no realtime pacing in the window\n");
 	printf("  --pads N            standard controllers on ports 1..N (default 1)\n");
 	printf("  --input file        scripted pad input (see gc/host/pad_in.h)\n");
+	printf("  --pad-map file      evdev pads , the map (see gc/host/pad_evdev.h) , connects ports 1..the highest it maps\n");
+	printf("  --pad-evdev devs    evdev devices , paths joined by ',' , auto (every one the map names , default) or none\n");
 	printf("  --usbgecko          usb gecko in memory card slot b\n");
 	printf("  --rtc SECONDS       rtc at reset , seconds since 2000-01-01 (default : host time)\n");
 	printf("  --sram file         load/save the sram there\n");
@@ -153,6 +171,7 @@ int main(int argc, char* argv[])
 	bool headless = false;
 	bool test = false;
 	bool halt_invalid = false;
+	bool pads_given = false;
 	u32 core = GC_CPU_INTERPRETER;
 	u64 max_cycles = 0;
 	const char* ram_file = 0;
@@ -282,6 +301,7 @@ int main(int argc, char* argv[])
 		else if (strcmp(a, "--pads") == 0 && more && num_arg(argv[i + 1], &n) && n <= 4)
 		{
 			cfg->pads = (u32)n;
+			pads_given = true;
 			i++;
 		}
 		else if (strcmp(a, "--rtc") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
@@ -292,6 +312,10 @@ int main(int argc, char* argv[])
 		}
 		else if (strcmp(a, "--input") == 0 && more)
 			cfg->input_file = argv[++i];
+		else if (strcmp(a, "--pad-map") == 0 && more)
+			cfg->pad_map = argv[++i];
+		else if (strcmp(a, "--pad-evdev") == 0 && more)
+			cfg->pad_evdev = argv[++i];
 		else if (strcmp(a, "--sram") == 0 && more)
 			cfg->sram_file = argv[++i];
 		else if (strcmp(a, "--disc") == 0 && more)
@@ -339,6 +363,22 @@ int main(int argc, char* argv[])
 			cfg->gx_sw_threads = 8;
 	}
 
+#ifndef __PSL1GHT__
+	//from here on , init (the clipper backend's on the board) and the pads included ; a second one kills ; sdl
+	//leaves a handler that isn't the default alone (its quit event does the same)
+	static const int sigs[3] = { SIGINT, SIGTERM, SIGHUP };
+	struct sigaction sa_old[3];
+	{
+		struct sigaction sa;
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = on_sig;
+		sa.sa_flags = SA_RESETHAND | SA_RESTART;
+		sigemptyset(&sa.sa_mask);
+		for (u32 i = 0; i < 3; i++)
+			sigaction(sigs[i], &sa, &sa_old[i]);
+	}
+#endif
+
 	//tests must end , even if they never reach 'b .'
 	if (test && max_cycles == 0)
 		max_cycles = 1000000000;
@@ -362,21 +402,52 @@ int main(int argc, char* argv[])
 	if (halt_invalid)
 		gc_set_halt_on_invalid(true);
 
+	//evdev pads : the map before the cpu runs (the ports it connects) , the reader after gc_start
+	bool evdev = cfg->pad_map || cfg->pad_evdev;
+	if (evdev)
+	{
+		if (!pad_evdev_init(cfg->pad_map, cfg->pad_evdev))
+		{
+			pad_evdev_stop();
+			gc_term();
+			return 2;
+		}
+		if (!pads_given)
+			cfg->pads = pad_evdev_ports();
+	}
+
 #ifdef NGC_FRONTEND_SDL
 	bool sdl = !headless && sdl_frontend_init();
 #else
 	(void)headless;
 #endif
 
+	//the cpu is reset (bootrom_boot too) : a signal noted until now stops it before its first slice
+#ifndef __PSL1GHT__
+	sig_live = 1;
+	if (sig_seen)
+		gc_stop();
+#endif
+
 	//emulation on its own thread , the window (if any) on this one
 	gc_start();
 
+	if (evdev && !pad_evdev_start(gc_stop))
+		printf("pad: can't start the evdev reader\n");
 #ifdef NGC_FRONTEND_SDL
 	if (sdl)
 		sdl_frontend_run();
 #endif
 
 	gc_waitend();
+
+#ifndef __PSL1GHT__
+	sig_live = 0;
+	for (u32 i = 0; i < 3; i++)
+		sigaction(sigs[i], &sa_old[i], 0);
+#endif
+	if (evdev)
+		pad_evdev_stop();
 
 	ngc_log("gc thead exited");
 

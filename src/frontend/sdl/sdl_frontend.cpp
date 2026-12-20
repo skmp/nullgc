@@ -4,6 +4,7 @@
 #include "gc/host/video_out.h"
 #include "gc/host/audio_out.h"
 #include "gc/host/pad_in.h"
+#include "gc/host/pad_evdev.h"
 #include <SDL.h>
 
 #define WIN_W 640
@@ -56,11 +57,15 @@ static u8 axis8(s16 v, bool flip)
 	                                : a);
 }
 
+//the ports evdev feeds (--pad-map) are its alone
 static void pads_update()
 {
 	const u8* k = SDL_GetKeyboardState(0);
+	u32 evdev = pad_evdev_fed();
 	for (u32 p = 0; p < PAD_PORTS; p++)
 	{
+		if (evdev & (1 << p))
+			continue;
 		pad_state s;
 		memset(&s, 0, sizeof(s));
 		s.stick_x = s.stick_y = s.cstick_x = s.cstick_y = 0x80;

@@ -15,6 +15,8 @@ struct gc_config
 	//si / pads (host/pad_in)
 	u32 pads;//--pads N : standard controllers on ports 1..N (0-4) , default 1
 	const char* input_file;//--input file : scripted pad input (headless)
+	const char* pad_map;//--pad-map file : evdev pads , the launcher's map (host/pad_evdev.h) , 0 = off
+	const char* pad_evdev;//--pad-evdev dev[,dev..] | auto | none : the evdev devices , 0 = auto w/ a map
 
 	//exi
 	bool usbgecko;//--usbgecko : usb gecko on slot b (ch1 dev0)
