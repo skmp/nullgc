@@ -5,3 +5,9 @@ set_tests_properties(common_skid PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120 P
 crl_bench(common_sdp TOP crl_sdp RTL common/crl_sdp.sv SRCS sdp_tb.cpp VARGS -GW=24 -GD=512)
 add_test(NAME common_sdp COMMAND common_sdp --iters 20000)
 set_tests_properties(common_sdp PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120 PASS_REGULAR_EXPRESSION "common_sdp: .* 0 failures")
+#the c++ ddr3 of every wave 2 bench (fpga/sim/tb_ddr3.h , RTL.md 6.13) against a shadow memory , no rtl
+add_executable(common_ddr3 ddr3_tb.cpp ${CMAKE_SOURCE_DIR}/fpga/sim/tb_ddr3.h)
+target_link_libraries(common_ddr3 PRIVATE fpga_model)
+target_include_directories(common_ddr3 PRIVATE ${CMAKE_SOURCE_DIR}/fpga/sim)
+add_test(NAME common_ddr3 COMMAND common_ddr3 --iters 20000 --stall 30)
+set_tests_properties(common_ddr3 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120 PASS_REGULAR_EXPRESSION "ddr3_tb: .* 0 failures")

@@ -319,6 +319,115 @@ store, BEGIN, load, then isp_hsr's z port; an overlap is a protocol error (asser
 masters to `mem` are Avalon-MM-like: `m_rd`, `m_wr`, `m_a` (byte address, 32), `m_n` (burst, 16-byte beats),
 `m_wd` 128, `m_be` 16, `m_wait`; `m_rv`, `m_rd_d` 128 in order.
 
+### 4.10 r0 memory and registers: what differs from COMMANDS.md
+
+COMMANDS.md was written for an SDRAM EFB and the MiSTer framework. r0 has one port, the 128-bit F2SDRAM port to
+the HPS DDR3, and its own top (6.14). Every other rule of COMMANDS.md holds.
+
+- **EFB in DDR3.** EFB_BASE is a DDR3 phys address, 4 MB aligned (default 0x32C00000, in COMMANDS.md 3.2's free
+  20 MB): colour tiles at +0, z tiles at +0x200000, the word of pixel (x, y) of tile t at t * 4096 + (y & 31) *
+  128 + (x & 31) * 4 as COMMANDS.md 3.2 (bits 24-31 written 0). +0x380000 is the copy unit's staging area (64 KB,
+  6.11), the FPGA's own. Rows y >= 528 of the bottom tiles are never read or written: the tile engine moves 16
+  rows of a tile with ty 16 (128 beats a plane), 32 rows (256 beats) of the others.
+- **TMEM image in DDR3**: TMEM_BASE bit 0 must be 0 (the SDRAM space does not exist); default 0x30100000.
+- **GUEST_SIZE** is 24 MB in r0 (tex_addr's `RAM_SZ` parameter checks levels against it); cp and copy use the
+  register, so the ARM writes 24 MB.
+- **PERF:** r0 counts PERF 0 (busy clocks), 1 (segments), 2 (tiles), 3 (prim refs), 26 (copies), 27 (TMEM loads)
+  and its own 28 (setup drains, 6.12), 29 (state slot drains), 30 (drain clocks), 31 (port busy clocks: a beat
+  moved); the others read 0. The full-core bench counts the rest from the streams (7.5).
+- **STATUS.IDLE** = RING_RPTR == RING_WPTR, no command executing, the copy done, every accepted write of the core
+  accepted by the port (mem's `wr_idle`).
+- **Error 0x07** is never raised (the F2SDRAM port has no error response).
+- **Debug registers** (cp; for the bench and bring-up, written only while STATUS.IDLE):
+
+  | Offset | Name | Access | Meaning |
+  |---|---|---|---|
+  | 0x058 | DBG_ADDR | RW | bits 0-15 index, bits 28-31 target: 0 the copy ring (word i: ring tile i >> 8, y (i >> 4) & 15, x i & 15, the pixel's 4 bytes r g b a / y u v a in bits 0-7 .. 24-31, GOLDEN.md INIT's order); 1 the TLUT (entry i, bits 0-15, tex_filt's RAM, write only: reads return 0); 2 the per tile state (word 4 t + k: k 0 bit 0 CPEND, bit 1 ZPEND; 1 CMASK; 2 CVAL; 3 ZVAL) |
+  | 0x05C | DBG_DATA | RW | the word at DBG_ADDR; every access adds 1 to the index |
+
+- **Board registers** at 0x100-0x1FC (6.14); the board decodes them, crl_core sees 0x000-0x0FC only.
+- **Order on the port [U]:** the core relies on the F2SDRAM port returning, for a read accepted after a write to
+  the same bytes, the written data (the MPFE keeps one port's commands in order). Inside a SEGMENT no tile is read
+  after it is written (each is listed once); between commands the cp waits for `wr_idle`; the copy's staging reads
+  come after the staging writes were accepted. BOARD.md 8 measures it.
+
+### 4.11 Memory master (cp, tex_l1, tile engine, copy, board VI -> mem)
+
+Avalon-MM, as 4.9 named it, with the F2SDRAM port's rules:
+
+| Port | Dir | Bits | What |
+|---|---|---|---|
+| `m_rd`, `m_wr` | out | 1, 1 | a read command; a write beat (the first beat carries the command) |
+| `m_a` | out | 32 | byte address, 16-byte aligned (bits 0-3 are 0) |
+| `m_n` | out | 8 | beats of 16 bytes, 1 .. 32; a burst never crosses a 4 KB boundary |
+| `m_wd`, `m_be` | out | 128, 16 | write data (byte i of the beat at bits 8i, phys address m_a + i), byte enables |
+| `m_wait` | in | 1 | the command or write beat is not taken this clock (hold everything) |
+| `m_rv`, `m_rd_d` | in | 1, 128 | read data, the bursts in command order, a beat a clock at most; **no back pressure**: a master issues a read only with room for all its beats |
+
+- A write burst holds `m_a` / `m_n` for all its beats and `m_wr` high on each; nothing else from that master
+  until its last beat is taken. Reads may be issued back to back, several in flight.
+- `wr_idle` (mem -> cp, copy): every write beat any master gave mem has been taken by the port.
+- Masters are listed with their priority in 6.13. tex_l1's port is wave 1's (read only, `m_n` 2).
+
+### 4.12 Tile engine port (cp -> mem)
+
+The tile loads, stores and flushes (COMMANDS.md 9) of the PE's other buffer (`tb_*`, 4.9), run by mem:
+
+| Port | Dir | Bits | What |
+|---|---|---|---|
+| `te_v`, `te_rdy` | in, out | 1, 1 | an op (one at a time: `te_rdy` is high when the engine is idle) |
+| `te_op` | in | 2 | 0 LOAD, 1 STORE, 2 FLUSH |
+| `te_t` | in | 9 | tile 0 .. 339 (the rows: 16 for t >= 320, else 32) |
+| `te_c`, `te_z` | in | 1, 1 | the planes: LOAD reads them from DDR3 into `tb`; STORE may write them (and writes each only if its dirty bit `tb_cw` / `tb_zw` is set at the op's start); FLUSH materialises them |
+| `te_cm`, `te_cv`, `te_zv` | in | 24 each | LOAD: a colour word is `(w & ~cm) \| (cv & cm)` (cm 0: as read); FLUSH: colour as LOAD's merge (cm 0xFFFFFF: written w/o a read), z all `zv` |
+| `te_tbf` | out | 1 | a pulse: the op is done with the `tb` port (LOAD: its last beat written; STORE: its last beat read) |
+| `te_done` | out | 1 | a pulse: the op is done and every DDR3 write of it was taken by the port |
+| `te_sc`, `te_sz` | out | 1, 1 | with `te_done` of a STORE: the planes it wrote |
+
+### 4.13 Tile state port (copy -> cp)
+
+The per tile state (COMMANDS.md 9.1) is the cp's; the copy reads and writes it while a COPY runs (the cp does
+nothing else then):
+
+| Port | Dir | Bits | What |
+|---|---|---|---|
+| `ts_re`, `ts_t` | in | 1, 9 | read tile t's state |
+| `ts_rd` | out | 74 | `TS_LAT` (2) clocks later: {ZVAL 24, CVAL 24, CMASK 24, ZPEND, CPEND} (bit 0 CPEND) |
+| `ts_we`, `ts_wt`, `ts_wd` | in | 1, 9, 74 | write tile t's state (the same layout); a read in the clock of a write to the same tile returns the old state |
+| `fl_v`, `fl_rdy`, `fl_t` | in, out, in | 1, 1, 9 | flush tile t: the cp runs the tile engine's FLUSH with its state and clears CPEND / ZPEND (mdl_tile_flush) |
+| `fl_done` | out | 1 | a pulse: the flush's writes were taken by the port |
+
+### 4.14 Copy command port (cp -> copy)
+
+| Port | Dir | Bits | What |
+|---|---|---|---|
+| `cy_v`, `cy_rdy`, `cy_d` | in, out, in | 1, 1, 32 | the COPY payload, its 14 raw BP words in ring order (COMMANDS.md 7.3), a word a clock |
+| `cy_done` | out | 1 | a pulse: the copy retired (guest RAM and EFB writes taken by the port, invalidates taken by tex_l1, the tile state written) |
+| `cr_we`, `cr_re`, `cr_a`, `cr_wd`, `cr_rd` | in, in, in, in, out | 1, 1, 9, 32, 32 | the ring's debug port (DBG target 0; `cr_rd` 2 clocks after `cr_re`), used only while the copy is idle |
+| `efb_base`, `guest_top`, `guest_size`, `guest_fwd` | in | 32, 32, 32, 1 | the cp's registers, static while a copy runs |
+
+### 4.15 Register port and interrupt (board -> crl_core)
+
+A single-beat Avalon-MM slave, as polly2's `hps_lw_bridge.sv` master gives it: `rg_a` (8 bits: register byte
+offset >> 2, 0x000-0x0FC), `rg_rd`, `rg_wr`, `rg_wd` 32, `rg_wait` (out: hold), `rg_rdv` / `rg_rd_d` 32 (out:
+the read's data, any number of clocks after it was taken: APER_DATA waits for DDR3). One access at a time.
+`irq` (out, level): `|(IRQ_STATUS & IRQ_MASK) && CTRL.IRQ_EN`. Writes and reads of offsets the cp does not
+decode are taken and read 0.
+
+### 4.16 Idle (every unit -> crl_core)
+
+Each unit of the pipe has an output `idle` (from flops, or a function of flops only): no word in any of its
+stages, FIFOs, queues or output registers, and nothing it holds that will later make a word (an open batch with a
+prim in it is not idle). crl_core ANDs them (6.15): `front_idle` = isp_raster, isp_hsr and tsp_att (the setup
+store's readers); `pipe_idle` = every unit from isp_raster to the PE (tex_l1's wave 1 `idle` included), with the
+PE's pipeline empty and no clear running. The cp's drains (6.12) wait for them.
+
+### 4.17 Fog stream (tev -> fog -> pe)
+
+The fog unit (6.10) sits in the stream from the TEV to the PE. In: the TEV's output port as built (`o_*`: prim,
+slot, qx, r, tile, mask, pez, eot, lp, c 128, z 96, zf 24). Out: the PE input (4.8, `in_*`) with `in_f` the fog
+factor; `tile` and `zf` end in the fog unit.
+
 ## 5. Modules and budgets
 
 ALMs are the flow's estimate (section 9), which over-counts Quartus: polly2-rtl `main` comes to 45.7k by the same
@@ -354,8 +463,8 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
   4, tsp_att 72 (6.3: its plane stores, queues and the lanes' delay lines are wide and shallow, M10K where MLAB
   would cost about 1,000 ALMs), tex_addr 30 (level table 4, the small memories read a clock ahead 26: 6.4), TEV
   quad FIFO 14 (64 quads of about 530 bits) + texel FIFO 4, setup
-  store 56 (4.1) + state store 4 + ring prefetch 4 + per-tile state 1 + spare 5, copy ring 2 + gamma 1 + line 1,
-  fog ROMs 1, DDR3 FIFOs 8, VI and audio 16.
+  store 56 (4.1) + state store 3 + ring prefetch 4 + per-tile state 5 + spare 2 (6.12), copy ring 2 + gamma 1 +
+  column buffer 1, fog ROM 1, DDR3 FIFOs 8, VI and audio 16.
 - ALMs are the binding resource and the total has no contingency left at 85%: a module over its budget is paid
   for by another one's measured saving, or by a lane parameter, before it merges.
 - DSP: the ISP start products (5), the TSP start products and two divides a clock (13) (COMMANDS.md 6.8).
@@ -735,23 +844,410 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
 - **polly2:** `tsp/tsp_blend.sv` (2-stage blend, 125 MHz in Quartus), `buffers/color_tile_buffer.sv`; r8's
   `rtl/v1/tsp/p2_pp_blend.sv` and P10 forward; the plan's `peel_tile_buffer.sv` is not a source (10).
 
-### 6.9 Wave 2
+### 6.9 Wave 2: common rules
 
-Built after wave 1, on the interfaces above. One line each; their specs come with wave 2.
+Wave 2 builds the five units that turn wave 1 into a core, then the core itself. Each unit agent works as in
+section 11 (branch `skmp/rtl-r0-<key>` off `skmp/rtl-r0-w2`); the core (6.16) and the glue (6.15) come after,
+on `skmp/rtl-r0-core`. Interfaces: 4.10-4.17.
 
-- **fog:** `mdl_fog_factor` (`gx_fog_setup` state, `gx_fog_z` picks `zf`), a quad a clock; the 256 x 16
-  reciprocal ROM and the curve table in one M10K; products 12 x 13 and smaller in logic. Smallest; first.
-- **copy:** `mdl_copy`: EFB -> XFB / texture through the 2 KB ring, filter, gamma, y u v, y scale, every format,
-  clears (whole tiles pending, partial written). Lockstep on guest RAM and tiles (the model's copy fuzz). At
-  least 2 px a clock (section 12).
-- **cp:** the ring (COMMANDS.md 4), segments, tile table and lists, the setup store (64 slots in the `gx_prim`
-  layout with two read ports, 4.1), state slots
-  (LRU, pinned), per-tile state (CPEND / CMASK / CVAL / ZPEND / ZVAL, ZDEAD), TMEM loads, invalidates, the
-  aperture, errors; `mdl_cmd.cpp`. Golden vectors: the CMD records are ring words.
-- **mem:** the arbiter over the F2SDRAM 128-bit port (polly2 `mister/sysmem.sv`'s port, `f2sdram_safe_terminator`),
-  Avalon masters, the tile load / store engine.
-- **board:** the top: HPS LW bridge registers (COMMANDS.md 2), IRQ, VI scan out to the HDMI transmitter, audio
-  (polly2-de10nano `spg.sv`, `audio_i2s.sv`, `hps_lw_bridge.sv`), clocks; then the whole core through Quartus.
+- **The budgets are hard.** Wave 1 is already over (13: the ledger at 86.1% with wave 2 at budget). A wave 2
+  unit merges only at or under its ALM, M10K and DSP budget (whole LABs, 9.1); a unit over it is cut (a lane
+  parameter, a slower rate) before it merges, never paid by another unit's budget. The five: fog 700 / 1 / 0,
+  copy 2,000 / 4 / 0, cp 3,000 / 70 / 0, mem 1,000 / 8 / 0, board 2,800 / 16 / 0.
+- **Exact.** fog, copy and cp give the bits of their model functions for the same inputs; mem moves bytes
+  unchanged; the board's VI and audio are not GameCube outputs and have their own C reference (6.14).
+- Products in logic (`(* multstyle = "logic" *)`), no DSP block in wave 2.
+- The common done criteria of section 6 hold. Retail rule (11): Rayman 3 vectors run locally only,
+  under `nullgc-build/rtl-scratch/r3vec/`; only numbers go into the tree.
+
+### 6.10 fog (wave 2)
+
+The fog factor of a quad, between the TEV and the PE (4.17).
+
+- **Model:** `mdl_fog_factor(&s->fog, x, s->ofs_x, zf)` (`mdl_fog.cpp`, in `mdl.h`) with the state of
+  `gx_fog_setup` (setup/fog.cpp) and `ofs_x = (BP_SCISSOR_OFS & 0x3FF) * 2` (`mdl_pe_setup`); `x` = 32 tx + 2 qx
+  (tx = `tile` bits 0-4), `zf` the TEV's `o_zf` (the z texture's z, else `gx_fog_z`). The model calls it with
+  type 0 too (0); the unit gives 0 there.
+- **In:** the TEV's output (4.17) with `i_rdy` from a flop; the state port (4.2): BP 0x59 SCISSOR_OFS, 0xE8
+  FOG_RANGE, 0xE9-0xED FOG_RANGE_K, 0xEE-0xF1 FOG0-3, kept per state slot (about 220 bits a slot: in MLAB, 3.4).
+- **Out:** the PE input (`in_*`, 4.8) with `in_f` (9 bits, 0 .. 256); every other field unchanged.
+- **How:** the steps of `mdl_fog_factor`, a stage each where the levels need it: the 24-bit `b - (z >> bsh)`
+  and its leading one; the reciprocal `rcp12` (the 256 x 17 ROM, the 9 x 3 slope product: one M10K, 256 x 40
+  simple dual port, entry i = {rom(i) 16 bits, rom(i) - rom(i + 1) 9 bits}, so one read a quad; or the orthographic
+  12 x 12 product); `a R` (12 x 13); the range factor (|x + ofs_x - center|, the 13 x 5 lerp of the k table, the
+  12 x 12 product); exponents (10 bits signed, held at 255, clamped at 0); `fsub` (the 16-bit sum with 2 guard
+  bits and a sticky); the curve (11 x 12 square, the 256 x 7 exp table: logic ROM, about 50 ALMs). Five products
+  in logic. The quad's other fields ride along in the stage registers (or a FIFO of the latency's depth in MLAB),
+  so the unit is a stream stage of fixed latency with a skid at its output.
+- **Params:** `LAT` (stages, 4-6, the agent's choice). **Latency:** `LAT` clocks; a quad a clock, any stall
+  pattern.
+- **Budget:** 700 ALM, 1 M10K, 0 DSP. The payload (about 250 bits) costs registers a stage: keep `LAT` small and
+  let the flops pack with the products' LUTs (9.1's FF / 2 floor is the check).
+- **Tests:** `fog_fuzz`: random fog states per slot from `fuzz_fog`'s distribution (export it from `mdl_fuzz.cpp`
+  as `mdl_fz_fog(u32 seed, gx_snap*)` in a `//fog exports` block at the file's end: every register random, the
+  exponents a and c near each other, a or c 0, the exponent range's ends), every 4th state with range fog;
+  random quads (all 10 tile bits, qx, zf over 24 bits and at the reciprocal's 2048 steps), slots reloaded between
+  quads (the 4.2 rules: no quad of the slot in the unit); every `in_f` against the model and every other field
+  passed through, random gaps and back pressure; `fog_xr` (random initial registers); `fog_lint`. Golden: the
+  quads of `sim_unit` and `cube_tex` through the `pe_px` hook's `f` (the model's factor) and the TEV's zf from a
+  recording of `mdl_tsp_span` (or the fuzz alone if the hook lacks zf: say so). Planted bugs: the sticky bit
+  dropped, the 255 hold, `x | 1` as x, the ROM slope's sign, type 6 / 7 as 4 / 5.
+- **polly2:** none (polly2 has no GX fog); the skid is `crl_skid`.
+
+### 6.11 copy (wave 2)
+
+EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.3, 9.2).
+
+- **Model:** `mdl_copy(m, st)` (`mdl_copy.cpp`): `copy_xfb`, `copy_tex`, `ring_walk`, `filt`, `xfb_row`, `tex_px`,
+  `copy_clear`, with the source `mdl_efb_rd` (the EFB tiles with the pending state applied), `mdl_efb_dec`,
+  `mdl_efb_enc`, `gv_wmask`, and the cache drops it makes (`mdl_tc_drop` kinds 3 and 4; the `tc_drop` hook
+  records them). The unit's results: guest RAM, the EFB tiles in DDR3, the per tile state, the copy ring, the
+  invalidates.
+- **In:** the copy command port (4.14); the tile state port to the cp (4.13); its memory master (4.11): EFB reads,
+  guest RAM and staging writes, the clears' read-modify-writes; `wr_idle`.
+- **Out:** the invalidate port of tex_l1 (`inv_*`, 6.5: kind 4 once before an XFB copy writes, kind 3 a written
+  block row of a texture copy with the model's range; crl_core muxes it with the cp's, 6.15); `cy_done`.
+- **How:**
+  - **Walk.** The source grid (`gw` x `gh`: XFB w rounded up to 16 by h; texture whole output blocks, twice that
+    with the box filter) is walked in the model's ring order, strips of 16 grid columns left to right, each in
+    16-row tiles top to bottom, ring tile `(g * nty + ty) & 1`: no other order gives the model's ring values (a
+    grid pixel outside the rect reads the ring; the odd column of strip 0 reads what the previous copy left). The
+    ring is 512 x 32 (2 M10K), read and written a pixel a lane a clock.
+  - **Source.** A strip's source rows are 16 pixels from x0 + 16 g (x0 even, so 8-byte aligned and up to 2
+    tiles): 5 beats, realigned; coordinates clamped to the EFB; each pixel `(w & ~CMASK) | (CVAL & CMASK)` with
+    its tile's CPEND, ZVAL with ZPEND (the 2 tiles' states read through `ts_*`); `mdl_efb_dec` of the PE_CTRL
+    format (z copies: the z word as RGB8). The vertical filter keeps the strip's last 3 rows (registers or the
+    line M10K) and the odd height's stale-line rules of `filt` (yp = y - 2 on the last tile's first row with the
+    bottom clamp, yn from line `sl` at x + 4 on its last row: one more 16-pixel row kept a strip).
+  - **Pixel.** The filter's 3 x 3 products (8 x 7, 8 x 8, 8 x 7 a channel, the sum cut to 15 bits, `>> 6`, 255),
+    gamma (2 x 256 x 8 ROM, 1 M10K), y u v (`rgb_yuv`: constant products, 16-bit sums). XFB: chroma
+    `(left + 2 even + odd) >> 2` with left the pixel before the pair, which for a strip's first pair is the
+    previous strip's last column: a column buffer of `gh` (u, v) entries (1 M10K). Texture: `tex_c`, the box
+    filter's 4-pixel averages a byte, the format's bytes (`copy_tex`'s switch, every format 0-7 and the z ones,
+    unknown formats write nothing), blocks of 32 bytes (RGBA8 64: the AR half at +0, GB at +32).
+  - **XFB lines.** A strip's output line i lerps grid lines `pos >> 8` and the next (`pos` 19 bits, `s` from
+    YSCALE when bit 10, else 256; the 9 x 8 lerp a byte), field modes 0-3 as `copy_xfb`; it is the strip's 32
+    bytes of the line (16 pixels of YUYV), at `dst + k stride + 32 g` (k the written line's number). Lines are
+    counted first: the copy stops at the first written line not in RAM (`mdl_ram_ok(la, 2 gw)`).
+  - **Write order.** The model writes XFB lines row-major and texture blocks in 16-output-pixel strips; the walk
+    writes XFB strip-major and, with the box filter, a texture strip as two halves (an output strip is 2 grid
+    strips). The bytes differ only where two writes hit one 32-byte line: (a) XFB with `S = stride / 32` < `gw /
+    16`: the unit skips chunk (g, line k) when `g >= S` and line k + 1 is written (line k + 1's chunk g - S
+    overwrites it in the model's order), which leaves every byte with its model writer; (b) a box filter copy
+    with `stride < nbx * bsz`: the unit writes each output strip's first half to the staging area (EFB_BASE +
+    0x380000, block row r at r * 128), then, walking the second half, writes for each block row the first half's
+    blocks (read back from staging, after `wr_idle`) and then its own: the model's order exactly. Texture copies
+    without the box filter already write in the model's order. The fuzz draws these strides (a quarter of its
+    copies), so both paths are tested.
+  - **Rows in RAM.** Texture: the block rows written are the first `nr` with `mdl_ram_ok(dst + r stride, nbx
+    bsz)`, counted first; after each written row an invalidate kind 3 of `[dst + r stride, + nbx bsz)` (they may
+    all go after the last write: texturing is idle during a COPY). XFB: invalidate kind 4 before the first write.
+  - **Clear** (BP_COPY bit 11), after the copy's writes: the rect and the odd-height / odd-y row shapes of
+    `copy_clear`; a tile wholly inside (and z not written or the z function `always`) merges into its state
+    (`ts_we`: CVAL / CMASK under the write mask, ZPEND / ZVAL); any other tile it touches is flushed (`fl_*`) and
+    its cleared pixels written in DDR3: colour `(w & ~wm) | (cv & wm)` (read-modify-write when wm is not
+    0xFFFFFF), z with the z test of the clear (`mdl_ztest(zfn, zv, old)`).
+  - Guest RAM byte order: lines reversed for GUEST_FWD 0 (COMMANDS.md 3.3): a 32-byte guest line L is the two
+    beats at `guest_top - 32 - L`, bytes reversed; every guest write of the copy is a whole aligned 32-byte line.
+- **Params:** `PX` 2 (grid pixels a clock: 1 or 2; 2 is the plan's rate, RTL 12: an XFB copy of 640 x 448 in
+  1.4 ms). **Latency:** not pinned; the bench reports clocks per copy against `w h / PX`.
+- **Budget:** 2,000 ALM, 4 M10K (ring 2, gamma 1, the column / line buffer 1), 0 DSP. The filter's 9 products a
+  pixel are the bulk at `PX` 2 (about 1,000 estimated ALMs); if the unit is over, `PX` 1 is the fallback and an
+  owner decision (12).
+- **Tests:** `copy_fuzz`: the copy registers from `fuzz_copy`'s generator (export it as `mdl_fz_copy(u32 seed,
+  gx_snap*)` in a `//copy exports` block of `mdl_fuzz.cpp`), a random EFB with random pending states (both in the
+  bench's DDR3 model and its tile state table, which plays the cp on `ts_*` / `fl_*` w/ random delays), random
+  guest RAM, a random ring (through `cr_*`), random DDR3 latency and wait states; after each copy the bench
+  compares the whole guest RAM range it could write (plus 64 bytes each side), every EFB tile and tile state, the
+  ring, and the invalidates (kinds and ranges, as a multiset) with `mdl_copy` on the same state; GUEST_FWD 0 and
+  1. Directed: the overlapping strides (XFB S 0, 1 and gw / 16 - 1; box filter), odd x, odd heights with each
+  filter clamp (the stale lines), y scales 1, 255, 256, 257, 511, field modes 2 and 3, a copy reaching the end
+  of RAM, every texture format and the z ones, clears of every shape (odd h, odd y, the bottom clamp) over pending
+  and partial tiles, z tests. Golden: before each COPY of `gold_unit`, `fbo` and `cube_tex`, the model's state
+  (EFB, tile states, RAM, ring) is loaded into the DUT's memories, then the copy and `mdl_copy`; 0 differences.
+  `copy_xr`, `copy_lint`. Planted bugs: a ring tile parity, the chroma's left pixel across a strip, the filter's
+  15-bit cut, a pending merge with CMASK inverted, the y scale's 19-bit position, the XFB overlap predicate (g > S),
+  the clear's pixel-pair parity.
+- **polly2:** none (polly2 has no copy unit); the line buffers in `crl_sdp`'s shape.
+
+### 6.12 cp (wave 2)
+
+The command processor: the ring, the commands, segments, the tile sequencer, the setup and state stores, the per
+tile state, TMEM loads, the registers.
+
+- **Model:** `mdl_cmd` (`mdl_cmd.cpp`): every command, NW and address-byte checks, error codes 0x01-0x06 and
+  0x08 (JUMP), `run_segment` (table order, load or synthesise, store what changed, ZDEAD), `state_get` (slots by
+  header, groups), `tmem_load` with `pre_nib`, `tlut_load`, EFB_RESET, `mdl_efb_rd` / `mdl_efb_wr` /
+  `mdl_tile_flush` (the aperture); `gold_prim`, `gold_state_get`, `gold_seg_parse`, `gold_seg_tile`,
+  `gold_tile_refs` (fpga/common/gold_read) for what each record holds. The cp's results: the prim refs per tile in
+  list order with their records and states, the tile ops (BEGIN, LOAD, SWAP, STORE) and their planes and values,
+  the per tile state after every command, the TMEM image and TLUT, the invalidates, the registers.
+- **In / out:** the register port and `irq` (4.15); the memory master (4.11) and `wr_idle`; the prim refs to
+  isp_raster (`pf_*`, 6.1: `pf_prim` the setup slot, `pf_slot`, `pf_tile` tx | ty << 5, `pf_eot`, `pf_flush`);
+  the setup store's two read ports (4.1, `PR_LAT` 2: port A words 0-21 for isp_raster, port B all 48 quads for
+  tsp_att); the state port (4.2) to every unit; the PE's tile commands (`tc_*`, 4.9) and its dirty bits; the tile
+  engine (4.12); the copy (4.14) and its tile state port (4.13); tex_l1's invalidates (kinds 0-2), its
+  `guest_top`, `guest_fwd`, `tmem_base`; tex_filt's TLUT port (`tl_*`) and `guest_fwd`; `front_idle`,
+  `pipe_idle` (4.16); `srst` (soft reset, 6.15).
+- **How:**
+  - **Registers:** COMMANDS.md 2 plus 4.10's (DBG, the r0 PERF set); RING_WPTR is the doorbell. APER_DATA: a
+    read waits for the word (`rg_rdv` late); x >= 640 or y >= 528 reads 0 / ignores a write; a write to a tile
+    with pending state flushes it first (tile engine FLUSH, the state cleared). Writes of the base registers while
+    RUN is 1 are ignored (as RING_BASE).
+  - **Ring:** reads from RING_BASE + RPTR up to WPTR in bursts of up to 4 beats into a prefetch FIFO (256 x 128,
+    4 M10K); RPTR moves past a command once its words are read; JUMP drops the prefetch. Header decode, NW checks
+    (error 0x02), unknown OP (0x01), raw BP words' address bytes (0x03, a ROM of the expected bytes), JUMP range
+    (0x08). Commands run strictly one after another (MVP: a command starts once the previous one retired).
+  - **SEGMENT:** reset the state slots' tags (header offsets are per segment); read the tile table (16 bytes an
+    entry: t < 340 and not seen in this segment, else 0x06: an 8-bit segment tag a tile in the tile state RAM,
+    all tags cleared every 256 segments); per tile, its chunk chain (64-byte chunks, 4 beats, 15 refs and the
+    next pointer; misaligned: 0x04) a tile ahead; per ref, the record: words 0-20 (the 21 fixed words, from a
+    word aligned address: up to 6 beats, realigned), then `12 ncol + 18 ntex` more (bounds against PRIM_SIZE and
+    `ncol <= 2`, `ntex <= 8`: 0x04; the tile inside the bbox's tiles: 0x04), unpacked into the `gx_prim` layout of
+    4.1 (packed 0-1 the bbox halves to words 0-3 zero-extended, 2-10 to 4-12, 11 to flags 15 and bias 13, 12 to
+    46, 13 to 14, 14 to 47, 15 .. 20 + 12 ncol to + 1, the rest to 48 + ...) and written into a free setup slot of
+    both stores (A: quads 0-5; B: quads 0-47; a quad written w/ word enables). `PRIM_OUT` (4) records in flight
+    hide the DDR3 latency.
+  - **State:** a ref's header offset (packed word 13, < STATE_SIZE else 0x04) picks the slot holding it, else a
+    slot is loaded: the header (2 beats), then each of its 4 groups, from the state store when a slot already
+    holds a group at the same pointer (the store keeps every slot's raw group words: 4 x 192 words, 3 M10K), else
+    from DDR3 (every word's address byte checked, 0x03). The load is a broadcast on the state port: first a header
+    beat (`bp_h`, `st_isp`, `st_wmask`, `bp_d` = 0xFF000000, the pad word no unit keeps), then the groups' words
+    a clock each (PE, TEVC, TEVK, TEX; pad words skipped). Slot choice: a slot whose prims have all left the PE
+    (its last ref's tile retired: below), least recently used first; if none, a **state drain**: `pf_flush`, wait
+    for `pipe_idle`, then the least recently used slot (PERF 29, 30). The rules of 4.2 then hold by construction.
+  - **Setup slots:** `SETUP_SLOTS` (64), given out in ring order. A slot is busy from its fill until the front of
+    the pipe has finished with it: when the cp sees `front_idle` with no ref in its own output register, every
+    slot it had issued is free. A fill that finds its slot busy makes a **setup drain**: `pf_flush` (it closes an
+    open batch, so the batch's spans can leave), wait for `front_idle` (PERF 28, 30). A flush never changes a
+    bit (COMMANDS.md 6.3: any split of a batch run gives the same EFB).
+  - **Refs:** a ref goes to isp_raster once its record is in both stores, its state slot loaded, and its tile
+    loaded (below); after the tile's last ref, an eot ref (`pf_eot`, no prim).
+  - **Tile sequence** (the PE's buffers, 4.9; one more tile at a segment's end, the drain tile D: an eot only, no
+    load, never stored, so that every tile, D too, has one eot and one SWAP). For tile k of the table (then D):
+    1. wait until the PE's other buffer is free (the previous STORE's `te_tbf`; free after reset);
+    2. BEGIN (`tc_swap` 0): `tc_cc` = CPEND and CMASK = 0xFFFFFF, `tc_cv` = CVAL, `tc_zc` = ZPEND, `tc_zv` =
+       ZVAL; once the PE's `busy` falls (the fill, 256 clocks, only when a plane is filled), LOAD with `te_c` = !`tc_cc`, `te_cm` = CPEND ? CMASK : 0, `te_cv` = CVAL, `te_z` = !ZPEND; wait
+       `te_tbf` (D: neither);
+    3. (the ref issue, in parallel with steps 4-5 and the next tiles' 1-2) issue tile k's refs and its eot
+       ref (isp_hsr may run a tile ahead of the PE: its z port uses this buffer);
+    4. SWAP (`tc_swap` 1): the PE takes it once tile k - 1's eot quad is written (after reset at once); the
+       tile retire count (the cp's per slot rule above) is the SWAPs taken, less one;
+    5. STORE tile k - 1 (not D, not before tile 0): `te_c` 1, `te_z` = !ZDEAD (the tile wholly inside the
+       segment's rect, COMMANDS.md 9.4, the bottom tiles ending at y 527); at `te_done`, `te_sc` clears CPEND,
+       `te_sz` clears ZPEND.
+    Steps 1, 2, 4 and 5 are the tile sequencer, a process of its own: it never waits for the ref issue, which
+    waits only for its tile's step 2. (A SWAP held behind the refs would deadlock a drain: the PE holds tile k's
+    quads until the SWAP that the drain waits for.) The SEGMENT retires at D's SWAP and the last STORE's
+    `te_done`. After it, the next command waits for
+    `wr_idle`; after a ZDEAD SEGMENT the next command must be a COPY that clears, writes z and is not Z24 (0x05).
+  - **PRELOAD / TLUT_LOAD:** `tmem_load` line by line (a guest line read, reversed for GUEST_FWD 0, the nibbles of
+    `pre_nib`, written to TMEM_BASE + (dst & 0xFFFFF); 0 when the range is not in RAM); TLUT_LOAD: entry e's 16
+    copies written to the TMEM line, and `tl_*` (entry `((r << 4) + e) & 0xFFF`, the big-endian halfword) to
+    tex_filt; then invalidate kind 1 (TMEM lines). Retires at `wr_idle`.
+  - **TEX_INVAL:** invalidate kind 0. **EFB_RESET:** every tile pending (CMASK 0xFFFFFF, CVAL 0, ZVAL 0), the TMEM
+    image zeroed (65,536 beats), the TLUT zeroed, invalidate kind 2. **COPY:** wait `wr_idle` and tex_l1's
+    `idle`; hand the words to the copy, its `ts_*` / `fl_*` served; retires at `cy_done`.
+  - **FENCE:** FENCE_DONE = value; FENCE_ADDR != 0: the value written there (a beat w/ 4 byte enables) after
+    `wr_idle`; FLAGS bit 0: IRQ_STATUS bit 0. **MARK:** counted (PERF 0 ... and the bench's frame mark).
+  - **Errors** (COMMANDS.md 11.5): stop fetching, STATUS.ERROR and the code, ERR_INFO (the command's ring offset),
+    ERR_DATA, IRQ_STATUS bit 1. **SOFT_RESET** (CTRL bit 1): stop issuing, raise `srst` (6.15), wait for mem to
+    finish its bursts, then RPTR = WPTR = 0, PERF, ERROR, IRQ_STATUS cleared, the tile states as EFB_RESET (a
+    340-clock pass, BUSY), the TLUT zeroed, tex_l1 invalidated (kind 2). Power-on reset does the same.
+  - The per tile state is a RAM of 340 x (74 + 8) bits (5 M10K at 512 x 20).
+- **Params:** `SETUP_SLOTS` 64, `PRIM_OUT` 4, `PR_LAT` 2, `TS_LAT` 2, `TYW` 5. STATE_SLOTS is 4 (every slot field
+  is 2 bits). **Rate:** a ref a clock out when records are ready; on an idle port a 51-word record every 14
+  clocks (its beats); a state load 50 clocks from DDR3 (2 + 48 beats), 20-190 of broadcast. The bench reports
+  clocks a ref and drains a tile.
+- **Budget:** 3,000 ALM, 70 M10K (setup store 56: A 8, B 48; ring prefetch 4; state store 3; tile state 5; 2
+  spare), 0 DSP.
+- **Tests** (`cp_sim`, the cp alone, everything below it in C): the bench runs the golden vectors (`gold_unit`
+  and the homebrew programs) through `mdl_cmd` with the hooks (`tile_begin`, `tile_end`) recording per tile the
+  loaded tile, the ref list (with `gold_prim` / `gold_state_get` of each ref) and the final tile and dirty bits,
+  and the DUT on the same ring in a C DDR3 model (6.13). C stubs play the rest: the pipe (takes `pf_*`, reads the
+  setup slot through both read ports and the state slot from the words it saw broadcast, and compares them with
+  the model's ref: every present word, every group word, the ISP word and WMASK; retires refs after random
+  delays and gives `front_idle` / `pipe_idle` from them; fails on a broadcast to a slot with refs in flight or a
+  fill of a setup slot in use); the PE's tile commands (BEGIN values against the model's state before the tile;
+  SWAP taken after the eot plus a random delay); the tile engine (LOAD planes and merge values against the
+  model's; STORE writes the model's final tile planes into DDR3 with the model's dirty bits, ZDEAD against the
+  model's elision; FLUSH as `mdl_tile_flush`); the copy (writes the model's post-copy guest RAM, tiles and tile
+  states through `ts_*` / `fl_*`). The golden checks (tiles via DDR3 and the DBG tile state, TMEM via DDR3,
+  PEEK / POKE through the aperture) then test the cp end to end; also its per tile state after every command
+  against the model's. Variants: `SETUP_SLOTS` 8 and a stub with long retire delays (many drains), DDR3 latency
+  20-200 with 30% wait states, GUEST_FWD 0 and 1, `cp_xr`. Directed error tests: every code, ERR_INFO / ERR_DATA,
+  the IRQ, SOFT_RESET in the middle of a segment, JUMP, NOPs, a ring that wraps. Planted bugs: BEGIN with CMASK
+  partial as a full clear, the ZDEAD bottom tile (y 527), a store w/o the dirty bit, the drain tile left out, a
+  state slot chosen while in use, a TLUT entry index w/o the & 0xFFF, `pre_nib` type 0.
+- **polly2:** `spanner/record_fetcher.sv` (bursts of records into a FIFO, the realign), `lists/` (the list chunk
+  walker), `polly2-de10nano/rtl/pvr_mmio.sv` (the register decode, a read a clock later).
+
+### 6.13 mem (wave 2)
+
+The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR3 model every bench uses.
+
+- **Model:** none in `fpga/model`; mem moves bytes. The tile engine's merges are `mdl_tile_get`'s pending rule and
+  `mdl_tile_flush`.
+- **In / out:** masters (4.11): 0 board VI (read), 1 the tile engine (inside mem), 2 tex_l1 (read), 3 cp, 4 copy;
+  the tile engine port (4.12) and the PE's other buffer (`tb_*`, 4.9: `TB_LAT` 2, `tb_cw`, `tb_zw`); `efb_base`;
+  `wr_idle`; the port: `av_a` (28: the 16-byte word address, phys >> 4), `av_n` 8, `av_rd`, `av_wr`, `av_wd` 128,
+  `av_be` 16, `av_wait`, `av_rv`, `av_rd_d` 128 (polly2 `sysmem.sv`'s `vbuf` port, the F2SDRAM 128-bit port
+  through `f2sdram_safe_terminator`).
+- **How:**
+  - **Arbiter:** a command at a time onto the port from a register stage. Master 0 (VI) first whenever it asks;
+    masters 1-4 round robin at burst grain. A write burst keeps the grant for its beats. Reads: a FIFO of (master,
+    beats) a burst taken (16 deep) routes `av_rv` beats back in order; there is no read data buffering (4.11:
+    masters take their beats). `m_wait` is high for every master but the granted one. `wr_idle`: no write beat
+    held in mem or its register stage.
+  - **Tile engine:** LOAD reads the plane's rows in bursts of 32 beats (4 rows) from EFB_BASE (+0x200000 for z) +
+    t * 4096 and writes each beat into `tb` (`tb_a` = the beat index y * 8 + x / 4, 4 pixels of 32 bits), the
+    colour merged with `te_cm` / `te_cv`, as it arrives (`tb` has no stall); STORE reads `tb` (its dirty bits
+    sampled at the op's start: a plane w/o one is not written) into a FIFO (32 beats or more) that feeds 32-beat
+    write bursts, the top byte of each word 0; FLUSH writes the colour plane (a read and merge first unless CMASK
+    is 0xFFFFFF) and / or the z plane (ZVAL, no read). Valid rows only (4.10). `te_tbf` when it is done with `tb`,
+    `te_done` when its writes were taken.
+  - Bursts never cross 4 KB, so a tile plane (4 KB aligned) is whole bursts.
+- **DDR3 model** (`fpga/sim/tb_ddr3.h`, on the base branch with its own test `common_ddr3`; every wave 2 bench
+  includes it; a fix goes to the base branch, 11): a sparse memory (64 KB pages, unwritten bytes 0xA5, counted as poison
+  when the port reads them) and the port's slave side, `cfg { lat_min, lat_max` (a read burst's first beat after it
+  is taken, random in between, bursts in order, a beat a clock), `wait_pct` (random waitrequest), `bw` (beats a
+  clock, reads and writes together: 1 the port's peak), `max_rd` (bursts in flight), `max_n`, `seed }`. A clock:
+  `pre(&out)` gives `wait`, `rv`, `rd` for the DUT's inputs, `post(in)` takes the DUT's `rd`, `wr`, `a` (phys >>
+  4), `n`, `wd`, `be` as the edge does. A read sees memory as it is when the read is taken. `rd` / `wr` / `r32` /
+  `w32` byte access for the bench; `stats()` (beats each way, busy clocks, the longest wait); the protocol checked
+  (`n` 1-32, no 4 KB crossing, a write burst's address and count held, no read inside a write burst): `errs`.
+- **Params:** `NM` 5 (masters), `RQ` 16 (bursts in flight), `SF` 32 (store FIFO beats). **Latency:** a command
+  one clock after it is taken (the register stage); a beat a clock both ways with no wait states.
+- **Budget:** 1,000 ALM, 8 M10K (the store FIFO, the read route FIFO), 0 DSP. The 128-bit write data mux of 3
+  writing masters and the merge (4 x 24 bit muxes) are the bulk.
+- **Tests** (`mem_fuzz`): 4 C masters (VI reads of 80-beat lines as 3-beat-or-longer bursts, tex_l1-like 2-beat
+  reads, cp-like mixed reads and writes, copy-like 32-byte writes and reads) on their own address windows and a
+  shared window ordered by `wr_idle`, random byte enables; the tile engine with a C model of the PE's two buffers
+  (`TB_LAT` 2, random dirty bits) and random LOAD / STORE / FLUSH with random pending states, bottom row tiles
+  included; every read beat against the DDR3 model's bytes, every `tb` write against the merge, DDR3 after every
+  STORE / FLUSH (and nothing written outside the valid rows); random latency 20-200, wait 0-50%, `bw` 0.5-1;
+  `mem_rate` (no waits: at least 0.95 beats a clock with all masters busy; VI's longest wait for a grant under
+  load printed and bounded); `mem_xr`; `mem_lint`. Planted bugs: the route FIFO's master swapped on a full FIFO,
+  a write burst's grant released a beat early, the merge's CMASK inverted, the bottom tile's 17th row stored, a
+  STORE ignoring `tb_zw`.
+- **polly2:** `mister/sysmem.sv` (the F2SDRAM port, `vbuf`), `mister/f2sdram_safe_terminator.sv` (in the board's
+  Quartus top), `spg.sv`'s serialized line bursts (the VI master).
+
+### 6.14 board (wave 2)
+
+The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10nano (no MiSTer framework).
+
+- **Model:** none for the GameCube; the VI and audio have the C references below.
+- **Files:** `crl_board` (synthesizable: everything but the HPS atoms and PLLs; ports for the LW bridge's AXI-3
+  slave side, the F2SDRAM Avalon master, `f2h_irq`, the HDMI pins (24-bit data, HS, VS, DE, the I2S pins), and the
+  three clocks with their resets); `crl_de10` (Quartus only: pins, `cyclonev_hps_interface_*` atoms as polly2's
+  `sysmem.sv` and `hps_lw_bridge.sv` instantiate them, `f2sdram_safe_terminator`, the PLLs, the HPS I2C for the
+  ADV7513 as polly2's `sys_top.v`). Synthesis and simulation use `crl_board`; `crl_de10` is lint-checked against
+  stub atoms in `fpga/rtl/board/stub/`.
+- **How:**
+  - **Clocks:** `clk` 100 MHz (fixed: no clock mux), `clk_hdmi` 148.5 MHz, `clk_aud` 24.576 MHz, from PLLs
+    in `crl_de10`; resets synchronized per domain. Crossings only through dual-clock M10Ks and 2-flop
+    synchronizers of quasi-static or Gray-coded values.
+  - **LW bridge:** polly2's `hps_lw_bridge.sv` split into the atom (in `crl_de10`) and the AXI-3 -> Avalon logic
+    (in `crl_board`); offsets 0x000-0x0FC go to crl_core's register port (4.15), 0x100-0x1FC are the board's:
+
+    | Offset | Name | Access | Meaning |
+    |---|---|---|---|
+    | 0x100 | VI_CTRL | RW | bit 0 scan out on; bit 1 line double (a 240-line XFB at 4x vertically) |
+    | 0x104 | VI_XFB | RW | the XFB's guest address (32-byte aligned; read through the guest translation of GUEST_TOP / GUEST_FWD, sampled at the frame's start) |
+    | 0x108 | VI_SIZE | RW | width (bits 0-9, even, <= 640) and lines (bits 16-25, <= 576) of the XFB |
+    | 0x10C | VI_STRIDE | RW | bytes from a line to the next (a multiple of 32) |
+    | 0x110 | AUDIO_DATA | RW | polly2's (0x2018): a write pushes a stereo sample (left bits 0-15, right 16-31), waiting while the 2048-entry FIFO is full; a read gives the fill level |
+    | 0x114 | VI_STATUS | RO | bits 0-10 the current output line, bit 16 underrun (sticky, cleared on read) |
+    | 0x11C | BOARD_REV | RO | 1 |
+
+  - **VI:** polly2's `spg.sv` (1080p59.94 / 60 raster at `clk_hdmi`, 2x nearest in a 1280-wide window centred,
+    lines past 540 source lines cropped, black borders), its fetch side changed: master 0 of mem (`vi_*`, through
+    crl_core), a source line = `w * 2` bytes of YUYV at VI_XFB + line * stride in guest RAM (32-byte lines,
+    reversed for GUEST_FWD 0), two line buffers of raw YUYV (dual clock), and on the read side YUYV -> RGB:
+    `c = y - 16, d = u - 128, e = v - 128; r = clamp((298 c + 409 e + 128) >> 8), g = clamp((298 c - 100 d - 208 e
+    + 128) >> 8), b = clamp((298 c + 516 d + 128) >> 8)` (BT.601, products by constants as shifts and adds; the
+    pixel pair shares u v). The same function is the bench's and `core_sim`'s dump (7.5).
+  - **Audio:** polly2's `audio_i2s.sv` and its FIFO as they are (48 kHz I2S to the ADV7513).
+  - **IRQ:** crl_core's `irq` level to `f2h_irq[1]` (GIC 73, polly2's line); no stretch (it is a level).
+  - **Synthesis:** `crl_board` with `-P SYNTH_1CLK=1` (a parameter that ties `clk_hdmi` and `clk_aud` to `clk`, so
+    the harness of 8 sees one clock; the area is the same) and crl_core replaced by a port-for-port stub (`-P
+    CORE_STUB=1`: its outputs from registers fed by its inputs) so that `results/board.txt` is the board alone.
+    The line buffers and the audio FIFO carry `(* ramstyle = "M10K" *)` (in the estimate polly2's are 2 x 1,024
+    MLAB ALMs, 5).
+- **Params:** `SYNTH_1CLK` 0, `CORE_STUB` 0. **Latency:** a source line fetched two output lines ahead (polly2).
+- **Budget:** 2,800 ALM, 16 M10K (VI line buffers 4, audio FIFO 7, spare), 0 DSP. Measured polly2 parts: `spg`
+  2,172 and `audio_i2s` 1,926 with their buffers in MLAB (9.2's `results/cal/`); with them in M10K about 1,100
+  and 900.
+- **Tests** (`board_sim`, `crl_board` w/ `CORE_STUB` and the DDR3 model on `vi_*` / the F2SDRAM side): an AXI-3
+  model of the LW bridge (AW and W in either order, reads, back to back) checks the register decode and the
+  forward to the core's port (the stub echoes); the VI scans one frame (2,475,000 `clk_hdmi` clocks) of a random
+  XFB (GUEST_FWD 0 and 1, widths 320 / 640, line double), the window's pixels against the C conversion, the
+  borders black, no underrun at DDR3 latency 200 and 30% waits; audio: samples pushed through AUDIO_DATA come out
+  of the I2S pins in order, a write to the full FIFO waits; `irq`. `board_lint`, `de10_lint` (the stubs).
+  Bring-up on the board (BOARD.md) is after the core: not a done criterion of this branch.
+- **polly2:** `polly2-de10nano/rtl/sys_top.v`, `hps_lw_bridge.sv`, `pvr_mmio.sv`, `spg.sv`, `audio_i2s.sv`;
+  `mister/sysmem.sv`, `f2sdram_safe_terminator.sv` (each derived file says `after polly2-rtl <path>`).
+
+### 6.15 The glue (wave 1 open item 4)
+
+Who drives what between the units, in crl_core (6.16). Every port below is named as the units have it.
+
+| Sink port(s) | Driven by | Rule |
+|---|---|---|
+| isp_raster `pf_*` | cp | 6.12; `pf_flush` before every drain; never with `pf_eot` |
+| isp_raster `pr_*`, tsp_att `pr_*` | cp's setup store ports A, B | 4.1, `PR_LAT` 2 |
+| isp_hsr `rb_*` | isp_raster `rb_*` | port to port |
+| tsp_att `sp_*` | isp_hsr `sp_*` | port to port |
+| tex_addr `cd_v`, `cd_tc`, `cd_i`, `cd_last`, `cd_prim`, `cd_slot`, `cd_sm`; tsp_att `c_rdy` | tsp_att `c_v`, `c_tc`, `c_idx`, `c_last`, `c_prim`, `c_slot`, `c_sm`; tex_addr `cd_rdy` | the bit layouts agree (pixel p, s / t at 25 (2p + c)) |
+| tex_l1 `t_v`; tex_addr `tp_rdy` | tex_addr `tp_v`; tex_l1 `t_rdy` | |
+| tex_l1 `t_tv[4p + j]` | tex_addr | `tp_p[p].pv && tp_c.ok && (tp_c.lin \|\| j == 0)` |
+| tex_l1 `t_tm`, `t_two`, `t_keep`, `t_fmt` | tex_addr `tp_c.tm`, `.two`, `.keep`, `.fmt` | |
+| tex_l1 `t_a[4p + j]`, `t_a2[4p + j]`, `t_n[4p + j]` | tex_addr `tp_p[p].t[j].la`, `.la2`, `.n` | `bx`, `by` are not used (tex_filt takes them from `n`) |
+| tex_l1 `t_pl` (64) | tex_addr | {19'b0, fv (pipe p at 6p), fu, px (2p), pv (p), ind, last, f 5, k, lin, ok, mi 3, slot 2}, slot in bits 0-1: `tp_c.slot` 0-1, `mi` 2-4, `ok` 5, `lin` 6, `k` 7, `f` 8-12, `last` 13, `ind` 14, `pv` 15-16, `px` 17-20, `fu` 21-32, `fv` 33-44 |
+| tex_filt `i_*` | tex_l1 `o_*` | `i_g` = `o_d`, `i_n` = `o_n`, `i_fmt`, `i_tm`, `i_hi` = `o_hi`; `i_slot` .. `i_fv` unpacked from `o_pl` as above (`i_map` = `mi`, `i_pi` = `px`); `o_tv`, `o_two`, `o_keep` unused |
+| tex_addr `itx_v`, `itx_d` | tex_filt `itx_v`, `itx_d` | no ready (tex_addr's credits) |
+| tev `tx_v`, `tx_d`; tex_filt `o_rdy` | tex_filt `o_v`, `o_d`; tev `tx_rdy` | `o_ind` unused (the TEV counts words by its slot's plan) |
+| tex_addr `cr_v` | tev `tx_cr` | |
+| tev `q_*` (`q_lp`) | tsp_att `q_*` (`q_lastp`) | port to port (as `glue_lint`) |
+| fog `i_*` | tev `o_*` | 4.17 |
+| pe `in_*` (`in_lp`, `in_pez`, `in_f`) | fog `o_*` | `in_lp` = the TEV's `o_lp` = tsp_att's `q_lastp` (the last quad of the prim, ordered prims), `in_pez` = `o_pez` |
+| pe `zb` | isp_hsr `zb` | **inverted**: `pe.zb = !isp_hsr.zb`. Both start at 0; the cp loads tile 0 into the PE's other buffer (1) and SWAPs, so tile j is in buffer (j + 1) & 1 while isp_hsr counts j & 1; the drain tile keeps the count (6.12) |
+| pe `zr_*`, `zw_*`; isp_hsr `zr_d` | isp_hsr; pe `zr_d` | 4.5 |
+| isp_hsr `pez_rn` | pe `pez_rn` | |
+| pe `tc_*` | cp | BEGIN / SWAP as 6.12; `tb_cw`, `tb_zw` read by mem's tile engine |
+| pe `tb_*` | mem's tile engine | 4.12 |
+| state port of isp_hsr, tsp_att, tex_addr, tex_filt, tev, fog, pe | cp | one broadcast; `bp_h` to isp_hsr, tex_addr and pe only, with `bp_d` 0xFF000000 on a header beat |
+| tex_filt `tl_*`, `guest_fwd` | cp | |
+| tex_l1 `inv_*` | cp, or the copy while a COPY runs | a mux on the copy's busy; `inv_rdy` to the owner |
+| tex_l1 `guest_top`, `guest_fwd`, `tmem_base` | cp's registers | static while RUN |
+| mem masters 0-4 | board VI (`vi_*`), tile engine, tex_l1 `m_*`, cp, copy | 4.11, 6.13 |
+| every unit's `rst` | `rst \|\| srst` | the cp's soft reset (6.12), held 16 clocks after mem finished its bursts; mem, the cp's registers and the board use `rst` only |
+| `front_idle`, `pipe_idle` | the units' `idle` (4.16) | the glue adds an `idle` output to isp_raster, isp_hsr, tsp_att, tex_addr, tex_filt, tev and pe (tex_l1 has one): a few flops each, in the units' own files, by the core agent |
+
+What the wave 1 units assume and the cp now guarantees: a state slot is loaded only with none of its words in any
+unit (4.2: the drains, 6.12); a slot's words at least 3 clocks before its first quad reaches the TEV (a ref goes
+out after its load, and a quad is many clocks behind its ref); the other buffer's order store, BEGIN, load, then
+the z port (6.12's tile sequence); `pf_flush` only when the cp needs isp_hsr to close its batch.
+
+### 6.16 crl_core
+
+All units in one clock: what the board instantiates and what `core_sim` (7.5) runs.
+
+- **File:** `fpga/rtl/core/crl_core.sv` (the core agent's, after wave 2), the wiring of 6.15 and nothing else (no
+  logic but the `zb` inverter, the idle ANDs, the inv mux and the reset OR).
+- **Ports:** `clk`, `rst`; the register port and `irq` (4.15); the F2SDRAM master (`av_*`, 6.13); the VI master
+  as a client port (`vi_rd`, `vi_a`, `vi_n`, `vi_wait`, `vi_rv`, `vi_d`: master 0); `guest_top`, `guest_fwd` (to
+  the board's VI); `dbg_ev_v`, `dbg_ev_op` 8, `dbg_ev_end` (the cp: a command started / retired, for the bench;
+  unconnected on the board).
+- **Params:** the units' r0 defaults (tev `LANES` 2, tsp_att `DIV` 2, tex `PIPES` 2, copy `PX` 2, ...), passed
+  through by name where the bench varies them.
+- **Synthesis:** `synth.sh core crl_core <files>` (area, `--hier` for each unit's share: the sum of the units'
+  results plus the glue, which should be under 100 ALMs); `--pnr` with `NGC_PNR_TIMEOUT` (it may not place, as the
+  fit did not, 13). `results/core.txt` is not a ledger key; AREA.md stays the modules' sum.
+- **Done:** lint clean; `core_sim` (7.5) 0 mismatches on `gold_unit` and the homebrew programs, with random DDR3
+  timing, both GUEST_FWD; `core_xr`; Rayman 3 frames run locally (7.5) with their numbers in section 13;
+  `results/core.txt`.
 
 ## 7. Benches and tests
 
@@ -765,6 +1261,7 @@ Built after wave 1, on the interfaces above. One line each; their specs come wit
   `fpga/sim/tb.h`, and adds the lint ctest `<name>_lint`. The bench's ctests use labels `unit;fpga;sim` (fast)
   or `full;fpga;sim` (vectors recorded at test time).
 - `tb.h`: `tb<V>` (clk / rst, `tick()`), `tb_rng`, `tb_args` (`--iters`, `--seed`, `--stall`, `-v`).
+- `tb_ddr3.h`: the DDR3 behind the F2SDRAM port for the wave 2 benches (6.13), tested alone by `common_ddr3`.
 
 ### 7.2 Lockstep
 
@@ -789,6 +1286,68 @@ a mask) one at a time; the bench must fail on each. Record the table in the modu
 Verilator 5.032 (5.014 before); its headers are system includes so `-Werror` builds pass with 5.032. CI does not
 build the benches (SIM.md 1: ubuntu-24.04's apt Verilator is 5.020, untested here, and the lint ctests fail on
 any warning, which moves between Verilator versions).
+
+### 7.5 The full-core bench (`fpga/sim/core`, `core_sim`)
+
+    core_sim file.ngv [-q] [-v] [--dump dir] [--frames n] [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f]
+                      [--fwd 0|1] [--model] [--max-clk n] [--seed n]
+
+crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COMMANDS.md 12), DDR3 in C.
+
+- **Build:** `crl_bench(core_sim TOP crl_core RTL ... VARGS -O3 --x-assign fast --x-initial fast [--threads
+  N])`; `core_xr` the same with `--x-initial unique` and `+verilator+rand+reset+2`. The core agent measures 1, 2
+  and 4 threads and keeps the fastest (the host has 16 CPUs shared: at most 4).
+- **Memory:** the DDR3 model of 6.13 (`tb_ddr3.h`) on `av_*`, configured from `--ddr-*` (default latency 40:80,
+  no waits, `bw` 1); a C VI master is not needed (`vi_rd` low).
+- **Layout** (COMMANDS.md 3.2, 4.10): ring at 0x30000000 (256 KB), FENCE_ADDR 0x30040000, TMEM image 0x30100000,
+  EFB 0x32C00000, guest RAM at GUEST_TOP 0x35800000 (24 MB below it, reversed, `--fwd 0`, the default) or from
+  0x34000000 forward (`--fwd 1`); the vectors' arenas (DDR records) where they are.
+- **Start** (as the ARM's init, COMMANDS.md 12.1): reset 16 clocks; the registers (RING_BASE / SIZE, FENCE_ADDR,
+  GUEST_TOP / SIZE, TMEM_BASE, EFB_BASE, CTRL with GUEST_FWD and IRQ_EN, IRQ_MASK); wait for the reset's tile
+  state pass (IDLE); then INIT: the 340 tiles into DDR3, every tile's state cleared (DBG target 2: CPEND / ZPEND
+  0), the TMEM image into DDR3, the copy ring (DBG target 0), the TLUT (DBG target 1: entry i the big-endian
+  halfword at TMEM 0x80000 + 32 i, the r0 limit of 6.6); then RUN.
+- **Records** in file order: MEM writes guest RAM (guest order to the reversed or forward layout); DDR writes the
+  bytes at their phys address; CMD copies the words into the ring at WPTR (a JUMP to 0 when the command does not
+  fit before the end, waiting for RPTR when the ring is full) and writes RING_WPTR. Commands queue in the ring;
+  before a check the bench waits for STATUS.IDLE (polled every 256 clocks), never by inserting a command (a FENCE
+  after a ZDEAD SEGMENT is an error 0x05).
+- **Checks**, each one bit for bit:
+  - CHECK_TILES: each tile's 1024 colour and z words, from DDR3 with the tile's state (read through DBG) applied
+    (COMMANDS.md 9.2); rows y >= 528 skipped; ZDEAD tiles colour only;
+  - CHECK_RAM: the guest RAM range in DDR3 (through the layout); CHECK_TMEM: the TMEM image range (wrapping);
+  - PEEK: APER_ADDR, then APER_DATA's raw word against w3; POKE: APER_ADDR, APER_DATA = w3;
+  - the registers at the end: STATUS (no ERROR), FENCE_DONE against the last FENCE's value, the FENCE_ADDR word;
+  - INEXACT / SPLIT segments: mismatches reported, not failed, then the expected tiles written into DDR3 and their
+    states cleared (GOLDEN.md 4.7).
+  The summary line `core_sim: <file> : <checks> checks , <n> mismatches` (the ctests match it), the first 20
+  mismatches with tile, x, y, plane, DUT and expected words.
+- **`--model`:** gx_model runs the same records alongside; at a tile mismatch the bench prints the model's word
+  too and which units' outputs it can tell apart (the model's tile against the expected one: a model bug, else the
+  DUT's).
+- **Dumps** (`--dump dir`): after each COPY with BP_COPY bit 14 retires, its XFB (width `(w + 15) & ~15` pixels,
+  the lines `copy_xfb` writes) read back from guest RAM, YUYV -> RGB with the VI's conversion (6.14), written as
+  `dir/xfb_<n>.ppm` (binary P6; n the XFB copy's number). Dumps of retail vectors stay in `rtl-scratch/r3vec/`.
+- **Counts:** clocks a command (from `dbg_ev_*`) summed by OP, clocks a segment, a frame (between MARK records with
+  FLAGS bit 0) and in all; the r0 PERF registers at the end; from the C side, counted on the streams through
+  Verilator's public signals or the units' ports in crl_core: prim refs, spans, quads, texture requests, tex_l1
+  fills, pixels written, the drains and their clocks; the DDR3 model's beats and busy clocks (port use, MB a
+  frame); the simulation rate (clocks a second). `-q`: the summary and the counts only.
+- **Speed budget:** a Rayman 3 frame is 1.3-2.1 M clocks at the plan's rate (CACHES.md 10: 78-124% of 1.67 M) and
+  up to about 3 M at `LANES` 2 and with drains; it must run in minutes. Target at least 30 k clocks a second on
+  this host (a frame in under 2 minutes), measured on `gold_unit` and recorded in section 13; nothing in the bench
+  may cost more per clock than the DDR3 model's tick (checks read the model's memory directly, the register port
+  is polled, not watched).
+- **ctests** (labels as 7.1): `core_lint`; `core_unit` (the `gx_golden` vectors, `unit`), `core_unit_slow`
+  (`--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5`), `core_unit_fwd` (`--fwd 1`), `core_xr`; `core_cube_tex`,
+  `core_fbo`, `core_3D_Light1`, `core_240p_menu` (`full`, recorded at test time as `sim_*`). Pass: 0 mismatches.
+- **Rayman 3 (local only):** vectors recorded with `nullGC_headless --cpu jit --gx-inline --disc <image> [--input
+  pads] --gx-golden <r3vec>/r3_<f>.ngv --gx-golden-frames <f>:1` into `nullgc-build/rtl-scratch/r3vec/`, run with
+  `core_sim -q --dump <r3vec>/xfb_<f>`; only numbers (checks, mismatches, clocks a frame, port MB a frame, the sim's
+  rate) go into section 13. Never a ctest, never a commit.
+- **Planted bugs** (the core agent, each must fail `core_unit` or a program): `pe.zb` not inverted, no drain tile,
+  a SWAP before the tile's load, a ref before its state load, `t_tv` without `lin`, the `t_pl` fields `k` and
+  `lin` swapped, the inv mux stuck on the cp.
 
 ## 8. Synthesis flow (fpga/synth)
 
@@ -910,6 +1469,7 @@ Results in `fpga/synth/results/fit.txt`, `fit_stub.txt` (the ledger does not rea
 | tex_filt | `tsp/tex/tex_decode.sv`, `tex_filter.sv` (main) | decode and filter structure |
 | tev | `tsp/color_combiner.sv`, `tsp/tsp_shade_v2_pp.sv` (main) | combiner lanes, skid-buffered shade pipe |
 | pe | `tsp/tsp_blend.sv`, `buffers/color_tile_buffer.sv` (main); `rtl/v1/tsp/p2_pp_blend.sv`, the P10 forward (r8) | 2-stage blend, banked tile buffers, forwarding |
+| cp | `spanner/record_fetcher.sv`, `lists/` (main); `polly2-de10nano/rtl/pvr_mmio.sv` (main) | record bursts and realign, the list chunk walker, the register decode |
 | mem, board | `mister/sysmem.sv`, `f2sdram_safe_terminator.sv`, `polly2-de10nano/rtl/*` (main); clock options (r7/dual-peeling-4) | the F2SDRAM port, HPS bridge, scan out, audio |
 
 polly2 is a PowerVR2 renderer in floats; r0 is GX in the integers of COMMANDS.md 6.8. The structure carries over,
@@ -925,6 +1485,10 @@ and `peel_tile_buffer.sv` as references; no r0 file credits them, so they are no
   it needs a model export, a new `fpga/model/mdl_<key>.h` plus non-static wrappers appended at the end of the
   one model file it reads (tex modules: a block headed by `//<key> exports` at the end of `mdl_tex.cpp`; append
   conflicts between the three tex branches are resolved by keeping every block).
+- Wave 2 (6.9): the same rules from `skmp/rtl-r0-w2`, keys fog, copy, cp, mem, board; a model export goes in a
+  `//<key> exports` block at the end of `mdl_fuzz.cpp` (fog, copy) or of the model file the unit reads.
+  `fpga/sim/tb_ddr3.h` is a shared file (its fixes go to the base branch first); the wave 1 units' `idle`
+  outputs, `fpga/rtl/core/` and `fpga/sim/core/` are the core agent's, after the five merge (6.15, 6.16, 7.5).
 - Shared files are changed only on the base branch: `mdl.h`, `mdl_unit.h`, `fpga/rtl/common/`, `fpga/sim/tb.h`,
   `fpga/sim/CMakeLists.txt`, `fpga/synth/*` (scripts, `budget.txt`), `docs/fpga/AREA.md`.
 - A model change must not change a bit: `model_fuzz`, `model_unit`, `model_wii` and the `gold_*` tests pass.
@@ -1077,9 +1641,10 @@ shown: nextpnr-mistral cannot place wave 1 alone.
    levels over 8 alone in isp_raster (8.7), tex_addr (9), tex_l1 (10), and in the fit's merged netlist in 7 of
    8 units (9.6-11: tex_filt's lm5 lerp and tsp_att at 11), with `depth.py` optimistic on M10K reads w/o an
    output register and chained MLAB reads (9.1). A Quartus run of the whole fit top is the next real number.
-4. Wave 2 glue the merge left open: tex_addr -> tex_l1 (a valid per tap `t_tv` = pixel valid and `ok` and tap 0
-   or `lin`; the `t_pl` payload, 6.4 / 6.5), the PE's `in_lp` = the quad stream's `last_prim` and `pez`, the cp's
-   slot rules (4.2), the PE's BEGIN / SWAP / store order (4.9), isp_raster's `pf_flush` from the cp.
+4. ~~Wave 2 glue the merge left open~~: closed by the wave 2 specs (6.15: who drives what, `t_tv`, the `t_pl`
+   layout, `in_lp` / `in_pez`, `pe.zb = !isp_hsr.zb` and the drain tile; 6.12: the state and setup slot rules,
+   the BEGIN / LOAD / refs / SWAP / STORE order, `pf_flush` before a drain). Left to the core agent: the units'
+   `idle` outputs (4.16).
 5. tex_l1 is **not bit exact** for TMEM RGBA8 words whose `a2` line of a tap shares a set with the `a` line of
    a later tap (odd TMEM base not a multiple of 16 KB from the even one): the LRU order differs, and a kept RAM
    line made stale by a later EFB copy can then be returned stale by one and fresh by the other (6.5). Not
