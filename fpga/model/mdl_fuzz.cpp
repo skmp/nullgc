@@ -884,3 +884,52 @@ void mdl_fz_tri(gx_tri* t, gx_rs* r)
 	if (!rn(3))
 		rthin(t, r);
 }
+
+//copy exports (fpga/sim/copy) : fuzz_copy's random copy registers , for a ram of RAM_SIZE , and the rng
+void mdl_fz_copy(u32 seed, gx_snap* st);
+u32 mdl_fz_rnd();
+void mdl_fz_copy(u32 seed, gx_snap* st)
+{
+	rs = 0x9E3779B97F4A7C15ull ^ seed;
+	u32 rsz = RAM_SIZE;
+	memset(st, 0, sizeof(*st));
+	u32 x0 = rn(8) ? rn(640) : rn(1024), y0 = rn(8) ? rn(528) : rn(1024);
+	u32 w = rn(4) ? 1 + rn(64) : 1 + rn(rn(2) ? 640 : 1024), h = rn(4) ? 1 + rn(64) : 1 + rn(rn(2) ? 528 : 1024);
+	bool tall = !rn(16);
+	if (tall)
+		w = 1 + rn(16), h = 1024;
+	u32 dst = rn(8) ? rn(rsz) & ~31u : rsz - (rn(256) << 5);
+	st->bp[BP_COPY_SRC] = x0 | y0 << 10;
+	st->bp[BP_COPY_SIZE] = (w - 1) | (h - 1) << 10;
+	st->bp[BP_COPY_DST] = dst >> 5;
+	st->bp[BP_COPY_STRIDE] = rn(4) ? (w * 4 + 31) / 32 + rn(4) : rn(0x400);
+	st->bp[BP_COPY_YSCALE] = rnd() & 0x1FF;
+	st->bp[BP_CLEAR_AR] = rnd() & 0xFFFF;
+	st->bp[BP_CLEAR_GB] = rnd() & 0xFFFF;
+	st->bp[BP_CLEAR_Z] = rnd() & 0xFFFFFF;
+	if (rn(3))
+	{
+		st->bp[BP_COPY_FILTER0] = rnd() & 0xFFFFFF;
+		st->bp[BP_COPY_FILTER1] = rnd() & 0x3FFFF;
+	}
+	else
+	{
+		st->bp[BP_COPY_FILTER0] = 21 << 12 | 22 << 18;
+		st->bp[BP_COPY_FILTER1] = 21;
+	}
+	st->bp[BP_PE_CTRL] = rn(3) == 2 ? 3 : rn(3);
+	st->bp[BP_BLEND] = rnd() & 0x18;
+	st->bp[BP_ZMODE] = rnd() & 0x1F;
+	st->bp[BP_COPY] = rnd() & 0x1CFFB;
+	if (!rn(4))
+		st->bp[BP_COPY] |= rn(4) << 12;
+	if (tall)
+	{
+		st->bp[BP_COPY_YSCALE] = rn(2) ? 256 : 256 - rn(8);
+		st->bp[BP_COPY] = (st->bp[BP_COPY] & ~0x800u) | 0x4400;
+	}
+}
+u32 mdl_fz_rnd()
+{
+	return rnd();
+}
