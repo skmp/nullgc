@@ -14,7 +14,11 @@
 //  make -C fpga/board/de10nano   (static; the MiSTer toolchain from ~/toolchains or /opt if present, else arm-linux-gnueabihf-)
 //  clipper-load clipper.rbf     (as root)
 //  clipper-load --reset         (only steps 1 and 5: crl_core and the board's logic reset, the bitstream kept)
+//  clipper-load --post          (no programming: after another loader, mister-utils' load_fpga_bitstream for the
+//                                launcher (mister/), the FPGA-to-SDRAM ports out of reset when they are not, then
+//                                CLIPPER_ID and BOARD_REV read through the lightweight bridge; exit 0 only on NGX1)
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +32,10 @@
 #define RSTMGR 0xFFD05000u//brgmodrst 0x1C
 #define L3REGS 0xFF800000u//remap 0x00
 #define SDR 0xFFC25000u//fpgaportrst 0x080
+#define LWBRIDGE 0xFF200000u//crl_core 0x000 , crl_board 0x100 (clipper_regs.h)
+#define LW_ID 0x000u
+#define LW_BOARD_REV 0x11Cu
+#define ID_NGX1 0x4E475831u
 
 #define ST_MODE(s) ((s) & 7u)
 #define ST_MSEL(s) (((s) >> 3) & 0x1Fu)
@@ -83,11 +91,62 @@ static void core_reset(volatile uint32_t* fm, int on)
 	}
 }
 
+static void on_bus(int sig)
+{
+	(void)sig;
+	static const char m[] = "clipper-load: bus error on the lightweight bridge: no core behind it\n";
+	ssize_t r = write(2, m, sizeof(m) - 1);
+	(void)r;
+	_exit(1);
+}
+
+//--post : what is left after a loader that programs and releases the bridges and the core (load_fpga_bitstream
+//does both and the gpo handshake) : step 4's FPGA-to-SDRAM ports, then the core asked who it is
+static int post(int fd, volatile uint32_t* fm)
+{
+	volatile uint32_t* rm = map(fd, RSTMGR);
+	volatile uint32_t* sdr = map(fd, SDR);
+	if (ST_MODE(fm[0]) != M_USER)
+	{
+		fprintf(stderr, "clipper-load: the fpga is not in user mode (stat 0x%08x): no bitstream loaded\n", fm[0]);
+		return 1;
+	}
+	//brgmodrst bit 1 : lwhps2fpga ; a read through a bridge in reset never completes
+	if (rm[0x1C / 4] & 2u)
+	{
+		fprintf(stderr, "clipper-load: the lightweight bridge is in reset (brgmodrst 0x%x)\n", rm[0x1C / 4]);
+		return 1;
+	}
+	uint32_t pr = sdr[0x80 / 4];
+	if ((pr & 0x3FFFu) != 0x3FFFu)
+	{
+		sdr[0x80 / 4] = 0x3FFF;
+		printf("clipper-load: fpga2sdram ports out of reset (fpgaportrst 0x%x -> 0x3fff)\n", pr);
+	}
+	signal(SIGBUS, on_bus);
+	volatile uint32_t* lw = map(fd, LWBRIDGE);
+	uint32_t id = lw[LW_ID / 4], rev = lw[LW_BOARD_REV / 4];
+	char s[5];
+	for (int i = 0; i < 4; i++)
+	{
+		char c = (char)(id >> (24 - 8 * i));
+		s[i] = c >= 0x20 && c < 0x7F ? c : '.';
+	}
+	s[4] = 0;
+	printf("clipper-load: CLIPPER_ID 0x%08x (%s), BOARD_REV 0x%x\n", id, s, rev);
+	if (id != ID_NGX1)
+	{
+		fprintf(stderr, "clipper-load: not a clipper-rtl-lite core (want 0x%08x NGX1)\n", ID_NGX1);
+		return 1;
+	}
+	return 0;
+}
+
 int main(int argc, char** argv)
 {
 	if (argc != 2)
 	{
-		fprintf(stderr, "usage: clipper-load file.rbf | --reset\n");
+		fprintf(stderr, "usage: clipper-load file.rbf | --reset | --post\n");
 		return 2;
 	}
 	int fd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -105,6 +164,8 @@ int main(int argc, char** argv)
 		printf("clipper-load: core reset\n");
 		return 0;
 	}
+	if (!strcmp(argv[1], "--post"))
+		return post(fd, fm);
 	FILE* f = fopen(argv[1], "rb");
 	if (!f)
 	{

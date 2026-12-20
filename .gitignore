@@ -9,3 +9,5 @@
 *.gcm
 *.o
 __pycache__/
+#mister/make-dist.sh output
+/mister/dist/
