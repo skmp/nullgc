@@ -116,8 +116,8 @@ module crl_tex_l1_data #(
   always_comb begin
     // a leader is read when it is not yet and the ones before it in its bank are ; a slot is captured with its leader
     for (int s = 0; s < NS; s++) begin
-      rnow[s] = lead[s] && !rdn[s] && (pml[s] & ~rdn) == '0;
-      cap[s]  = srv[s] && !rdn[gl[s]] && (pml[s] & ~rdn) == '0;
+      rnow[s] = lead[s] && !rdn[s] && !(|(pml[s] & ~rdn));  // |: sv2v makes '0 in a loop a non-constant (quartus)
+      cap[s]  = srv[s] && !rdn[gl[s]] && !(|(pml[s] & ~rdn));
     end
     for (int b = 0; b < 8; b++) begin
       for (int s = 0; s < NS; s++) cand[b][s] = rnow[s] && bk[s] == 3'(b);
@@ -136,7 +136,7 @@ module crl_tex_l1_data #(
     // before (dn_n: what is left after this round is one a bank at most)
     done = fresh ? r1 : dn;
     ua   = lead & ~rdn & ~rnow;
-    for (int s = 0; s < NS; s++) dnc[s] = ua[s] && (pml[s] & ua) != '0;
+    for (int s = 0; s < NS; s++) dnc[s] = ua[s] && |(pml[s] & ua);
     dn_n = dnc == '0;
     hpop = rd_go && done;
   end

@@ -76,7 +76,10 @@ module crl_isp_hsr
   input  logic [191:0] zr_d,
   output logic [7:0]   zw_m,
   output logic [6:0]   zw_a,
-  output logic [191:0] zw_d
+  output logic [191:0] zw_d,
+  // RTL.md 4.16: no block in the skid or the pipe , no open batch , no closed buffer or eot marker , the cutter and
+  // the span queue empty
+  output logic         idle
 );
   localparam int L = ZR_LAT + ZR_IN, NS = 1 + L;  // stages 1 .. NS (NS: sZ), then sW
   localparam int SW = 6 + 2 + TW + 4 + 3 + 8 + 192 + 4 + 18 + 24;  // the skid word
@@ -427,18 +430,19 @@ module crl_isp_hsr
   assign ev_w = ev;
 
   // ------------------------------------------------------------------------------------------------ cutter, queue
-  logic         room, push;
+  logic         room, push, cut_bz, q_emp;
   logic [150+TW:0] sd, sq;
 
   crl_isp_hsr_cut #(.TW(TW)) u_cut (
     .clk(clk), .rst(rst), .rw_v(ev_w), .rw_b(w.tgt), .rw_i(w.b), .rw_rm(rm_cur), .rw_prim(w.prim),
     .rw_slot(w.slot), .cl(cl), .d_n(d_n), .d_ord(d_ord), .d_pez(d_pez), .d_eot(d_eot), .d_tile(d_tile),
     .done_v(done_v), .done_b(done_b), .act(cut_act), .ep(ep), .ep_tile(ep_tile), .ep_take(ep_take),
-    .c_re(c_re), .c_b(c_b), .c_r(c_r), .c_rd(c_rd), .c_t(c_t), .room(room), .push(push), .sd(sd));
+    .c_re(c_re), .c_b(c_b), .c_r(c_r), .c_rd(c_rd), .c_t(c_t), .room(room), .push(push), .sd(sd), .busy(cut_bz));
 
   crl_isp_hsr_spq #(.W(151 + TW), .LG(SPANQ_LG), .PX(SPANQ_PX)) u_q (
-    .clk(clk), .rst(rst), .push(push), .d(sd), .room(room), .o_v(sp_v), .o_rdy(sp_rdy), .o_d(sq));
+    .clk(clk), .rst(rst), .push(push), .d(sd), .room(room), .o_v(sp_v), .o_rdy(sp_rdy), .o_d(sq), .emp(q_emp));
 
   assign sp_pop = sp_v && sp_rdy;
+  assign idle   = !s0_v && !busy_any && !ob_v && cl == 2'd0 && !ep && !cut_bz && q_emp;
   assign {sp_fm, sp_lastp, sp_eot, sp_lastb, sp_pez, sp_mask, sp_r, sp_tile, sp_slot, sp_prim} = sq[143+TW:0];
 endmodule

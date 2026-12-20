@@ -1,0 +1,14 @@
+key: board
+top: crl_board (SYNTH_1CLK=1 CORE_STUB=1)
+files: fpga/rtl/board/stub/crl_core_bb.sv fpga/rtl/board/crl_board_aud.sv fpga/rtl/board/crl_board_yuv.sv fpga/rtl/board/crl_board_lbuf.sv fpga/rtl/board/crl_board_vi.sv fpga/rtl/board/crl_board_vif.sv fpga/rtl/board/crl_board_lw.sv fpga/rtl/board/crl_board_cstub.sv fpga/rtl/board/crl_board.sv 
+tools: Yosys 0.52 , sv2v v0.0.13
+alm: 955
+ff: 1909
+m10k: 11
+mlab: 0 cells , 0 LABs (alm w/ whole LABs : 955)
+dsp: 0
+luts: alut6 110 , alut5 154 , alut4 141 , alut3 289 , alut2 137 , not 32 , arith 783
+mul: 9x9 0 , 18x18 0 , 27x27 0
+levels: 6.0
+fmax: 112.5 MHz (nextpnr-mistral , approximate model , the median of 3 routed seeds of 3)
+pnr: routed , harness 250 in + 276 out bits , dsps as logic : 1777 comb (half alms) , 2444 ff , seeds 1-3 : 115.2 112.5 103.9 MHz

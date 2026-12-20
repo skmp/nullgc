@@ -92,7 +92,8 @@ module crl_pe4
   input  logic [127:0]      tb_wd,
   output logic [127:0]      tb_rd,
   output logic              tb_cw,
-  output logic              tb_zw
+  output logic              tb_zw,
+  output logic              idle      // RTL.md 4.16: no quad in F .. D , no clear
 );
   // LANES is the quad: the pe input is a quad a word (RTL.md 4.8); other widths are not built
   if (LANES != 4) begin : g_lanes
@@ -262,7 +263,8 @@ module crl_pe4
   always_ff @(posedge clk)
     if (rst) a_hz <= 1'b0;
     else
-      a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fc || hz_fs) : a_v ? hz_ab || hz_ac || hz_as : f_v && (hz_fb || hz_fc || hz_fs);
+      a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fc || hz_fs) : a_v ? hz_ab || hz_ac || hz_as
+            : f_v && (hz_fb || hz_fc || hz_fs);
 
   logic [3:0][31:0] a_s;
   always_comb
@@ -468,6 +470,7 @@ module crl_pe4
   assign empty  = !f_v && !a_v && !b_v && !c_v && !s_v && !d_v;
   assign tc_rdy = !clr && (!tc_swap || (held && empty));
   assign busy   = clr;
+  assign idle   = empty && !clr;
   assign cl_a   = ccnt;
   assign zdirty = |pz_we;
   assign tb_cw  = rb ? cw0 : cw1;

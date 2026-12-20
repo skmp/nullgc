@@ -1,0 +1,180 @@
+// crl_copy_xfb: the copy's XFB lines (docs/fpga/RTL.md 6.11; mdl_copy.cpp copy_xfb), a strip at a time. The walker
+// writes the strip's grid rows into the line buffer (4 rows of 8 YUYV groups: Y0 U Y1 V of a pair's grid pixels);
+// output line i (pos = i s, 19 bits; s from YSCALE w/ BP_COPY bit 10, else 256) lerps rows pos >> 8 and the next
+// (the last row twice) a byte at a time, a + (((b - a) t + 128) >> 8) (the 9 x 8 product, LL bytes a clock; t 0: a);
+// field modes 2 / 3 write the even / odd lines, 1 none. Written line k is the strip's 32 bytes at dst + k stride + 32
+// g; the strip stops at its first line not in RAM (mdl_ram_ok(la, 2 gw): the model's break, the same line in every
+// strip). With S = stride / 32 < gw / 16 the model's later lines overwrite earlier ones: chunk (g, k) is skipped when
+// g >= S and line k + 1 is written (RTL.md 6.11 (a)), which leaves each byte to its last writer in the model's order.
+// Groups go out in the line's phys order (GUEST_FWD 0: from the end, bytes reversed) for the line writer.
+module crl_copy_xfb
+  import crl_copy_pkg::*;
+#(
+  parameter int LL = 4             // lerps a clock: 1, 2 or 4
+) (
+  input  logic         clk,
+  input  logic         rst,
+  input  cfg_t         cfg,
+  input  logic [31:0]  guest_size,
+  input  logic         fwd,
+  input  logic         ls_v,
+  input  logic [5:0]   ls_g,
+  output logic         ls_done,
+  input  logic         lb_we,
+  input  logic [4:0]   lb_wa,
+  input  logic [31:0]  lb_wd,
+  input  logic [10:0]  lb_rows,
+  output logic [11:0]  le4,        // the first line in use + 4 (registered; 2047 + 4 idle)
+  output logic         g_v,
+  output logic [31:0]  g_d,
+  output logic         g_last,
+  output logic [25:0]  g_a,
+  input  logic         g_rdy
+);
+  localparam int C = 4 / LL;       // chunks a group
+
+  (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] lb [32];   // async reads (MLAB by ramstyle in Quartus)
+  always_ff @(posedge clk)
+    if (lb_we) lb[lb_wa] <= lb_wd;
+
+  typedef enum logic [1:0] {X_IDLE, X_CHK, X_GEN, X_END} xs_t;
+  xs_t         xs;
+  logic [18:0] pos;
+  logic        ip, sd;
+  logic [5:0]  g;
+  logic [27:0] la, lan;
+  logic [2:0]  q;                  // group issued
+  logic [1:0]  j;                  // chunk
+  logic [10:0] l0, l1;
+  logic [7:0]  t;
+  logic [28:0] lim;                // guest_size - 2 gw (signed)
+  logic [18:0] h8;
+  logic [19:0] pn;
+  logic        okl, okn, skip, par_ok;
+  always_comb begin
+    lim    = {1'b0, guest_size[27:0]} - {17'd0, cfg.gw, 1'b0};
+    h8     = {cfg.hsz, 8'd0};
+    l0     = pos[18:8];
+    l1     = (l0 + 11'd1 < cfg.h) ? l0 + 11'd1 : l0;
+    t      = pos[7:0];
+    pn     = 20'(pos) + (cfg.fm != 2'd0 ? {10'd0, cfg.s, 1'b0} : {11'd0, cfg.s});
+    okl    = $signed({1'b0, la}) <= $signed(lim);
+    okn    = $signed({1'b0, lan}) <= $signed(lim);
+    skip   = {4'd0, g} >= cfg.stride[14:5] && pn <= 20'(h8) && okn;
+    par_ok = cfg.fm == 2'd0 || ip == cfg.fm[0];
+    ls_done = xs == X_IDLE && sd;
+  end
+
+  // the lerp pipe: R (line buffer read, the chunk's a and b - a) -> P (products) -> O (the group)
+  logic        en;
+  logic        r_v, p_v;
+  logic        r_byp, p_byp, r_lst, p_lst, r_gl, p_gl;
+  logic [31:0] r_a, p_a;
+  logic [LL-1:0][8:0] r_d, p_d;
+  logic [1:0]  r_j, p_j;
+  logic [31:0] acc;
+  logic        issue;
+  logic [2:0]  qg;
+  logic [31:0] ea, eb;
+  assign en    = !g_v || g_rdy;
+  assign qg    = fwd ? q : 3'd7 - q;
+  assign ea    = lb[{l0[1:0], qg}];
+  assign eb    = lb[{l1[1:0], qg}];
+  assign issue = xs == X_GEN && en && lb_rows > l1;
+
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      xs  <= X_IDLE;
+      sd  <= 1'b0;
+      r_v <= 1'b0;
+      p_v <= 1'b0;
+      g_v <= 1'b0;
+    end else begin
+      case (xs)
+        X_IDLE:
+          if (ls_v) begin
+            xs  <= cfg.fm == 2'd1 ? X_IDLE : X_CHK;
+            sd  <= cfg.fm == 2'd1;
+            pos <= '0;
+            ip  <= 1'b0;
+            g   <= ls_g;
+            la  <= {2'd0, cfg.dst};
+            lan <= {2'd0, cfg.dst} + 28'(cfg.stride);
+          end
+        X_CHK:
+          if (pos > h8 || (par_ok && !okl)) begin
+            xs <= X_IDLE;
+            sd <= 1'b1;
+          end else if (!par_ok || skip) begin
+            pos <= 19'(pos + 19'(cfg.s));
+            ip  <= !ip;
+            if (par_ok) begin
+              la  <= lan;
+              lan <= lan + 28'(cfg.stride);
+            end
+          end else begin
+            xs <= X_GEN;
+            q  <= '0;
+            j  <= '0;
+          end
+        X_GEN:
+          if (issue) begin
+            if (t == 8'd0 || j == 2'(C - 1)) begin
+              j <= '0;
+              q <= q + 3'd1;
+              if (q == 3'd7) xs <= X_END;
+            end else j <= j + 2'd1;
+          end
+        X_END:
+          // the line's last group taken: the next line
+          if (!r_v && !p_v && !g_v) begin
+            xs  <= X_CHK;
+            pos <= 19'(pos + 19'(cfg.s));
+            ip  <= !ip;
+            la  <= lan;
+            lan <= lan + 28'(cfg.stride);
+          end
+        default: xs <= X_IDLE;
+      endcase
+      if (en) begin
+        r_v <= issue;
+        p_v <= r_v;
+        if (p_v && (p_byp || p_j == 2'(C - 1))) g_v <= 1'b1;
+        else g_v <= 1'b0;
+      end
+    end
+  end
+
+  always_ff @(posedge clk)
+    le4 <= {1'b0, xs == X_IDLE ? 11'h7ff : l0} + 12'd4;
+
+  always_ff @(posedge clk)
+    if (en) begin
+      r_a   <= ea;
+      r_byp <= t == 8'd0;
+      r_j   <= j;
+      r_gl  <= q == 3'd7;
+      for (int k = 0; k < LL; k++) r_d[k] <= 9'(eb[8 * (LL * j + k) +: 8]) - 9'(ea[8 * (LL * j + k) +: 8]);
+      p_a   <= r_a;
+      p_byp <= r_byp;
+      p_j   <= r_j;
+      p_gl  <= r_gl;
+      for (int k = 0; k < LL; k++) begin
+        logic signed [17:0] pr;
+        pr = $signed(r_d[k]) * $signed({1'b0, t}) + 18'sd128;
+        p_d[k] <= pr[16:8];
+      end
+      if (p_v) begin
+        logic [31:0] a2;
+        a2 = acc;
+        for (int k = 0; k < LL; k++) a2[8 * (LL * p_j + k) +: 8] = p_a[8 * (LL * p_j + k) +: 8] + p_d[k][7:0];
+        if (p_byp) a2 = p_a;
+        acc <= a2;
+        if (p_byp || p_j == 2'(C - 1)) begin
+          g_d    <= fwd ? a2 : {a2[7:0], a2[15:8], a2[23:16], a2[31:24]};
+          g_last <= p_gl;
+          g_a    <= la[25:0] + {15'd0, g, 5'd0};
+        end
+      end
+    end
+endmodule

@@ -75,7 +75,8 @@ module crl_tex_filt
   output logic               o_ind,
   output logic [127:0]       o_d,
   output logic               itx_v,
-  output logic [95:0]        itx_d
+  output logic [95:0]        itx_d,
+  output logic               idle    // RTL.md 4.16: no word in S0 .. M2 or the output
 );
   localparam bit MB = R < T;  // bilinear CI one pipe a clock
   localparam int PW = PIPES > 1 ? $clog2(PIPES) : 1;
@@ -402,4 +403,8 @@ module crl_tex_filt
       for (int i = 0; i < 4; i++) itx_d[24*i +: 24] <= nob[i][31:8];
     end
   end
+  // idle: the bilinear pipes' 5 stages mirrored (bq)
+  logic [4:0] bq;
+  always_ff @(posedge clk) bq <= rst ? '0 : {bq[3:0], s2_v};
+  assign idle = !s0_v && !s1_v && !s2_v && bq == '0 && !m1_v && !m2_v && !o_v;
 endmodule

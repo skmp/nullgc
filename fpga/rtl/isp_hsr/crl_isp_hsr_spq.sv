@@ -16,7 +16,8 @@ module crl_isp_hsr_spq #(
   output logic         room,
   output logic         o_v,
   input  logic         o_rdy,
-  output logic [W-1:0] o_d
+  output logic [W-1:0] o_d,
+  output logic         emp   // no span in the ram , the read register or the output
 );
   logic [LG:0]    wp, rp, n;
   logic [W-1:0]   q;
@@ -28,6 +29,7 @@ module crl_isp_hsr_spq #(
   assign take = q_v && (!o_v || pop);
   assign re   = wp != rp && (!q_v || take);
   assign n    = wp - rp;
+  assign emp  = wp == rp && !q_v && !o_v;
 
   crl_isp_hsr_ram #(.W(W), .D(1 << LG)) u_m (
     .clk(clk), .we(push), .wa(wp[LG-1:0]), .wd(d), .re(re), .ra(rp[LG-1:0]), .rd(q));

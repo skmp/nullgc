@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 #sums fpga/synth/results/<key>.txt (synth.sh --save) against budget.txt into docs/fpga/AREA.md (RTL.md 8) . a module
 #w/o a result counts at its budget . a module's alm is the estimate w/ its mlabs as whole LABs (the mlab: line , RTL.md
-#9.1 : half an alm a cell is optimistic) ; the half alm total is given too . --check : exit 1 when a module or the total
-#is over
+#9.1 : half an alm a cell is optimistic) ; the half alm total is given too . status : over a budget (alm , m10k , dsp :
+#over) , past the done rule's levels (> 8) or fmax (< 80 MHz , RTL.md 6 item 3 : slow) , else ok . --check : exit 1 when a
+#module or the total is over
 import os, re, sys
 
 DEV = {'alm': 41910, 'm10k': 553, 'dsp': 112}
@@ -43,7 +44,10 @@ def main():
 		st = '-'
 		if have:
 			bad = [k for k in tot if u[k] > m['b'][k]]
-			st = 'over (%s)' % ' '.join(bad) if bad else 'ok'
+			lv = re.match(r'[\d.]+', r.get('levels', ''))
+			fm = re.match(r'[\d.]+', r.get('fmax', ''))
+			slow = (['levels'] if lv and float(lv.group(0)) > 8 else []) + (['fmax'] if fm and float(fm.group(0)) < 80 else [])
+			st = ' , '.join((['over (%s)' % ' '.join(bad)] if bad else []) + (['slow (%s)' % ' '.join(slow)] if slow else [])) or 'ok'
 			if bad:
 				over.append(m['key'])
 		cell = lambda k: '%d / %d' % (u[k], m['b'][k]) if have else '(%d)' % m['b'][k]
@@ -55,7 +59,8 @@ def main():
 	     'rerun the ledger after merging module branches). ALMs are the flow\'s estimate (RTL.md 9) with each MLAB as a',
 	     'whole LAB (the `mlab:` line of a result; RTL.md 9.1), which over-counts the logic Quartus packs. A module',
 	     'without a result counts at its budget, shown in brackets. fmax is',
-	     'nextpnr-mistral\'s approximate model, not a sign-off (RTL.md 9).', '',
+	     'nextpnr-mistral\'s approximate model, not a sign-off (RTL.md 9). Status: over a budget, slow when past the',
+	     'done rule\'s 8 LUT levels or under its 80 MHz (RTL.md 6, item 3), else ok.', '',
 	     '| Module | Wave | ALM used / budget | M10K | DSP | FF | LUT levels | fmax (nextpnr) | Status | What |',
 	     '|---|---|---|---|---|---|---|---|---|---|']
 	o += rows

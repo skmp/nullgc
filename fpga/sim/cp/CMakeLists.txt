@@ -1,0 +1,61 @@
+#cp (docs/fpga/RTL.md 6.12) : crl_cp alone , everything below it in c (cp_tb.cpp) : the golden vectors through mdl_cmd ,
+#random segments , the directed tests (errors , ring , soft reset , aperture , DBG)
+set(cp_rtl cp/crl_cp_pkg.sv common/crl_fifo.sv cp/crl_cp_ram.sv cp/crl_cp_bfifo.sv cp/crl_cp_mm.sv cp/crl_cp_ring.sv
+	cp/crl_cp_list.sv cp/crl_cp_rec.sv cp/crl_cp_st.sv cp/crl_cp_iss.sv cp/crl_cp_seq.sv cp/crl_cp_reg.sv cp/crl_cp.sv)
+crl_bench(cp_sim TOP crl_cp LINT cp_lint RTL ${cp_rtl} SRCS cp_tb.cpp)
+
+#the golden unit test's vectors (tests/gx_golden_test.cpp)
+add_test(NAME cp_unit COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --gold \"$2\"" sh
+	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/cp_unit.ngv $<TARGET_FILE:cp_sim>)
+set_tests_properties(cp_unit PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb gold .* : 0 failures")
+
+#random segments : stalls , long pipe / tile engine delays , ddr3 latency 20-200 w/ 30 % wait states , the guest byte
+#order forward and a small ring , big segments (340 tiles , many refs)
+foreach(c "s1|--rand 500 --seed 1 --stall 30" "long|--rand 200 --seed 2 --long" "lat|--rand 300 --seed 3 --lat 20:200 --wait 30"
+		"fwd|--rand 300 --seed 4 --fwd --ring 4096" "big|--rand 40 --seed 5 --big")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 a)
+	separate_arguments(a)
+	add_test(NAME cp_rand_${n} COMMAND cp_sim ${a})
+	set_tests_properties(cp_rand_${n} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb rand: .* : 0 failures")
+endforeach()
+add_test(NAME cp_directed COMMAND cp_sim --directed)
+add_test(NAME cp_directed_lat COMMAND cp_sim --directed --seed 7 --stall 20 --lat 20:200 --wait 30)
+set_tests_properties(cp_directed cp_directed_lat PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+	PASS_REGULAR_EXPRESSION "cp_tb directed: .* : 0 failures")
+
+#8 setup slots (the slot ring wraps , setup drains often)
+crl_bench(cp_s8 TOP crl_cp LINT cp_s8_lint RTL ${cp_rtl} SRCS cp_tb.cpp VARGS -GSETUP_SLOTS=8)
+target_compile_definitions(cp_s8 PRIVATE SETUP_SLOTS=8)
+add_test(NAME cp_s8_rand COMMAND cp_s8 --rand 300 --seed 8 --stall 20)
+set_tests_properties(cp_s8_rand PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb rand: .* : 0 failures")
+add_test(NAME cp_s8_unit COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --gold \"$2\" --lat 20:200 --wait 30" sh
+	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/cp_s8_unit.ngv $<TARGET_FILE:cp_s8>)
+set_tests_properties(cp_s8_unit PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb gold .* : 0 failures")
+
+#random initial registers and inputs
+crl_bench(cp_xr TOP crl_cp LINT cp_xr_lint RTL ${cp_rtl} SRCS cp_tb.cpp VARGS --x-initial unique)
+add_test(NAME cp_xr COMMAND cp_xr --rand 150 --seed 9 --stall 20 +verilator+rand+reset+2 +verilator+seed+9)
+add_test(NAME cp_xr_directed COMMAND cp_xr --directed --seed 10 +verilator+rand+reset+2 +verilator+seed+10)
+set_tests_properties(cp_xr cp_xr_directed PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+	PASS_REGULAR_EXPRESSION "cp_tb [a-z]*: .* : 0 failures")
+
+#homebrew frames through mdl_cmd (recorded at test time) : cube_tex , fbo (efb copies) , 3D_Light1 (many refs a tile) ,
+#the 240p suite's menu (many small segments)
+set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
+foreach(c "opengx/cube_tex/cube_tex|31|20:2|" "opengx/fbo/fbo|31|20:2|--fwd" "grrlib/3D_Light1/3D_Light1|31|20:2|--lat 20:200 --wait 30"
+		"240p/240pSuite-1.10b|141|60:2|--stall 20")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 dol)
+	list(GET c 1 nf)
+	list(GET c 2 fr)
+	list(GET c 3 a)
+	get_filename_component(n ${dol} NAME)
+	if(EXISTS ${NGC_HB}/${dol}.dol)
+		add_test(NAME cp_${n} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $5 --gx-golden \"$2\" --gx-golden-frames $6 \"$3\" > /dev/null && \"$4\" --gold \"$2\" $7" sh
+			$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/cp_${n}.ngv ${NGC_HB}/${dol}.dol
+			$<TARGET_FILE:cp_sim> ${nf} ${fr} "${a}")
+		set_tests_properties(cp_${n} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1200 PASS_REGULAR_EXPRESSION "cp_tb gold .* : 0 failures")
+	endif()
+endforeach()

@@ -82,7 +82,9 @@ module crl_tsp_att #(
   output logic          c_last,
   output logic [5:0]    c_prim,
   output logic [1:0]    c_slot,
-  output logic [3:0]    c_sm
+  output logic [3:0]    c_sm,
+  // RTL.md 4.16: no span in the input , the queue or the issue , no quad entry or coordinate task in flight
+  output logic          idle
 );
   // ------------------------------------------------------------------------------------------------ state
   logic [3:0] fogon, zt;
@@ -383,4 +385,18 @@ module crl_tsp_att #(
     if (rst) cf_cnt <= '0;
     else cf_cnt <= cf_cnt + (LG_CF + 1)'(go && t_need) - (LG_CF + 1)'(cf_pop);
   end
+
+  // idle: the spans queued (sq_n) and the quads whose last entry was issued and not taken at q (q_n) counted
+  logic [LG_SQ+1:0] sq_n;
+  logic [4:0]       q_n;
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      sq_n <= '0;
+      q_n  <= '0;
+    end else begin
+      sq_n <= sq_n + (LG_SQ + 2)'(acc) - (LG_SQ + 2)'(sq_pop);
+      q_n  <= q_n + 5'(go && q_need && sc[0] == two) - 5'(q_v && q_rdy);
+    end
+  end
+  assign idle = !l_v && !sd_v && sq_n == '0 && !s_v && q_n == 5'd0 && cf_cnt == '0;
 endmodule

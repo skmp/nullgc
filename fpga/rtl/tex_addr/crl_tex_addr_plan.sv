@@ -52,7 +52,8 @@ module crl_tex_addr_plan #(
   output logic                   rq_ind,
   output logic [3:0]             rq_mask,
   output logic [3:0][1:0][24:0]  rq_st,     // prev's copy: held while rq_v
-  output logic [4:0]             rq_nx      // the slot and map of the request out next clock
+  output logic [4:0]             rq_nx,     // the slot and map of the request out next clock
+  output logic                   idle       // no coordinate held , no step or request
 );
   localparam int CW = $clog2(CREDITS + 1);
 
@@ -330,6 +331,8 @@ module crl_tex_addr_plan #(
   end
   assign rq_nx = cpy ? {pq.slot, pq.mi} : {rq_slot, rq_mi};
   assign rel   = sd && r.last;
+  assign idle  = cb_full == 2'd0 && cb_rcv[0] == '0 && cb_rcv[1] == '0 && !gq_v && !r_v && !n_v && !p_v && !rq_v &&
+                !x_run && f_n == 2'd0;
   assign rel_b = r.b;
 
   always_ff @(posedge clk) begin
