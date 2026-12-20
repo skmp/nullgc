@@ -9,6 +9,10 @@
 #include "gc/gx/backend.h"
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
+#include "gc/host/pad_evdev.h"
+#ifndef __PSL1GHT__
+#include <signal.h>
+#endif
 #ifdef NGC_FRONTEND_SDL
 #include "frontend/sdl/sdl_frontend.h"
 #endif
@@ -37,6 +41,8 @@ static void usage()
 	printf("  --unthrottled       no realtime pacing in the window\n");
 	printf("  --pads N            standard controllers on ports 1..N (default 1)\n");
 	printf("  --input file        scripted pad input (see gc/host/pad_in.h)\n");
+	printf("  --pad-map file      evdev pads , the map (see gc/host/pad_evdev.h) , connects ports 1..the highest it maps\n");
+	printf("  --pad-evdev devs    evdev devices , paths joined by ',' , auto (every one the map names , default) or none\n");
 	printf("  --usbgecko          usb gecko in memory card slot b\n");
 	printf("  --rtc SECONDS       rtc at reset , seconds since 2000-01-01 (default : host time)\n");
 	printf("  --sram file         load/save the sram there\n");
@@ -277,6 +283,10 @@ int main(int argc, char* argv[])
 		}
 		else if (strcmp(a, "--input") == 0 && more)
 			cfg->input_file = argv[++i];
+		else if (strcmp(a, "--pad-map") == 0 && more)
+			cfg->pad_map = argv[++i];
+		else if (strcmp(a, "--pad-evdev") == 0 && more)
+			cfg->pad_evdev = argv[++i];
 		else if (strcmp(a, "--sram") == 0 && more)
 			cfg->sram_file = argv[++i];
 		else if (strcmp(a, "--disc") == 0 && more)
@@ -347,6 +357,23 @@ int main(int argc, char* argv[])
 	if (halt_invalid)
 		gc_set_halt_on_invalid(true);
 
+	//evdev pads : the map before the cpu runs (the ports it connects) , the reader after gc_start
+	bool evdev = cfg->pad_map || cfg->pad_evdev;
+	if (evdev)
+	{
+		bool pads_given = false;
+		for (int i = 1; i < argc; i++)
+			pads_given |= strcmp(argv[i], "--pads") == 0;
+		if (!pad_evdev_init(cfg->pad_map, cfg->pad_evdev))
+		{
+			pad_evdev_stop();
+			gc_term();
+			return 2;
+		}
+		if (!pads_given)
+			cfg->pads = pad_evdev_ports();
+	}
+
 #ifdef NGC_FRONTEND_SDL
 	bool sdl = !headless && sdl_frontend_init();
 #else
@@ -356,12 +383,45 @@ int main(int argc, char* argv[])
 	//emulation on its own thread , the window (if any) on this one
 	gc_start();
 
+	if (evdev && !pad_evdev_start(gc_stop))
+		printf("pad: can't start the evdev reader\n");
+#ifndef __PSL1GHT__
+	//headless : SIGINT / SIGTERM end the run like the end of it (the backend's term , the launcher's restore) ,
+	//a second one kills
+	struct sigaction sa_old[2];
+#ifdef NGC_FRONTEND_SDL
+	bool sig = !sdl;
+#else
+	bool sig = true;
+#endif
+	if (sig)
+	{
+		struct sigaction sa;
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = [](int) { gc_stop(); };//a store to cpu_running , signal safe
+		sa.sa_flags = SA_RESETHAND;
+		sigemptyset(&sa.sa_mask);
+		sigaction(SIGINT, &sa, &sa_old[0]);
+		sigaction(SIGTERM, &sa, &sa_old[1]);
+	}
+#endif
+
 #ifdef NGC_FRONTEND_SDL
 	if (sdl)
 		sdl_frontend_run();
 #endif
 
 	gc_waitend();
+
+#ifndef __PSL1GHT__
+	if (sig)
+	{
+		sigaction(SIGINT, &sa_old[0], 0);
+		sigaction(SIGTERM, &sa_old[1], 0);
+	}
+#endif
+	if (evdev)
+		pad_evdev_stop();
 
 	ngc_log("gc thead exited");
 
