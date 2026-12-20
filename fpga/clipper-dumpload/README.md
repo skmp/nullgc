@@ -9,15 +9,20 @@ on polly2-rtl's `driver/polly2_dumpload.c`.
 | File | What |
 |---|---|
 | `clipper_regs.h` | The register window (`COMMANDS.md` 2, `RTL.md` 4.10, 6.14) and the DDR3 layout (`COMMANDS.md` 3.2, `RTL.md` 7.5), plain C |
-| `clipper.h`, `clipper.cpp` | The ARM's side of a vector run: the start registers, INIT through DBG, MEM / DDR records, the ring (JUMP at the end, waits for RPTR), the STATUS.IDLE waits, every check, the XFB dumps, the frame times. `core_sim` links the same file, so the sequence that passes in Verilator is the one that runs on the board |
-| `clipper_hw.cpp` | The board's io: the lightweight bridge and the DDR3 window through `/dev/mem`, and the IRQ |
+| `clipper_drv.h`, `clipper_drv.cpp` | The driver, with no golden vector code: `clipper_io` (the core's bus), the start registers (`clipper_start`), the ring (`clipper_ring_cmd`: JUMP / NOP at the end, waits for RPTR), the STATUS.IDLE wait, SOFT_RESET, the state line. The vector run below and nullGC's clipper backend (`src/gc/gx/clipper/`, `docs/de10/BACKEND.md`) both sit on it |
+| `clipper.h`, `clipper.cpp` | The ARM's side of a vector run on the driver: INIT through DBG, MEM / DDR records, every check, the XFB dumps, the frame times. `core_sim` links the same file, so the sequence that passes in Verilator is the one that runs on the board |
+| `clipper_hw.cpp` | The board's io: the lightweight bridge and the DDR3 window through `/dev/mem`, and the IRQ. When `/dev/mem_wc` exists (mister-utils' `mem_wc.ko` loaded) the DDR3 window is mapped through it, write combining, as minicast maps its memory; the `dsb` before every register write is the barrier the doorbell needs |
 | `dumpload.cpp` | The program: its options, `--selftest`, the loop |
 | `main.cpp` | `main` for the board build |
 
-`core_sim` (`fpga/sim/core`) puts its own io (`sim_io`: the Verilated register port and the DDR3 model) and hooks
-(the model with `--model`, `--sr`) under the same `clipper_pass`. `core_sim --dumpload <args>` runs this program's
+`core_sim` (`fpga/sim/core`) puts its own io (`core_io.cpp`: the Verilated register port and the DDR3 model, shared
+with `nullGC_clipsim`) and hooks (the model with `--model`, `--sr`) under the same `clipper_pass`. `core_sim --dumpload <args>` runs this program's
 `main` logic on the Verilated core instead of `/dev/mem`. The output of `core_sim` itself is byte for byte what it
-was before the split, clock counts included.
+was before the splits (`clipper.cpp` out of `core_tb.cpp`, then `clipper_drv.cpp` out of `clipper.cpp`), clock counts
+included.
+
+`clipper_drv.cpp` and `clipper_hw.cpp` are also compiled into `ngc_core` on Linux (the top level `CMakeLists.txt`), so
+the armhf `nullGC_headless` needs none of `fpga/`; the `clipper` library takes them from there.
 
 ## Build
 

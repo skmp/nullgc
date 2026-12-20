@@ -47,6 +47,7 @@ struct gx_backend
 //the backends , gc_cfg.gx_backend picks one (--gx-backend name) , default sw
 extern gx_backend gx_be_null;
 extern gx_backend gx_be_sw;
+extern gx_backend gx_be_clipper;//clipper/ : clipper-rtl-lite , the de10-nano's fpga (--clipper-io)
 #ifdef NGC_GX_WEBGPU
 extern gx_backend gx_be_webgpu;//webgpu/
 extern gx_backend gx_be_cmp;//sw+webgpu

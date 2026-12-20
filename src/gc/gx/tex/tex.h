@@ -91,6 +91,8 @@ struct tex_map_src
 	u32 tlut;//ci : tlut tmem byte address | tlut format << 20
 };
 bool tex_map_get(const tex_ctx* t, u32 map, tex_map_src* out);
+//a ram map's reachable bytes [lo , hi) (every level , the cache's level walk : what a decode reads) , tmem : lo = hi = a
+void tex_map_ram_span(const tex_map_src* s, u32* lo, u32* hi);
 
 //golden vectors (sw/sw_gold.cpp , off the normal path) : called when the cache decodes a ram texture , w/ the
 //ram bytes it read [lo , hi)

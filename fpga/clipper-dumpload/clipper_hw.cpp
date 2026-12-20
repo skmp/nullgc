@@ -1,10 +1,12 @@
-//the board's io (clipper.h) : crl_board's lightweight bridge window and the core's ddr3 window mapped from /dev/mem w/
+//the board's io (clipper_drv.h) : crl_board's lightweight bridge window and the core's ddr3 window mapped from /dev/mem w/
 //O_SYNC , i.e. uncached : strongly ordered when the range isn't linux ram (README : /proc/iomem , mem=) , else normal
 //non-cacheable , where loads may pass each other : a dsb before each register write (COMMANDS.md 4.1) and after each
 //register read (STATUS.IDLE before the ddr3 reads it allows) . the window is device memory : no memcpy (unaligned accesses fault) ,
-//words when aligned , bytes else . after polly2-rtl driver/polly2_dumpload.c and driver/polly2_mmio.h (the mappings) ,
+//words when aligned , bytes else . /dev/mem_wc (mister-utils' mem_wc.ko , loaded) maps the ddr3 window write combining
+//(normal non-cacheable , stores posted) : the dsb before each register write is the one the doorbell needs (minicast
+//maps its vram the same way) . after polly2-rtl driver/polly2_dumpload.c and driver/polly2_mmio.h (the mappings) ,
 //driver/polly2/README.md (the irq as SIGUSR1)
-#include "clipper.h"
+#include "clipper_drv.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -13,6 +15,8 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+
+const char* clipper_hw_who = "clipper-dumpload";
 
 static void dsb()
 {
@@ -37,7 +41,7 @@ struct clipper_hw : clipper_io
 	{
 		if (pa < CLIPPER_DDR_BASE || n > CLIPPER_DDR_SPAN || pa - CLIPPER_DDR_BASE > CLIPPER_DDR_SPAN - n)
 		{
-			fprintf(stderr, "clipper-dumpload: ddr3 0x%08X (%u bytes) is outside the window 0x%08X-0x%08X\n", pa, n,
+			fprintf(stderr, "%s: ddr3 0x%08X (%u bytes) is outside the window 0x%08X-0x%08X\n", clipper_hw_who, pa, n,
 			        CLIPPER_DDR_BASE, CLIPPER_DDR_BASE + CLIPPER_DDR_SPAN - 1);
 			exit(3);
 		}
@@ -152,15 +156,24 @@ clipper_io* clipper_hw_open(const char* irq, double mhz)
 	int f = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
 	if (f < 0)
 	{
-		fprintf(stderr, "clipper-dumpload: /dev/mem : %s (root?)\n", strerror(errno));
+		fprintf(stderr, "%s: /dev/mem : %s (root?)\n", clipper_hw_who, strerror(errno));
 		return 0;
 	}
 	void* lw = mmap(0, CLIPPER_LW_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, f, CLIPPER_LW_BASE);
-	void* m = mmap(0, CLIPPER_DDR_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, f, CLIPPER_DDR_BASE);
+	//the ddr3 window write combining when mem_wc.ko is loaded , else uncached
+	void* m = MAP_FAILED;
+	int fw = open("/dev/mem_wc", O_RDWR | O_CLOEXEC);
+	if (fw >= 0)
+	{
+		m = mmap(0, CLIPPER_DDR_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, fw, CLIPPER_DDR_BASE);
+		close(fw);
+	}
+	if (m == MAP_FAILED)
+		m = mmap(0, CLIPPER_DDR_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, f, CLIPPER_DDR_BASE);
 	close(f);
 	if (lw == MAP_FAILED || m == MAP_FAILED)
 	{
-		fprintf(stderr, "clipper-dumpload: mmap : %s\n", strerror(errno));
+		fprintf(stderr, "%s: mmap : %s\n", clipper_hw_who, strerror(errno));
 		return 0;
 	}
 	clipper_hw* h = new clipper_hw;
@@ -182,7 +195,7 @@ clipper_io* clipper_hw_open(const char* irq, double mhz)
 		h->fd = open(irq, (h->uio ? O_RDWR : O_RDONLY) | O_CLOEXEC);
 		if (h->fd < 0)
 		{
-			fprintf(stderr, "clipper-dumpload: %s : %s\n", irq, strerror(errno));
+			fprintf(stderr, "%s: %s : %s\n", clipper_hw_who, irq, strerror(errno));
 			delete h;
 			return 0;
 		}

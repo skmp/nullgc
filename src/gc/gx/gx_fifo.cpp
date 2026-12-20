@@ -753,6 +753,8 @@ bool gx_init()
 		gx_be = &gx_be_sw;
 	else if (strcmp(b, "null") == 0)
 		gx_be = &gx_be_null;
+	else if (strcmp(b, "clipper") == 0)
+		gx_be = &gx_be_clipper;
 #ifdef NGC_GX_WEBGPU
 	else if (strcmp(b, "webgpu") == 0)
 		gx_be = &gx_be_webgpu;
@@ -767,7 +769,7 @@ bool gx_init()
 #endif
 	else
 	{
-		printf("gx: unknown backend '%s' (sw , null , webgpu , sw+webgpu)\n", b);
+		printf("gx: unknown backend '%s' (sw , null , clipper , webgpu , sw+webgpu)\n", b);
 		return false;
 	}
 	gx_be_failed = false;

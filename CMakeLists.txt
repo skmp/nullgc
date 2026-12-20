@@ -65,6 +65,14 @@ if(NOT NGC_GX_WEBGPU)
 	list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/gx/webgpu/")
 endif()
 list(APPEND NGC_CORE_SRC src/stdclass.cpp src/stdclass.h src/types.h src/basic_types.h)
+#the clipper backend's driver (gx/clipper/ , fpga/clipper-dumpload/clipper_drv.cpp : the ring , the waits ;
+#clipper_hw.cpp : /dev/mem) , linux : compiled in here , so the armhf release needs no fpga/ subdirectory
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	set(ngc_clip_dir ${CMAKE_SOURCE_DIR}/fpga/clipper-dumpload)
+	list(APPEND NGC_CORE_SRC ${ngc_clip_dir}/clipper_drv.cpp ${ngc_clip_dir}/clipper_hw.cpp)
+	file(GLOB ngc_clip_src CONFIGURE_DEPENDS src/gc/gx/clipper/*.cpp)
+	set_source_files_properties(${ngc_clip_src} PROPERTIES INCLUDE_DIRECTORIES ${ngc_clip_dir} COMPILE_DEFINITIONS NGC_CLIPPER_DRV=1)
+endif()
 
 #ipl rom fonts (tools/iplfont) , the committed yay0 blobs as c arrays , under the fonts' licenses (NOTICE)
 set(f_note_ansi "DejaVu Sans 2.37 , (c) 2003 Bitstream , Inc. , Bitstream Vera license (tools/iplfont/LICENSE.DejaVu)")

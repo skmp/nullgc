@@ -1,7 +1,7 @@
-//the ARM's side of a golden vector run (clipper.h) : core_sim's run , now shared w/ clipper-dumpload . commands queue in
-//the ring ; before a check , and before a write to memory a queued command may still read (MEM , DDR : the arenas
-//alternate , as the ARM's fences would) , it waits for STATUS.IDLE (polled every 256 clocks) . it never inserts a
-//command (a FENCE after a ZDEAD SEGMENT is an error 0x05)
+//the ARM's side of a golden vector run (clipper.h) : core_sim's run , now shared w/ clipper-dumpload , on the driver
+//(clipper_drv.cpp : the ring , the waits) . commands queue in the ring ; before a check , and before a write to memory a
+//queued command may still read (MEM , DDR : the arenas alternate , as the ARM's fences would) , it waits for STATUS.IDLE
+//(polled every 256 clocks) . it never inserts a command (a FENCE after a ZDEAD SEGMENT is an error 0x05)
 #include "clipper.h"
 #include "board/board_vi.h"
 #include <stdarg.h>
@@ -14,24 +14,13 @@
 #define TILES 340
 #define TMEM_SZ 0x100000u
 
-u64 clipper_ns()
-{
-	struct timespec t;
-	clock_gettime(CLOCK_MONOTONIC, &t);
-	return (u64)t.tv_sec * 1000000000ull + t.tv_nsec;
-}
-
 void clipper_init(clipper_run* r, clipper_io* io, const char* who)
 {
 	memset((void*)r, 0, sizeof(*r));
 	static clipper_hooks none;
-	r->io = io;
+	clipper_drv_init(r, io, who);
 	r->hk = &none;
-	r->who = who;
 	r->frames_max = ~0u;
-	r->max_clk = ~0ull;
-	r->gtop = CLIPPER_GTOP;
-	r->gsize = CLIPPER_GSIZE;
 }
 
 void clipper_mis(clipper_run* r, const char* f, ...)
@@ -47,12 +36,6 @@ void clipper_mis(clipper_run* r, const char* f, ...)
 	va_end(a);
 }
 
-static void hang(clipper_run* r, const char* what)
-{
-	printf("%s: clock %llu : %s : stopped\n", r->who, (unsigned long long)r->io->clk(), what);
-	r->nmis++;
-}
-
 static u32 efb_a(u32 t, bool z)
 {
 	return CLIPPER_EFB + (z ? 0x200000 : 0) + t * 4096;
@@ -60,10 +43,6 @@ static u32 efb_a(u32 t, bool z)
 static u32 rows(u32 t)
 {
 	return t >= 320 ? 16 : 32;
-}
-static u32 ctrl(clipper_run* r)
-{
-	return (r->fwd ? CLIPPER_CTRL_FWD : 0) | CLIPPER_CTRL_IRQ_EN;
 }
 
 //guest ram (COMMANDS.md 3.3) : guest order <-> the reversed (GUEST_FWD 0) or forward layout
@@ -91,116 +70,6 @@ static void grd(clipper_run* r, u32 pa, u8* b, u32 n)
 	r->io->mrd(r->gtop - pa - n, gtmp.data(), n);
 	for (u32 i = 0; i < n; i++)
 		b[i] = gtmp[n - 1 - i];
-}
-
-//============================================================ waits
-static void diag(clipper_run* r)
-{
-	clipper_io* io = r->io;
-	printf("%s: STATUS %08X , RPTR %X , WPTR %X , ERR_INFO %X , ERR_DATA %08X , FENCE_DONE %08X , PERF 0 %u\n", r->who,
-	       io->rd(CLIPPER_STATUS), io->rd(CLIPPER_RING_RPTR), io->rd(CLIPPER_RING_WPTR), io->rd(CLIPPER_ERR_INFO),
-	       io->rd(CLIPPER_ERR_DATA), io->rd(CLIPPER_FENCE_DONE), io->rd(CLIPPER_PERF(0)));
-}
-
-u32 clipper_wait_idle(clipper_run* r)
-{
-	clipper_io* io = r->io;
-	u64 t0 = io->clk();
-	for (;;)
-	{
-		u32 s = io->rd(CLIPPER_STATUS);
-		if (s & (CLIPPER_ST_IDLE | CLIPPER_ST_ERROR))
-		{
-			r->pend = false;
-			if ((s & CLIPPER_ST_ERROR) && r->err_reset && !r->stop)
-			{
-				hang(r, "ERROR");
-				diag(r);
-				r->stop = true;
-			}
-			return s;
-		}
-		io->wait(256);
-		if (io->clk() - t0 > 200000000ull || io->clk() > r->max_clk)
-		{
-			char b[96];
-			snprintf(b, sizeof(b), "never idle (STATUS %08X , RPTR %X)", s, io->rd(CLIPPER_RING_RPTR));
-			hang(r, b);
-			if (r->err_reset)
-				diag(r);
-			r->stop = true;
-			return s;
-		}
-	}
-}
-
-bool clipper_soft_reset(clipper_run* r)
-{
-	clipper_io* io = r->io;
-	u64 t0 = io->clk();
-	io->wr(CLIPPER_CTRL, CLIPPER_CTRL_SOFT_RESET | ctrl(r));
-	while (io->clk() - t0 < 400000)
-	{
-		if (io->rd(CLIPPER_STATUS) & CLIPPER_ST_IDLE)
-			return true;
-		io->wait(64);
-	}
-	return false;
-}
-
-//============================================================ the ring
-static void ring_room(clipper_run* r, u32 nb)
-{
-	//free bytes : one word kept empty (RPTR == WPTR is empty) . an error , or RPTR still for 200 M clocks : stopped
-	clipper_io* io = r->io;
-	u64 t0 = io->clk();
-	for (;;)
-	{
-		u32 fr = (r->rp - r->wp - 4) & (CLIPPER_RING_SZ - 1);
-		if (fr >= nb)
-			return;
-		io->wait(256);
-		u32 rp = io->rd(CLIPPER_RING_RPTR), s = io->rd(CLIPPER_STATUS);
-		if (rp != r->rp)
-			t0 = io->clk();
-		r->rp = rp;
-		if (s & CLIPPER_ST_ERROR)
-		{
-			hang(r, "ERROR w/ the ring full");
-			diag(r);
-			r->stop = true;
-			return;
-		}
-		if (io->clk() - t0 > 200000000ull || io->clk() > r->max_clk)
-		{
-			hang(r, "the ring never drained");
-			diag(r);
-			r->stop = true;
-			return;
-		}
-	}
-}
-static void ring_cmd(clipper_run* r, const u32* w, u32 n)
-{
-	clipper_io* io = r->io;
-	//a ZDEAD SEGMENT : room for the COPY after it too (a JUMP between them is an error 0x05)
-	u32 nr = n + (n == 9 && w[0] >> 24 == GV_OP_SEGMENT && (w[7] >> 31) ? 15 : 0);
-	if (r->wp + nr * 4 > CLIPPER_RING_SZ)
-	{
-		//a JUMP to 0 , or a NOP when only a word is left
-		ring_room(r, CLIPPER_RING_SZ - r->wp + n * 4);
-		u32 j[2] = { GV_CMD_HDR(GV_OP_JUMP, 0, 1), 0 }, nop = GV_CMD_HDR(GV_OP_NOP, 0, 0);
-		if (CLIPPER_RING_SZ - r->wp >= 8)
-			io->mwr(CLIPPER_RING + r->wp, j, 8);
-		else
-			io->mwr(CLIPPER_RING + r->wp, &nop, 4);
-		r->wp = 0;
-	}
-	ring_room(r, n * 4);
-	io->mwr(CLIPPER_RING + r->wp, w, n * 4);
-	r->wp = (r->wp + n * 4) & (CLIPPER_RING_SZ - 1);
-	io->wr(CLIPPER_RING_WPTR, r->wp);
-	r->pend = true;
 }
 
 //============================================================ the tile state (DBG target 2)
@@ -361,17 +230,7 @@ int clipper_pass(clipper_run* r, const char* path)
 		return 2;
 	}
 	//start (COMMANDS.md 12.1) : the registers , the reset's tile state pass , INIT , RUN
-	io->wr(CLIPPER_CTRL, 0);
-	io->wr(CLIPPER_RING_BASE, CLIPPER_RING);
-	io->wr(CLIPPER_RING_SIZE, CLIPPER_RING_SZ);
-	io->wr(CLIPPER_FENCE_ADDR, CLIPPER_FENCE);
-	io->wr(CLIPPER_GUEST_TOP, r->gtop);
-	io->wr(CLIPPER_GUEST_SIZE, r->gsize);
-	io->wr(CLIPPER_TMEM_BASE, CLIPPER_TMEM);
-	io->wr(CLIPPER_EFB_BASE, CLIPPER_EFB);
-	io->wr(CLIPPER_CTRL, ctrl(r));
-	io->wr(CLIPPER_IRQ_MASK, 3);
-	clipper_wait_idle(r);
+	clipper_start(r);
 	gold_rec rc;
 	u32 si_flags = 0, fence = 0;
 	bool init = false, fenced = false, end = false, cut = false;//cut : --frames / --max-clk ended the run
@@ -421,7 +280,7 @@ int clipper_pass(clipper_run* r, const char* path)
 			hk->init(&rc, tm, ring);
 			if (!init)
 			{
-				io->wr(CLIPPER_CTRL, CLIPPER_CTRL_RUN | ctrl(r));
+				io->wr(CLIPPER_CTRL, CLIPPER_CTRL_RUN | clipper_ctrl(r));
 				r->run_clk = io->clk();
 				hk->run();
 				if (r->frame_wait)
@@ -461,7 +320,7 @@ int clipper_pass(clipper_run* r, const char* path)
 				fenced = true;
 			}
 			hk->cmd(rc.w, rc.n);
-			ring_cmd(r, rc.w, rc.n);
+			clipper_ring_cmd(r, rc.w, rc.n);
 			xfb x;
 			if (op == GV_OP_COPY && rc.n >= 15 && xfb_get(rc.w + 1, &x))
 			{
