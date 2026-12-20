@@ -1,0 +1,206 @@
+//clipper-load : loads a clipper-rtl-lite rbf into the DE10-Nano's FPGA from the HPS's Linux (docs/fpga/BOARD.md 9.3),
+//through the FPGA manager's registers on /dev/mem, w/o the MiSTer main program (stop it first: it owns the FPGA
+//otherwise). In order:
+//  1. the core held in reset (FPGA manager gpo bits 31:30 = 01: crl_de10's handshake; the F2SDRAM terminator ends
+//     any burst), 10 ms;
+//  2. the bridges into reset (rstmgr brgmodrst), hidden (l3 remap), the FPGA-to-SDRAM ports' resets held (sdr
+//     fpgaportrst);
+//  3. the FPGA manager: HPS drives the configuration, the width and clock ratio for the board's MSEL, nCONFIG pulled
+//     (reset phase), released (configuration phase), the rbf written to the data port, CONF_DONE awaited, DCLKs for
+//     the initialization, user mode awaited, the pins handed back;
+//  4. the bridges out of reset and visible (l3 remap), the FPGA-to-SDRAM ports out of reset (sdr fpgaportrst);
+//  5. the core released (gpo 00, then 10).
+//Register addresses and fields from the Cyclone V HPS technical reference manual (fpgamgr, rstmgr, l3regs, sdr).
+//  arm-linux-gnueabihf-gcc -O2 -o clipper-load clipper-load.c
+//  clipper-load clipper.rbf     (as root)
+//  clipper-load --reset         (only steps 1 and 5: crl_core and the board's logic reset, the bitstream kept)
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#define FPGAMGR 0xFF706000u//stat 0x00, ctrl 0x04, dclkcnt 0x08, dclkstat 0x0C, gpo 0x10, gpi 0x14; mon at 0x800
+#define FPGAMGR_DATA 0xFFB90000u
+#define RSTMGR 0xFFD05000u//brgmodrst 0x1C
+#define L3REGS 0xFF800000u//remap 0x00
+#define SDR 0xFFC25000u//fpgaportrst 0x080
+
+#define ST_MODE(s) ((s) & 7u)
+#define ST_MSEL(s) (((s) >> 3) & 0x1Fu)
+#define M_RESET 1u
+#define M_CFG 2u
+#define M_USER 4u
+#define C_EN (1u << 0)
+#define C_NCONFIGPULL (1u << 2)
+#define C_CDRATIO(x) ((x) << 6)
+#define C_AXICFGEN (1u << 8)
+#define C_CFGWDTH32 (1u << 9)
+#define MON_EOI 0x84Cu
+#define MON_EXT 0x850u//bit 0 nSTATUS, bit 1 CONF_DONE, bit 2 INIT_DONE
+
+static volatile uint32_t* map(int fd, uint32_t pa)
+{
+	void* p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, pa);
+	if (p == MAP_FAILED)
+	{
+		perror("clipper-load: mmap");
+		exit(1);
+	}
+	return (volatile uint32_t*)p;
+}
+static void ms(int n)
+{
+	struct timespec t = { n / 1000, (n % 1000) * 1000000L };
+	nanosleep(&t, 0);
+}
+//polls until (*r & mask) == want, up to n ms
+static int wait_for(volatile uint32_t* r, uint32_t mask, uint32_t want, int n)
+{
+	for (int i = 0; i < n * 10; i++)
+	{
+		if ((*r & mask) == want)
+			return 0;
+		usleep(100);
+	}
+	return -1;
+}
+
+//the core's reset through the handshake: 01 asserts, 00 -> 10 releases
+static void core_reset(volatile uint32_t* fm, int on)
+{
+	uint32_t g = fm[0x10 / 4] & 0x3FFFFFFFu;
+	if (on)
+		fm[0x10 / 4] = g | 0x40000000u;
+	else
+	{
+		fm[0x10 / 4] = g;
+		ms(1);
+		fm[0x10 / 4] = g | 0x80000000u;
+	}
+}
+
+int main(int argc, char** argv)
+{
+	if (argc != 2)
+	{
+		fprintf(stderr, "usage: clipper-load file.rbf | --reset\n");
+		return 2;
+	}
+	int fd = open("/dev/mem", O_RDWR | O_SYNC);
+	if (fd < 0)
+	{
+		perror("clipper-load: /dev/mem");
+		return 1;
+	}
+	volatile uint32_t* fm = map(fd, FPGAMGR);
+	if (!strcmp(argv[1], "--reset"))
+	{
+		core_reset(fm, 1);
+		ms(10);
+		core_reset(fm, 0);
+		printf("clipper-load: core reset\n");
+		return 0;
+	}
+	FILE* f = fopen(argv[1], "rb");
+	if (!f)
+	{
+		perror("clipper-load: rbf");
+		return 1;
+	}
+	fseek(f, 0, SEEK_END);
+	long n = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	uint32_t* rbf = calloc((size_t)(n + 3) / 4 + 1, 4);
+	if (!rbf || fread(rbf, 1, (size_t)n, f) != (size_t)n)
+	{
+		fprintf(stderr, "clipper-load: cannot read %s\n", argv[1]);
+		return 1;
+	}
+	fclose(f);
+	volatile uint32_t* fd_data = map(fd, FPGAMGR_DATA);
+	volatile uint32_t* rm = map(fd, RSTMGR);
+	volatile uint32_t* l3 = map(fd, L3REGS);
+	volatile uint32_t* sdr = map(fd, SDR);
+
+	uint32_t st = fm[0];
+	uint32_t msel = ST_MSEL(st);
+	printf("clipper-load: %s, %ld bytes, msel %u, mode %u\n", argv[1], n, msel, ST_MODE(st));
+	//msel: bit 3 the 32-bit width; bits 0-1: 0 plain (x1), 1 AES (x2 / x4), 2 AES or compressed (x4 / x8)
+	uint32_t w32 = (msel & 8u) != 0, cd;
+	switch (msel & 3u)
+	{
+	case 0:
+		cd = 0;
+		break;
+	case 1:
+		cd = w32 ? 2 : 1;
+		break;
+	case 2:
+		cd = w32 ? 3 : 2;
+		break;
+	default:
+		fprintf(stderr, "clipper-load: msel %u is not a passive parallel mode\n", msel);
+		return 1;
+	}
+
+	//1, 2: the core, then the bridges into reset
+	if (ST_MODE(st) == M_USER)
+	{
+		core_reset(fm, 1);
+		ms(10);
+	}
+	rm[0x1C / 4] = 7;
+	l3[0] = 1;
+	sdr[0x80 / 4] = 0;
+
+	//3: configuration
+	uint32_t c = C_EN | C_CDRATIO(cd) | (w32 ? C_CFGWDTH32 : 0);
+	fm[1] = c;
+	fm[1] = c | C_NCONFIGPULL;
+	if (wait_for(fm, 7, M_RESET, 1000))
+	{
+		fprintf(stderr, "clipper-load: no reset phase (stat 0x%08x)\n", fm[0]);
+		return 1;
+	}
+	fm[1] = c;
+	if (wait_for(fm, 7, M_CFG, 1000))
+	{
+		fprintf(stderr, "clipper-load: no configuration phase (stat 0x%08x)\n", fm[0]);
+		return 1;
+	}
+	fm[MON_EOI / 4] = 0xFFF;
+	fm[1] = c | C_AXICFGEN;
+	for (long i = 0; i < (n + 3) / 4; i++)
+		*fd_data = rbf[i];
+	if (wait_for(fm + MON_EXT / 4, 3, 3, 1000))
+	{
+		fprintf(stderr, "clipper-load: no CONF_DONE (mon 0x%08x): not an rbf for this device / msel?\n", fm[MON_EXT / 4]);
+		fm[1] = c & ~C_EN;
+		return 1;
+	}
+	fm[1] = c;
+	fm[0x0C / 4] = 1;//dcntdone cleared
+	fm[0x08 / 4] = 4;
+	wait_for(fm + 0x0C / 4, 1, 1, 100);
+	if (wait_for(fm, 7, M_USER, 1000))
+	{
+		fprintf(stderr, "clipper-load: not in user mode (stat 0x%08x)\n", fm[0]);
+		fm[1] = c & ~C_EN;
+		return 1;
+	}
+	fm[1] = c & ~(C_EN | C_AXICFGEN);
+
+	//4: the bridges (lightweight, HPS-to-FPGA, FPGA-to-HPS) and the FPGA-to-SDRAM ports
+	rm[0x1C / 4] = 0;
+	l3[0] = 0x19;//mpuzero, hps2fpga and lwhps2fpga visible
+	sdr[0x80 / 4] = 0x3FFF;
+	//5: the core
+	core_reset(fm, 0);
+	printf("clipper-load: user mode; bridges and fpga2sdram ports out of reset, core released\n");
+	free(rbf);
+	return 0;
+}

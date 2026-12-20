@@ -29,7 +29,8 @@ add_test(NAME board_xr COMMAND board_xr --lw --irq --vi 320:240:0:1 --aud 300 --
 set_tests_properties(board_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 #crl_de10 (quartus only) against the stub atoms
 add_test(NAME de10_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} -GCORE_STUB=1 --top-module crl_de10
-	board/stub/crl_de10_stub.sv board/crl_board_rsync.sv ${BOARD_RTL} board/crl_de10.sv WORKING_DIRECTORY ${CRL_RTL})
+	board/stub/crl_de10_stub.sv board/crl_board_rsync.sv board/crl_de10_term.sv board/crl_de10_adv.sv ${BOARD_RTL}
+	board/crl_de10.sv WORKING_DIRECTORY ${CRL_RTL})
 set_tests_properties(de10_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120)
 #the underrun : DDR3 latency 40 us , VI_STATUS bit 16 must be set , and cleared by a read
 add_test(NAME board_vi_urun COMMAND board_sim --vi 640:480:0:0 --lat 4000:4000 --wait 50 --urun)
@@ -59,3 +60,12 @@ foreach(e "cube_tex|opengx/cube_tex/cube_tex.dol|31|20:2" "240p_menu|240p/240pSu
 		set_tests_properties(board_xfb_${t} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 	endif()
 endforeach()
+#crl_de10's own parts : the f2sdram terminator under random resets , the ADV7513's I2C setup
+crl_bench(term_sim TOP crl_de10_term RTL board/crl_de10_term.sv SRCS term_tb.cpp)
+add_test(NAME de10_term COMMAND term_sim --iters 300000 --stall 30)
+set_tests_properties(de10_term PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
+add_test(NAME de10_term_nostall COMMAND term_sim --iters 100000 --stall 0 --seed 7)
+set_tests_properties(de10_term_nostall PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
+crl_bench(adv_sim TOP crl_de10_adv RTL board/crl_de10_adv.sv SRCS adv_tb.cpp)
+add_test(NAME de10_adv COMMAND adv_sim)
+set_tests_properties(de10_adv PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "adv_sim: .* : 0 failures")
