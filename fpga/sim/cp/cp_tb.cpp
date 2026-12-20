@@ -243,6 +243,10 @@ struct teop
 };
 static teop te;
 static u32 kl, ks;//LOADs , STOREs this segment
+static u32 te_k;//the LOAD's table entry
+static std::vector<u64> t_rdy;//per table entry : the clock its buffer is ready for the z port (LOAD's te_tbf , else
+//BEGIN's fill done) ; ~0 not yet . its refs and eot only after it
+static u64 sw0;//swaps at the segment's start
 
 //---- the copy
 struct cact
@@ -270,8 +274,10 @@ static bool inv_chk = true;
 static u16 tl[4096];
 static bool tl_k[4096];
 
-//---- wr_idle : low a few clocks after a write beat
+//---- wr_idle : low a few clocks after a write beat (now and then many : mem's queue behind other masters)
 static u32 wr_busy;
+static bool wri_p;//wr_idle in the clock before
+static bool wr_slow;//every write 20-80 clocks (the directed wr_idle tests)
 
 //---- the register port
 static bool rg_on, rg_wr_, rg_taken, rg_got;
@@ -332,6 +338,7 @@ static void step()
 	V->m_rv = o.rv;
 	for (u32 i = 0; i < 4; i++)
 		V->m_rd_d[i] = o.rd[i];
+	wri_p = V->wr_idle;
 	V->wr_idle = wr_busy == 0;
 	//pipe
 	V->pf_rdy = !R.pct(stall) && fq.size() < 24;
@@ -448,8 +455,11 @@ static void step()
 	for (u32 i = 0; i < 4; i++)
 		in.wd[i] = V->m_wd[i];
 	in.be = V->m_be;
+	if (in.wr && !o.wait && in.a == FENCE_A >> 4 && wr_busy)
+		fail("the fence word written before the earlier writes were taken");
 	if (in.wr && !o.wait)
-		wr_busy = R.u32n(4) + 1;
+		wr_busy = wr_slow ? 20 + R.u32n(60) : R.pct(10) ? R.u32n(64) + 1
+		                                                : R.u32n(4) + 1;
 	else if (wr_busy)
 		wr_busy--;
 	//setup store data (issued 2 clocks ago)
@@ -478,6 +488,12 @@ static void step()
 	bool rg_v = V->rg_rdv;
 	u32 rg_d = V->rg_rd_d;
 	bool srst_s = V->srst;
+	//the order rules of wr_idle (RTL.md 6.12 , COMMANDS.md 7.6) : a command retires , a COPY starts , the fence word
+	//is written only after every earlier write beat was taken
+	if (V->dbg_ev_v && V->dbg_ev_end && !wri_p)
+		fail("a command (op %02X) retired before wr_idle", V->dbg_ev_op);
+	if (cy && cy_w.empty() && !wri_p)
+		fail("a COPY started before wr_idle");
 
 	//---- the edge
 	D->post(in);
@@ -557,6 +573,8 @@ static void step()
 		p.x = 0;
 		if (pf_fl && pf_eot)
 			fail("pf_flush w/ pf_eot");
+		if (p.kind != 2 && seg_on && ie < xt.size() && ie < t_rdy.size() && (t_rdy[ie] == ~0ull || t_rdy[ie] >= now - 1))
+			fail("tile %u : a%s before its tile was loaded", xt[ie].t, p.kind ? "n eot" : " ref");
 		if (p.kind == 1)
 		{
 			if (!seg_on)
@@ -669,7 +687,11 @@ static void step()
 			if (st_tbf)
 				fail("BEGIN while a STORE reads the other buffer");
 			if (!seg_on || kb >= xt.size())
+			{
 				fail("a BEGIN not expected");
+				if (tc_cc || tc_zc)
+					busy_to = now + 1 + R.u32n(longd ? 256 : 32);
+			}
 			else
 			{
 				const mdl_tst& s = xt[kb].pre;
@@ -677,11 +699,13 @@ static void step()
 				if (tc_cc != cc || tc_zc != s.zpend || tc_cv != (s.cval & 0xFFFFFF) || tc_zv != (s.zval & 0xFFFFFF))
 					fail("tile %u BEGIN : cc %u cv %06X zc %u zv %06X , expected %u %06X %u %06X", xt[kb].t, tc_cc, tc_cv, tc_zc,
 					     tc_zv, cc, s.cval, s.zpend, s.zval);
+				if (tc_cc || tc_zc)
+					busy_to = now + 1 + R.u32n(longd ? 256 : 32);
+				if (!xt[kb].load() && kb < t_rdy.size())
+					t_rdy[kb] = tc_cc || tc_zc ? busy_to : now - 1;
 				kb++;
 				n_tiles++;
 			}
-			if (tc_cc || tc_zc)
-				busy_to = now + 1 + R.u32n(longd ? 256 : 32);
 		}
 	}
 	//the tile engine
@@ -690,6 +714,8 @@ static void step()
 		te.tbf_done = true;
 		if (te.op == 1)
 			st_tbf = false;
+		if (te.op == 0 && seg_on && te_k < t_rdy.size())
+			t_rdy[te_k] = now - 1;
 	}
 	if (te_done_p)
 		te.on = false;
@@ -710,6 +736,7 @@ static void step()
 				fail("a LOAD not expected (tile %u)", te_t);
 			else
 			{
+				te_k = kl;
 				const xtile& t = xt[kl++];
 				const mdl_tst& s = t.pre;
 				bool cc = s.cpend && s.cmask == 0xFFFFFF;
@@ -1143,6 +1170,7 @@ static int gold(const char* path)
 	static mdl_tst ts0[MDL_TILES];
 	static u32 tc[1024], tz[1024];
 	bool init = false;
+	u32 g_cp = 0, g_tm = 0, pc0 = reg_rd(R_PERF + 26), pt0 = reg_rd(R_PERF + 27);
 	while (gold_next(&g, &r) && !M->err && nfail < 30 && !(reg_rd(R_STATUS) & 4))
 	{
 		n_rec++;
@@ -1205,6 +1233,8 @@ static int gold(const char* path)
 				seg_sb = r.w[3];
 				seg_n = (u32)xt.size();
 				ie = ir_ = kb = kl = ks = 0;
+				t_rdy.assign(seg_n, ~0ull);
+				sw0 = swaps;
 				n_segs++;
 			}
 			if (cmd_copy)
@@ -1272,6 +1302,11 @@ static int gold(const char* path)
 			u32 st = dut_cmd(r.w, r.n);
 			cmd_copy = false;
 			u32 de = st >> 8 & 0xFF;
+			if (!de)
+			{
+				g_cp += op == GV_OP_COPY;
+				g_tm += op == GV_OP_PRELOAD || op == GV_OP_TLUT_LOAD;
+			}
 			if (de != M->err)
 			{
 				fail("record %u (op %02X) : dut error 0x%02X (ERR_INFO %X , ERR_DATA %08X) , model 0x%02X (%s)", n_rec, op, de,
@@ -1283,8 +1318,9 @@ static int gold(const char* path)
 			}
 			if (seg_on)
 			{
-				if (ie != seg_n + 1 || kb != seg_n || ks != seg_n || swaps == 0)
-					fail("segment : %u eots , %u BEGINs , %u STOREs of %u tiles", ie, kb, ks, seg_n);
+				if (ie != seg_n + 1 || kb != seg_n || ks != seg_n || swaps - sw0 != seg_n + 1)
+					fail("segment : %u eots , %u BEGINs , %u STOREs , %llu SWAPs of %u tiles", ie, kb, ks,
+					     (unsigned long long)(swaps - sw0), seg_n);
 				seg_on = false;
 			}
 			if (cy_st != 0 && op == GV_OP_COPY)
@@ -1431,6 +1467,8 @@ static int gold(const char* path)
 	}
 	if (!init)
 		fail("no INIT record");
+	if (reg_rd(R_PERF + 26) - pc0 != g_cp || reg_rd(R_PERF + 27) - pt0 != g_tm)
+		fail("PERF 26 / 27 : %u copies , %u TMEM loads ; expected %u %u", reg_rd(R_PERF + 26) - pc0, reg_rd(R_PERF + 27) - pt0, g_cp, g_tm);
 	//the end : every tile state , then every tile
 	cmp_ts(M->ts, "at the end");
 	u32 nb = 0;
@@ -1728,12 +1766,15 @@ static void seg_begin(const u32* cmd)
 	seg_sb = cmd[3];
 	seg_n = (u32)xt.size();
 	ie = ir_ = kb = kl = ks = 0;
+	t_rdy.assign(seg_n, ~0ull);
+	sw0 = swaps;
 	n_segs++;
 }
 static void seg_end()
 {
-	if (ie != seg_n + 1 || kb != seg_n || ks != seg_n)
-		fail("segment : %u eots , %u BEGINs , %u STOREs of %u tiles", ie, kb, ks, seg_n);
+	if (ie != seg_n + 1 || kb != seg_n || ks != seg_n || swaps - sw0 != seg_n + 1)
+		fail("segment : %u eots , %u BEGINs , %u STOREs , %llu SWAPs of %u tiles", ie, kb, ks, (unsigned long long)(swaps - sw0),
+		     seg_n);
 	seg_on = false;
 	for (const xtile& x : xt)
 	{
@@ -2079,7 +2120,8 @@ static int directed_t()
 		mdl_cmd(MX, er, 1);
 		u32 st = dut_cmd(er, 1);
 		cmp_tmem(MX->tmem, "EFB_RESET");
-		for (u32 i = 0; i < 60 && nfail < 30 && !(st & 4); i++)
+		u32 tm0 = reg_rd(R_PERF + 27), ntm = 0;
+		for (u32 i = 0; i < 60 && nfail < 30 && !(st & 4); i++, ntm++)
 		{
 			u32 w[5], n;
 			u32 pa = R.pct(10) ? GSIZE - 32 * R.u32n(64) : R.pct(5) ? GSIZE + 32 * R.u32n(64)
@@ -2136,6 +2178,8 @@ static int directed_t()
 				}
 			}
 		}
+		if (reg_rd(R_PERF + 27) - tm0 != ntm)
+			fail("PERF 27 : %u TMEM loads , expected %u", reg_rd(R_PERF + 27) - tm0, ntm);
 		mdl_term(MX);
 	}
 	//---- DBG : tile states written and read back
@@ -2211,6 +2255,71 @@ static int directed_t()
 		reg_wr(R_APD, 0);
 		if ((reg_rd(R_APA) & 0x3FF) != 7)
 			fail("AUTOINC : x %u", reg_rd(R_APA) & 0x3FF);
+	}
+	//---- wr_idle : an aperture poke (a FLUSH and its word) between two commands , then at once a FENCE (its word only
+	//after every earlier write was taken) , a COPY (after wr_idle) or a MARK (retired at wr_idle) ; PERF 0 (busy clocks : not while idle , every
+	//EFB_RESET clock) , 26 (copies)
+	{
+		dut_reset_regs();
+		u32 b0 = reg_rd(R_PERF + 0);
+		clocks(500);
+		reg_rd(R_STATUS);
+		u32 b1 = reg_rd(R_PERF + 0);
+		if (b1 != b0)
+			fail("PERF 0 : %u busy clocks while idle", b1 - b0);
+		u32 c0 = reg_rd(R_PERF + 26), ncp = 0;
+		u64 k0 = T->clk;
+		wr_slow = true;
+		for (u32 i = 0; i < 24 && nfail < 30; i++)
+		{
+			u32 er[1] = { GV_CMD_HDR(GV_OP_EFB_RESET, 0, 0) };
+			ring_put(er, 1);
+			u32 kd = R.u32n(10);
+			bool cpy = kd < 4;
+			if (kd >= 8)
+			{
+				u32 mk[2] = { GV_CMD_HDR(GV_OP_MARK, 0, 1), i };
+				ring_put(mk, 2);
+			}
+			else if (cpy)
+			{
+				u32 cp[15] = { GV_CMD_HDR(GV_OP_COPY, 0, 14), 0x49000000, 0x4A000000, 0x4B000000, 0x4D000000, 0x4E000000, 0x4F000000,
+				               0x50000000, 0x51000000, 0x53000000, 0x54000000, 0x43000000, 0x41000000, 0x40000010, 0x52000800 };
+				ring_put(cp, 15);
+				cy_x.assign(cp + 1, cp + 15);
+				cy_w.clear();
+				cy_act.clear();
+				cy_ram.clear();
+				cy_tiles.clear();
+				cy_st = 1;
+				ncp++;
+			}
+			else
+			{
+				u32 f[2] = { GV_CMD_HDR(GV_OP_FENCE, 0, 1), 0x5000 + i };
+				ring_put(f, 2);
+			}
+			inv_chk = false;
+			ring_go();
+			clocks(400);//EFB_RESET runs : the poke waits for its end
+			reg_wr(R_APA, R.u32n(640) | R.u32n(528) << 10 | R.u32n(2) << 20);
+			reg_wr(R_APD, (u32)R.next());
+			u32 st = wait_idle();
+			inv_chk = true;
+			if (st & 4)
+				fail("a poke between commands : error 0x%02X", st >> 8 & 0xFF);
+			if (cpy && cy_st != 0)
+				fail("a poke then a COPY : the copy didn't finish");
+			if (kd >= 4 && kd < 8 && (reg_rd(R_FDONE) != 0x5000 + i || D->r32(FENCE_A) != 0x5000 + i))
+				fail("a poke then a FENCE : FENCE_DONE %08X , word %08X , expected %08X", reg_rd(R_FDONE), D->r32(FENCE_A), 0x5000 + i);
+		}
+		wr_slow = false;
+		u32 b2 = reg_rd(R_PERF + 0), c1 = reg_rd(R_PERF + 26);
+		if (b2 - b1 < 24 * 65536 || b2 - b1 > T->clk - k0)
+			fail("PERF 0 : %u busy clocks for 24 EFB_RESETs in %llu clocks", b2 - b1, (unsigned long long)(T->clk - k0));
+		if (c1 - c0 != ncp)
+			fail("PERF 26 : %u copies , expected %u", c1 - c0, ncp);
+		cy_st = 0;
 	}
 	//---- DBG : the copy ring , the TLUT , other targets
 	{
