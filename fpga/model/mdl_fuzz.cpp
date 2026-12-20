@@ -707,6 +707,48 @@ static void fuzz_tev(u32 iters)
 	tev_destroy(tv);
 }
 
+//a copy's random registers , for a ram of rsz bytes (fuzz_copy , the copy exports) . npe : the efb formats drawn
+//besides z (fuzz_copy 0-1 : the sw renderer copies rgb565 w/ its rgb565_z16 taps , not the model's ; the rtl bench 0-2)
+static void rcopy(gx_snap* st, u32 rsz, u32 npe)
+{
+	memset(st, 0, sizeof(*st));
+	u32 x0 = rn(8) ? rn(640) : rn(1024), y0 = rn(8) ? rn(528) : rn(1024);
+	u32 w = rn(4) ? 1 + rn(64) : 1 + rn(rn(2) ? 640 : 1024), h = rn(4) ? 1 + rn(64) : 1 + rn(rn(2) ? 528 : 1024);
+	bool tall = !rn(16);//the line position's last bit
+	if (tall)
+		w = 1 + rn(16), h = 1024;
+	u32 dst = rn(8) ? rn(rsz) & ~31u : rsz - (rn(256) << 5);
+	st->bp[BP_COPY_SRC] = x0 | y0 << 10;
+	st->bp[BP_COPY_SIZE] = (w - 1) | (h - 1) << 10;
+	st->bp[BP_COPY_DST] = dst >> 5;
+	st->bp[BP_COPY_STRIDE] = rn(4) ? (w * 4 + 31) / 32 + rn(4) : rn(0x400);
+	st->bp[BP_COPY_YSCALE] = rnd() & 0x1FF;
+	st->bp[BP_CLEAR_AR] = rnd() & 0xFFFF;
+	st->bp[BP_CLEAR_GB] = rnd() & 0xFFFF;
+	st->bp[BP_CLEAR_Z] = rnd() & 0xFFFFFF;
+	if (rn(3))
+	{
+		st->bp[BP_COPY_FILTER0] = rnd() & 0xFFFFFF;
+		st->bp[BP_COPY_FILTER1] = rnd() & 0x3FFFF;
+	}
+	else
+	{
+		st->bp[BP_COPY_FILTER0] = 21 << 12 | 22 << 18;
+		st->bp[BP_COPY_FILTER1] = 21;
+	}
+	st->bp[BP_PE_CTRL] = rn(3) == 2 ? 3 : rn(npe);
+	st->bp[BP_BLEND] = rnd() & 0x18;
+	st->bp[BP_ZMODE] = rnd() & 0x1F;
+	st->bp[BP_COPY] = rnd() & 0x1CFFB;
+	if (!rn(4))//field mode
+		st->bp[BP_COPY] |= rn(4) << 12;
+	if (tall)
+	{
+		st->bp[BP_COPY_YSCALE] = rn(2) ? 256 : 256 - rn(8);
+		st->bp[BP_COPY] = (st->bp[BP_COPY] & ~0x800u) | 0x4400;
+	}
+}
+
 //copies : random efb (some model tiles w/ pending clears , the sw efb the same) and copy registers
 static void fuzz_copy(mdl* m, u32 iters)
 {
@@ -744,42 +786,7 @@ static void fuzz_copy(mdl* m, u32 iters)
 				}
 		}
 		gx_snap st;
-		memset(&st, 0, sizeof(st));
-		u32 x0 = rn(8) ? rn(640) : rn(1024), y0 = rn(8) ? rn(528) : rn(1024);
-		u32 w = rn(4) ? 1 + rn(64) : 1 + rn(rn(2) ? 640 : 1024), h = rn(4) ? 1 + rn(64) : 1 + rn(rn(2) ? 528 : 1024);
-		bool tall = !rn(16);//the line position's last bit
-		if (tall)
-			w = 1 + rn(16), h = 1024;
-		u32 dst = rn(8) ? rn(rsz) & ~31u : rsz - (rn(256) << 5);
-		st.bp[BP_COPY_SRC] = x0 | y0 << 10;
-		st.bp[BP_COPY_SIZE] = (w - 1) | (h - 1) << 10;
-		st.bp[BP_COPY_DST] = dst >> 5;
-		st.bp[BP_COPY_STRIDE] = rn(4) ? (w * 4 + 31) / 32 + rn(4) : rn(0x400);
-		st.bp[BP_COPY_YSCALE] = rnd() & 0x1FF;
-		st.bp[BP_CLEAR_AR] = rnd() & 0xFFFF;
-		st.bp[BP_CLEAR_GB] = rnd() & 0xFFFF;
-		st.bp[BP_CLEAR_Z] = rnd() & 0xFFFFFF;
-		if (rn(3))
-		{
-			st.bp[BP_COPY_FILTER0] = rnd() & 0xFFFFFF;
-			st.bp[BP_COPY_FILTER1] = rnd() & 0x3FFFF;
-		}
-		else
-		{
-			st.bp[BP_COPY_FILTER0] = 21 << 12 | 22 << 18;
-			st.bp[BP_COPY_FILTER1] = 21;
-		}
-		st.bp[BP_PE_CTRL] = rn(3) == 2 ? 3 : rn(2);
-		st.bp[BP_BLEND] = rnd() & 0x18;
-		st.bp[BP_ZMODE] = rnd() & 0x1F;
-		st.bp[BP_COPY] = rnd() & 0x1CFFB;
-		if (!rn(4))//field mode
-			st.bp[BP_COPY] |= rn(4) << 12;
-		if (tall)
-		{
-			st.bp[BP_COPY_YSCALE] = rn(2) ? 256 : 256 - rn(8);
-			st.bp[BP_COPY] = (st.bp[BP_COPY] & ~0x800u) | 0x4400;
-		}
+		rcopy(&st, rsz, 2);
 		sw_copy(&st);
 		mdl_copy(m, &st);
 		//guest ram around the destination , the efb
@@ -804,8 +811,9 @@ static void fuzz_copy(mdl* m, u32 iters)
 		if (nb || ne)
 		{
 			char e[200];
-			snprintf(e, sizeof(e), "copy iter %u : src %u,%u size %ux%u dst %08X copy %04X pe_ctrl %u : %u ram bytes , %u efb pixels differ", it, x0, y0,
-			         w, h, dst, st.bp[BP_COPY], st.bp[BP_PE_CTRL], nb, ne);
+			snprintf(e, sizeof(e), "copy iter %u : src %u,%u size %ux%u dst %08X copy %04X pe_ctrl %u : %u ram bytes , %u efb pixels differ", it,
+			         st.bp[BP_COPY_SRC] & 0x3FF, st.bp[BP_COPY_SRC] >> 10 & 0x3FF, (st.bp[BP_COPY_SIZE] & 0x3FF) + 1,
+			         (st.bp[BP_COPY_SIZE] >> 10 & 0x3FF) + 1, st.bp[BP_COPY_DST] << 5, st.bp[BP_COPY], st.bp[BP_PE_CTRL], nb, ne);
 			fail(e);
 			//resync to the sw efb
 			for (u32 y = 0; y < SW_EFB_H; y++)
@@ -897,4 +905,15 @@ void mdl_fz_fog(u32 seed, gx_snap* st)
 {
 	rs = 0x9E3779B97F4A7C15ull ^ seed;
 	rfog(st);
+}
+
+//copy exports (fpga/sim/copy) : fuzz_copy's random copy registers (rcopy) , for a ram of RAM_SIZE ; the file's rng
+//state is kept
+void mdl_fz_copy(u32 seed, gx_snap* st);
+void mdl_fz_copy(u32 seed, gx_snap* st)
+{
+	u64 sv = rs;
+	rs = 0x9E3779B97F4A7C15ull ^ seed;
+	rcopy(st, RAM_SIZE, 3);
+	rs = sv;
 }

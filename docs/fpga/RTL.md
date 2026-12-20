@@ -984,16 +984,29 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     16-row tiles top to bottom, ring tile `(g * nty + ty) & 1`: no other order gives the model's ring values (a
     grid pixel outside the rect reads the ring; the odd column of strip 0 reads what the previous copy left). The
     ring is 512 x 32 (2 M10K), read and written a pixel a lane a clock.
-  - **Source.** A strip's source rows are 16 pixels from x0 + 16 g (x0 even, so 8-byte aligned and up to 2
-    tiles): 5 beats, realigned; coordinates clamped to the EFB; each pixel `(w & ~CMASK) | (CVAL & CMASK)` with
-    its tile's CPEND, ZVAL with ZPEND (the 2 tiles' states read through `ts_*`); `mdl_efb_dec` of the PE_CTRL
-    format (z copies: the z word as RGB8). The vertical filter keeps the strip's last 3 rows (registers or the
-    line M10K) and the odd height's stale-line rules of `filt` (yp = y - 2 on the last tile's first row with the
-    bottom clamp, yn from line `sl` at x + 4 on its last row: one more 16-pixel row kept a strip).
-  - **Pixel.** The filter's 3 x 3 products (8 x 7, 8 x 8, 8 x 7 a channel, the sum cut to 15 bits, `>> 6`, 255),
-    gamma (2 x 256 x 8 ROM, 1 M10K), y u v (`rgb_yuv`: constant products, 16-bit sums). XFB: chroma
-    `(left + 2 even + odd) >> 2` with left the pixel before the pair, which for a strip's first pair is the
-    previous strip's last column: a column buffer of `gh` (u, v) entries (1 M10K). Texture: `tex_c`, the box
+  - **Source** (`crl_copy_fetch`, `crl_copy_rf`). A strip's source row is its 16 pixels from x0 + 16 g and the 2
+    before (pair 0: the XFB chroma's left, below), clamped to the EFB: up to 5 beats in 1 or 2 bursts (a tile
+    edge). Ahead of the walker the fetcher gives each filtered grid row a decision, the row file slots of its taps
+    p, c, n (`filt`'s rows: the rect clamps, then the EFB's) and, on the last row of an odd height with the stale
+    line, line `sl`; a tap's row not in one of the 4 slots is loaded into the next (round robin). A load record
+    tells the row file writer its slot, beats, the tile state set to merge with (2 sets of the 2 tiles a row spans,
+    read through `ts_*`) and the last decision that reads the slot's old row (the slot is written once that
+    decision passed the walker's S0). The writer merges each pixel `(w & ~CMASK) | (CVAL & CMASK)` with its tile's
+    CPEND, ZVAL with ZPEND (`mdl_efb_rd`); the row file is 4 slots x 9 pairs x 48 bits (MLAB, 3 async read ports).
+    Reads go into a 32 beat FIFO (`crl_copy_fq`, MLAB) and are issued only with room for all their beats.
+  - **Memories.** M10K: the ring (2) and the gamma ROM (1). Async read MLABs: the read FIFO, the row file and the
+    filter tables (`crl_copy_ar`, a copy a read port), the line buffer, each w/ ramstyle `MLAB`. Quartus 25.1
+    leaves an async read memory in registers w/o that style, in a generate loop, or w/ more than 2 read ports:
+    the first netlist's FIFO took 1,820 ALMs and its row file 1,783 in Quartus' fit (below). yosys' flow has no
+    MLAB style, so the FIFO's read pointer is Gray coded (a LUT on its address): w/ a binary pointer yosys moves the
+    pointer register into a registered read port and maps the FIFO to 4 M10K.
+  - **Pixel** (`crl_copy_walk`, S0-S6, one enable). `mdl_efb_dec` of the PE_CTRL format (z copies: the z word
+    as RGB8); the filter's 3 x 3 products as nibble tables (a 16 x 12 table a tap of `wp`, `wc`, `wn` times the
+    nibble, filled at setup in 16 clocks: lo + 16 hi), the sum cut to 15 bits, `>> 6`, 255; gamma (2 x 256 x 8
+    ROM, 1 M10K, one read port: an item's 3 PX lookups take 3 PX clocks); y u v (`rgb_yuv` as shifts and adds,
+    16-bit sums). XFB: chroma `(left + 2 even + odd) >> 2` with left the pixel before the pair; for a strip's
+    first pair the walker runs pair 0 (the previous strip's last column, from the row's 2 extra pixels) through
+    the pipe w/o writing it, in place of a column buffer. Texture: `tex_c`, the box
     filter's 4-pixel averages a byte, the format's bytes (`copy_tex`'s switch, every format 0-7 and the z ones,
     unknown formats write nothing), blocks of 32 bytes (RGBA8 64: the AR half at +0, GB at +32).
   - **XFB lines.** A strip's output line i lerps grid lines `pos >> 8` and the next (`pos` 19 bits, `s` from
@@ -1020,26 +1033,89 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     0xFFFFFF), z with the z test of the clear (`mdl_ztest(zfn, zv, old)`).
   - Guest RAM byte order: lines reversed for GUEST_FWD 0 (COMMANDS.md 3.3): a 32-byte guest line L is the two
     beats at `guest_top - 32 - L`, bytes reversed; every guest write of the copy is a whole aligned 32-byte line.
-- **Params:** `PX` 2 (grid pixels a clock: 1 or 2; 2 is the plan's rate, RTL 12: an XFB copy of 640 x 448 in
-  1.4 ms). **Latency:** not pinned; the bench reports clocks per copy against `w h / PX`.
-- **Budget:** 2,000 ALM, 4 M10K (ring 2, gamma 1, the column / line buffer 1), 0 DSP. The filter's 9 products a
-  pixel are the bulk at `PX` 2 (about 1,000 estimated ALMs); if the unit is over, `PX` 1 is the fallback and an
-  owner decision (12).
-- **Tests:** `copy_fuzz`: the copy registers from `fuzz_copy`'s generator (export it as `mdl_fz_copy(u32 seed,
-  gx_snap*)` in a `//copy exports` block of `mdl_fuzz.cpp`), a random EFB with random pending states (both in the
-  bench's DDR3 model and its tile state table, which plays the cp on `ts_*` / `fl_*` w/ random delays), random
-  guest RAM, a random ring (through `cr_*`), random DDR3 latency and wait states; after each copy the bench
-  compares the whole guest RAM range it could write (plus 64 bytes each side), every EFB tile and tile state, the
-  ring, and the invalidates (kinds and ranges, as a multiset) with `mdl_copy` on the same state; GUEST_FWD 0 and
-  1. Directed: the overlapping strides (XFB S 0, 1 and gw / 16 - 1; box filter), odd x, odd heights with each
-  filter clamp (the stale lines), y scales 1, 255, 256, 257, 511, field modes 2 and 3, a copy reaching the end
-  of RAM, every texture format and the z ones, clears of every shape (odd h, odd y, the bottom clamp) over pending
-  and partial tiles, z tests. Golden: before each COPY of `gold_unit`, `fbo` and `cube_tex`, the model's state
-  (EFB, tile states, RAM, ring) is loaded into the DUT's memories, then the copy and `mdl_copy`; 0 differences.
-  `copy_xr`, `copy_lint`. Planted bugs: a ring tile parity, the chroma's left pixel across a strip, the filter's
-  15-bit cut, a pending merge with CMASK inverted, the y scale's 19-bit position, the XFB overlap predicate (g > S),
-  the clear's pixel-pair parity.
-- **polly2:** none (polly2 has no copy unit); the line buffers in `crl_sdp`'s shape.
+  - **Output order.** XFB: a strip's rows go into a 4-row line buffer (MLAB) and `crl_copy_xfb` makes the lines
+    behind the walker (`LL` lerps a clock); the walker holds a row whose slot a line still reads, and waits at a
+    strip's end for its lines. Texture: the walker stops after each 16 x 16 tile and `crl_copy_tex` writes the
+    tile's whole blocks from the ring (block rows < `nr`), then the walk goes on: output is not overlapped with
+    the walk.
+  - **Writes.** Every write goes through a line register (8 groups of 4 bytes, the line's phys order: GUEST_FWD
+    0 from the end, bytes reversed): a 32-byte line is a 2-beat burst, a clear's beat a 1-beat write with byte
+    enables. The master gives a full line writer the port before a read.
+- **Params:** `PX` 1 (grid pixels a clock: 1 or 2), `LL` 2 (lerps a clock: 1, 2, 4). `PX` 2 works (the
+  `copy_fuzz_px2` bench) at 4,168 estimated ALMs (4,340 w/ whole LABs, `LL` 4: 415 more than `PX` 1); `PX` 1 is
+  the fallback of the plan and crl_core's default (6.16; an owner decision, 12). **Latency:** not pinned;
+  `copy_fuzz` reports clocks a copy (`PX` 1: `copy_gold_fbo`'s 6 copies 2.34 M clocks, the longest 679 k; the
+  directed set's longest 211 k; `PX` 2 about 0.6-0.85 of those).
+- **Rates** (`copy_fuzz --rate --stall 0`, `PX` 1, 640 x 448 from a random EFB, clocks a copy at 100 MHz; the
+  plan's 1.4 ms is an XFB copy at `PX` 2):
+
+  | Copy | Clocks | A pixel | ms |
+  |---|---:|---:|---:|
+  | XFB | 324,670 | 1.13 | 3.2 |
+  | XFB, gamma 1.7 | 1,288,221 | 4.49 | 12.9 |
+  | XFB to 480 lines (YSCALE 239) | 403,781 | 1.41 | 4.0 |
+  | texture RGBA8 | 629,205 | 2.19 | 6.3 |
+  | texture RGB565 | 467,496 | 1.63 | 4.7 |
+  | texture I8, box filter | 628,991 | 2.19 | 6.3 |
+  | XFB + clear, z always (whole tiles merge) | 326,400 | 1.14 | 3.3 |
+  | XFB + clear, z test (every tile read and written) | 2,108,201 | 7.35 | 21.1 |
+
+  Gamma: one ROM read port, an item's 3 `PX` lookups take 3 `PX` clocks plus one. A texture tile is written
+  after the walk leaves it (not overlapped): 2-3 clocks a pixel. A clear tile that doesn't merge is 2 passes
+  (colour, z) of a read and 8 clocks a beat (4 words and 4 fillers through the line writer). Each is a rate an
+  area cut would trade (a second gamma ROM: the budget's spare M10K, 3 clocks an item).
+- **Budget:** 2,000 ALM, 4 M10K (ring 2, gamma 1, a spare), 0 DSP.
+- **Numbers** (synth.sh, 3 seeds, `results/copy.txt`): 3,824 ALM (3,925 w/ whole LABs, the ledger's), 3,659 FF,
+  3 M10K (ring 2, gamma 1), 737 MLAB cells (47 LABs), 0 DSP, 13.0 LUT levels, 63.7 MHz (seeds 64.6 / 63.7 /
+  60.2). Quartus 25.1 fit of the same netlist in synth.sh's register harness (a cross-check, not the ledger's
+  number): 3,276 ALMs for the unit (the harness 233 more), 4,426 registers, 7 M10K (the ring 2, gamma 1, and
+  Quartus' own choice of M10K for the 2 small FIFOs and 2 of the walker's delay lines), 84.9 MHz (slow 100C
+  model). The first netlist was 7,524 ALMs and 70.0 MHz there (its FIFO and row file in registers: Memories,
+  above). **Over the budget (2.0x in the flow, 1.6x in Quartus) and over 8 levels: an owner decision.** By module
+  (`--hier`, which sums to more than the flat netlist): walk 681 (decode, filter, gamma, y u v, chroma, ring /
+  line buffer; and 18 table copies, 6 each), tex 622 (block addresses, box filter, formats, staging), top 625
+  (command words, the decoded state, nr, invalidates, the master, the line writer), fetch 539, xfb 515 (lines, 2 9
+  x 8 lerps, rule (a), the RAM end), clr 468, rf 186 (and 3 copies, 73 each), fq 79, the small FIFOs 45. More
+  than half the estimate is 2,190 carry bits and the small LUTs of the compares and muxes around them
+  (addresses, row / column clamps and range tests) spread over the five engines: no one part is the overage.
+  Reaching 2,000 means a different unit (one address datapath shared by the engines, the per-copy geometry
+  narrowed into setup, the clear and texture output at a lower rate), not a trim of this one: the review pass took
+  97 ALMs (the texture line address kept as a counter, the clear's beat registered, the EFB base concatenated (4
+  MB aligned), the walker's decode a stage later) and 1.1 levels.
+- **Tests** (`fpga/sim/copy`): `copy_fuzz`: the copy registers from `fuzz_copy`'s generator (`mdl_fz_copy(u32
+  seed, gx_snap*)` in the `//copy exports` block of `mdl_fuzz.cpp`, on a RAM of RAM_SIZE), a random EFB with random
+  pending states (in the bench's DDR3 model and its tile state table, which plays the cp on `ts_*` / `fl_*` w/
+  random delays), random guest RAM, a random ring (through `cr_*`), random DDR3 latency and wait states,
+  a write queue in front of DDR3 (a taken write beat lands a random 1 to 8 + stall clocks later in order, now and then
+  and for half the staging area's beats up to 2,000; a read sees DDR3 as it is, so stricter than the port's
+  order, 4.10; `wr_idle` when the queue is empty: `cy_done` w/ a beat in the queue or on the port is a
+  failure), random `inv_rdy`; after each copy the bench compares every guest
+  RAM byte the model changed or the DUT wrote, every EFB tile and tile state, the ring, and the invalidates (as a
+  multiset) with `mdl_copy` on the same state; GUEST_FWD 0 and 1 (`copy_fuzz_f0` / `_f1`, 300 copies each,
+  `copy_fuzz_nostall`). Directed (`--directed`, 567 copies): XFB strides S 0, 1, 2, 3 and 5 at gw 48, odd x,
+  odd and even heights with each filter clamp (the stale lines), y scales 1, 255, 256, 257, 511, 1024 lines at
+  s 255 / 256 (the 19-bit position), field modes 1-3, copies reaching the end of RAM (also w/ S 1-3 under gw /
+  16 and field modes: rule (a) where line k + 1 is past RAM), S 1-3 w/ field modes 2 / 3 and y scales 200 / 256
+  / 300, every texture format w/ and w/o the box filter from every EFB format (the z ones), box filter strides
+  under a row (staging), clears of every shape (odd h, odd y, the bottom clamp, partial and whole tiles) w/ 5 z
+  modes, every z function w/ z update, and clears whose whole rows end on a tile's last row (yf = 31, 63, 527: the
+  whole tile test's edge). A z test at equality is not a case: a pass or a fail there writes the word it read.
+  `--rate`: the rates above. Golden (`--gold`, recorded
+  at test time): `copy_gold_unit` (7 copies, GUEST_FWD 1 and 0), `copy_gold_fbo` (6), `copy_gold_cube_tex` (2):
+  the model runs the vector, each COPY goes through the DUT with the model's state loaded; 0 differences.
+  `copy_fuzz_px2` / `copy_dir_px2` (PX 2, LL 4), `copy_fuzz_xr_s1` / `_s2` (random initial state), `copy_lint`.
+  Planted bugs (`plant.py`, failures out of 60 random / 567 directed copies): ring tile parity 58 / 567, the
+  chroma's left not carried across a strip 20 / 409, the filter sum w/o the 255 clamp 41 / 59, the sum cut to
+  14 bits 41 / 59, CMASK inverted 25 / 232, an 18-bit line position 0 / 2, the overlap predicate g > S 0 / 26,
+  the clear's pair parity 4 / 134, the box filter `>> 1` 12 / 38, box filter overlap w/o staging 0 / 7, the
+  invalidate range a line short 27 / 131, `cy_done` w/o `wr_idle` 41 / 509, the staging copy-back w/o its write
+  wait 0 / 9, the clear's z test greater as less 0 / 8, the whole tile's rows to `yf >= by1` 0 / 24, rule (a)
+  w/o the end of RAM 0 / 6, rule (a)'s next line w/o the field step 0 / 9.
+- **Deviations:** `PX` 1 (above); gamma 3 PX clocks an item plus one (one ROM read port); the chroma's left by
+  pair 0, not a column buffer; texture output after each tile, not overlapped; EFB staging copy-back waits
+  `wr_idle` once a block row (the port keeps one master's order, so it is a margin; the bench's write queue,
+  which doesn't, tests it).
+- **polly2:** none (polly2 has no copy unit); the ring in `crl_sdp`.
 
 ### 6.12 cp (wave 2)
 
@@ -1483,7 +1559,8 @@ All units in one clock: what the board instantiates and what `core_sim` (7.5) ru
   as a client port (`vi_rd`, `vi_a`, `vi_n`, `vi_wait`, `vi_rv`, `vi_d`: master 0); `guest_top`, `guest_fwd` (to
   the board's VI); `dbg_ev_v`, `dbg_ev_op` 8, `dbg_ev_end` (the cp: a command started / retired, for the bench;
   unconnected on the board).
-- **Params:** the units' r0 defaults (tev `LANES` 2, tsp_att `DIV` 2, tex `PIPES` 2, copy `PX` 2, ...), passed
+- **Params:** the units' r0 defaults (tev `LANES` 2, tsp_att `DIV` 2, tex `PIPES` 2, copy `PX` 1 (`PX` 2 is the
+  plan's rate at about 1.7x the unit's ALMs, 6.11: an owner decision), ...), passed
   through by name where the bench varies them.
 - **Synthesis:** `synth.sh core crl_core <files>` (area, `--hier` for each unit's share: the sum of the units'
   results plus the glue, which should be under 100 ALMs); `--pnr` with `NGC_PNR_TIMEOUT` (it may not place, as the
