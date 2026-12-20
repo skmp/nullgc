@@ -57,6 +57,13 @@ static void usage()
 	printf("  --gx-sw-generic     sw backend : no fast paths (the same bits , slower , to check them)\n");
 	printf("  --gx-sw-threads n   sw backend : raster threads (deferred , tile parallel , the same bits) , 1 serial ,\n");
 	printf("                      default the host cpus left after the cpu (and gx) thread , at most 8\n");
+	printf("  --clipper-io io     --gx-backend clipper (clipper-rtl-lite , the de10-nano's fpga) : hw (/dev/mem , the default\n");
+#ifdef NGC_CLIPPER_SIM
+	printf("                      on arm) , sim (the verilated core) , tape:file (the commands as a golden vector file)\n");
+#else
+	printf("                      on arm) , tape:file (the commands as a golden vector file)\n");
+#endif
+	printf("  --clipper-mhz f     the core's clock in MHz for the board's timeouts (default 75)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
 	printf("  --wav file          write the audio output there\n");
 }
@@ -248,6 +255,14 @@ int main(int argc, char* argv[])
 			cfg->gx_sw_threads = (u32)n;
 			i++;
 		}
+#ifdef NGC_CLIPPER_SIM
+		else if (strcmp(a, "--clipper-io") == 0 && more && (!strcmp(argv[i + 1], "hw") || !strcmp(argv[i + 1], "sim") || !strncmp(argv[i + 1], "tape:", 5)))
+#else
+		else if (strcmp(a, "--clipper-io") == 0 && more && (!strcmp(argv[i + 1], "hw") || !strncmp(argv[i + 1], "tape:", 5)))
+#endif
+			cfg->clipper_io = argv[++i];
+		else if (strcmp(a, "--clipper-mhz") == 0 && more && atof(argv[i + 1]) > 0)
+			cfg->clipper_mhz = atof(argv[++i]);
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
 		{
 			max_cycles = n;

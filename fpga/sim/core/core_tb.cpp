@@ -1,6 +1,7 @@
 //core_sim : crl_core , every r0 unit (docs/fpga/RTL.md 6.16 , 7.5) against the golden vectors (GOLDEN.md) : the ARM's
 //side in c (fpga/clipper-dumpload/clipper.cpp , shared w/ clipper-dumpload : registers , the ring , INIT through DBG) ,
-//the hps ddr3 in c (tb_ddr3 on av_*) , every check bit for bit from ddr3 and the registers
+//the hps ddr3 in c (tb_ddr3 on av_* , core_io.cpp w/ the register port and the io) , every check bit for bit from ddr3
+//and the registers
 //  core_sim file.ngv [-q] [-v] [--dump dir] [--frames n] [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f] [--fwd 0|1]
 //    [--model] [--max-clk n] [--seed n] [--sr n[:k]] [+verilator+...]
 //  core_sim [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f] [--seed n] --dumpload <clipper-dumpload's args> : clipper-dumpload
@@ -8,11 +9,9 @@
 //  --sr n:k : a SOFT_RESET in the run , from clock n at the first clock (between records , 20000 clocks looked at
 //  each time) a copy write beat (k 0) , a tex_l1 or copy read (k 1) or anything (k 2) is taken : it must finish
 //  (STATUS.IDLE , RPTR = WPTR = 0 , no error) w/ mem idle all through srst ; then the vector again from the start
-#include "tb.h"
-#include "tb_ddr3.h"
+#include "core_io.h"
 #include "mdl.h"
 #include "clipper.h"
-#include "Vcrl_core.h"
 #include "Vcrl_core___024root.h"
 #include <time.h>
 #include <deque>
@@ -98,33 +97,9 @@ static void trace()
 	}
 #undef S
 }
-static bool rg_on, rg_wr_, rg_taken;
-static u32 rg_a_, rg_wd_, rg_rd_;
-
-static void step()
+//a clock's counts (core_io.cpp's step , after the eval)
+static void step_hook()
 {
-	tb_ddr3::out o;
-	D->pre(&o);
-	V->av_wait = o.wait;
-	V->av_rv = o.rv;
-	for (u32 i = 0; i < 4; i++)
-		V->av_rd_d[i] = o.rd[i];
-	V->rg_rd = rg_on && !rg_taken && !rg_wr_;
-	V->rg_wr = rg_on && !rg_taken && rg_wr_;
-	V->rg_a = rg_a_;
-	V->rg_wd = rg_wd_;
-	V->eval();
-	tb_ddr3::in in;
-	in.rd = V->av_rd;
-	in.wr = V->av_wr;
-	in.a = V->av_a;
-	in.n = V->av_n;
-	for (u32 i = 0; i < 4; i++)
-		in.wd[i] = V->av_wd[i];
-	in.be = V->av_be;
-	bool rg_t = (V->rg_rd || V->rg_wr) && !V->rg_wait;
-	bool rg_v = V->rg_rdv;
-	u32 rg_d = V->rg_rd_d;
 	//the streams
 	if (VR->crl_core__DOT__pf_v && VR->crl_core__DOT__pf_rdy)
 	{
@@ -188,115 +163,14 @@ static void step()
 				       (unsigned long long)d);
 		}
 	}
-	D->post(in);
-	T->tick();
-	if (rg_t)
-	{
-		rg_taken = true;
-		if (rg_wr_)
-			rg_on = false;
-	}
-	if (rg_v && rg_on && rg_taken && !rg_wr_)
-	{
-		rg_rd_ = rg_d;
-		rg_on = false;
-	}
 }
 
-static void hang(const char* what)
-{
-	printf("core_sim: clock %llu : %s : stopped\n", (unsigned long long)T->clk, what);
-	R.nmis++;
-}
-
-//the register port (word index)
-static u32 reg_rd(u32 a)
-{
-	rg_on = true;
-	rg_wr_ = false;
-	rg_taken = false;
-	rg_a_ = a;
-	u64 t0 = T->clk;
-	while (rg_on)
-	{
-		step();
-		if (T->clk - t0 > 200000)
-		{
-			hang("a register read never answered");
-			exit(1);
-		}
-	}
-	return rg_rd_;
-}
-static void reg_wr(u32 a, u32 v)
-{
-	rg_on = true;
-	rg_wr_ = true;
-	rg_taken = false;
-	rg_a_ = a;
-	rg_wd_ = v;
-	u64 t0 = T->clk;
-	while (rg_on)
-	{
-		step();
-		if (T->clk - t0 > 200000)
-		{
-			hang("a register write never taken");
-			exit(1);
-		}
-	}
-}
 static void clocks(u32 n)
 {
-	for (u32 i = 0; i < n; i++)
-		step();
+	core_clocks(n);
 }
 
-//the ARM's io (clipper.h) : crl_core's register port (crl_board's registers , 0x100 up , are not here : writes dropped ,
-//reads 0) , the ddr3 model
-struct sim_io : clipper_io
-{
-	u32 rd(u32 r) override
-	{
-		return r < 0x100 ? reg_rd(r >> 2) : 0;
-	}
-	void wr(u32 r, u32 v) override
-	{
-		if (r < 0x100)
-			reg_wr(r >> 2, v);
-	}
-	void mwr(u32 pa, const void* s, u32 n) override
-	{
-		D->wr(pa, s, n);
-	}
-	void mrd(u32 pa, void* d, u32 n) override
-	{
-		D->rd(pa, d, n);
-	}
-	void wait(u32 n) override
-	{
-		clocks(n);
-	}
-	u64 clk() override
-	{
-		return T->clk;
-	}
-	bool irq_wait(u32 n) override
-	{
-		for (u32 i = 0;; i++)
-		{
-			if (V->irq)
-			{
-				n_irq++;
-				return true;
-			}
-			if (i >= n)
-				return false;
-			step();
-		}
-	}
-};
-static sim_io sio;
+static clipper_io* sio;
 
 //============================================================ the run
 static mdl* M;//--model
@@ -307,7 +181,7 @@ static bool sr_try(bool force)
 {
 	for (u32 i = 0; i < 20000 && !force; i++)
 	{
-		step();
+		core_step();
 		if (sr_hit)
 			break;
 	}
@@ -315,11 +189,11 @@ static bool sr_try(bool force)
 		return false;
 	sr_fired = true;
 	u64 t0 = T->clk;
-	sio.wr(CLIPPER_CTRL, CLIPPER_CTRL_SOFT_RESET | (fwd ? CLIPPER_CTRL_FWD : 0) | CLIPPER_CTRL_IRQ_EN);
+	sio->wr(CLIPPER_CTRL, CLIPPER_CTRL_SOFT_RESET | (fwd ? CLIPPER_CTRL_FWD : 0) | CLIPPER_CTRL_IRQ_EN);
 	u32 s = 0;
 	while (T->clk - t0 < 400000)
 	{
-		s = sio.rd(CLIPPER_STATUS);
+		s = sio->rd(CLIPPER_STATUS);
 		if (s & CLIPPER_ST_IDLE)
 			break;
 		clocks(64);
@@ -331,7 +205,7 @@ static bool sr_try(bool force)
 		R.stop = true;
 		return true;
 	}
-	u32 rpt = sio.rd(CLIPPER_RING_RPTR), wpt = sio.rd(CLIPPER_RING_WPTR);
+	u32 rpt = sio->rd(CLIPPER_RING_RPTR), wpt = sio->rd(CLIPPER_RING_WPTR);
 	if ((s & CLIPPER_ST_ERROR) || rpt || wpt)
 		clipper_mis(&R, "after SOFT_RESET : STATUS %08X , RPTR %X , WPTR %X", s, rpt, wpt);
 	if (!quiet)
@@ -538,29 +412,19 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	dc.seed = seed;
-	D = new tb_ddr3(dc);
-	T = new tb<Vcrl_core>([](Vcrl_core* v) {
-		v->rg_rd = v->rg_wr = 0;
-		v->av_wait = 1;
-		v->av_rv = 0;
-		v->vi_rd = 0;
-		v->vi_a = 0;
-		v->vi_n = 1;
-	});
-	V = T->v;
+	core_step_hook = step_hook;
+	core_init(tb_argc, tb_argv, dc);
+	D = core_d;
+	T = core_t;
+	V = core_v;
 	VR = V->rootp;
-	//16 clocks of reset (the tb's 4 , then 12)
-	V->rst = 1;
-	for (u32 i = 0; i < 12; i++)
-		T->tick();
-	V->rst = 0;
-	T->clk = 0;
+	sio = core_io();
 	struct timespec t0, t1;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	int rc;
-	clipper_init(&R, &sio, "core_sim");
+	clipper_init(&R, sio, "core_sim");
 	if (dl)
-		rc = dumpload_main(argc - dl, argv + dl, &sio);
+		rc = dumpload_main(argc - dl, argv + dl, sio);
 	else
 	{
 		R.hk = &shk;
@@ -579,6 +443,6 @@ int main(int argc, char** argv)
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) * 1e-9;
 	printf("core_sim: %llu clocks in %.1f s , %.0f clocks a second\n", (unsigned long long)T->clk, s, T->clk / (s > 0 ? s : 1));
-	delete T;
+	core_term();
 	return rc;
 }

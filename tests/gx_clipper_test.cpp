@@ -1,0 +1,319 @@
+//the clipper backend w/o a core (gx/clipper/ , --clipper-io tape:) : one sequence of draws and bp ops (ram , ci and
+//preloaded maps , tlut loads w/ and w/o a conflict , a texture changed w/o and w/ an invalidate , a copy to a texture then
+//sampled , an xfb copy + clear w/ z (ZDEAD) , peek / poke , reset) through the sw backend w/ the recorder (sw_gold) and
+//through the clipper backend's tape : the same commands and arenas (CMD , DDR) . then the tape's guest ram (MEM) : what
+//a draw samples once an epoch , only the lines that changed , a tmem load's source , a copy's destination before it ,
+//owned lines skipped , everything again after a reset
+#include "unit.h"
+#include "gx_util.h"
+#include "gc/gc_config.h"
+#include "gc/gx/gx.h"
+#include "gc/gx/backend.h"
+#include "gc/gx/sw/sw_int.h"
+#include "gc/gx/sw/sw_gold.h"
+#include "gc/gx/tex/tex_int.h"
+#include "gc/mem/gmem.h"
+#include "gold_read.h"
+#include <math.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <vector>
+
+static int fails;
+#define CHECK GXT_CHECK
+#define CHECK_EQ GXT_EQ
+
+#define TEX 0x00700000//rgb565 16x16
+#define CI 0x00710000//ci8 16x16
+#define PAL 0x00720000//ia8 palette
+#define PRE 0x00730000//i8 16x16 , preloaded
+#define CPY 0x00740000//efb copy to rgba8 32x32
+#define XFB 0x00780000
+
+static gx_backend* be;
+static gx_snap S;
+static u32 seqc = 0x60000000;
+
+static void bp(u32 r, u32 v)
+{
+	S.bp[r] = v & 0xFFFFFF;
+	S.seq = ++seqc;
+}
+
+static void op(u32 r, u32 v)
+{
+	bp(r, v);
+	be->op(&S, r);
+}
+
+static gx_svtx V(f64 x, f64 y, f32 s, f32 t, f32 z)
+{
+	gx_svtx v;
+	memset(&v, 0, sizeof(v));
+	v.x = (s32)floor((x + 342) * 12 + 0.5);
+	v.y = (s32)floor((y + 342) * 12 + 0.5);
+	v.z = z;
+	v.w = 1;
+	for (u32 c = 0; c < 4; c++)
+		v.clr[0][c] = (f32)(40 + 50 * c);
+	v.tex[0][0] = s;
+	v.tex[0][1] = t;
+	v.tex[0][2] = 1;
+	return v;
+}
+
+static void rect(f64 x0, f64 y0, f64 x1, f64 y1, f32 z)
+{
+	gx_tri t[2];
+	t[0].v[0] = V(x0, y0, 0, 0, z);
+	t[0].v[1] = V(x1, y0, 1, 0, z);
+	t[0].v[2] = V(x1, y1, 1, 1, z);
+	t[1].v[0] = V(x0, y0, 0, 0, z);
+	t[1].v[1] = V(x1, y1, 1, 1, z);
+	t[1].v[2] = V(x0, y1, 0, 1, z);
+	t[0].flags = t[1].flags = 0;
+	be->draw(&S, t, 2);
+}
+
+static void map(u32 fmt, u32 w, u32 h, u32 pa, bool pre, u32 tl)
+{
+	bp(BP_TX(BP_TX_MODE0, 0), 0x10);
+	bp(BP_TX(BP_TX_IMAGE0, 0), (w - 1) | (h - 1) << 10 | fmt << 20);
+	bp(BP_TX(BP_TX_IMAGE1, 0), pre ? 1 << 21 | (pa >> 5) : 0);
+	bp(BP_TX(BP_TX_IMAGE2, 0), 0);
+	bp(BP_TX(BP_TX_IMAGE3, 0), pa >> 5);
+	bp(BP_TX(BP_TX_TLUT, 0), (tl - 0x80000) >> 9);
+	bp(BP_TC_SCALE, w - 1);
+	bp(BP_TC_SCALE + 1, h - 1);
+}
+
+static void st_default()
+{
+	memset(&S, 0, sizeof(S));
+	bp(BP_GENMODE, 1 | 1 << 4);
+	bp(BP_SCISSOR_TL, 342 | 342 << 12);
+	bp(BP_SCISSOR_BR, (342 + 527) | (342 + 639) << 12);
+	bp(BP_SCISSOR_OFS, 171 | 171 << 10);
+	bp(BP_BLEND, 0x18);
+	bp(BP_FIELD_MASK, 3);
+	bp(BP_ZMODE, 1 | 3 << 1 | 1 << 4);
+	bp(BP_PE_CTRL, 1 << 6);
+	bp(BP_TEV_ORDER, 0 | 0 << 3 | 1 << 6 | 0 << 7);
+	bp(BP_TEV_COLOR, 15 | 8 << 4 | 10 << 8 | 15 << 12 | 1 << 19);
+	bp(BP_TEV_ALPHA, 7 << 4 | 7 << 7 | 7 << 10 | 4 << 13 | 1 << 19);
+	bp(BP_ALPHA_TEST, 7 << 16 | 7 << 19);
+	bp(BP_COPY_FILTER0, 21 << 12 | 22 << 18);
+	bp(BP_COPY_FILTER1, 21);
+	map(TF_RGB565, 16, 16, TEX, false, 0x80000);
+}
+
+static void fill()
+{
+	u32 rs = 0x7654321;
+	for (u32 pa : { TEX, CI, PAL, PRE })
+		for (u32 i = 0; i < 512; i += 4)
+		{
+			rs ^= rs << 13;
+			rs ^= rs >> 17;
+			rs ^= rs << 5;
+			g_w32(pa + i, rs);
+		}
+}
+
+static void xfb_clear(u32 h)
+{
+	bp(BP_COPY_SRC, 0);
+	bp(BP_COPY_SIZE, 639 | (h - 1) << 10);
+	bp(BP_COPY_DST, XFB >> 5);
+	bp(BP_COPY_STRIDE, 1280 >> 5);
+	bp(BP_CLEAR_AR, 0xFF00);
+	bp(BP_CLEAR_GB, 0x0080);
+	bp(BP_CLEAR_Z, 0xFFFFFF);
+	u32 zm = S.bp[BP_ZMODE];
+	bp(BP_ZMODE, zm | 7 << 1);
+	op(BP_COPY, 1 << 14 | 1 << 11);
+	bp(BP_ZMODE, zm);
+}
+
+//the sequence , the same on both backends
+static void run()
+{
+	fill();
+	st_default();
+	xfb_clear(528);
+	rect(10, 10, 200, 150, 0.5f * 0xFFFFFF);
+	rect(30, 20, 220, 160, 0.4f * 0xFFFFFF);
+	bp(BP_TLUT_ADDR, PAL >> 5);
+	op(BP_TLUT_LOAD, 0 | 16 << 10);
+	map(TF_CI8, 16, 16, CI, false, 0x80000);
+	rect(100, 100, 300, 250, 0.4f * 0xFFFFFF);
+	g_w32(PAL, 0x12345678);
+	op(BP_TLUT_LOAD, 0 | 16 << 10);
+	rect(120, 90, 330, 260, 0.3f * 0xFFFFFF);
+	map(TF_RGB565, 16, 16, TEX, false, 0x80000);
+	g_w32(TEX + 64, 0xDEADBEEF);
+	rect(0, 300, 100, 400, 0.2f * 0xFFFFFF);
+	op(BP_TEX_INVAL, 0);
+	rect(200, 300, 300, 400, 0.2f * 0xFFFFFF);
+	bp(BP_PRELOAD_ADDR, PRE >> 5);
+	bp(BP_PRELOAD_EVEN, 0x2000 >> 5);
+	bp(BP_PRELOAD_ODD, 0);
+	op(BP_PRELOAD, 8);
+	map(TF_I8, 16, 16, 0x2000, true, 0x80000);
+	rect(300, 50, 500, 200, 0.6f * 0xFFFFFF);
+	be->sync();
+	be->peek(60, 60, false);
+	be->poke(61, 60, false, 0xFF102030);
+	be->poke(61, 60, true, 0x123456);
+	be->peek(61, 60, true);
+	//copy to a texture , sampled
+	bp(BP_COPY_SRC, 40 | 40 << 10);
+	bp(BP_COPY_SIZE, 31 | 31 << 10);
+	bp(BP_COPY_DST, CPY >> 5);
+	bp(BP_COPY_STRIDE, (8 * 64) >> 5);
+	op(BP_COPY, 6 << 4);
+	st_default();
+	map(TF_RGBA8, 32, 32, CPY, false, 0x80000);
+	rect(400, 300, 600, 500, 0.05f * 0xFFFFFF);
+	xfb_clear(480);
+	rect(5, 5, 50, 50, 0.5f * 0xFFFFFF);
+	be->sync();
+	//reset , the ram texture again
+	be->reset();
+	st_default();
+	rect(5, 5, 70, 70, 0.5f * 0xFFFFFF);
+	be->sync();
+}
+
+struct cl_rec
+{
+	u32 type, op, a, n;//MEM : pa , bytes ; CMD : the op
+	std::vector<u32> w;
+};
+
+static bool load(const char* f, std::vector<cl_rec>* v)
+{
+	gold_file g;
+	if (!gold_open(&g, f))
+		return false;
+	gold_rec r;
+	while (gold_next(&g, &r))
+	{
+		cl_rec c;
+		c.type = r.type;
+		c.op = r.type == GV_CMD ? r.w[0] >> 24 : 0;
+		c.a = r.n >= 2 ? r.w[0] : 0;
+		c.n = r.n >= 2 ? r.w[1] : 0;
+		if (r.type == GV_CMD || r.type == GV_DDR)
+			c.w.assign(r.w, r.w + r.n);
+		if (r.type == GV_END)
+			c.w.assign(r.w, r.w + r.n);
+		v->push_back(c);
+	}
+	bool ok = !g.err;
+	gold_close(&g);
+	return ok;
+}
+
+//MEM records w/ a byte of [lo , hi) between records a and b
+static u32 mems(const std::vector<cl_rec>& v, u32 lo, u32 hi, size_t a = 0, size_t b = ~(size_t)0)
+{
+	u32 n = 0;
+	for (size_t i = a; i < v.size() && i < b; i++)
+		n += v[i].type == GV_MEM && v[i].a < hi && lo < v[i].a + v[i].n;
+	return n;
+}
+
+//the index of the k-th CMD op
+static size_t cmd_at(const std::vector<cl_rec>& v, u32 op, u32 k)
+{
+	for (size_t i = 0; i < v.size(); i++)
+		if (v[i].type == GV_CMD && v[i].op == op && !k--)
+			return i;
+	return v.size();
+}
+
+static int t_clipper()
+{
+	fails = 0;
+	char fg[64], ft[64], ftape[80];
+	snprintf(fg, sizeof(fg), "gx_clipper_gold_%d.ngv", (int)getpid());
+	snprintf(ft, sizeof(ft), "gx_clipper_tape_%d.ngv", (int)getpid());
+	snprintf(ftape, sizeof(ftape), "tape:%s", ft);
+	//the recorder
+	be = &gx_be_sw;
+	gx_be_sw.reset();
+	sw_gold_open(fg, 0, 0);
+	CHECK(sw_gold);
+	run();
+	sw_gold_close();
+	gx_be_sw.reset();
+	//the clipper backend , its tape (init leaves the core reset : no reset() first , as the recorder opened after one)
+	const char* io0 = gc_cfg.clipper_io;
+	gc_cfg.clipper_io = ftape;
+	be = &gx_be_clipper;
+	bool ok = gx_be_clipper.init();
+	CHECK(ok);
+	if (ok)
+		run();
+	gx_be_clipper.term();
+	gc_cfg.clipper_io = io0;
+	//an io it doesn't know : init says so
+	gc_cfg.clipper_io = "usb";
+	CHECK(!gx_be_clipper.init());
+	gx_be_clipper.term();
+	gc_cfg.clipper_io = io0;
+
+	std::vector<cl_rec> g, t;
+	CHECK(load(fg, &g));
+	CHECK(load(ft, &t));
+	remove(fg);
+	remove(ft);
+	//the same commands and arenas
+	std::vector<const cl_rec*> cg, ct;
+	for (const cl_rec& r : g)
+		if (r.type == GV_CMD || r.type == GV_DDR)
+			cg.push_back(&r);
+	for (const cl_rec& r : t)
+		if (r.type == GV_CMD || r.type == GV_DDR)
+			ct.push_back(&r);
+	CHECK_EQ(cg.size(), ct.size());
+	u32 nd = 0;
+	for (size_t i = 0; i < cg.size() && i < ct.size(); i++)
+		nd += cg[i]->type != ct[i]->type || cg[i]->w != ct[i]->w;
+	CHECK_EQ(nd, 0);
+	CHECK(cg.size() > 20);
+	//the tape : END totals
+	CHECK(!t.empty() && t.back().type == GV_END);
+	if (t.empty() || t.back().type != GV_END)
+		return fails;
+	CHECK_EQ(t.back().w[GV_END_RECORDS], t.size());
+	CHECK_EQ(t.back().w[GV_END_FRAMES], 2);
+	//guest ram : the texture's 512 bytes before the first SEGMENT , once ; the line that changed after TEX_INVAL (the
+	//draw before it , same epoch , none)
+	size_t s0 = cmd_at(t, GV_OP_SEGMENT, 0), inv = cmd_at(t, GV_OP_TEX_INVAL, 0), pre = cmd_at(t, GV_OP_PRELOAD, 0);
+	CHECK(s0 < t.size() && inv < t.size() && pre < t.size());
+	CHECK_EQ(mems(t, TEX, TEX + 512, 0, s0), 1);
+	CHECK_EQ(mems(t, TEX, TEX + 512, s0, inv), 0);
+	CHECK_EQ(mems(t, TEX, TEX + 512, inv, pre), 1);
+	for (size_t i = inv; i < pre; i++)
+		if (t[i].type == GV_MEM && t[i].a < TEX + 512 && TEX < t[i].a + t[i].n)
+		{
+			CHECK_EQ(t[i].a, TEX + 64);
+			CHECK_EQ(t[i].n, 32);
+		}
+	//the tlut source before each TLUT_LOAD : the 512 bytes , then the line that changed
+	size_t tl0 = cmd_at(t, GV_OP_TLUT_LOAD, 0), tl1 = cmd_at(t, GV_OP_TLUT_LOAD, 1);
+	CHECK_EQ(mems(t, PAL, PAL + 512, 0, tl0), 1);
+	CHECK_EQ(mems(t, PAL, PAL + 512, tl0, tl1), 1);
+	CHECK_EQ(mems(t, PRE, PRE + 256, 0, pre), 1);
+	//the copy's destination before the COPY , not again when sampled (owned , then read back : the window has it)
+	size_t cp = cmd_at(t, GV_OP_COPY, 1), rs = cmd_at(t, GV_OP_EFB_RESET, 0);
+	CHECK(cp < rs && rs < t.size());
+	CHECK_EQ(mems(t, CPY, CPY + 4096, 0, cp), 1);
+	CHECK_EQ(mems(t, CPY, CPY + 4096, cp, rs), 0);
+	//after the reset everything again
+	CHECK_EQ(mems(t, TEX, TEX + 512, rs), 1);
+	return fails;
+}
+UNIT_TEST(gx_clipper, t_clipper);

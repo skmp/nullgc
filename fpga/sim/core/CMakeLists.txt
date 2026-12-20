@@ -27,23 +27,42 @@ set(core_rtl common/crl_fifo.sv common/crl_sdp.sv common/crl_skid.sv
 	copy/crl_copy.sv
 	mem/crl_mem_arb.sv mem/crl_mem_te.sv mem/crl_mem.sv core/crl_core.sv)
 set(CORE_THREADS 2 CACHE STRING "core_sim's verilator threads (1 , 2 or 4 : RTL.md 7.5 ; 2 the fastest measured)")
-crl_bench(core_sim TOP crl_core LINT core_lint RTL ${core_rtl} SRCS core_tb.cpp VARGS -O3 --threads ${CORE_THREADS})
+#the verilated core w/ its io (core_io.cpp : the register port , tb_ddr3 , the ARM's io) , once for core_sim and
+#nullGC_clipsim : crl_bench's flags , a library
+set(core_vargs -O3 --threads ${CORE_THREADS})
+list(TRANSFORM core_rtl PREPEND ${CRL_RTL}/ OUTPUT_VARIABLE core_rtl_abs)
+add_library(core_vl STATIC core_io.cpp core_io.h)
+target_link_libraries(core_vl PUBLIC clipper)
+target_include_directories(core_vl PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/fpga/sim)
+target_include_directories(core_vl SYSTEM PUBLIC ${VERILATOR_ROOT}/include ${VERILATOR_ROOT}/include/vltstd)
+verilate(core_vl SOURCES ${core_rtl_abs} TOP_MODULE crl_core PREFIX Vcrl_core
+	VERILATOR_ARGS ${CRL_VFLAGS} --x-assign fast --x-initial fast ${core_vargs})
+get_target_property(core_srcs core_vl SOURCES)
+foreach(f ${core_srcs})
+	if(NOT f MATCHES "core_io")
+		set_source_files_properties(${f} TARGET_DIRECTORY core_vl PROPERTIES COMPILE_OPTIONS -w)
+	endif()
+endforeach()
+add_test(NAME core_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} ${core_vargs} --top-module crl_core ${core_rtl_abs}
+	WORKING_DIRECTORY ${CRL_RTL})
+set_tests_properties(core_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120)
 #the ARM's side : clipper-dumpload's (fpga/clipper-dumpload/clipper.cpp) , the same sequence as on the board
-target_link_libraries(core_sim PRIVATE clipper)
+add_executable(core_sim core_tb.cpp)
+target_link_libraries(core_sim PRIVATE core_vl clipper fpga_model)
+target_include_directories(core_sim PRIVATE ${CMAKE_SOURCE_DIR}/fpga/model)
 
 #core_lint is glue_lint's (fpga/sim/glue) for the whole core : every unit to unit port at the core's parameters ,
 #fails on any warning
 set_tests_properties(core_lint PROPERTIES FAIL_REGULAR_EXPRESSION "%Warning|%Error")
 
 #crl_board w/ the real core (CORE_STUB 0) : the board's ports against crl_core's
-list(TRANSFORM core_rtl PREPEND ${CRL_RTL}/ OUTPUT_VARIABLE core_rtl_abs)
 add_test(NAME core_board_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} --top-module crl_board ${core_rtl_abs}
 	board/crl_board_aud.sv board/crl_board_yuv.sv board/crl_board_lbuf.sv board/crl_board_vi.sv board/crl_board_vif.sv
 	board/crl_board_lw.sv board/crl_board_cstub.sv board/crl_board.sv WORKING_DIRECTORY ${CRL_RTL})
 set_tests_properties(core_board_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120 FAIL_REGULAR_EXPRESSION "%Warning|%Error")
 
 #random initial registers (the units' resets) : the unit vectors
-crl_bench(core_xr TOP crl_core LINT core_xr_lint RTL ${core_rtl} SRCS core_tb.cpp VARGS -O3 --x-initial unique
+crl_bench(core_xr TOP crl_core LINT core_xr_lint RTL ${core_rtl} SRCS core_tb.cpp core_io.cpp VARGS -O3 --x-initial unique
 	--threads ${CORE_THREADS})
 target_link_libraries(core_xr PRIVATE clipper)
 
@@ -110,4 +129,37 @@ if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
 		$<TARGET_FILE:core_sim>)
 	set_tests_properties(dumpload_sim_cube_tex PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1800
 		PASS_REGULAR_EXPRESSION "${dl_pass}" FAIL_REGULAR_EXPRESSION "${dl_fail}")
+endif()
+
+#nullGC_clipsim : nullGC w/ the clipper backend on the verilated core (--clipper-io sim , clipsim.cpp) , the only binary
+#that links verilator . the frames it presents (--frame-crc) are the core's copies read back into guest ram : the sw
+#backend's crcs at the same fields
+add_executable(nullGC_clipsim ${CMAKE_SOURCE_DIR}/src/nullGC.cpp clipsim.cpp)
+target_compile_definitions(nullGC_clipsim PRIVATE NGC_CLIPPER_SIM=1)
+target_link_libraries(nullGC_clipsim core_vl ngc_core)
+#its frame crcs vs the sw backend's , every field (measured : 0.2-0.27 M core clocks a second alone , cube_tex 24.9 M
+#clocks , 3D_Light1 19.7 M , fbo 89.3 M , 240p_menu 56.5 M) : name , dol , fields , label
+set(cs_cmp "a=$(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 --gx-backend clipper --clipper-io sim \"$4\" | grep 'vi: field'); b=$(\"$2\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 \"$4\" | grep 'vi: field'); if [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"clipsim: $(echo \"$a\" | wc -l) fields the same\"; else echo 'clipsim: differ'; fi")
+foreach(c "smoke|opengx/cube_tex/cube_tex|8|unit;fpga;sim" "cube_tex|opengx/cube_tex/cube_tex|31|full;fpga;sim"
+		"3D_Light1|grrlib/3D_Light1/3D_Light1|31|full;fpga;sim" "fbo|opengx/fbo/fbo|31|full;fpga;sim"
+		"240p_menu|240p/240pSuite-1.10b|141|full;fpga;sim")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 dol)
+	list(GET c 2 nf)
+	list(SUBLIST c 3 -1 lb)
+	if(EXISTS ${NGC_HB}/${dol}.dol)
+		add_test(NAME gx_clipper_sim_${n} COMMAND sh -c "${cs_cmp}" sh $<TARGET_FILE:nullGC_clipsim> $<TARGET_FILE:nullGC_headless>
+			${nf} ${NGC_HB}/${dol}.dol)
+		set_tests_properties(gx_clipper_sim_${n} PROPERTIES LABELS "${lb}" TIMEOUT 1800
+			PASS_REGULAR_EXPRESSION "clipsim: ${nf} fields the same" FAIL_REGULAR_EXPRESSION "clipsim: differ")
+	endif()
+endforeach()
+#the backend's tape (no core) is a vector core_sim runs : the guest ram it sends , the arenas , the ring , no error
+if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
+	add_test(NAME gx_clipper_tape_core COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 8 --gx-backend clipper --clipper-io \"tape:$2\" \"$3\" > /dev/null && \"$4\" \"$2\" -q" sh
+		$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/clipper_tape.ngv ${NGC_HB}/opengx/cube_tex/cube_tex.dol
+		$<TARGET_FILE:core_sim>)
+	set_tests_properties(gx_clipper_tape_core PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
+		PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "core_sim: [^\n]* checks , [1-9][0-9]* mismatches")
 endif()

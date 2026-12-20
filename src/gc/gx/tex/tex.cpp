@@ -346,8 +346,7 @@ static tex_img* img_make(const u32* k)
 	s.tmem = k[K_SRC] != 0;
 	s.a = k[K_A];
 	s.b = k[K_B];
-	im->lo = s.a & GX_PA_MASK;
-	u32 tl = k[K_TLUT] & 0xFFFFF, tf = k[K_TLUT] >> 20, end = s.a;
+	u32 tl = k[K_TLUT] & 0xFFFFF, tf = k[K_TLUT] >> 20;
 	for (u32 l = 0; l < im->nlev; l++)
 	{
 		u32 sz = tex_level_bytes(fmt, im->lw[l], im->lh[l]);
@@ -356,7 +355,6 @@ static tex_img* img_make(const u32* k)
 		{
 			//ram levels : tex_lvl_get's blocks from the base , its pitch
 			v.a = k[K_A] + lv[l].blk * (fmt == TF_RGBA8 ? 64 : 32);
-			end = v.a + tex_lvl_span(fmt, &lv[l]) > end ? v.a + tex_lvl_span(fmt, &lv[l]) : end;
 		}
 		im->la[l] = v.a;
 		im->lb[l] = v.b;
@@ -378,7 +376,16 @@ static tex_img* img_make(const u32* k)
 			s.a = t;
 		}
 	}
-	im->hi = s.tmem ? im->lo : (end & GX_PA_MASK);
+	tex_map_src ms;
+	ms.fmt = fmt;
+	ms.w = w;
+	ms.h = h;
+	ms.nlev = im->nlev;
+	ms.tmem = k[K_SRC] != 0;
+	ms.a = k[K_A];
+	ms.b = k[K_B];
+	ms.tlut = k[K_TLUT];
+	tex_map_ram_span(&ms, &im->lo, &im->hi);
 	if (tex_ram_read_hook && !s.tmem)
 		tex_ram_read_hook(im->lo, im->hi);
 	im->cost = tex_img_cost(fmt, w, h, im->nlev);
@@ -833,6 +840,26 @@ bool tex_map_get(const tex_ctx* t, u32 map, tex_map_src* out)
 	out->b = m->key[K_B];
 	out->tlut = m->key[K_TLUT];
 	return m->ok;
+}
+
+void tex_map_ram_span(const tex_map_src* s, u32* lo, u32* hi)
+{
+	u32 end = s->a;
+	*lo = s->a & GX_PA_MASK;
+	if (s->tmem)
+	{
+		*hi = *lo;
+		return;
+	}
+	//ram levels : tex_lvl_get's blocks from the base , its pitch
+	for (u32 l = 0; l < s->nlev; l++)
+	{
+		tex_lvl v;
+		tex_lvl_get(s->fmt, s->w, s->h, l, false, &v);
+		u32 a = s->a + v.blk * (s->fmt == TF_RGBA8 ? 64 : 32) + tex_lvl_span(s->fmt, &v);
+		end = a > end ? a : end;
+	}
+	*hi = end & GX_PA_MASK;
 }
 
 void tex_decode_rgba(u32 fmt, u32 pa, u32 w, u32 h, u32 tlut_fmt, u32 tlut_tmem, u8* out)

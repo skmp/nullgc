@@ -7,8 +7,8 @@ CROSS ?= $(if $(MISTER_TC),$(MISTER_TC),arm-linux-gnueabihf-)
 CXX = $(CROSS)g++
 ROOT = ../..
 OUT ?= clipper-dumpload
-SRCS = main.cpp dumpload.cpp clipper.cpp clipper_hw.cpp $(ROOT)/fpga/common/gold_read.cpp
-HDRS = clipper.h clipper_regs.h $(ROOT)/fpga/common/gold_read.h $(ROOT)/fpga/sim/board/board_vi.h
+SRCS = main.cpp dumpload.cpp clipper.cpp clipper_drv.cpp clipper_hw.cpp $(ROOT)/fpga/common/gold_read.cpp
+HDRS = clipper.h clipper_drv.h clipper_regs.h $(ROOT)/fpga/common/gold_read.h $(ROOT)/fpga/sim/board/board_vi.h
 CXXFLAGS ?= -O2 -mcpu=cortex-a9 -marm -mfpu=neon -mfloat-abi=hard
 CPPFLAGS = -I. -I$(ROOT)/fpga/common -I$(ROOT)/src -I$(ROOT)/fpga/sim
 
