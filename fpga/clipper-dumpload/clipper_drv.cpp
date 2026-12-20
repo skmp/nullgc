@@ -71,7 +71,8 @@ u32 clipper_wait_idle(clipper_drv* d)
 			if ((s & CLIPPER_ST_ERROR) && d->err_reset && !d->stop)
 			{
 				hang(d, "ERROR");
-				clipper_diag(d);
+				if (!d->quiet)
+					clipper_diag(d);
 				d->stop = true;
 			}
 			return s;
@@ -82,7 +83,7 @@ u32 clipper_wait_idle(clipper_drv* d)
 			char b[96];
 			snprintf(b, sizeof(b), "never idle (STATUS %08X , RPTR %X)", s, io->rd(CLIPPER_RING_RPTR));
 			hang(d, b);
-			if (d->err_reset)
+			if (d->err_reset && !d->quiet)
 				clipper_diag(d);
 			d->stop = true;
 			return s;
@@ -122,14 +123,16 @@ static void ring_room(clipper_drv* d, u32 nb)
 		if (s & CLIPPER_ST_ERROR)
 		{
 			hang(d, "ERROR w/ the ring full");
-			clipper_diag(d);
+			if (!d->quiet)
+				clipper_diag(d);
 			d->stop = true;
 			return;
 		}
 		if (io->clk() - t0 > 200000000ull || io->clk() > d->max_clk)
 		{
 			hang(d, "the ring never drained");
-			clipper_diag(d);
+			if (!d->quiet)
+				clipper_diag(d);
 			d->stop = true;
 			return;
 		}

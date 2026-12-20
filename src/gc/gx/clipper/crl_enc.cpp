@@ -407,20 +407,13 @@ bool crl_copy_range(const gx_snap* st, u32* lo, u32* hi, u32* rows, u32* rb, u32
 	}
 	else
 	{
-		u32 tf = ((ctrl >> 4) & 7) | ((ctrl >> 3) & 1) << 3;
-		u32 bw, bh, bsz = 32;
+		//copy_tex's blocks : bits 4-6 only (bit 3 picks r for y , the tiling stays ; crl_copy's tf too)
+		u32 tf = (ctrl >> 4) & 7;
+		u32 bw = 4, bh = 4, bsz = tf == 6 ? 64 : 32;
 		if (tf == 0)
 			bw = 8, bh = 8;
-		else if (tf <= 2 || (tf >= 7 && tf <= 10))
+		else if (tf <= 2 || tf == 7)
 			bw = 8, bh = 4;
-		else if (tf <= 12)
-		{
-			bw = 4, bh = 4;
-			if (tf == 6)
-				bsz = 64;
-		}
-		else
-			return false;
 		bool half = (ctrl >> 9) & 1;
 		u32 ow = half ? (w + 1) >> 1 : w, oh = half ? (h + 1) >> 1 : h;
 		u32 nbx = (ow + bw - 1) / bw, nby = (oh + bh - 1) / bh;

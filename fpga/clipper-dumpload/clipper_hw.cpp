@@ -202,3 +202,63 @@ clipper_io* clipper_hw_open(const char* irq, double mhz)
 	}
 	return h;
 }
+
+//before the lw bridge is touched : a read there w/ no slave behind it (menu.rbf , another core , the bridge in
+//reset) can stall the bus . reads only : the device tree , then the hps' own registers (fpgamgr stat , gpo , gpi ;
+//rstmgr brgmodrst , Cyclone V HPS TRM)
+#define HW_FPGAMGR 0xFF706000u
+#define HW_RSTMGR 0xFFD05000u
+
+bool clipper_hw_ready(char* why, u32 n)
+{
+	char c[256];
+	size_t nc = 0;
+	FILE* t = fopen("/proc/device-tree/compatible", "rb");
+	if (t)
+	{
+		nc = fread(c, 1, sizeof(c) - 1, t);
+		fclose(t);
+	}
+	c[nc] = 0;
+	//nul separated strings
+	bool soc = false;
+	for (size_t i = 0; i < nc; i += strlen(c + i) + 1)
+		soc = soc || !strncmp(c + i, "altr,socfpga", 12);
+	if (!soc)
+	{
+		snprintf(why, n, "not a cyclone v soc (/proc/device-tree/compatible)");
+		return false;
+	}
+	int f = open("/dev/mem", O_RDONLY | O_SYNC | O_CLOEXEC);
+	if (f < 0)
+	{
+		snprintf(why, n, "/dev/mem : %s (root?)", strerror(errno));
+		return false;
+	}
+	void* fm = mmap(0, 4096, PROT_READ, MAP_SHARED, f, HW_FPGAMGR);
+	void* rm = mmap(0, 4096, PROT_READ, MAP_SHARED, f, HW_RSTMGR);
+	close(f);
+	bool ok = false;
+	if (fm == MAP_FAILED || rm == MAP_FAILED)
+		snprintf(why, n, "mmap : %s", strerror(errno));
+	else
+	{
+		volatile u32* m = (volatile u32*)fm;
+		u32 st = m[0], gpo = m[0x10 / 4], gpi = m[0x14 / 4], br = ((volatile u32*)rm)[0x1C / 4];
+		if ((st & 7) != 4)
+			snprintf(why, n, "the fpga isn't configured (fpgamgr stat %08X)", st);
+		else if (gpi)
+			snprintf(why, n, "not a clipper bitstream (gpi %08X , clipper drives 0 ; menu.rbf or another core)", gpi);
+		else if (br & 2)
+			snprintf(why, n, "the lightweight bridge is in reset (brgmodrst %X)", br);
+		else if ((gpo >> 30) != 2)
+			snprintf(why, n, "the core is held in reset (gpo %08X)", gpo);
+		else
+			ok = true;
+	}
+	if (fm != MAP_FAILED)
+		munmap(fm, 4096);
+	if (rm != MAP_FAILED)
+		munmap(rm, 4096);
+	return ok;
+}

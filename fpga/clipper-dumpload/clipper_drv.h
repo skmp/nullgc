@@ -33,7 +33,7 @@ struct clipper_drv
 	const char* who;//the lines' prefix
 	bool fwd;//GUEST_FWD
 	bool err_reset;//an error or a hang : the state printed
-	bool quiet;//no hang lines (a caller that printed one already)
+	bool quiet;//no hang or state lines (a caller that printed one already)
 	u64 max_clk;
 	u32 gtop, gsize;
 	u32 nmis;//mismatches , hangs (one each)
@@ -63,3 +63,7 @@ u64 clipper_ns();
 //driver : SIGUSR1) ; mhz the core's clock . 0 if it can't (a line on stderr , clipper_hw_who's prefix)
 clipper_io* clipper_hw_open(const char* irq, double mhz);
 extern const char* clipper_hw_who;
+//the board w/ a clipper bitstream loaded and running , w/o touching the lw bridge : a cyclone v soc , the fpga in user
+//mode , gpi 0 (a MiSTer core drives its id there) , lwhps2fpga out of reset , the core released (gpo 31:30 = 10) .
+//false : why
+bool clipper_hw_ready(char* why, u32 n);

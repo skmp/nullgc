@@ -197,13 +197,16 @@ struct drv_io : cb_io
 		if (!gx_be_failed)
 			printf("gx: clipper : the core stopped (above) , SOFT_RESET , the efb cleared , going on\n");
 		gx_be_failed = true;
-		d.err_reset = false;
+		//err_reset stays : every later error stops the waits too (quiet : the lines once)
 		d.quiet = true;
 		d.stop = false;
 		restart();
+		//EFB_RESET done before going on : the caller's upload or arena write next (nothing queued)
 		u32 w = GV_CMD_HDR(GV_OP_EFB_RESET, 0, 0);
 		if (!dead)
 			clipper_ring_cmd(&d, &w, 1);
+		if (!dead && !d.stop)
+			clipper_wait_idle(&d);
 		if (d.stop)
 		{
 			printf("gx: clipper : the core doesn't recover , it's off\n");
@@ -277,7 +280,9 @@ struct drv_io : cb_io
 	{
 		return c()->board && !dead;
 	}
-	//as the driver's xfb_vi : 640 x 576 at most , lines doubled up to 288
+	//as the driver's xfb_vi : 640 x 576 at most , lines doubled up to 288 . VI_XFB 32 byte aligned (RTL.md 6.14) : an
+	//xfb that isn't (XOF , a base w/o the shift) starts at the 32 byte boundary before it , the width grown by the
+	//pixels in front
 	void vi(u32 pa, u32 w, u32 nl, u32 st) override
 	{
 		if (!pa)
@@ -285,7 +290,9 @@ struct drv_io : cb_io
 			c()->wr(CLIPPER_VI_CTRL, 0);
 			return;
 		}
-		w = w > 640 ? 640 : w;
+		w += (pa & 31) >> 1;
+		pa &= ~31u;
+		w = w > 640 ? 640 : (w + 1) & ~1u;
 		nl = nl > 576 ? 576 : nl;
 		c()->wr(CLIPPER_VI_XFB, pa);
 		c()->wr(CLIPPER_VI_SIZE, w | nl << 16);
@@ -591,6 +598,14 @@ static bool cb_init()
 			       CLIPPER_DDR_BASE, CLIPPER_DDR_BASE + CLIPPER_DDR_SPAN - 1);
 			return false;
 		}
+		char why[160];
+		if (!clipper_hw_ready(why, sizeof(why)))
+		{
+			printf("gx: clipper : no clipper core to talk to : %s , not touching the bridge (load_fpga_bitstream "
+			       "clipper.rbf , clipper-load --post)\n",
+			       why);
+			return false;
+		}
 		clipper_hw_who = "gx: clipper";
 		clipper_io* c = clipper_hw_open(0, mhz);
 		if (!c)
@@ -649,6 +664,7 @@ static void cb_term()
 	{
 		plat_mutex_lock(mx);
 		crl_enc_close(0);
+		readback();
 		io->stop();
 		delete io;
 		io = 0;

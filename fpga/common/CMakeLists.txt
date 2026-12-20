@@ -47,11 +47,15 @@ set_tests_properties(gold_unit PROPERTIES LABELS "unit;fpga" TIMEOUT 300
 
 #the recorder's vectors byte for byte what they were before the encoder left it (gx/clipper/crl_enc , docs/de10/DE10.md 2) :
 #the unit test's vector is deterministic on a host , its sha256 as of 44eadf8 : x86-64 , armhf (the fog test's prims
-#differ in a few planes between them , as at 44eadf8)
-add_test(NAME gold_unit_sha COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden > /dev/null && $4 -E sha256sum \"$3\"" sh
-	$<TARGET_FILE:ngc_unit> "${gv_emu}" ${CMAKE_CURRENT_BINARY_DIR}/gold_unit_sha.ngv ${CMAKE_COMMAND})
-set_tests_properties(gold_unit_sha PROPERTIES LABELS "unit;fpga" TIMEOUT 300
-	PASS_REGULAR_EXPRESSION "^(74b3be6d8689702e4ed11e540ee9299131f8a61c46b5a73f14b8cefcceef90a7|b357bd776ca473d283541cb21990ff92091390bfb750bc33dac8b17b9bd1d130) ")
+#differ in a few planes between them , as at 44eadf8 : libm) . only where a hash was taken (gcc , x86-64 or armhf ; not i686 , -m32) ;
+#elsewhere gold_unit and the gx_clipper tests cover the encoder
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND (CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" OR
+	(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8)))
+	add_test(NAME gold_unit_sha COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden > /dev/null && $4 -E sha256sum \"$3\"" sh
+		$<TARGET_FILE:ngc_unit> "${gv_emu}" ${CMAKE_CURRENT_BINARY_DIR}/gold_unit_sha.ngv ${CMAKE_COMMAND})
+	set_tests_properties(gold_unit_sha PROPERTIES LABELS "unit;fpga" TIMEOUT 300
+		PASS_REGULAR_EXPRESSION "^(74b3be6d8689702e4ed11e540ee9299131f8a61c46b5a73f14b8cefcceef90a7|b357bd776ca473d283541cb21990ff92091390bfb750bc33dac8b17b9bd1d130) ")
+endif()
 
 #the clipper backend (gx/clipper/ , --gx-backend clipper) w/o a core : its tape (--clipper-io tape:) has the recorder's
 #commands and arenas (CMD , DDR) of the same run , every frame (--gx-golden-frames 0:0) . the vectors are big (the
