@@ -50,6 +50,11 @@ class CommandLineTests(Sandbox):
         self.assertIn("--gx-inline", cmd)
         self.assertNotIn("--cpu", cmd)
 
+    def test_no_pad_map_without_devices(self):
+        cmd = L.nullgc_command(self.view(), GAME, "75", 1, pad_map=False)
+        self.assertNotIn("--pad-map", cmd)
+        self.assertEqual(cmd[cmd.index("--pads") + 1], "1")
+
     def test_mhz_file(self):
         self.payload(mhz="75\n")
         self.assertEqual(L.read_mhz(), "75")
@@ -98,6 +103,8 @@ class Fakes:
 
     def __init__(self, test, ui=None, codes=None, on_run=None):
         self.events = []
+        self.cmds = []
+        self.devices = [L.Device("/dev/input/event0", "pad", PAD, "gamepad")]
         self.ui = ui
         self.codes = codes or {}
         self.on_run = on_run
@@ -107,6 +114,7 @@ class Fakes:
         name = os.path.basename(cmd[0])
         arg = os.path.basename(cmd[1]) if len(cmd) > 1 else ""
         self.events.append("run %s %s" % (name, arg))
+        self.cmds.append(list(cmd))
         if self.on_run:
             self.on_run(name, arg)
         return self.codes.get((name, arg), 0)
@@ -129,9 +137,7 @@ class Fakes:
             mock.patch.object(L, "run_ui", self.run_ui),
             mock.patch.object(L, "mister_running", lambda: False),
             mock.patch.object(L, "detect_parent_mister", lambda: None),
-            mock.patch.object(L, "scan_devices",
-                              lambda: [L.Device("/dev/input/event0", "pad",
-                                                PAD, "gamepad")]),
+            mock.patch.object(L, "scan_devices", lambda: self.devices),
             mock.patch("os.sched_setaffinity", lambda *a: None),
         ]
 
@@ -145,7 +151,7 @@ class Fakes:
 RESTORE = ["run load_fpga_bitstream menu.rbf", "spawn MiSTer"]
 
 
-class MainTests(Sandbox):
+class MainBase(Sandbox):
     def setUp(self):
         Sandbox.setUp(self)
         self.handlers = dict((s, signal.getsignal(s)) for s in
@@ -168,6 +174,8 @@ class MainTests(Sandbox):
     def pick(self):
         return L.open_store(), GAME
 
+
+class MainTests(MainBase):
     # -- refused before anything is touched
 
     def test_missing_payload_never_kills_mister(self):
@@ -350,6 +358,113 @@ class MainTests(Sandbox):
         self.assertIn("run modprobe socfpga-cpufreq", f.events)
 
 
+class DeadTty(io.TextIOBase):
+    """stdout once ssh dropped: every write is EIO."""
+
+    def writable(self):
+        return True
+
+    def write(self, text):
+        raise OSError(5, "Input/output error")
+
+
+class DeadTtyTests(MainBase):
+    def setUp(self):
+        MainBase.setUp(self)
+        for p in (mock.patch("sys.stdout", new=DeadTty()),
+                  mock.patch.object(L, "STDIO_FD_SWAP", [False])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_say_never_raises(self):
+        L.say("x")
+
+    def test_sighup_restores_on_a_dead_tty(self):
+        self.payload()
+        cf = self.root / "cpufreq"
+        cf.mkdir()
+        (cf / "boost").write_text("0")
+        (cf / "scaling_governor").write_text("conservative")
+        (cf / "scaling_max_freq").write_text("800000")
+        store = L.open_store()
+        g = L.global_view(store)
+        L.set_option_value(g, L.OVERCLOCK_OPT, "on")
+        L.save_cfg(g)
+
+        def on_run(name, arg):
+            if name == "nullGC_headless":
+                os.kill(os.getpid(), signal.SIGHUP)
+        f = Fakes(self, ui=self.pick, on_run=on_run)
+        with self.assertRaises(SystemExit) as cm:
+            f.main()
+        self.assertEqual(cm.exception.code, 128 + signal.SIGHUP)
+        self.assertEqual(f.events[-2:], RESTORE)
+        self.assertEqual(read(cf / "scaling_max_freq"), "800000")
+        self.assertEqual(read(cf / "scaling_governor"), "conservative")
+        self.assertEqual(read(cf / "boost"), "0")
+        self.assertHandlersBack()
+
+    def test_dead_tty_after_the_ui(self):
+        self.payload()
+        f = Fakes(self)
+        self.assertEqual(f.main(), 0)
+        self.assertEqual(f.events, ["kill", "ui"] + RESTORE)
+
+
+class MoreLaunchTests(MainBase):
+    def test_no_device_no_pad_map(self):
+        self.quiet()
+        self.payload()
+        f = Fakes(self, ui=self.pick)
+        f.devices = []
+        self.assertEqual(f.main(), 0)
+        cmd = [c for c in f.cmds if c[0].endswith("nullGC_headless")][0]
+        self.assertNotIn("--pad-map", cmd)
+
+    def test_killed_by_a_signal(self):
+        self.quiet()
+        self.payload()
+        f = Fakes(self, ui=self.pick,
+                  codes={("nullGC_headless", "--gx-backend"): -11})
+        self.assertEqual(f.main(), 128 + 11)
+        self.assertIn("SIGSEGV", sys.stdout.getvalue())
+        self.assertEqual(read(os.path.join(self.paths["TMP_DIR"], "status")),
+                         "139\n")
+
+    def test_the_way_back_has_timeouts(self):
+        self.quiet()
+        self.payload()
+        seen = {}
+        f = Fakes(self, ui=self.pick)
+        run = f.run
+
+        def timed(cmd, **kw):
+            seen[os.path.basename(cmd[-1])] = kw.get("timeout")
+            return run(cmd, **kw)
+        f.run = timed
+        f.main()
+        for k in ("menu.rbf", "clipper.rbf", "--post"):
+            self.assertTrue(seen[k], k)
+
+    def test_ui_cleanup_error_keeps_the_signal_exit(self):
+        def wrapper(fn):
+            try:
+                raise SystemExit(129)
+            finally:
+                raise L.curses.error("nocbreak() returned ERR")
+        with mock.patch.object(L.curses, "wrapper", wrapper):
+            with self.assertRaises(SystemExit) as cm:
+                L.run_ui()
+        self.assertEqual(cm.exception.code, 129)
+
+    def test_ui_error_alone_still_raises(self):
+        def wrapper(fn):
+            raise L.curses.error("x")
+        with mock.patch.object(L.curses, "wrapper", wrapper):
+            with self.assertRaises(L.curses.error):
+                L.run_ui()
+
+
 class RunTests(Sandbox):
     def setUp(self):
         Sandbox.setUp(self)
@@ -376,6 +491,37 @@ class RunTests(Sandbox):
         t.join()
         self.assertLess(time.monotonic() - started, 10)
         self.assertIsNone(L.CHILD[0])
+
+    def test_timeout(self):
+        started = time.monotonic()
+        self.assertEqual(L.run([sys.executable, "-c",
+                                "import time; time.sleep(30)"], timeout=0.3),
+                         L.TIMED_OUT)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIsNone(L.CHILD[0])
+
+    def test_child_in_its_own_session(self):
+        out = os.path.join(self.paths["TMP_DIR"] + ".sid")
+        L.run([sys.executable, "-c", "import os; open(%r, 'w').write("
+               "str(os.getsid(0)))" % out])
+        self.assertNotEqual(int(read(out)), os.getsid(0))
+
+    @unittest.skipUnless(os.path.exists("/proc/self/status"), "linux")
+    def test_held_signals_are_not_inherited(self):
+        prev = dict((s, signal.getsignal(s)) for s in
+                    (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
+        try:
+            L.hold_signals()
+            out = self.paths["TMP_DIR"] + ".ign"
+            L.run([sys.executable, "-c", "import re; open(%r, 'w').write("
+                   "re.search(r'SigIgn:\\s*(\\w+)', open('/proc/self/"
+                   "status').read()).group(1))" % out])
+            mask = int(read(out), 16)
+        finally:
+            for s, h in prev.items():
+                signal.signal(s, h)
+        for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            self.assertFalse(mask & (1 << (s - 1)), s)
 
     def test_stop_child_kills_a_stubborn_one(self):
         p = subprocess.Popen([sys.executable, "-c",

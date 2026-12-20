@@ -33,6 +33,16 @@ class ConfigStoreTests(Sandbox):
         store = self.open()
         self.assertEqual(store.global_flat()["nullgc.Cpu"], "interp")
 
+    def test_failed_save_leaves_no_tmp(self):
+        import os
+        from unittest import mock
+        store = self.open()
+        with mock.patch("os.replace", side_effect=OSError("ro")):
+            self.assertFalse(store.save())
+        self.assertFalse(exists(L.STORE_PATH + ".tmp"))
+        self.assertEqual(sorted(os.listdir(os.path.dirname(L.STORE_PATH))),
+                         ["nullGC.CFG"])
+
     def test_global_option_round_trip(self):
         store = self.open()
         cfg = L.global_view(store)

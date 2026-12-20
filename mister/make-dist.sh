@@ -11,6 +11,7 @@
 #  BUILD_DIR     build dir (default a temp dir , removed after)
 #  DIST_DIR      where the zip goes (default mister/dist , gitignored)
 #  JOBS          build jobs (default 6)
+#  LFB_UNPUBLISHED_OK=1  build even when the mister-utils commit is on no remote branch (SOURCE.txt names it)
 #zip: Scripts/nullGC.sh , nullGC/{nullGC_headless,clipper.rbf,clipper.mhz,clipper-load,load_fpga_bitstream,
 #LICENSE.load_fpga_bitstream,SOURCE.txt,LICENSE,NOTICE[,mem_wc.ko]} ; unzipped at /media/fat
 set -euo pipefail
@@ -56,6 +57,20 @@ for d in "$HOME/toolchains" /opt; do
 	fi
 done
 [ -n "$ARM_TC" ] || die "the MiSTer toolchain $TC is not in ~/toolchains or /opt"
+#its toolchain.cmake hardcodes /opt/$TC : when the toolchain is elsewhere ours (same compiler) builds it
+LFB_TC=$LFB/toolchain.cmake
+LFB_TC_ARGS=()
+LFB_TC_NOTE="its CMakeLists.txt and toolchain.cmake"
+if [ ! -x "/opt/$TC/bin/arm-none-linux-gnueabihf-gcc" ]; then
+	LFB_TC=$ROOT/cmake/toolchains/armhf-mister.cmake
+	LFB_TC_ARGS=(-DNGC_ARM_TOOLCHAIN="$ARM_TC")
+	LFB_TC_NOTE="its CMakeLists.txt, $TC (not at /opt , so nullGC's cmake/toolchains/armhf-mister.cmake instead of its toolchain.cmake)"
+fi
+#the source offer names a commit: it has to be on the remote
+LFB_COMMIT=$(git -C "$MISTER_UTILS" rev-parse HEAD)
+if [ -z "$(git -C "$MISTER_UTILS" branch -r --contains "$LFB_COMMIT" 2> /dev/null)" ] && [ "${LFB_UNPUBLISHED_OK:-0}" != 1 ]; then
+	die "$MISTER_UTILS: $LFB_COMMIT is on no remote branch (SOURCE.txt would name a commit nobody can fetch ; push it , or LFB_UNPUBLISHED_OK=1)"
+fi
 for t in cmake ninja make zip git; do
 	command -v $t > /dev/null || die "$t not found"
 done
@@ -67,7 +82,7 @@ ZIP=$DIST_DIR/nullGC-r$REL.zip
 echo "make-dist: release r$REL -> $ZIP"
 echo "  nullGC_headless  armhf static , $ROOT (cmake/toolchains/armhf-mister.cmake , $ARM_TC)"
 echo "  clipper-load     make -C fpga/board/de10nano"
-echo "  load_fpga_bitstream  $MISTER_UTILS ($(git -C "$MISTER_UTILS" rev-parse --short HEAD))"
+echo "  load_fpga_bitstream  $MISTER_UTILS ($(git -C "$MISTER_UTILS" rev-parse --short HEAD)) , $LFB_TC"
 echo "  clipper.rbf      $RBF , $CLIPPER_MHZ MHz"
 echo "  mem_wc.ko        ${MEM_WC_KO:-(none)}"
 if [ $DRY = 1 ]; then
@@ -105,7 +120,7 @@ cp "$BUILD_DIR/nullgc/nullGC_headless" "$OUT/"
 make -C "$ROOT/fpga/board/de10nano" CROSS="$ARM_TC/bin/arm-none-linux-gnueabihf-" OUT="$OUT/clipper-load"
 
 #load_fpga_bitstream (GPLv3 , mister-utils) : built out of its tree , unmodified , linked static
-cmake -S "$LFB" -B "$BUILD_DIR/load_fpga_bitstream" -DCMAKE_TOOLCHAIN_FILE="$LFB/toolchain.cmake" \
+cmake -S "$LFB" -B "$BUILD_DIR/load_fpga_bitstream" -DCMAKE_TOOLCHAIN_FILE="$LFB_TC" "${LFB_TC_ARGS[@]}" \
 	-DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static
 nice cmake --build "$BUILD_DIR/load_fpga_bitstream" -j "$JOBS"
 cp "$BUILD_DIR/load_fpga_bitstream/load_fpga_bitstream" "$OUT/"
@@ -115,12 +130,12 @@ cp "$LFB/LICENSE" "$OUT/LICENSE.load_fpga_bitstream"
 	echo "shipped unmodified next to nullGC and run as a separate program. Its license: LICENSE.load_fpga_bitstream."
 	echo "The corresponding source:"
 	echo "  repository: $(git -C "$MISTER_UTILS" remote get-url origin 2> /dev/null || echo "(no remote)")"
-	echo "  commit:     $(git -C "$MISTER_UTILS" rev-parse HEAD)"
+	echo "  commit:     $LFB_COMMIT"
 	echo "  directory:  load_fpga_bitstream/"
 	if [ -n "$(git -C "$MISTER_UTILS" status --porcelain -- load_fpga_bitstream)" ]; then
 		echo "  (the checkout had local changes in load_fpga_bitstream/ when this was built)"
 	fi
-	echo "  built with: its CMakeLists.txt and toolchain.cmake, CMAKE_BUILD_TYPE=Release, -static, stripped"
+	echo "  built with: $LFB_TC_NOTE, CMAKE_BUILD_TYPE=Release, -static, stripped"
 } > "$OUT/SOURCE.txt"
 
 "$ARM_TC/bin/arm-none-linux-gnueabihf-strip" "$OUT/nullGC_headless" "$OUT/clipper-load" "$OUT/load_fpga_bitstream"

@@ -11,9 +11,12 @@ after DreamSTer Scripts/DreamSTer.sh (owner code). Before anything is touched
 the payload and /proc/iomem are checked; on failure MiSTer keeps running. Once
 the MiSTer main binary is killed it is ALWAYS brought back on exit (menu.rbf
 reloaded, MiSTer restarted), on every path: exceptions, a failed launch,
-SIGTERM / SIGHUP (turned into SystemExit so the finally runs).
+SIGTERM / SIGHUP (turned into SystemExit so the finally runs), a dead tty
+(output dropped, never raised). The children run in their own sessions and
+the way back has timeouts.
 
-Writes only STORE_PATH, SAVES_DIR, TMP_DIR and /tmp/CORENAME.
+Writes only STORE_PATH (through STORE_PATH.tmp), SAVES_DIR, TMP_DIR and
+/tmp/CORENAME (plus the cpufreq knobs while Overclock is on, put back).
 """
 
 # NOTE: despite the ".sh" extension this file is Python 3 (as DreamSTer.sh).
@@ -318,6 +321,10 @@ class ConfigStore:
             os.replace(tmp, self.path)
             return True
         except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
             return False
 
 
@@ -1895,16 +1902,58 @@ def ui_loop(scr):
 
 
 def run_ui():
-    return curses.wrapper(ui)
+    try:
+        return curses.wrapper(ui)
+    except curses.error as e:
+        # a signal's SystemExit (a dropped ssh: the tty is gone) makes the
+        # wrapper's nocbreak fail; the exit is what goes on
+        if isinstance(e.__context__, (SystemExit, KeyboardInterrupt)):
+            raise e.__context__
+        raise
 
 
 # ---------------------------------------------------------------- launch ---
 
 CHILD = [None]  # the running child, killed on every way out
+TIMED_OUT = 124  # run()'s status when the child did not end in time
+# the way out's own timeouts (a stalled lw bridge read must not hang it)
+LOAD_TIMEOUT = 60.0
+POST_TIMEOUT = 20.0
+
+
+def _stdio_to_devnull():
+    """The tty is gone (ssh dropped): 0 / 1 / 2 to /dev/null, so later
+    output (ours, the children's) goes nowhere instead of failing."""
+    try:
+        fd = os.open(os.devnull, os.O_RDWR)
+    except OSError:
+        return
+    for n in (0, 1, 2):
+        try:
+            os.dup2(fd, n)
+        except OSError:
+            pass
+    if fd > 2:
+        os.close(fd)
+
+
+STDIO_FD_SWAP = [True]  # the tests keep their own fds
+
+
+def say(*args, **kw):
+    """print, never raising: the way back must not die on a dead tty (EIO
+    once ssh drops)."""
+    try:
+        print(*args, **kw)
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        if STDIO_FD_SWAP[0]:
+            _stdio_to_devnull()
 
 
 def stop_child(timeout=5.0):
-    """SIGTERM (nullGC: gc_stop, the core idled, VI off), then SIGKILL."""
+    """SIGTERM (nullGC: gc_stop, the core idled, VI off), then SIGKILL; a
+    child stuck in the kernel (D state) is given up on."""
     p = CHILD[0]
     if p is None:
         return
@@ -1915,20 +1964,31 @@ def stop_child(timeout=5.0):
         p.terminate()
         p.wait(timeout)
     except subprocess.TimeoutExpired:
-        p.kill()
-        p.wait()
+        try:
+            p.kill()
+            p.wait(timeout)
+        except (subprocess.TimeoutExpired, OSError):
+            say("pid %d does not die, left behind" % p.pid)
     except OSError:
         pass
 
 
-def run(cmd, **kw):
-    """Runs cmd, returns its status. A signal / exception while it runs
-    stops it before the exception goes on."""
-    print("+ " + " ".join(cmd))
-    sys.stdout.flush()
+def run(cmd, timeout=None, **kw):
+    """Runs cmd, returns its status (TIMED_OUT when it was stopped after
+    timeout s). A signal / exception while it runs stops it before the
+    exception goes on. The child is in its own session, stdin /dev/null:
+    a tty hangup is ours to handle (SIGTERM to it), not the default
+    action's."""
+    say("+ " + " ".join(cmd))
+    kw.setdefault("stdin", subprocess.DEVNULL)
+    kw.setdefault("start_new_session", True)
     CHILD[0] = subprocess.Popen(cmd, **kw)
     try:
-        status = CHILD[0].wait()
+        status = CHILD[0].wait(timeout)
+    except subprocess.TimeoutExpired:
+        say("%s: no answer in %gs, stopped" % (cmd[0], timeout))
+        stop_child()
+        return TIMED_OUT
     except BaseException:
         stop_child()
         raise
@@ -2000,19 +2060,21 @@ def kill_mister():
 
 def restart_mister():
     """menu.rbf back in the FPGA, MiSTer back up. Never raises."""
-    print("\nrestarting MiSTer...")
+    say("\nrestarting MiSTer...")
     try:
-        run([load_bitstream(), MENU_RBF], cwd=NULLGC_DIR)
+        if run([load_bitstream(), MENU_RBF], timeout=LOAD_TIMEOUT,
+               cwd=NULLGC_DIR):
+            say("menu core reload failed")
     except Exception as e:
-        print("menu core reload failed: %s" % e)
+        say("menu core reload failed: %s" % e)
     mister = MISTER["exe"] or MISTER_BIN
     try:
         if mister_running():
-            print("MiSTer still running, not started again")
+            say("MiSTer still running, not started again")
             return
         start_detached([mister], os.path.dirname(mister))
     except Exception as e:
-        print("MiSTer restart failed: %s" % e)
+        say("MiSTer restart failed: %s" % e)
 
 
 def _cpufreq_read(name):
@@ -2029,7 +2091,7 @@ def _cpufreq_write(name, value):
             f.write(value)
         return True
     except OSError as e:
-        print("cpufreq: %s <- %s failed: %s" % (name, value, e))
+        say("cpufreq: %s <- %s failed: %s" % (name, value, e))
         return False
 
 
@@ -2037,12 +2099,12 @@ def overclock_on():
     """after DreamSTer Scripts/DreamSTer.sh: boost on, 1 GHz, performance;
     returns what overclock_off puts back."""
     try:
-        run(["modprobe", CPUFREQ_MODULE])
+        run(["modprobe", CPUFREQ_MODULE], timeout=POST_TIMEOUT)
     except OSError as e:
-        print("overclock: modprobe %s failed: %s" % (CPUFREQ_MODULE, e))
+        say("overclock: modprobe %s failed: %s" % (CPUFREQ_MODULE, e))
     prev = (_cpufreq_read(CPUFREQ_BOOST), _cpufreq_read("scaling_governor"),
             _cpufreq_read("scaling_max_freq"))
-    print("overclock: boost on, CPU -> 1 GHz, governor -> performance")
+    say("overclock: boost on, CPU -> 1 GHz, governor -> performance")
     _cpufreq_write(CPUFREQ_BOOST, "1")
     _cpufreq_write("scaling_governor", "performance")
     _cpufreq_write("scaling_max_freq", "1000000")
@@ -2050,11 +2112,16 @@ def overclock_on():
 
 
 def overclock_off(prev):
+    """Never raises (the way back)."""
     boost, gov, fmax = prev
-    print("overclock: restoring the CPU clock")
-    _cpufreq_write("scaling_max_freq", fmax or STOCK_MAX_FREQ)
-    _cpufreq_write("scaling_governor", gov or "conservative")
-    _cpufreq_write(CPUFREQ_BOOST, boost or "0")
+    say("overclock: restoring the CPU clock")
+    for name, value in (("scaling_max_freq", fmax or STOCK_MAX_FREQ),
+                        ("scaling_governor", gov or "conservative"),
+                        (CPUFREQ_BOOST, boost or "0")):
+        try:
+            _cpufreq_write(name, value)
+        except Exception:
+            pass
 
 
 def read_mhz():
@@ -2069,11 +2136,14 @@ def read_mhz():
         float(text) > 0 else None
 
 
-def nullgc_command(view, game, mhz, pads):
-    """nullGC_headless's command line (DE10.md 6)."""
+def nullgc_command(view, game, mhz, pads, pad_map=True):
+    """nullGC_headless's command line (DE10.md 6). No --pad-map when no
+    device is mapped (an empty map is an error to nullGC: exit 2)."""
     cmd = [nullgc_bin(), "--gx-backend", "clipper", "--clipper-io", "hw",
-           "--clipper-mhz", mhz, "--pad-map", pads_cfg_path(),
-           "--pads", str(pads), "--sram", sram_path()]
+           "--clipper-mhz", mhz]
+    if pad_map:
+        cmd += ["--pad-map", pads_cfg_path()]
+    cmd += ["--pads", str(pads), "--sram", sram_path()]
     if GX_OPT.current(view) == "inline":
         cmd.append("--gx-inline")
     if CPU_OPT.current(view) == "irint":
@@ -2083,7 +2153,8 @@ def nullgc_command(view, game, mhz, pads):
 
 EXIT_MEANINGS = {
     1: "bad arguments or the image could not be loaded",
-    2: "the clipper io could not open (/dev/mem, no NGX1 core?)",
+    2: "the clipper io (/dev/mem, no NGX1 core?) or the pad map / evdev "
+       "devices could not open",
     3: "the clipper backend failed during the run (core error / timeout)",
 }
 
@@ -2096,9 +2167,16 @@ def log_tail(path, n=15):
         return []
 
 
+def signal_name(n):
+    try:
+        return signal.Signals(n).name
+    except ValueError:
+        return "?"
+
+
 def launch(store, game):
-    print("\n=== %s ===" % TITLE)
-    print("Launching: %s\n" % game)
+    say("\n=== %s ===" % TITLE)
+    say("Launching: %s\n" % game)
     view = game_view(store, game)
     PADS.clear()
     load_input_config(view)
@@ -2106,36 +2184,40 @@ def launch(store, game):
     entries = PADS.entries()
     mhz = read_mhz()
     if mhz is None:
-        print("ERROR: %s is not a clock in MHz" % clipper_mhz_path())
+        say("ERROR: %s is not a clock in MHz" % clipper_mhz_path())
         return 1
     try:
         os.makedirs(TMP_DIR, exist_ok=True)
         os.makedirs(SAVES_DIR, exist_ok=True)
     except OSError as e:
-        print("ERROR: %s" % e)
+        say("ERROR: %s" % e)
         return 1
     if not write_text_file(pads_cfg_path(), pads_cfg_text(entries)):
-        print("ERROR: cannot write %s" % pads_cfg_path())
+        say("ERROR: cannot write %s" % pads_cfg_path())
         return 1
     if not entries:
-        print("warning: no pad mapped (Configure -> Pad Mapping)")
+        say("warning: no pad mapped (Configure -> Pad Mapping)")
     cmd = nullgc_command(view, game, mhz,
-                         pads_count(PADS_OPT.current(view), entries))
+                         pads_count(PADS_OPT.current(view), entries),
+                         pad_map=bool(entries))
     overclock = OVERCLOCK_OPT.current(view) == "on"
     prev = overclock_on() if overclock else None
     try:
         if os.path.isfile(mem_wc_ko()) and not os.path.isdir(MEM_WC_SYS):
-            run(["insmod", mem_wc_ko()], cwd=NULLGC_DIR)
-        status = run([load_bitstream(), clipper_rbf()], cwd=NULLGC_DIR)
+            run(["insmod", mem_wc_ko()], timeout=POST_TIMEOUT,
+                cwd=NULLGC_DIR)
+        status = run([load_bitstream(), clipper_rbf()], timeout=LOAD_TIMEOUT,
+                     cwd=NULLGC_DIR)
         if status:
-            print("ERROR: load_fpga_bitstream failed (%d)" % status)
+            say("ERROR: load_fpga_bitstream failed (%d)" % status)
             return status
-        status = run([clipper_load(), "--post"], cwd=NULLGC_DIR)
+        status = run([clipper_load(), "--post"], timeout=POST_TIMEOUT,
+                     cwd=NULLGC_DIR)
         if status:
-            print("ERROR: clipper-load --post failed (%d): not the clipper "
+            say("ERROR: clipper-load --post failed (%d): not the clipper "
                   "bitstream, or the core does not answer" % status)
             return status
-        print("log: %s" % log_path())
+        say("log: %s" % log_path())
         with open(log_path(), "w") as log:
             status = run(cmd, cwd=NULLGC_DIR, stdout=log,
                          stderr=subprocess.STDOUT)
@@ -2143,10 +2225,16 @@ def launch(store, game):
         if overclock:
             overclock_off(prev)
     for line in log_tail(log_path()):
-        print("  | " + line)
-    print("nullGC exited with status %d%s" % (
-        status, (": " + EXIT_MEANINGS[status]) if status in EXIT_MEANINGS
-        else ""))
+        say("  | " + line)
+    if status < 0:
+        # Popen's -N: killed by signal N; the shell's 128 + N from here on
+        say("nullGC was killed by signal %d (%s)" % (-status,
+                                                     signal_name(-status)))
+        status = 128 - status
+    else:
+        say("nullGC exited with status %d%s" % (
+            status, (": " + EXIT_MEANINGS[status]) if status in EXIT_MEANINGS
+            else ""))
     write_text_file(os.path.join(TMP_DIR, "status"), "%d\n" % status)
     return status
 
@@ -2207,6 +2295,17 @@ def on_signal(signum, frame):
     raise SystemExit(128 + signum)
 
 
+def on_held_signal(signum, frame):
+    """The way back: a signal is dropped. A handler, not SIG_IGN: an
+    ignored disposition survives exec, and the restarted MiSTer would never
+    see a killall again."""
+
+
+def hold_signals():
+    for s in TAKEOVER_SIGNALS + (signal.SIGINT,):
+        signal.signal(s, on_held_signal)
+
+
 def install_signal_handlers():
     """Returns the previous handlers (SIGINT's too: the way back ignores
     it)."""
@@ -2223,14 +2322,14 @@ def main():
         pass
     problems = preflight()
     if problems:
-        print("nullGC: not starting, MiSTer left untouched:")
+        say("nullGC: not starting, MiSTer left untouched:")
         for p in problems:
-            print("  %s" % p)
+            say("  %s" % p)
         return 1
     prev = install_signal_handlers()
     try:
         if not write_corename():
-            print("warning: could not write %s" % CORENAME_PATH)
+            say("warning: could not write %s" % CORENAME_PATH)
         detect_parent_mister()
         # from here on, whatever happens, MiSTer comes back
         try:
@@ -2241,10 +2340,11 @@ def main():
             return 0
         finally:
             # nothing may cut the way back short
-            for s in TAKEOVER_SIGNALS + (signal.SIGINT,):
-                signal.signal(s, signal.SIG_IGN)
-            stop_child()
-            restart_mister()
+            hold_signals()
+            try:
+                stop_child()
+            finally:
+                restart_mister()
     finally:
         for s, h in prev.items():
             if h is not None:

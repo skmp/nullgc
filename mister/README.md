@@ -44,15 +44,20 @@ moves and A confirms.
 3. The menu. Launch: `load_fpga_bitstream nullGC/clipper.rbf`, `clipper-load --post` (stops when it fails: not
    the clipper bitstream, or the core does not answer), then
 
-       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-mhz <clipper.mhz> --pad-map /tmp/nullGC/pads.cfg
+       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-mhz <clipper.mhz> [--pad-map /tmp/nullGC/pads.cfg]
          --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu irint] --disc <image>
 
-   with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit status printed after). `insmod
-   nullGC/mem_wc.ko` first when the release has it and it is not loaded.
-4. On every way out (Exit, a failed launch, an exception, SIGTERM / SIGHUP, Ctrl-C): nullGC stopped if it still
-   runs, `load_fpga_bitstream /media/fat/menu.rbf`, MiSTer started again.
+   (`--pad-map` only when a device is mapped) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
+   status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
+   it and it is not loaded. Every child runs in its own session (stdin /dev/null): a dropped ssh reaches the
+   launcher only, which stops nullGC with SIGTERM.
+4. On every way out (Exit, a failed launch, an exception, SIGTERM / SIGHUP, Ctrl-C, a dropped ssh: output to the
+   dead tty is dropped, never raised): nullGC stopped if it still runs, the CPU clock put back,
+   `load_fpga_bitstream /media/fat/menu.rbf`, MiSTer started again. Signals on the way back are caught and
+   dropped (a handler, not SIG_IGN, so MiSTer does not inherit them ignored); the loads have timeouts (60 s,
+   `clipper-load --post` 20 s).
 
-It writes only `/media/fat/config/nullGC.CFG` (the settings and mappings), `/media/fat/saves/nullGC/` (the sram),
+It writes only `/media/fat/config/nullGC.CFG` (the settings and mappings, through `nullGC.CFG.tmp`), `/media/fat/saves/nullGC/` (the sram),
 `/tmp/nullGC/` (pads.cfg, the log, the status) and `/tmp/CORENAME`. Memory cards are not emulated.
 
 ## The loader
@@ -75,7 +80,9 @@ Builds `nullGC_headless` (armhf, static, Release, `cmake/toolchains/armhf-mister
 ~/toolchains or /opt), `clipper-load` (its Makefile) and `load_fpga_bitstream` (from the checkout, built out of its
 tree) in a temp dir (or `BUILD_DIR`), takes the rbf as given (default `/tmp/ngc-board-$USER/output_files/
 clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus) and writes `nullGC-r<release>.zip` to
-`DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the inputs only.
+`DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the inputs only. load_fpga_bitstream's
+toolchain.cmake hardcodes /opt; with the toolchain only in ~/toolchains ours builds it (SOURCE.txt says so). The
+mister-utils commit must be on a remote branch (SOURCE.txt names it), `LFB_UNPUBLISHED_OK=1` to override.
 
     Scripts/nullGC.sh
     nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
@@ -89,5 +96,6 @@ clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus) and write
 The config store and its per game overrides, the game scan (SD / USB dirs, extensions, pruning), the mapping
 codec, the pads.cfg writer (against DE10.md 5's example), device id suffixing, the nullGC command line, the
 `/proc/iomem` check, and MiSTer restored on every path (fakes for the processes: an exception in the UI and in
-the launch, a failed `clipper-load --post`, SIGTERM / SIGHUP, a missing payload never killing MiSTer). They parse
+the launch, a failed `clipper-load --post`, SIGTERM / SIGHUP, a dead tty (EIO stdout), a missing payload never
+killing MiSTer), signal dispositions not inherited, the children's sessions, the timeouts. They parse
 as Python 3.9 (MiSTer's).
