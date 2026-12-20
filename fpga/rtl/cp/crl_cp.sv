@@ -188,10 +188,10 @@ module crl_cp
   // ============================================================ memory master
   // clients : 0 list , 1 record phase 1 , 2 state , 3 record body , 4 executor , 5 ring ; 2-4 into dq
   logic [5:0]       rq_v, rq_rdy;
-  logic [5:0][31:0] rq_a;
+  logic [5:0][27:0] rq_a;
   logic [5:0][5:0]  rq_n;
   logic             wq_v, wq_rdy, rv_v, mbeat;
-  logic [31:0]      wq_a;
+  logic [27:0]      wq_a;
   logic [5:0]       wq_n;
   logic [127:0]     wq_d, rv_d;
   logic [15:0]      wq_be;
@@ -384,9 +384,8 @@ module crl_cp
   logic [23:0] cp_off;
   logic        zd_pend;
   logic        abad;
-  logic [31:0] adat, hdr, w0;
-  logic [31:0] pc10, pc12, pc13;
-  logic [31:0] pr0, pr1, pr2, pr3;
+  logic [31:0] adat, hdr;
+  logic        pc12z, pc10z;  // COPY's ZMODE update (word 12 bit 4) , its PE_CTRL format Z24 (word 10 bits 0-2 3)
   // payload ram (COPY's 14 words)
   logic        pl_re;
   logic [3:0]  pl_ra;
@@ -463,50 +462,56 @@ module crl_cp
 
   // ------------------------------------------------------------ TMEM line copies (PRELOAD , TLUT_LOAD)
   // lines : PRELOAD type 3 : 2 cnt (even / odd lines from 64 byte steps , each its own RAM check) , else cnt from pa ;
-  // TLUT : ((n - 1) & 0x3FF) + 1 lines , entry e of 16 a line ; a line not in RAM reads 0
+  // TLUT : ((n - 1) & 0x3FF) + 1 lines , entry e of 16 a line ; a line not in RAM reads 0 . guest addresses are
+  // PA_MASK'd (26 bits) , GUEST_SIZE saturated at 2^27 - 1 (gsz) . TMEM_BASE is 1 MB aligned in r0 (RTL.md 4.10)
   logic        tm_tl;      // TLUT_LOAD
   logic [1:0]  tm_ty;
   logic [16:0] tm_n, rj, wj;
-  logic [31:0] tm_pa, tm_pm;
+  logic [25:0] tm_pm;
   logic [19:0] tm_ev, tm_od;
   logic [9:0]  tm_r;
   logic        tm_ok;      // the whole range in RAM (type 0-2 , TLUT)
-  // reader : line rj -> src , dst (stage 1) , ok (stage 2) , the read and the line's info (stage 3)
+  logic [26:0] gsz;
+  // reader : line rj -> src , dst (stage 1) , ok and the guest line's DDR3 address (stage 2) , the read (stage 3)
   logic [1:0]  rs;
-  logic [31:0] r_src;
+  logic [26:0] r_src;
   logic [19:0] r_dst;
   logic        r_ok;
   logic        li_v, li_full, li_pop, li_ok;
   logic [19:0] li_dst;
   logic        x_rq;
-  logic [31:0] x_rqa;
+  logic [27:0] x_rqa;
   logic [5:0]  x_rqn;
-  // the writer
-  typedef enum logic [2:0] {W_IDLE, W_B0, W_B1, W_X, W_WR0, W_WR1, W_TL0, W_TL1} ws_t;
+  // the writer : a guest beat at dq's head a write (type 0 : two , each half the bytes of both TMEM beats) , TLUT : 8
+  // entries a beat (a TMEM line of 16 copies and a TLUT word each) ; a line not in RAM as zero beats
+  typedef enum logic [2:0] {W_IDLE, W_PB, W_TL0, W_TL1, W_NX} ws_t;
   ws_t          ws;
-  logic [255:0] wl, wx;
   logic [19:0]  w_dst;
-  logic [3:0]   w_e;
-  logic         w_ok;
-  logic [31:0]  ga, w_a;   // the guest line's address (registered at reader stage 1) , the writer's
-  logic [13:0]  w_ti;      // the TLUT entry's TMEM line
-  logic [31:0]  gt32, tmtl; // GUEST_TOP - 32 , TMEM_BASE + the TLUT's 512 KB (registered , the bases are static)
+  logic [9:0]   w_rl;      // TLUT : the line's entries' TMEM line / 16 (tm_r + line)
+  logic         w_ok, wb, wk, wlast;
+  logic [2:0]   w_i;
+  logic         wg, t0, w_in;
+  logic [27:0]  ga;        // the guest line's DDR3 address
+  logic [27:0]  gt32;      // GUEST_TOP - 32 (registered , the bases are static)
   always_ff @(posedge clk) begin
-    gt32 <= guest_top - 32'd32;
-    tmtl <= tmem_base + 32'h80000;
+    gt32 <= guest_top[27:0] - 28'd32;
+    gsz  <= guest_size[31:27] != 0 ? 27'h7FFFFFF : guest_size[26:0];
   end
-
-  // the line as guest bytes , then pre_nib's nibbles (mdl_cmd.cpp tmem_load)
-  logic [7:0]   gb [32];
+  // the guest beat in guest byte order : DDR3 beat wb of the line is guest beat wg (GUEST_FWD 0 : the line reversed)
+  logic [127:0] gq, px;
+  assign wg   = w_ok && !guest_fwd ? !wb : wb;
+  assign t0   = !tm_tl && tm_ty == 2'd0 && w_ok;
+  assign w_in = !w_ok || (dq_ov && dq_tag == 2'd2);
   always_comb begin
-    for (int b = 0; b < 32; b++) gb[b] = guest_fwd ? wl[8*b+:8] : wl[8*(31-b)+:8];
-    for (int s = 0; s < 64; s++) begin
-      int q;
-      if (tm_ty == 2'd1) q = (s & 'h30) | (s >> 1 & 7) | (s & 1) << 3;
-      else if (tm_ty == 2'd0) q = (s & 3) | (s >> 3 & 1) << 2 | (s >> 5 & 1) << 3 | (s >> 2 & 1) << 4 | (s >> 4 & 1) << 5;
-      else q = s;
-      // out nibble s : byte s >> 1 , high when s even
-      wx[8*(s>>1)+((s&1)!=0 ? 0 : 4)+:4] = (q & 1) != 0 ? gb[q>>1][3:0] : gb[q>>1][7:4];
+    for (int b = 0; b < 16; b++) gq[8*b+:8] = !w_ok ? 8'd0 : guest_fwd ? dq_od[8*b+:8] : dq_od[8*(15-b)+:8];
+    // pre_nib's nibbles (mdl_cmd.cpp tmem_load) , nibble s at byte s >> 1 , high when s even : type 1 inside the beat ;
+    // type 0 : TMEM beat wk's nibbles h (both halves) from the beat's {h[2] , wk , h[3] , h[1:0]}
+    for (int n = 0; n < 32; n++) begin
+      logic [4:0] q;
+      if (tm_ty == 2'd1) q = 5'((n & 16) | (n >> 1 & 7) | (n & 1) << 3);
+      else if (t0) q = {n[2], wk, n[3], n[1:0]};
+      else q = 5'(n);
+      px[8*(n>>1)+(n[0] ? 0 : 4)+:4] = q[0] ? gq[8*q[4:1]+:4] : gq[8*q[4:1]+4+:4];
     end
   end
 
@@ -515,14 +520,13 @@ module crl_cp
   logic        in_tm;    // the TMEM image zeroed too (EFB_RESET)
   logic [11:0] tz;       // TMEM bursts of 32 beats asked , beats of the open one
   logic [4:0]  tzb;
-  logic [31:0] tza;      // tmem_base + tz * 512
   logic        inv_done;
 
   // ------------------------------------------------------------ the aperture , DBG , flushes
   logic [9:0]  ax, ay;
   logic        az, aout;
   logic [8:0]  at;
-  logic [31:0] aa;
+  logic [27:0] aa;
   logic [1:0]  xrc;      // ram read wait
   logic        a_beat;
   logic [31:0] a_w;
@@ -536,13 +540,10 @@ module crl_cp
   assign ay   = aper[19:10];
   assign az   = aper[20];
   assign aout = ax >= 10'd640 || ay >= 10'd528;
-  // registered (aper changes only at a register write or an access's end , clocks before the next access uses them)
-  logic [31:0] efz;
-  always_ff @(posedge clk) begin
-    at  <= 9'({ay[9:5], 4'd0}) + 9'({ay[9:5], 2'd0}) + 9'(ax[9:5]);
-    efz <= efb_base + (az ? 32'h200000 : 32'd0);
-    aa  <= efz + {11'd0, at, ay[4:0], ax[4:0], 2'd0};
-  end
+  // registered (aper changes only at a register write or an access's end , clocks before the next access uses them) ;
+  // EFB_BASE is 4 MB aligned in r0 (RTL.md 4.10)
+  always_ff @(posedge clk) at <= 9'({ay[9:5], 4'd0}) + 9'({ay[9:5], 2'd0}) + 9'(ax[9:5]);
+  assign aa = {efb_base[27:22], az, at, ay[4:0], ax[4:0], 2'd0};
   assign dtg  = dbg[31:28];
   assign a_w  = dq_od[32*ax[1:0]+:32];
   assign wdone = mm_idle && wr_idle && wq_q == 0;
@@ -556,46 +557,48 @@ module crl_cp
   logic        a_rq;
   assign x_rq  = es == E_TM && rs == 2'd2 && r_ok && !li_full && dq_free >= 9'd2 && go;
   assign a_rq  = es == E_SLR && xrc == 2'd0 && !sl_wr && !sl_dbg && dq_free >= 9'd1 && go;
-  assign x_rqa = a_rq ? {aa[31:4], 4'd0} : {ga[31:4], 4'd0};
+  assign x_rqa = a_rq ? {aa[27:4], 4'd0} : {ga[27:4], 4'd0};
   assign x_rqn = a_rq ? 6'd1 : 6'd2;
   assign rq_v[4] = x_rq || a_rq;
   assign rq_a[4] = x_rqa;
   assign rq_n[4] = x_rqn;
   crl_fifo #(.W(21), .LG(4)) u_li (.clk, .rst(ir), .push(es == E_TM && rs == 2'd2 && (!r_ok || rq_rdy[4]) && !li_full
     && go && (!r_ok || x_rq)), .d({r_ok, r_dst}), .full(li_full), .pop(li_pop), .v(li_v), .q({li_ok, li_dst}));
-  assign dq_pop_x = dq_ov && dq_tag == 2'd2 && go && ((ws == W_B0 || ws == W_B1) || (es == E_SLR && xrc == 2'd3));
+  assign dq_pop_x = dq_ov && dq_tag == 2'd2 && go && ((ws == W_NX && w_ok) || (es == E_SLR && xrc == 2'd3));
   assign li_pop   = ws == W_IDLE && li_v && es == E_TM && go;
 
   // the write client : TMEM line (2 beats) , TLUT entry (2 beats) , TMEM zero (32) , the fence word , the aperture
   logic [15:0] bsel;
   always_comb begin
     wq_v  = 1'b0;
-    wq_a  = w_a;
-    wq_n  = 6'd2;
-    wq_d  = ws == W_WR1 ? wx[255:128] : wx[127:0];
-    wq_be = 16'hFFFF;
+    wq_a  = {tmem_base[27:20], w_dst[19:5], t0 ? wk : wg, 4'd0};
+    wq_n  = 6'd1;
+    wq_d  = px;
+    wq_be = t0 ? (wg ? 16'hFF00 : 16'h00FF) : 16'hFFFF;
     bsel  = '0;
-    if (es == E_TM && (ws == W_WR0 || ws == W_WR1)) begin
-      wq_v = go;
-      wq_d = ws == W_WR1 ? wl[255:128] : wl[127:0];
-    end else if (es == E_TM && (ws == W_TL0 || ws == W_TL1)) begin
-      wq_v = go;
-      wq_d = {8{wl[16*w_e+:16]}};
+    if (es == E_TM && ws == W_PB) wq_v = go && w_in;
+    else if (es == E_TM && (ws == W_TL0 || ws == W_TL1)) begin
+      wq_v  = go && w_in;
+      wq_a  = {tmem_base[27:20], 1'b1, w_rl, wg, w_i, 5'd0};
+      wq_n  = 6'd2;
+      wq_d  = {8{gq[16*w_i+:16]}};
+      wq_be = 16'hFFFF;
     end else if ((es == E_INITW || es == E_INIT) && in_tm && tz != 12'd2048) begin
-      wq_v = 1'b1;
-      wq_a = tza;
-      wq_n = 6'd32;
-      wq_d = '0;
+      wq_v  = 1'b1;
+      wq_a  = {tmem_base[27:20], tz[10:0], 9'd0};
+      wq_n  = 6'd32;
+      wq_d  = '0;
+      wq_be = 16'hFFFF;
     end else if (es == E_FEN && fence_addr != 0) begin
       wq_v  = go && wdone;
-      wq_a  = {fence_addr[31:4], 4'd0};
+      wq_a  = {fence_addr[27:4], 4'd0};
       wq_n  = 6'd1;
-      wq_d  = {4{w0}};
+      wq_d  = {4{s_pb}};
       bsel  = 16'hF << {fence_addr[3:2], 2'd0};
       wq_be = bsel;
     end else if (es == E_SLW && !sl_dbg && xrc == 2'd2 && !a_beat) begin
       wq_v  = go;
-      wq_a  = {aa[31:4], 4'd0};
+      wq_a  = {aa[27:4], 4'd0};
       wq_n  = 6'd1;
       wq_d  = {4{8'd0, sl_wd[23:0]}};
       bsel  = 16'hF << {ax[1:0], 2'd0};
@@ -615,8 +618,8 @@ module crl_cp
       tl_d  = sl_wd[15:0];
     end else if (es == E_TM && ws == W_TL0 && wq_rdy) begin
       tl_we = 1'b1;
-      tl_a  = w_ti[11:0];
-      tl_d  = {wl[16*w_e+:8], wl[16*w_e+8+:8]};
+      tl_a  = {w_rl[7:0], wg, w_i};
+      tl_d  = {gq[16*w_i+:8], gq[16*w_i+8+:8]};
     end
   end
 
@@ -728,10 +731,7 @@ module crl_cp
           if (!ic[12]) ic <= ic + 13'd1;
           if (wq_v && wq_rdy) begin
             tzb <= tzb + 5'd1;
-            if (tzb == 5'd31) begin
-              tz  <= tz + 12'd1;
-              tza <= tza + 32'd512;
-            end
+            if (tzb == 5'd31) tz <= tz + 12'd1;
           end
           if (ic[12] && (!in_tm || tz == 12'd2048) && wdone && !inv_done) begin
             inv_v    <= 1'b1;
@@ -789,7 +789,6 @@ module crl_cp
               ic    <= '0;
               in_tm <= 1'b1;
               tz    <= '0;
-              tza   <= tmem_base;
               tzb   <= '0;
             end else es <= E_RET;  // NOP w/o payload
           end
@@ -797,21 +796,19 @@ module crl_cp
         E_PL:
           if (w_pop) begin
             wi <= wi + 16'd1;
-            if (wi == 0) w0 <= w_d;
             case (wi)
-              16'd0: begin s_pb <= w_d; pr0 <= w_d; end
-              16'd1: begin s_ps <= w_d; pr1 <= w_d; end
-              16'd2: begin s_sb <= w_d; pr2 <= w_d; end
-              16'd3: begin s_ss <= w_d; pr3 <= w_d; end
+              16'd0: s_pb <= w_d;
+              16'd1: s_ps <= w_d;
+              16'd2: s_sb <= w_d;
+              16'd3: s_ss <= w_d;
               16'd4: s_tt <= w_d;
               16'd5: s_nt <= w_d[8:0];
               16'd6: begin s_zd <= w_d[31]; s_zx0 <= w_d[9:0]; s_zy0 <= w_d[19:10]; end
               16'd7: begin s_zx1 <= w_d[9:0]; s_zy1 <= w_d[19:10]; end
               default: ;
             endcase
-            if (wi == 16'd10) pc10 <= w_d;
-            if (wi == 16'd12) pc12 <= w_d;
-            if (wi == 16'd13) pc13 <= w_d;
+            if (wi == 16'd10) pc10z <= w_d[2:0] == 3'd3;
+            if (wi == 16'd12) pc12z <= w_d[4];
             if (xb[8] && w_d[31:24] != xb[7:0] && !abad) begin
               abad <= 1'b1;
               adat <= w_d;
@@ -822,7 +819,7 @@ module crl_cp
               // ZDEAD : this COPY clears (bit 11) , writes z (ZMODE bit 4) , not Z24
               if (zd_pend) begin
                 zd_pend <= 1'b0;
-                if (!(w_d[11] && pc12[4] && pc10[2:0] != 3'd3)) begin
+                if (!(w_d[11] && pc12z && !pc10z)) begin
                   x_err_v <= 1'b1;
             es      <= E_ERR;
                   x_err_c <= 8'h05;
@@ -858,15 +855,15 @@ module crl_cp
           end
         // ---------------------------------------------------- JUMP
         E_JMP:
-          if (w0[1:0] != 0 || w0 > {8'd0, ring_mask}) begin
+          if (s_pb[1:0] != 0 || s_pb > {8'd0, ring_mask}) begin
             x_err_v <= 1'b1;
             es      <= E_ERR;
             x_err_c <= 8'h08;
-            x_err_d <= w0;
+            x_err_d <= s_pb;
           end else begin
             r_fl  <= 1'b1;
-            r_flp <= w0[23:0];
-            rptr  <= w0[23:0];
+            r_flp <= s_pb[23:0];
+            rptr  <= s_pb[23:0];
             es    <= E_RET;
           end
         // ---------------------------------------------------- FENCE
@@ -874,7 +871,7 @@ module crl_cp
           if (fence_addr == 0 || (wq_v && wq_rdy)) es <= E_FENW;
         E_FENW:
           if (wdone && !m_wr) begin
-            fence_done <= w0;
+            fence_done <= s_pb;
             if (fl8[0] && irq_en) irq_set <= 2'b01;
             es <= E_RET;
           end
@@ -902,17 +899,17 @@ module crl_cp
             2'd0:
               if (rj != tm_n) begin
                 if (!tm_tl && tm_ty == 2'd3) begin
-                  r_src <= (tm_pa + 32'({rj[16:1], rj[0], 5'd0})) & 32'h03FFFFFF;
+                  r_src <= {1'b0, tm_pm + 26'({rj[16:1], rj[0], 5'd0})};
                   r_dst <= (rj[0] ? tm_od : tm_ev) + {rj[15:1], 5'd0};
                 end else begin
-                  r_src <= tm_pm + {10'd0, rj, 5'd0};
+                  r_src <= 27'(tm_pm) + {5'd0, rj[16:0], 5'd0};
                   r_dst <= tm_tl ? 20'(rj) : tm_ev + {rj[14:0], 5'd0};
                 end
                 rs <= 2'd1;
               end
             2'd1: begin
-              ga   <= guest_fwd ? guest_top + r_src : gt32 - r_src;
-              r_ok <= !tm_tl && tm_ty == 2'd3 ? r_src <= guest_size && 32'd32 <= guest_size - r_src : tm_ok;
+              ga   <= guest_fwd ? guest_top[27:0] + 28'(r_src) : gt32 - 28'(r_src);
+              r_ok <= !tm_tl && tm_ty == 2'd3 ? 28'(r_src) + 28'd32 <= 28'(gsz) : tm_ok;
               rs   <= 2'd2;
             end
             default:
@@ -921,66 +918,50 @@ module crl_cp
                 rs <= 2'd0;
               end
           endcase
-          // writer : the line's beats (or 0) , the line out (2 beats) or its 16 entries (2 beats and a TLUT word each)
+          // writer : a line's 2 guest beats ; W_NX pops the beat written (a clock after its last write)
           case (ws)
             W_IDLE:
               if (li_pop) begin
                 w_dst <= li_dst;
+                w_rl  <= tm_r + li_dst[9:0];
                 w_ok  <= li_ok;
-                w_e   <= '0;
-                if (li_ok) ws <= W_B0;
-                else begin
-                  wl <= '0;
-                  ws <= W_X;
-                end
+                wb    <= 1'b0;
+                wk    <= 1'b0;
+                w_i   <= '0;
+                ws    <= tm_tl ? W_TL0 : W_PB;
               end else if (wj == tm_n && rj == tm_n && wdone && !m_wr) begin
                 // done : invalidate the TMEM lines
                 es       <= E_INV;
                 inv_kind <= 3'd1;
                 p_tm     <= 1'b1;
               end
-            W_B0:
-              if (dq_pop_x) begin
-                wl[127:0] <= dq_od[127:0];
-                ws        <= W_B1;
-              end
-            W_B1:
-              if (dq_pop_x) begin
-                wl[255:128] <= dq_od[127:0];
-                ws          <= W_X;
-              end
-            W_X: begin
-              // the guest line (wx : reversed for GUEST_FWD 0 , pre_nib's nibbles) ; TLUT : the guest bytes
-              w_ti <= 14'({tm_r, 4'd0} + {w_dst[9:0], 4'd0});
-              w_a  <= tmem_base + (tm_tl ? 32'h80000 + {13'd0, 14'({tm_r, 4'd0} + {w_dst[9:0], 4'd0}), 5'd0} :
-                      {12'd0, w_dst & 20'hFFFE0});
-              if (tm_tl) begin
-                for (int b = 0; b < 32; b++) wl[8*b+:8] <= gb[b];
-                ws <= W_TL0;
-              end else begin
-                wl <= wx;
-                ws <= W_WR0;
-              end
-            end
-            W_WR0: if (wq_rdy) ws <= W_WR1;
-            W_WR1:
+            W_PB:
               if (wq_rdy) begin
-                ws <= W_IDLE;
-                wj <= wj + 17'd1;
+                wk <= !wk;
+                if (!t0 || wk) begin
+                  wlast <= wb;
+                  ws    <= W_NX;
+                end
               end
             W_TL0: if (wq_rdy) ws <= W_TL1;
             W_TL1:
               if (wq_rdy) begin
-                w_e  <= w_e + 4'd1;
-                w_ti <= w_ti + 14'd1;
-                w_a  <= tmtl + {13'd0, w_ti + 14'd1, 5'd0};
-                ws   <= W_TL0;
-                if (w_e == 4'd15) begin
-                  ws <= W_IDLE;
-                  wj <= wj + 17'd1;
+                w_i <= w_i + 3'd1;
+                ws  <= W_TL0;
+                if (w_i == 3'd7) begin
+                  wlast <= wb;
+                  ws    <= W_NX;
                 end
               end
-            default: ws <= W_IDLE;
+            default: begin
+              // W_NX : the beat popped (dq_pop_x) , the next beat or the line done
+              wb <= 1'b1;
+              ws <= tm_tl ? W_TL0 : W_PB;
+              if (wlast) begin
+                ws <= W_IDLE;
+                wj <= wj + 17'd1;
+              end
+            end
           endcase
         end
         // ---------------------------------------------------- invalidates : TEX_INVAL (0) , after a TMEM load (1)
@@ -1144,22 +1125,19 @@ module crl_cp
         rj <= '0;
         wj <= '0;
         rs <= '0;
+        tm_pm <= {s_pb[20:0], 5'd0};
         if (op == 8'h21) begin
-          tm_pa <= {3'd0, pr0[23:0], 5'd0};
-          tm_pm <= {3'd0, pr0[23:0], 5'd0} & 32'h03FFFFFF;
           tm_r  <= w_d[9:0];
           tm_n  <= w_d[20:10] == 0 ? 17'd0 : 17'(11'(w_d[20:10] - 11'd1) & 11'h3FF) + 17'd1;
         end else begin
-          tm_pa <= {3'd0, pr0[23:0], 5'd0};
-          tm_pm <= {3'd0, pr0[23:0], 5'd0} & 32'h03FFFFFF;
-          tm_ev <= {pr1[14:0], 5'd0};
-          tm_od <= {pr2[14:0], 5'd0};
+          tm_ev <= {s_ps[14:0], 5'd0};
+          tm_od <= {s_sb[14:0], 5'd0};
           tm_ty <= w_d[16:15];
           tm_n  <= w_d[16:15] == 2'd3 ? 17'({w_d[14:0], 1'b0}) : {2'd0, w_d[14:0]};
         end
       end
       // the range check of type 0-2 and TLUT (one clock after the parameters)
-      if (es == E_TM && rj == 0 && rs == 2'd0) tm_ok <= tm_pm <= guest_size && {10'd0, tm_n, 5'd0} <= guest_size - tm_pm;
+      if (es == E_TM && rj == 0 && rs == 2'd0) tm_ok <= 28'(tm_pm) + {6'd0, tm_n, 5'd0} <= 28'(gsz);
     end
   end
 endmodule

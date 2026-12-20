@@ -32,13 +32,13 @@ module crl_cp_rec #(
   // memory : phase 1 (client 2) , the record (client 3 , into dq)
   output logic        p_rq_v,
   input  logic        p_rq_rdy,
-  output logic [31:0] p_rq_a,
+  output logic [27:0] p_rq_a,
   output logic [5:0]  p_rq_n,
   input  logic        p_rv_v,
   input  logic [127:0] rv_d,
   output logic        b_rq_v,
   input  logic        b_rq_rdy,
-  output logic [31:0] b_rq_a,
+  output logic [27:0] b_rq_a,
   output logic [5:0]  b_rq_n,
   input  logic [8:0]  dq_free,
   input  logic        dq_v,     // dq's head is a record beat
@@ -76,16 +76,16 @@ module crl_cp_rec #(
     $error("crl_cp_rec: PR_LAT 2 (the M10K read and an output register)");
   end
   // ============================================================ phase 1
-  logic [31:0] ra;
+  logic [27:0] ra;
   logic [3:0]  pres;      // refs in phase 1 and its results
   logic        pi_v;
   logic [48:0] pi_q;      // ref , k , xy , lr , lt
   logic        pb1;       // beat 1 of the pair next
   logic [127:0] pw0;
-  assign ra     = prim_base + {2'd0, r_ref, 2'd0};
+  assign ra     = prim_base[27:0] + {r_ref[25:0], 2'd0};
   assign p_rq_v = go && r_v && 5'(pres) < 5'(PRIM_OUT);
   assign r_rdy  = p_rq_v && p_rq_rdy;
-  assign p_rq_a = {ra[31:4] + 28'(r_ref[1:0] != 0 ? 3 : 2), 4'd0};
+  assign p_rq_a = {ra[27:4] + 24'(r_ref[1:0] != 0 ? 3 : 2), 4'd0};
   assign p_rq_n = 6'd2;
   logic pi_full, rs_full;
   crl_fifo #(.W(49), .LG(3)) u_pi (.clk, .rst, .push(r_rdy), .d({r_ref, r_k, r_xy, r_lr, r_lt}), .full(pi_full),
@@ -151,14 +151,14 @@ module crl_cp_rec #(
   ds_t        ds;
   logic [6:0] ap;
   logic [1:0] dss;
-  logic [31:0] da;
+  logic [27:0] da;
   logic       full_s;
   logic       ud_full;
   assign full_s = 7'(ap - fr_p) >= 7'(SETUP_SLOTS);
   assign sd_req = rs_v && ds == D_SLOT && full_s && !d_err;
-  assign da     = prim_base + {2'd0, d_ref, 2'd0};
+  assign da     = prim_base[27:0] + {d_ref[25:0], 2'd0};
   assign b_rq_v = go && rs_v && ds == D_RD && 9'(d_nb) <= dq_free && !ud_full;
-  assign b_rq_a = {da[31:4], 4'd0};
+  assign b_rq_a = {da[27:4], 4'd0};
   assign b_rq_n = d_nb;
   assign sr_v   = go && rs_v && ds == D_ST;
   assign sr_st  = d_st;

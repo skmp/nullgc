@@ -6,6 +6,7 @@
 // they ask. The write client first, then the read client the token points at (it moves a client a clock: a
 // client's rq_rdy is its own rq_v and flops). Every output to the port is a flop; a command or beat holds while
 // m_wait.
+// Addresses are 28 bits: r0's DDR3 window 0x30000000 - 0x3FFFFFFF (RTL.md 4.10), m_a's bits 28-31 are 3.
 // After polly2-rtl polly2-core/rtl/spanner/record_fetcher.sv (a client asks for whole bursts, decodes beats as they
 // stream in).
 module crl_cp_mm #(
@@ -17,11 +18,11 @@ module crl_cp_mm #(
   input  logic               hold,    // take no new request (soft reset, error)
   input  logic [NR-1:0]      rq_v,
   output logic [NR-1:0]      rq_rdy,  // the request is taken this clock
-  input  logic [NR-1:0][31:0] rq_a,
+  input  logic [NR-1:0][27:0] rq_a,
   input  logic [NR-1:0][5:0] rq_n,
   input  logic               wq_v,    // a write beat (the burst's first beat carries the command)
   output logic               wq_rdy,
-  input  logic [31:0]        wq_a,
+  input  logic [27:0]        wq_a,
   input  logic [5:0]         wq_n,    // 1 .. 32
   input  logic [127:0]       wq_d,
   input  logic [15:0]        wq_be,
@@ -42,7 +43,9 @@ module crl_cp_mm #(
 );
   // a request being cut
   logic        cv;
-  logic [31:0] ca;
+  logic [27:0] ca;
+  logic [27:4] ma;
+  assign m_a = {4'h3, ma, 4'd0};
   logic [5:0]  cn;
   // a write burst open: beats left
   logic [5:0]  wl;
@@ -79,10 +82,10 @@ module crl_cp_mm #(
   always_ff @(posedge clk) begin
     if (fr) begin
       if (cv) begin
-        m_a <= ca;
+        ma  <= ca[27:4];
         m_n <= {2'd0, nc};
       end else if (wq_rdy) begin
-        m_a  <= wq_a;
+        ma   <= wq_a[27:4];
         m_n  <= {2'd0, wq_n};
         m_wd <= wq_d;
         m_be <= wq_be;
@@ -92,7 +95,7 @@ module crl_cp_mm #(
       ca <= rq_a[sel];
       cn <= rq_n[sel];
     end else if (cv && fr) begin
-      ca <= ca + {22'd0, nc, 4'd0};
+      ca[27:4] <= ca[27:4] + 24'(nc);
       cn <= cn - nc;
     end
     if (rst) begin

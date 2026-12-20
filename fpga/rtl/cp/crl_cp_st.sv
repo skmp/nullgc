@@ -1,13 +1,14 @@
 // crl_cp_st: the state slots (docs/fpga/RTL.md 4.2, 6.12; COMMANDS.md 5.5). A ref's state header offset picks the
-// slot that holds it (tags reset at every SEGMENT; the ref registered (R_RES), the match registered (R_ACT)); else a slot is loaded: one whose last ref's tile has retired (the
-// sequencer's SWAPs taken, less one), least recently used first; none: a state drain (the issuer sends pf_flush
-// after the refs before it, then pipe_idle), then the least recently used. The load: the header (2 beats, bounds
-// 0x04), a header beat on the state port (bp_h , st_isp , st_wmask , bp_d 0xFF000000), then each group's words a
-// clock each (PE , TEVC , TEVK , TEX ; pads not sent): a group the slot already holds (same pointer) is not sent, one
-// another slot holds comes from the state store (4 x 192 raw words , 3 M10K), the others from DDR3 through dq w/
-// every word's address byte checked (0x03 , ERR_DATA the word; a group past STATE_SIZE is 0x03 too, as the model's
-// gold_state_get). The issuer holds a ref while its slot loads. Not checked (the model's gold_state_get does): the
-// ISP word and WMASK against the groups (an ARM-side rule, COMMANDS.md 5.5).
+// slot that holds it (tags reset at every SEGMENT; the ref registered (R_RES), the match registered (R_ACT)); else a
+// slot is loaded: one whose last ref's tile has retired (the sequencer's SWAPs taken, less one), least recently used
+// first; none: a state drain (the issuer sends pf_flush after the refs before it, then pipe_idle), then the least
+// recently used. The load: the header (2 beats, bounds 0x04; a group past STATE_SIZE 0x03, ERR_DATA its pointer, as
+// the model's gold_state_get), a header beat on the state port (bp_h , st_isp , st_wmask , bp_d 0xFF000000), then each
+// group's words a clock each (PE , TEVC , TEVK , TEX ; pads not sent): a group the slot already holds (same pointer)
+// is not sent, the others come from DDR3 through dq w/ every word's address byte checked (0x03 , ERR_DATA the word).
+// r0: no copy between slots (no state store). STATE_SIZE is taken as at most 256 MB (r0's DDR3 window): pointers and
+// offsets are 23 bits. The issuer holds a ref while its slot loads. Not checked (the model's gold_state_get does):
+// the ISP word and WMASK against the groups (an ARM-side rule, COMMANDS.md 5.5).
 module crl_cp_st
   import crl_cp_pkg::*;
 (
@@ -28,7 +29,7 @@ module crl_cp_st
   input  logic        pipe_idle,
   output logic        rq_v,
   input  logic        rq_rdy,
-  output logic [31:0] rq_a,
+  output logic [27:0] rq_a,
   output logic [5:0]  rq_n,
   input  logic [8:0]  dq_free,
   input  logic        dq_v,      // dq's head is a state beat
@@ -49,15 +50,14 @@ module crl_cp_st
   output logic [31:0] err_d
 );
   logic [3:0]       sv;
-  logic [3:0][26:0] hdr;
+  logic [3:0][22:0] hdr;
   logic [3:0][8:0]  lst;
   logic [3:0][3:0]  gv;
-  logic [31:0]      gpm [16]; // the slots' group pointers , {slot , group} (LUT RAM)
-  logic [3:0]       pc;       // the plan's {group , slot} , L_END's group
-  logic             pm;
-  assign pm = gv[pc[1:0]][pc[3:2]] && gpm[{pc[1:0], pc[3:2]}] == np[pc[3:2]];
-  always_ff @(posedge clk) if (st == L_END) gpm[{v, pc[1:0]}] <= np[pc[1:0]];
+  logic [22:0]      gpm [16]; // the slots' group pointers , {slot , group} (LUT RAM)
+  logic [1:0]       pc;       // L_PLAN's / L_END's group
+  logic [23:0]      ssu;      // STATE_SIZE / 32 , at most 2^23
   logic [7:0]       lru;      // slot order , [1:0] least recently used
+  always_ff @(posedge clk) ssu <= state_size[31:28] != 0 ? 24'h800000 : {1'b0, state_size[27:5]};
   // resolve
   logic [3:0] hit, fre;
   logic [1:0] hs, fs, lr;
@@ -65,14 +65,14 @@ module crl_cp_st
   logic [31:0] sq;        // the ref's header offset , registered
   logic [8:0]  sk;
   logic        hok;       // its header inside STATE_SIZE : (sq + 1) * 32 <= STATE_SIZE
-  assign hok = sq < {5'd0, state_size[31:5]};
+  assign hok = sq[31:24] == 0 && sq[23:0] < ssu;
   always_comb begin
     anyh = 1'b0;
     anyf = 1'b0;
     hs   = '0;
     fs   = '0;
     for (int s = 0; s < 4; s++) begin
-      hit[s] = sv[s] && hdr[s] == sq[26:0] && sq[31:27] == 0;
+      hit[s] = sv[s] && hdr[s] == sq[22:0] && sq[31:23] == 0;
       fre[s] = !sv[s] || n_sw >= 10'(lst[s]) + 10'd2;
       if (hit[s]) begin
         anyh = 1'b1;
@@ -100,14 +100,12 @@ module crl_cp_st
     return n;
   endfunction
 
-  typedef enum logic [3:0] {R_IDLE, R_RES, R_ACT, R_DRAIN, L_HRQ, L_HW, L_PLAN, L_PCHK, L_GRQ, L_HB, L_G, L_END} st_t;
+  typedef enum logic [3:0] {R_IDLE, R_RES, R_ACT, R_DRAIN, L_HRQ, L_HW, L_PLAN, L_GRQ, L_HB, L_G, L_END} st_t;
   st_t         st;
   logic [1:0]  v;          // the slot being loaded
-  logic [26:0] lh;
-  logic [31:0] h_isp, h_wm;
-  logic [3:0][31:0] np;    // the new header's group pointers
-  logic [3:0][1:0]  src;   // 0 skip , 1 store , 2 ddr
-  logic [3:0][1:0]  ss;    // store slot
+  logic [22:0] lh;
+  logic [3:0][22:0] np;    // the new header's group pointers
+  logic [3:0]  sk_g;       // the group is skipped (the slot holds it)
   logic [1:0]  g, rg;      // group being sent , being asked
   logic [6:0]  gi;         // its word
   logic        hb;         // header beat 1 next
@@ -121,20 +119,18 @@ module crl_cp_st
   assign gn[1] = 7'd80;
   assign gn[2] = 7'd24;
   assign gn[3] = 7'd64;
-  logic [7:0]  gb [4];
-  assign gb[0] = 8'd0;
-  assign gb[1] = 8'd24;
-  assign gb[2] = 8'd104;
-  assign gb[3] = 8'd128;
 
-  // group bounds : (ptr + units) * 32 > STATE_SIZE
-  logic [3:0] gbad;
-  // (one group a clock in L_PLAN , registered)
-  logic [26:0] ssu;
-  always_ff @(posedge clk) begin
-    ssu <= state_size[31:5];
-    if (st == L_PLAN) gbad[pc[3:2]] <= {1'b0, np[pc[3:2]]} + 33'(gu[pc[3:2]]) > {6'd0, ssu};
-  end
+  logic       pm;
+  assign pm = gv[v][pc] && gpm[{v, pc}] == np[pc];
+  always_ff @(posedge clk) if (st == L_END) gpm[{v, pc}] <= np[pc];
+
+  // group bounds : (ptr + units) * 32 > STATE_SIZE , the two groups of a header beat
+  logic [1:0]  gb;
+  logic [31:0] p0, p1;
+  assign p0    = hb ? dq_d[31:0] : dq_d[95:64];
+  assign p1    = hb ? dq_d[63:32] : dq_d[127:96];
+  assign gb[0] = p0[31:23] != 0 || 24'(p0[22:0]) + 24'(hb ? gu[2] : gu[0]) > ssu;
+  assign gb[1] = p1[31:23] != 0 || 24'(p1[22:0]) + 24'(hb ? gu[3] : gu[1]) > ssu;
 
   logic       anyh_r, anyf_r, hok_r;
   logic [1:0] hs_r, fs_r;
@@ -146,50 +142,23 @@ module crl_cp_st
   // memory : the header , then each ddr group
   always_comb begin
     rq_v = 1'b0;
-    rq_a = state_base + {lh, 5'd0};
+    rq_a = {state_base[27:5] + lh, 5'd0};
     rq_n = 6'd2;
     if (st == L_HRQ) rq_v = go && dq_free >= 9'd2;
     else if (st == L_GRQ) begin
-      rq_a = state_base + {np[rg][26:0], 5'd0};
+      rq_a = {state_base[27:5] + np[rg], 5'd0};
       rq_n = 6'({gn[rg], 2'd0} >> 4);
-      rq_v = go && src[rg] == 2'd2 && 9'(rq_n) <= dq_free;
+      rq_v = go && !sk_g[rg] && 9'(rq_n) <= dq_free;
     end
   end
 
-  // the store : 4 x 192 words ; a copy reads slot ss , writes slot v
-  logic        s_re, s_we;
-  logic [9:0]  s_ra, s_wa;
-  logic [31:0] s_rd, s_wd;
-  crl_cp_ram #(.W(32), .D(768), .LAT(2)) u_s (.clk, .we(s_we), .wa(s_wa), .wd(s_wd), .re(s_re), .ra(s_ra), .rd(s_rd));
-  // the words of group g : from dq (lane gi & 3) or the store (2 clocks behind the read)
-  logic        sq1, sq2;
-  logic [6:0]  si1, si2;
-  logic        wv;
-  logic [6:0]  wi;
-  logic [31:0] wdw;
-  logic        ddr_g, gend;
+  // the words of group g from dq (lane gi & 3) , checked and sent a clock later
   logic        c_v;
   logic [31:0] c_w;
   logic [7:0]  c_a;
-  assign ddr_g = src[g] == 2'd2;
-  assign s_re  = st == L_G && src[g] == 2'd1 && gi != gn[g];
-  assign s_ra  = 10'({ss[g], 7'd0}) + 10'({ss[g], 6'd0}) + 10'(gb[g]) + 10'(gi);  // ss * 192 + ...
-  assign dq_pop = st == L_G && ddr_g && dq_v && (gi[1:0] == 2'd3) && go || st == L_HW && dq_v && go;
-  always_comb begin
-    wv  = 1'b0;
-    wi  = gi;
-    wdw = dq_d[32*gi[1:0]+:32];
-    if (st == L_G && ddr_g && dq_v && go) wv = 1'b1;
-    else if (sq2) begin
-      wv  = 1'b1;
-      wi  = si2;
-      wdw = s_rd;
-    end
-  end
-  assign s_we = wv && go;
-  assign s_wa = 10'({v, 7'd0}) + 10'({v, 6'd0}) + 10'(gb[g]) + 10'(wi);
-  assign s_wd = wdw;
-  assign gend = ddr_g ? (wv && wi == gn[g] - 7'd1) : (sq2 && si2 == gn[g] - 7'd1);
+  logic        gw;
+  assign gw     = st == L_G && !sk_g[g] && dq_v && go;
+  assign dq_pop = gw && gi[1:0] == 2'd3 || st == L_HW && dq_v && go;
 
   always_ff @(posedge clk) begin
     if (rst) begin
@@ -202,8 +171,6 @@ module crl_cp_st
       err_v   <= 1'b0;
       p_drain <= 1'b0;
       p_dclk  <= 1'b0;
-      sq1     <= 1'b0;
-      sq2     <= 1'b0;
       c_v     <= 1'b0;
     end else begin
       bp_v    <= 1'b0;
@@ -211,11 +178,10 @@ module crl_cp_st
       err_v   <= 1'b0;
       p_drain <= 1'b0;
       p_dclk  <= st == R_DRAIN;
-      sq1     <= s_re && go;
       // the word a clock later : its address byte checked , sent unless a pad
-      c_v     <= st == L_G && go && src[g] != 2'd0 && wv;
-      c_w     <= wdw;
-      c_a     <= gaddr(g, wi);
+      c_v     <= gw;
+      c_w     <= dq_d[32*gi[1:0]+:32];
+      c_a     <= gaddr(g, gi);
       if (c_v) begin
         if (c_w[31:24] != c_a) begin
           err_v <= 1'b1;
@@ -226,9 +192,6 @@ module crl_cp_st
         bp_slot <= v;
         bp_d    <= c_w;
       end
-      si1     <= gi;
-      sq2     <= sq1 && go;
-      si2     <= si1;
       if (seg) begin
         sv <= '0;
         gv <= '0;
@@ -260,9 +223,9 @@ module crl_cp_st
               err_d <= sq;
             end else if (anyf_r) begin
               v  <= fs_r;
-              lh <= sq[26:0];
+              lh <= sq[22:0];
               st <= L_HRQ;
-              hdr[fs_r]     <= sq[26:0];
+              hdr[fs_r]     <= sq[22:0];
               sv[fs_r]      <= 1'b1;
               lst[fs_r]     <= sk;
               loading[fs_r] <= 1'b1;
@@ -270,7 +233,7 @@ module crl_cp_st
             end else begin
               st      <= R_DRAIN;
               p_drain <= 1'b1;
-              lh      <= sq[26:0];
+              lh      <= sq[22:0];
             end
           end
         R_DRAIN:
@@ -290,79 +253,64 @@ module crl_cp_st
           end
         L_HW:
           if (dq_v && go) begin
+            // the header : ISP word , WMASK (the units take them only w/ bp_h) , the group pointers
             hb <= 1'b1;
             if (!hb) begin
-              h_isp <= dq_d[31:0];
-              h_wm  <= dq_d[63:32];
-              np[0] <= dq_d[95:64];
-              np[1] <= dq_d[127:96];
+              st_isp   <= dq_d[31:0];
+              st_wmask <= dq_d[55:32];
+              np[0]    <= dq_d[86:64];
+              np[1]    <= dq_d[118:96];
             end else begin
-              np[2] <= dq_d[31:0];
-              np[3] <= dq_d[63:32];
+              np[2] <= dq_d[22:0];
+              np[3] <= dq_d[54:32];
               st    <= L_PLAN;
               pc    <= '0;
-              src   <= {4{2'd2}};
-              ss    <= '0;
+            end
+            // a group past STATE_SIZE : 0x03 (the model's error string names the address byte) , the first ; a group
+            // the slot keeps was checked when loaded (the same STATE_SIZE : a segment's)
+            if (gb != 0) begin
+              err_v <= 1'b1;
+              err_c <= 4'h3;
+              err_d <= gb[0] ? p0 : p1;
             end
           end
         L_PLAN: begin
-          // group pc[3:2] against slot pc[1:0] : in the slot loaded , skipped ; else the lowest other slot's copy
-          if (pm && pc[1:0] == v) src[pc[3:2]] <= 2'd0;
-          else if (pm && src[pc[3:2]] == 2'd2) begin
-            src[pc[3:2]] <= 2'd1;
-            ss[pc[3:2]]  <= pc[1:0];
+          // group pc : the slot holds it at the same pointer : skipped
+          sk_g[pc] <= pm;
+          pc       <= pc + 2'd1;
+          if (pc == 2'd3) begin
+            rg    <= '0;
+            st    <= L_GRQ;
+            gv[v] <= '0;
           end
-          pc <= pc + 4'd1;
-          if (pc == 4'd15) st <= L_PCHK;
-        end
-        L_PCHK: begin
-          // a group past STATE_SIZE : 0x03 (the model's error string names the address byte)
-          for (int k = 3; k >= 0; k--)
-            if (gbad[k] && src[k] != 2'd0) begin
-              err_v <= 1'b1;
-              err_c <= 4'h3;
-              err_d <= np[k];
-            end
-          rg <= '0;
-          st <= L_GRQ;
-          gv[v] <= '0;
         end
         L_GRQ:
           if (!go) ;
-          else if (src[rg] != 2'd2 || rq_rdy) begin
+          else if (sk_g[rg] || rq_rdy) begin
             rg <= rg + 2'd1;
             if (rg == 2'd3) st <= L_HB;
           end
         L_HB: begin
-          bp_v     <= 1'b1;
-          bp_h     <= 1'b1;
-          bp_slot  <= v;
-          bp_d     <= 32'hFF000000;
-          st_isp   <= h_isp;
-          st_wmask <= h_wm[23:0];
-          g        <= '0;
-          gi       <= '0;
-          st       <= L_G;
+          bp_v    <= 1'b1;
+          bp_h    <= 1'b1;
+          bp_slot <= v;
+          bp_d    <= 32'hFF000000;
+          g       <= '0;
+          gi      <= '0;
+          st      <= L_G;
         end
         L_G:
           if (go) begin
-            if (src[g] == 2'd0) begin
+            if (sk_g[g] || (dq_v && gi == gn[g] - 7'd1)) begin
               g  <= g + 2'd1;
               gi <= '0;
+              pc <= '0;
               if (g == 2'd3) st <= L_END;
-            end else begin
-              if (s_re || (ddr_g && dq_v)) gi <= gi + 7'd1;
-              if (gend) begin
-                g  <= g + 2'd1;
-                gi <= '0;
-                pc <= '0;
-                if (g == 2'd3) st <= L_END;
-              end
-            end
+            end else if (dq_v) gi <= gi + 7'd1;
           end
         L_END: begin
-          pc <= pc + 4'd1;
-          if (pc[1:0] == 2'd3) begin
+          pc <= pc + 2'd1;
+          if (pc == 2'd3) begin
             gv[v]      <= 4'hF;
             loading[v] <= 1'b0;
             st         <= R_IDLE;

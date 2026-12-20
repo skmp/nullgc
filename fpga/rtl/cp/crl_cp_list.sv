@@ -21,7 +21,7 @@ module crl_cp_list
   // memory (client 1)
   output logic        rq_v,
   input  logic        rq_rdy,
-  output logic [31:0] rq_a,
+  output logic [27:0] rq_a,
   output logic [5:0]  rq_n,
   input  logic        rv_v,
   input  logic [127:0] rv_d,
@@ -95,15 +95,15 @@ module crl_cp_list
     rq_n = '0;
     if (st == S_PRE) begin
       rq_v = go;
-      rq_a = tt + {19'd0, ca, 4'd0};
+      rq_a = tt[27:0] + {15'd0, ca, 4'd0};
       rq_n = ntiles - ca > 9'd32 ? 6'd32 : 6'(ntiles - ca);
     end else if (ch_rq) begin
       rq_v = 1'b1;
-      rq_a = {cc[31:6], 6'd0};
+      rq_a = {cc[27:6], 6'd0};
       rq_n = 6'd4;
     end else if (en_rq) begin
       rq_v = 1'b1;
-      rq_a = tt + {19'd0, ne, 4'd0};
+      rq_a = tt[27:0] + {15'd0, ne, 4'd0};
       rq_n = ntiles - ne > 9'd4 ? 6'd4 : 6'(ntiles - ne);
     end
   end

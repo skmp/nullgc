@@ -6,7 +6,8 @@
 // clocks, 1 segments, 2 tiles, 3 prim refs, 26 copies, 27 TMEM loads, 28 setup drains, 29 state drains, 30 drain
 // clocks, 31 the cp's beats on the port; the others read 0. The counters live in a 16 x 32 LUT RAM, one updated a
 // clock in turn from a 4-bit count of its pulses since its last turn (a read adds that count: exact). After polly2-rtl polly2-de10nano/rtl/pvr_mmio.sv (the
-// hand decode, a read a clock later, waitrequest only for the accesses that wait).
+// hand decode, a read a clock later, waitrequest only for the accesses that wait). r0's DDR3 window (RTL.md 4.10): the
+// address registers keep bits 0-27 (bits 28-31 read 3; FENCE_ADDR 0 still 0), TMEM_BASE bits 20-27, EFB_BASE 22-27.
 module crl_cp_reg (
   input  logic        clk,
   input  logic        rst,
@@ -51,6 +52,17 @@ module crl_cp_reg (
   input  logic [9:0]  pv         // PERF pulses : 0 1 2 3 26 27 28 29 30 31
 );
   logic [9:0]       ctrl;
+  logic [27:12]     rb_r;
+  logic [27:2]      fa_r;
+  logic             fa_v;
+  logic [27:0]      gt_r;
+  logic [27:20]     tm_r;
+  logic [27:22]     eb_r;
+  assign ring_base  = {4'h3, rb_r, 12'd0};
+  assign fence_addr = fa_v ? {4'h3, fa_r, 2'd0} : 32'd0;
+  assign guest_top  = {4'h3, gt_r};
+  assign tmem_base  = {4'h3, tm_r, 20'd0};
+  assign efb_base   = {4'h3, eb_r, 22'd0};
   logic [24:0]      rsz;
   logic [1:0]       ist, imk;
   // PERF : pm (LUT RAM) + pa (pulses since the counter's turn) ; pz : cleared , pm not yet
@@ -120,17 +132,17 @@ module crl_cp_reg (
   always_ff @(posedge clk) begin
     if (rst) begin
       ctrl       <= '0;
-      ring_base  <= '0;
+      rb_r       <= '0;
       rsz        <= 25'h1000;
       ring_mask  <= 24'hFFF;
       wptr       <= '0;
-      fence_addr <= '0;
+      fa_v       <= 1'b0;
       ist        <= '0;
       imk        <= '0;
-      guest_top  <= 32'h35800000;
+      gt_r       <= 28'h5800000;
       guest_size <= 32'h01800000;
-      tmem_base  <= 32'h30100000;
-      efb_base   <= 32'h32C00000;
+      tm_r       <= 8'h01;
+      eb_r       <= 6'h0B;
       aper       <= '0;
       dbg        <= '0;
       pa         <= '0;
@@ -175,20 +187,23 @@ module crl_cp_reg (
             ctrl <= {rg_wd[9:8], 3'd0, rg_wd[4:2], 1'b0, rg_wd[0]};
             sr   <= rg_wd[1];
           end
-          8'h04: if (!run) ring_base <= {rg_wd[31:12], 12'd0};
+          8'h04: if (!run) rb_r <= rg_wd[27:12];
           8'h05:
             if (!run) begin
               rsz       <= rg_wd[24:0];
               ring_mask <= 24'(rg_wd[24:0] - 25'd1);
             end
           8'h06: wptr <= {rg_wd[23:2], 2'd0};
-          8'h09: fence_addr <= {rg_wd[31:2], 2'd0};
+          8'h09: begin
+            fa_r <= rg_wd[27:2];
+            fa_v <= rg_wd[31:2] != 0;
+          end
           8'h0A: ist <= (ist | irq_set) & ~rg_wd[1:0];
           8'h0B: imk <= rg_wd[1:0];
-          8'h0C: if (!run) guest_top <= rg_wd;
+          8'h0C: if (!run) gt_r <= rg_wd[27:0];
           8'h0D: if (!run) guest_size <= rg_wd;
-          8'h0E: if (!run) tmem_base <= rg_wd;
-          8'h0F: if (!run) efb_base <= rg_wd;
+          8'h0E: if (!run) tm_r <= rg_wd[27:20];
+          8'h0F: if (!run) eb_r <= rg_wd[27:22];
           8'h14: aper <= rg_wd;
           8'h16: dbg <= rg_wd;
           8'h1F:

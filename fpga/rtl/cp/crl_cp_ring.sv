@@ -19,7 +19,7 @@ module crl_cp_ring
   // memory (client 0 of crl_cp_mm)
   output logic        rq_v,
   input  logic        rq_rdy,
-  output logic [31:0] rq_a,
+  output logic [27:0] rq_a,
   output logic [5:0]  rq_n,
   input  logic        rv_v,   // a beat of this client
   input  logic [127:0] rv_d,
@@ -60,7 +60,7 @@ module crl_cp_ring
   assign ew = 2'(5'(sw) + nw - 5'd1);
   always_ff @(posedge clk) begin
     rq_r <= !rst && !fl && !(rq_v && rq_rdy) && av[23:2] != 0 && 11'(rsv) + 11'(nb) <= 11'd256;
-    rq_a <= base + {8'd0, fp[23:4], 4'd0};
+    rq_a <= {base[27:12] + 16'(fp[23:12]), fp[11:4], 4'd0};
     nb_r <= nb;
     nw_r <= nw;
     sw_r <= sw;
