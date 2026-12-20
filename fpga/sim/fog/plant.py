@@ -22,6 +22,9 @@ bugs = [
  ('c read from slot 0', 'crl_fog.sv', "assign ce10 = m_c[s9_sl][18:11];", "assign ce10 = m_c[2'd0][18:11];"),
  ('bsh 24-31 as bsh & 15', 'crl_fog.sv', "s1_zs <= s0_z >> r_sh[s0_sl];", "s1_zs <= s0_z >> r_sh[s0_sl][3:0];"),
  ('F + (F >> 7) w/o the >> 7', 'crl_fog.sv', "assign f17 = {1'b0, o17} + {8'd0, o17[7]};", "assign f17 = {1'b0, o17};"),
+ ('no 0 on a carry out of exponent 255', 'crl_fog.sv', "assign z12  = s11_hz || (cy12 && s11_hf) || s11_s == 16'd0 || s11_hs;", "assign z12  = s11_hz || s11_s == 16'd0 || s11_hs;"),
+ ('the wrap to 2047 only at he under 11', 'crl_fog.sv', "assign w12  = s11_ln && s11_ls && s11_he < 8'd14 &&", "assign w12  = s11_ln && s11_ls && s11_he < 8'd11 &&"),
+ ('idle w/o the output register', 'crl_fog.sv', "assign idle = !in_v && nq == '0;", "assign idle = nq == '0;"),
  ('i_rdy a word late (the fifo overruns)', 'crl_fog.sv', "i_rdy <= nq + (QLG+1)'(acc) - (QLG+1)'(pop) <= (QLG+1)'(D - 2);", "i_rdy <= nq + (QLG+1)'(acc) - (QLG+1)'(pop) <= (QLG+1)'(D);"),
 ]
 sel = [int(x) for x in sys.argv[2:]] if len(sys.argv) > 2 else range(len(bugs))
