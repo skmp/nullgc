@@ -184,7 +184,7 @@ static int usage()
 	                "  --frames n         stop after n frames\n"
 	                "  --fwd 0|1          guest ram byte order (GUEST_FWD , default 0)\n"
 	                "  --loop n           the vector n times (a SOFT_RESET before each)\n"
-	                "  --mhz f            the core's clock (clocks from the wall clock , timeouts ; default 70)\n"
+	                "  --mhz f            the core's clock (clocks from the wall clock , timeouts ; default 75 : build.sh)\n"
 	                "  --max-clk n        stop after n clocks\n"
 	                "  --irq dev          /dev/uioN or /dev/polly2 : the core's interrupt (default : IRQ_STATUS polled)\n"
 	                "  --no-vi            leave the VI alone (default : each xfb copy scanned out)\n"
@@ -198,7 +198,7 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 	bool quiet = false, verbose = false, fwd = false, st = false, vi = true, fw = true;
 	u32 frames = ~0u, loops = 1;
 	u64 max_clk = ~0ull;
-	double mhz = 70;
+	double mhz = 75;
 	for (int i = 1; i < argc; i++)
 	{
 		if (!strcmp(argv[i], "-q"))
