@@ -95,6 +95,7 @@ struct clipper_run
 	u32 frames_max;
 	u64 max_clk;
 	bool frame_wait;//idle at each end of frame MARK : PERF 0 and the wall clock a frame
+	bool frame_q;//w/o frame_wait : frames counts the end of frame MARKs queued (core_sim counts them retired)
 	bool err_reset;//an error or a hang : the state printed , SOFT_RESET
 	bool vi;//scan out each xfb copy (crl_board's VI)
 	u32 gtop, gsize;

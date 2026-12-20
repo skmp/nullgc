@@ -1,6 +1,7 @@
 //the board's io (clipper.h) : crl_board's lightweight bridge window and the core's ddr3 window mapped from /dev/mem w/
-//O_SYNC , i.e. uncached (strongly ordered on the A9 : no flush , every access in program order ; a dsb before each
-//register write all the same , COMMANDS.md 4.1) . the window is device memory : no memcpy (unaligned accesses fault) ,
+//O_SYNC , i.e. uncached : strongly ordered when the range isn't linux ram (README : /proc/iomem , mem=) , else normal
+//non-cacheable , where loads may pass each other : a dsb before each register write (COMMANDS.md 4.1) and after each
+//register read (STATUS.IDLE before the ddr3 reads it allows) . the window is device memory : no memcpy (unaligned accesses fault) ,
 //words when aligned , bytes else . after polly2-rtl driver/polly2_dumpload.c and driver/polly2_mmio.h (the mappings) ,
 //driver/polly2/README.md (the irq as SIGUSR1)
 #include "clipper.h"
@@ -44,7 +45,9 @@ struct clipper_hw : clipper_io
 	}
 	u32 rd(u32 r) override
 	{
-		return lw[r >> 2];
+		u32 v = lw[r >> 2];
+		dsb();
+		return v;
 	}
 	void wr(u32 r, u32 v) override
 	{

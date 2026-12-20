@@ -28,7 +28,8 @@ was before the split, clock counts included.
       sudo apt install g++-arm-linux-gnueabihf
       make -C fpga/clipper-dumpload [CROSS=arm-linux-gnueabihf-] [OUT=path]
 
-  A cross build of the tree with `cmake/toolchains/armhf-mister.cmake` builds it too.
+  A cross build of the tree with `cmake/toolchains/armhf-mister.cmake` builds it too, but only when it finds
+  `qemu-arm` (the toolchain's `CMAKE_CROSSCOMPILING_EMULATOR`, which `fpga/` needs). Without it, use the Makefile.
 
 ## Run on the board
 
@@ -70,9 +71,10 @@ cannot be mapped or SOFT_RESET never finishes.
 ## What it does
 
 - **Mappings:** the bridge window 0xFF200000 (4 KB) and the DDR3 window 0x30000000 (96 MB), both from `/dev/mem`
-  with `O_SYNC`. On the A9 that mapping is uncached (strongly ordered), so there is no flush anywhere: every store
-  reaches DDR3 before the next access, and the core's writes are seen by the next read. A `dsb` comes before every
-  register write all the same (the doorbell rule, `COMMANDS.md` 4.1). The window is device memory, so copies use
+  with `O_SYNC`. That mapping is uncached, so there is no flush anywhere. It is strongly ordered only when the
+  range is not Linux RAM (`/proc/iomem`, Run 2 above); on RAM pages the kernel maps it Normal non-cacheable, where
+  loads may complete out of order. So a `dsb` comes before every register write (the doorbell rule, `COMMANDS.md`
+  4.1) and after every register read (a STATUS.IDLE poll before the DDR3 reads it allows). The window is device memory, so copies use
   aligned 32-bit accesses (bytes only at unaligned ends), never `memcpy`. Uncached reads are slow, so the tile checks
   dominate the wall time. That is fine for a test.
 - **Start (each pass):** SOFT_RESET first, whatever ran before. Then `COMMANDS.md` 12.1, exactly as `core_sim`:
@@ -104,7 +106,7 @@ These checks need no vector. They are run first on a new bitstream.
 3. The base registers read back.
 4. 64 KB of DDR3 at 0x33000000 reads back (the ARM alone).
 5. A NOP then a FENCE: FENCE_DONE and the fence word in DDR3 (the core's F2SDRAM read and write), RPTR.
-6. A FENCE with FLAGS bit 0: the interrupt within 10 M clocks, IRQ_STATUS bit 0, cleared by W1C, the line low.
+6. Stale interrupts drained (a line still up after 64 is a mismatch). A FENCE with FLAGS bit 0: the interrupt within 10 M clocks, IRQ_STATUS bit 0, cleared by W1C, the line low.
 7. The EFB aperture after SOFT_RESET (every tile a pending clear to 0): a poke at (5, 7) reads back, (6, 7)
    reads 0, and the tile in DDR3 holds both.
 8. An unknown OP: ERROR, code 0x01, ERR_INFO = its ring offset, IRQ_STATUS bit 1, the interrupt. SOFT_RESET
@@ -117,9 +119,11 @@ These checks need no vector. They are run first on a new bitstream.
 `core_sim --dumpload --selftest`, in simulation (no board registers):
 
     clipper-dumpload: ID 4E475831 , VERSION 00000001
-    clipper-dumpload: selftest : 23 checks , 0 mismatches , 2 interrupts
+    clipper-dumpload: selftest : 24 checks , 0 mismatches , 2 interrupts
 
 On the board the first line adds `BOARD_REV 1`, and there is one more check (the VI) and the colour-bars line.
+The simulation has no board registers (reads of 0x100 and up return 0, writes are dropped) and polls the interrupt
+line: the VI, BOARD_REV, `--irq` (uio, polly2.ko) and the `/dev/mem` io run only on the board.
 
 A vector (`gx_golden`'s, in simulation through `core_sim --dumpload`, `-q`):
 
@@ -139,7 +143,11 @@ are the board's.
 - `dumpload_sim_selftest` runs `core_sim --dumpload --selftest`.
 - `dumpload_sim_unit` runs the `gx_golden` vectors through `core_sim --dumpload` on a slow DDR3 (latency 100-200,
   30% waits).
-- `dumpload_sim_cube_tex` (`full`) runs the cube_tex homebrew vector with `--dump`. It needs its XFB PPMs.
+- `dumpload_sim_cube_tex` (`full`) runs the cube_tex homebrew vector with `--dump`. It needs `xfb_1.ppm`.
 
-Each one passes on `clipper-dumpload: ... checks , 0 mismatches`. Each one fails on a mismatch, or on `srst w/
-mem busy` from the bench.
+Each one passes on `clipper-dumpload: ... checks , 0 mismatches`. Each one fails on a mismatch, on `srst w/ mem
+busy` from the bench, or on any step's exit status (a missing PPM included): ctest ignores the exit status once a
+pass regex is set, so a failed step prints `dumpload_sim: a step failed`.
+
+Not covered: the INIT TLUT load (DBG target 1, write only). No vector draws from a palette loaded before its INIT
+without loading it again, so a wrong TLUT word there passes every test.

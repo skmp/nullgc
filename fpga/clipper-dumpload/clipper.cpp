@@ -151,17 +151,30 @@ bool clipper_soft_reset(clipper_run* r)
 //============================================================ the ring
 static void ring_room(clipper_run* r, u32 nb)
 {
-	//free bytes : one word kept empty (RPTR == WPTR is empty)
+	//free bytes : one word kept empty (RPTR == WPTR is empty) . an error , or RPTR still for 200 M clocks : stopped
+	clipper_io* io = r->io;
+	u64 t0 = io->clk();
 	for (;;)
 	{
 		u32 fr = (r->rp - r->wp - 4) & (CLIPPER_RING_SZ - 1);
 		if (fr >= nb)
 			return;
-		r->io->wait(256);
-		r->rp = r->io->rd(CLIPPER_RING_RPTR);
-		if (r->io->clk() > r->max_clk)
+		io->wait(256);
+		u32 rp = io->rd(CLIPPER_RING_RPTR), s = io->rd(CLIPPER_STATUS);
+		if (rp != r->rp)
+			t0 = io->clk();
+		r->rp = rp;
+		if (s & CLIPPER_ST_ERROR)
+		{
+			hang(r, "ERROR w/ the ring full");
+			diag(r);
+			r->stop = true;
+			return;
+		}
+		if (io->clk() - t0 > 200000000ull || io->clk() > r->max_clk)
 		{
 			hang(r, "the ring never drained");
+			diag(r);
 			r->stop = true;
 			return;
 		}
@@ -461,8 +474,13 @@ int clipper_pass(clipper_run* r, const char* path)
 					xfb_dump(r, &x, n);
 				}
 			}
-			if (op == GV_OP_MARK && (rc.w[0] >> 16 & GV_MARK_EOF) && r->frame_wait)
-				frame_end(r);
+			if (op == GV_OP_MARK && (rc.w[0] >> 16 & GV_MARK_EOF))
+			{
+				if (r->frame_wait)
+					frame_end(r);
+				else if (r->frame_q)
+					r->frames++;
+			}
 			if (r->frames_max != ~0u && r->frames >= r->frames_max)
 				r->stop = cut = true;
 			break;

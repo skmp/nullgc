@@ -83,9 +83,12 @@ static int selftest(clipper_run* r)
 	    io->rd(CLIPPER_FENCE_DONE), fw);
 	chk(r, io->rd(CLIPPER_RING_RPTR) == sizeof(c0), "FENCE : RPTR %X", io->rd(CLIPPER_RING_RPTR));
 	chk(r, !io->rd(CLIPPER_IRQ_STATUS), "a FENCE w/o IRQ : IRQ_STATUS %X", io->rd(CLIPPER_IRQ_STATUS));
-	//an IRQ FENCE : the line , IRQ_STATUS bit 0 , cleared
-	while (io->irq_wait(0))
-		;
+	//an IRQ FENCE : the line , IRQ_STATUS bit 0 , cleared ; stale interrupts drained first (a line stuck up : 64 , then on)
+	u32 nd = 0;
+	while (nd < 64 && io->irq_wait(0))
+		nd++;
+	chk(r, nd < 64, "the interrupt line stuck up (IRQ_STATUS %X , IRQ_MASK %X)", io->rd(CLIPPER_IRQ_STATUS),
+	    io->rd(CLIPPER_IRQ_MASK));
 	u32 n0 = io->n_irq;
 	u32 c1[] = { GV_CMD_HDR(GV_OP_FENCE, 1, 1), 0x9ABCDEF0 };
 	io->mwr(CLIPPER_RING + sizeof(c0), c1, sizeof(c1));
@@ -247,6 +250,7 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 	r.frames_max = frames;
 	r.max_clk = max_clk;
 	r.frame_wait = fw;
+	r.frame_q = true;
 	r.err_reset = true;
 	r.vi = vi;
 	if (fwd)

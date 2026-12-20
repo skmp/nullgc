@@ -1,3 +1,8 @@
+#core_sim's ARM side is clipper-dumpload's (linux only) : no core bench w/o it
+if(NOT TARGET clipper)
+	message(STATUS "fpga/sim/core : no clipper (fpga/clipper-dumpload , linux only) , core_sim is not built")
+	return()
+endif()
 #the whole core (docs/fpga/RTL.md 6.16 , 7.5) : core_sim runs crl_core against the golden vectors w/ the hps ddr3 in c
 #(tb_ddr3) and the ARM's side (registers , ring , INIT through DBG) , every check bit for bit
 set(core_rtl common/crl_fifo.sv common/crl_sdp.sv common/crl_skid.sv
@@ -91,14 +96,16 @@ endforeach()
 #core through core_sim --dumpload : the program proven here before the board . the unit vectors w/ a slow ddr3 , the
 #selftest , a homebrew vector w/ its xfb dumps
 set(dl_pass "clipper-dumpload: .* checks , 0 mismatches")
-set(dl_fail "clipper-dumpload: [^\n]* checks , [1-9][0-9]* mismatches;srst w/ mem busy")
-add_test(NAME dumpload_sim_unit COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --ddr-lat 100:200 --ddr-wait 30 --dumpload \"$2\" -q" sh
+#ctest ignores the exit status once a pass regex is set : a failed step (an exit status , no xfb ppm) prints a fail line
+set(dl_fail "clipper-dumpload: [^\n]* checks , [1-9][0-9]* mismatches;srst w/ mem busy;dumpload_sim: a step failed")
+add_test(NAME dumpload_sim_unit COMMAND sh -c "(NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --ddr-lat 100:200 --ddr-wait 30 --dumpload \"$2\" -q) || echo dumpload_sim: a step failed" sh
 	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/dumpload_unit.ngv $<TARGET_FILE:core_sim>)
-add_test(NAME dumpload_sim_selftest COMMAND core_sim --dumpload --selftest)
+add_test(NAME dumpload_sim_selftest COMMAND sh -c "\"$1\" --dumpload --selftest || echo dumpload_sim: a step failed" sh
+	$<TARGET_FILE:core_sim>)
 set_tests_properties(dumpload_sim_unit dumpload_sim_selftest PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
 	PASS_REGULAR_EXPRESSION "${dl_pass}" FAIL_REGULAR_EXPRESSION "${dl_fail}")
 if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
-	add_test(NAME dumpload_sim_cube_tex COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 31 --gx-golden \"$2\" --gx-golden-frames 20:2 \"$3\" > /dev/null && mkdir -p \"$2.d\" && \"$4\" --dumpload \"$2\" -q --dump \"$2.d\" && test -s \"$2.d/xfb_1.ppm\"" sh
+	add_test(NAME dumpload_sim_cube_tex COMMAND sh -c "(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 31 --gx-golden \"$2\" --gx-golden-frames 20:2 \"$3\" > /dev/null && mkdir -p \"$2.d\" && rm -f \"$2.d\"/xfb_*.ppm && \"$4\" --dumpload \"$2\" -q --dump \"$2.d\" && test -s \"$2.d/xfb_1.ppm\") || echo dumpload_sim: a step failed" sh
 		$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/dumpload_cube_tex.ngv ${NGC_HB}/opengx/cube_tex/cube_tex.dol
 		$<TARGET_FILE:core_sim>)
 	set_tests_properties(dumpload_sim_cube_tex PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1800
