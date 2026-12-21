@@ -13,8 +13,11 @@
 // aligned, 9 clocks after the counters.
 // The stats band (cfg_band, latched w/ the rest): output lines 0-59 show a 640 x 30 YUYV band (VI_BAND, phys, the
 // fetch's) 2x each way at x 320-1599, over the XFB where they meet; its lines are requested like the XFB's (req_band,
-// the source line 0-29) two output lines ahead, and the buffers' tags carry the band bit (done_band). After polly2-rtl
-// spg.sv's FB_TOP band (640 x 30 shown 2x above the game).
+// the source line 0-29) two output lines ahead, and the buffers' tags carry the band bit (done_band). A line's buffer
+// (req_buf) is its parity, the band's flipped (kb) so its last line (shown on lines 58-59) is not the buffer of the
+// XFB line shown on line 60 (asked on line 58); an XFB line asked on line 59 into the band's buffer (line 60 the last
+// of its source line) waits for hc 1920, the band's reads done, still over a line ahead. After polly2-rtl spg.sv's
+// FB_TOP band (640 x 30 shown 2x above the game).
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the raster, the two-line lookahead, the request toggle, the underrun).
 module crl_board_vi (
   input  logic         clk,      // clk_hdmi
@@ -30,6 +33,7 @@ module crl_board_vi (
   output logic [9:0]   req_line,
   output logic         req_first,
   output logic         req_band,
+  output logic         req_buf,
   input  logic         done_t,
   input  logic [9:0]   done_line,
   input  logic         done_band,
@@ -62,11 +66,11 @@ module crl_board_vi (
       vc <= vc == VT - 1'b1 ? 11'd0 : vc + 1'b1;
     end else hc <= hc + 1'b1;
 
-  // config: synchronizer, stability filter, the frame latch and what follows from it (settled in 4 clocks)
+  // config: synchronizer, stability filter, the frame latch and what follows from it (settled in 6 clocks)
   logic [22:0] c1, c2, c3, cs;
-  logic        on_f, dbl_f, band_f;
+  logic        on_f, dbl_f, band_f, kb;
   logic [9:0]  w_f, h_f;
-  logic [11:0] oh, ohc, y0, y1, x0, w2;
+  logic [11:0] oh, ohc, y0, y1, x0, w2, l60;
   always_ff @(posedge clk) begin
     c1 <= {cfg_band, cfg_on, cfg_dbl, cfg_w, cfg_h};
     c2 <= c1;
@@ -83,6 +87,8 @@ module crl_board_vi (
     ohc <= oh > 12'(VA) ? 12'(VA) : oh;
     y0 <= (12'(VA) - ohc) >> 1;
     y1 <= y0 + ohc;
+    l60 <= 12'd60 - y0;
+    kb <= y0 <= 12'd60 && (dbl_f ? l60[2] : l60[1]);
     x0 <= 12'd960 - 12'(w_f);
     w2 <= {1'b0, w_f, 1'b0};
   end
@@ -90,7 +96,7 @@ module crl_board_vi (
   // line constants (vc moves at hc 0; settled from hc 3): the lookahead line (vc + 2) and the displayed one; the band's
   // lines (bl, bv*) take the place of the XFB's
   logic [11:0] yl, lrel, vrel, xs, ws;
-  logic        lin, lin3, vin, vin2, dfirst, bl, bl3, bv1, bv2;
+  logic        lin, lin3, vin, vin2, dfirst, bl, bl3, bv1, bv2, db, lb;
   logic [9:0]  lsrc, dsrc;
   always_ff @(posedge clk) begin
     yl <= vc >= VT - 11'd2 ? 12'(vc) + 12'd2 - 12'(VT) : 12'(vc) + 12'd2;
@@ -101,24 +107,29 @@ module crl_board_vi (
     bl <= band_f && yl < 12'(2 * BH);
     lin <= on_f && yl >= y0 && yl < y1 && !(band_f && yl < 12'(2 * BH));
     dsrc <= bv1 ? 10'(vc[10:1]) : dbl_f ? vrel[11:2] : vrel[10:1];
+    db <= bv1 ? vc[1] ^ kb : dbl_f ? vrel[2] : vrel[1];
     dfirst <= bv1 ? !vc[0] : dbl_f ? vrel[1:0] == 2'd0 : !vrel[0];
     vin2 <= vin;
     bv2 <= bv1;
     xs <= bv1 ? 12'(960 - BW) : x0;
     ws <= bv1 ? 12'(2 * BW) : w2;
     lsrc <= bl ? 10'(yl[11:1]) : dbl_f ? lrel[11:2] : lrel[10:1];
+    lb <= bl ? yl[1] ^ kb : dbl_f ? lrel[2] : lrel[1];
     lin3 <= lin;
     bl3 <= bl;
   end
 
-  // requests at hc 4, once a source line; a buffer's line (bl0 / bl1, its parity's, valid bv) set by the fetch's done
-  // (done_line stable from its toggle); the underrun check at hc 8 of a source line's first output line
+  // requests at hc 4 (hc 1920 into the shown band's buffer), once a source line; a buffer's line (bl0 / bl1, valid bv)
+  // set by the fetch's done (done_line stable from its toggle); the underrun check at hc 8 of a source line's first
+  // output line
   logic [10:0] bl0, bl1;
   logic [9:0]  last, blast;
   logic [1:0]  bv;
-  logic        have, bhave, d1, d2, d3, ok, rq, brq;
-  assign ok = dsrc[0] ? bv[1] && bl1 == {bv2, dsrc} : bv[0] && bl0 == {bv2, dsrc};
-  assign rq = hc == 12'd4 && lin3 && (!have || lsrc != last);
+  logic        have, bhave, d1, d2, d3, ok, rq, brq, cf, dk;
+  assign ok = db ? bv[1] && bl1 == {bv2, dsrc} : bv[0] && bl0 == {bv2, dsrc};
+  assign cf = bv2 && db == lb;
+  assign dk = done_line[0] ^ (done_band && kb);
+  assign rq = hc == (cf ? 12'(HA) : 12'd4) && lin3 && (!have || lsrc != last);
   assign brq = hc == 12'd4 && bl3 && (!bhave || lsrc != blast);
   assign w_frm = w_f;
   always_ff @(posedge clk) begin
@@ -129,11 +140,12 @@ module crl_board_vi (
       req_line <= lsrc;
       req_first <= rq && !have;
       req_band <= brq;
+      req_buf <= lb;
     end
     if (rq) last <= lsrc;
     if (brq) blast <= lsrc;
     if (d2 ^ d3) begin
-      if (done_line[0]) bl1 <= {done_band, done_line};
+      if (dk) bl1 <= {done_band, done_line};
       else bl0 <= {done_band, done_line};
     end
     if (rst) begin
@@ -154,7 +166,7 @@ module crl_board_vi (
         if (rq) have <= 1'b1;
         if (brq) bhave <= 1'b1;
         if (rq || brq) req_t <= !req_t;
-        if (d2 ^ d3) bv[done_line[0]] <= 1'b1;
+        if (d2 ^ d3) bv[dk] <= 1'b1;
       end
       if (hc == 12'd8 && vin2 && dfirst && !ok)
         urun_t <= !urun_t;
@@ -171,7 +183,7 @@ module crl_board_vi (
   assign w32 = lb_rd[32 * sl3[2:1] +: 32];
   always_ff @(posedge clk) begin
     xr <= hc - xs;
-    lb_ra <= {dsrc[0], xr[10:4]};
+    lb_ra <= {db, xr[10:4]};
     sl2 <= xr[3:1];
     sl3 <= sl2;
     y4 <= sl3[0] ? w32[23:16] : w32[7:0];
