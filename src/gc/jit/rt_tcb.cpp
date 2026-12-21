@@ -38,6 +38,38 @@ static_assert(RT_TCB_SIZE == 25165824, "the .fill above");
 
 rt_glob rt;
 static u8* tcb_map;//the mmap fallback
+//tcb bytes past the stubs that may hold code (blocks , aborted ones) : [stub_end , dirty) . the mmap starts zero
+//(A32 : andeq , a slide) , it's trap filled up to filled in steps
+static u32 dirty, filled;
+#define RT_FILL_STEP (64u << 10)
+
+//[lo , hi) back to the trap (int3 / udf) , through the icache : a stray branch into old or unused tcb traps
+void rt_tcb_trap(u32 lo, u32 hi)
+{
+	if (lo >= hi)
+		return;
+#if NGC_JIT_X64
+	memset(rt.tcb + lo, 0xCC, hi - lo);
+#else
+	for (u32 i = lo & ~3u; i < hi; i += 4)
+		*(u32*)(rt.tcb + i) = 0xE7F000F0;
+	__builtin___clear_cache((char*)rt.tcb + lo, (char*)rt.tcb + hi);
+#endif
+}
+
+void rt_tcb_wrote(u32 hi)
+{
+	if (hi > dirty)
+		dirty = hi;
+	if (hi > filled)
+	{
+		u32 f = (hi + RT_FILL_STEP - 1) & ~(RT_FILL_STEP - 1);
+		if (f > RT_TCB_SIZE)
+			f = RT_TCB_SIZE;
+		rt_tcb_trap(hi, f);
+		filled = f;
+	}
+}
 
 void rt_iflush(const u8* p, u32 n)
 {
@@ -74,9 +106,11 @@ bool rt_init()
 	}
 	u8* t = ngc_rt_tcb;
 	rt_st.rwx_fallback = 0;
+	rt_st.tcb_mmap = 0;
 	//NGC_RT_MMAP=1 : the fallback on purpose (its test)
 	const char* fm = getenv("NGC_RT_MMAP");
-	if ((fm && *fm && *fm != '0') || mprotect(t, RT_TCB_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+	bool force = fm && *fm && *fm != '0';
+	if (force || mprotect(t, RT_TCB_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
 	{
 		//no rwx .text (selinux execmod , ..) : an rwx mapping , C is reached through the stubs / the veneer (x64) /
 		//movw , movt ; blx (A32)
@@ -87,10 +121,15 @@ bool rt_init()
 			return false;
 		}
 		t = tcb_map = (u8*)p;
-		rt_st.rwx_fallback = 1;
-		ngc_log("rt: the .text remap was refused , the tcb is an rwx mmap");
+		rt_st.tcb_mmap = 1;
+		rt_st.rwx_fallback = !force;
+		ngc_log(force ? "rt: NGC_RT_MMAP , the tcb is an rwx mmap" : "rt: the .text remap was refused , the tcb is an rwx mmap");
 	}
 	rt.tcb = t;
+	//.text : the .fill traps already ; the mmap : the first step before the stubs (the rest of their page too)
+	dirty = 0;
+	filled = tcb_map ? 0 : RT_TCB_SIZE;
+	rt_tcb_wrote(1);
 	//the side tables , one mapping each (untouched pages cost nothing)
 	rt.tab = (u32*)map_rw((u64)sizeof(u32) * (RAM_SIZE / 4));
 	rt.blk = (jblock*)map_rw((u64)sizeof(jblock) * RT_MAXBLK);
@@ -109,7 +148,8 @@ bool rt_init()
 	}
 	rt_host_stubs();
 	rt_iflush(rt.tcb, rt.stub_end);
-	rt.used = rt.stub_end;
+	rt.used = dirty = rt.stub_end;
+	rt_tcb_wrote(rt.used);
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;
 	rt.maxng = 1;
 	rt.rfl = 0;
@@ -143,7 +183,11 @@ void rt_term()
 	if (tcb_map)
 		munmap(tcb_map, RT_TCB_SIZE);
 	else if (rt.tcb)
+	{
+		//.text : all of it traps again for the next rt_init (its stubs may be shorter)
+		rt_tcb_trap(0, dirty);
 		mprotect(rt.tcb, RT_TCB_SIZE, PROT_READ | PROT_EXEC);
+	}
 	tcb_map = 0;
 	rt.tcb = 0;
 	rt.ready = 0;
@@ -170,7 +214,9 @@ void rt_flush()
 		rt.tab[rt.blk[i].pa >> 2] = 0;
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;
 	rt.maxng = 1;
-	rt.used = rt.stub_end;
+	//the old code back to the trap
+	rt_tcb_trap(rt.stub_end, dirty);
+	rt.used = dirty = rt.stub_end;
 	rt.flush_pend = 0;
 	//no code pages , nothing pending on them
 	gmem_code_clear();

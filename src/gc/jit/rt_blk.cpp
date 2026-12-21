@@ -48,13 +48,14 @@ jblock* rt_find_host(const void* p)
 {
 	if (!rt.ready || !rt.nblk)
 		return 0;
-	//bump allocated : code addresses grow w/ the index
+	//bump allocated : code addresses grow w/ the index . the search is on the start (code - pre) , else an address in
+	//a block's pre area finds the block before it
 	const u8* a = (const u8*)p;
 	u32 lo = 0, hi = rt.nblk;
 	while (hi - lo > 1)
 	{
 		u32 m = (lo + hi) / 2;
-		if (rt.blk[m].code <= a)
+		if (rt.blk[m].code - rt.blk[m].pre <= a)
 			lo = m;
 		else
 			hi = m;
@@ -325,7 +326,11 @@ jblock* rt_end(rt_bld& b)
 	j.w0 = b.wd0;
 	j.s0 = b.site0;
 	rt.nblk = b.blk + 1;
+	//the alignment pad traps too (past the mmap's filled steps it would be zero)
+	u32 lo = (u32)(b.cb.p - rt.tcb);
 	rt.used += (b.cb.len + 15) & ~15u;
+	rt_tcb_wrote(rt.used);
+	rt_tcb_trap(lo + b.cb.len, rt.used);
 	//the whole block (table , record , body , tails , records) before anything can run it
 	rt_iflush(b.cb.p, b.cb.len);
 	//one block per (pc , mtag) : the new one wins
@@ -352,6 +357,14 @@ void rt_abort(rt_bld& b)
 	rt.nwd = b.wd0;
 	rt.nsite = b.site0;
 	rt.nsm = b.sm0;
+	//what it wrote back to the trap (the next block may be shorter)
+	if (b.cb.p)
+	{
+		u32 lo = (u32)(b.cb.p - rt.tcb);
+		u32 n = b.cb.len < b.cb.cap ? b.cb.len : b.cb.cap;
+		rt_tcb_wrote(lo + n);
+		rt_tcb_trap(lo, lo + n);
+	}
 	b.bad = 1;
 }
 

@@ -171,6 +171,7 @@ struct rt_stats
 	u64 blocks, flushes, links, unlinks, invals, icfi, misses, runs, timeouts;
 	u64 tcb_used;
 	u8 rwx_fallback;//the .text remap was refused , an mmap is in use
+	u8 tcb_mmap;//the tcb is an rwx mmap (the fallback , or NGC_RT_MMAP)
 	//retired : entry check saw new words (stale) , icbi / dirty pages w/ new words (inval) ; smc : a store into
 	//the running block's later words (the rest of the guest block ran on the interpreter) . calls : rt_c_call (the
 	//records that may leave the block : interp , trapping ops)
@@ -299,6 +300,9 @@ bool rt_words_same(const jblock& b, u32 from, u32 to);
 void rt_tables_init();
 //the icache over [p , p + n) (A32 : __builtin___clear_cache ; x64 : nothing) , counted and kept in rt.fl_*
 void rt_iflush(const u8* p, u32 n);
+//tcb bytes up to hi were written (the mmap's trap fill follows them) ; [lo , hi) back to the trap
+void rt_tcb_wrote(u32 hi);
+void rt_tcb_trap(u32 lo, u32 hi);
 //tcb offsets [lo , hi) lie in one of the last RT_NFL flushes
 bool rt_iflushed(u32 lo, u32 hi);
 

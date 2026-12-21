@@ -386,6 +386,10 @@ static void t_link()
 	CHECK(a && b);
 	if (!a || !b)
 		return;
+	//rt_find_host over b's pre area (the stale record , A32 : the check table) , not a's
+	CHECK(b->pre && b->code - b->pre >= a->code + a->len);
+	CHECK(rt_find_host(b->code - b->pre) == b && rt_find_host(b->code - 1) == b && rt_find_host(b->code) == b);
+	CHECK(rt_find_host(a->code - a->pre) == a && rt_find_host(a->code + a->len - 1) == a);
 	u32 site = rt.site[a->s0];
 	CHECK(unl(site));
 	u64 l0 = rt_st.links;
@@ -853,6 +857,30 @@ static void t_fuzz()
 }
 
 //the host's select / emit lower a block (A32 : once the sel module is in)
+//unused and old tcb traps (int3 / udf) , .text and the mmap alike : the stub page's rest , past a block , its alignment
+//pad , and after a flush the block itself
+static bool trapped(u32 lo, u32 hi)
+{
+	for (u32 i = lo; i < hi; i++)
+		if (NGC_JIT_X64 ? rt.tcb[i] != 0xCC : *(const u32*)(rt.tcb + (i & ~3u)) != 0xE7F000F0)
+			return false;
+	return true;
+}
+
+static void t_trap()
+{
+	rt_flush();
+	CHECK(trapped(rt.stub_end - 4, rt.stub_end) && trapped(rt.stub_end, rt.stub_end + 4096));
+	jblock* b = mk_b(EK_STOPB);
+	CHECK(b != 0);
+	if (!b)
+		return;
+	u32 lo = (u32)(b->code - b->pre - rt.tcb), hi = (u32)(b->code + b->len - rt.tcb);
+	CHECK(lo == rt.stub_end && !trapped(lo, hi) && trapped(hi, rt.used) && trapped(rt.used, rt.used + 4096));
+	rt_flush();
+	CHECK(trapped(lo, hi) && rt.used == rt.stub_end);
+}
+
 static bool sel_ready()
 {
 	rt_flush();
@@ -877,7 +905,10 @@ static int t_rt()
 	ar = nir_arena_new();
 	save();
 	CHECK(rt_ready());
-	printf("  rt : tcb %s , stubs %u bytes\n", rt_st.rwx_fallback ? "an rwx mmap (the .text remap was refused)" : "in .text (rwx)", rt.stub_end);
+	const char* tk = rt_st.tcb_mmap ? "an rwx mmap (NGC_RT_MMAP)" : "in .text (rwx)";
+	printf("  rt : tcb %s , stubs %u bytes\n", rt_st.rwx_fallback ? "an rwx mmap (the .text remap was refused)" : tk, rt.stub_end);
+	const char* fm = getenv("NGC_RT_MMAP");
+	CHECK(rt.refs > 1 || rt_st.tcb_mmap == (fm && *fm && *fm != '0') || rt_st.rwx_fallback);
 	if (getenv("NGC_RT_DIS"))
 	{
 		static char dis[1 << 16];
@@ -889,6 +920,8 @@ static int t_rt()
 	if (!sel)
 		printf("  rt : no %s select / emit yet , the cases that lower guest code (fuzz , smc , events) skipped\n", jit_host().name);
 	CHECK(sel || !NGC_JIT_X64);
+	restore();
+	t_trap();
 	restore();
 	t_step();
 	restore();
