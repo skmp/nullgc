@@ -1,6 +1,7 @@
 #pragma once
 #include "types.h"
 #include "xf_fp.h"
+#include <math.h>
 
 //the xf's second float unit , 12 bit mantissas (docs/hw/GX_RASTER.md , measured on a wii) : normal matrix , light
 //direction , lighting , the dot product of emboss . the rules of xf_fp.h :
@@ -22,6 +23,8 @@ extern const u32 xl_rcp_tab[256], xl_rsq_tab[256];//pieces of 8 / 16 entries , b
 
 static INLINE f32 xl_cut(f32 v)
 {
+	if (XF_FAST_TU)
+		return v;
 	u32 b = xf_bits(v);
 	return xf_f32(b & 0x7F800000 ? b & 0xFFFFF000 : b & 0x80000000);
 }
@@ -29,6 +32,8 @@ static INLINE f32 xl_mul(f32 a, f32 b)
 {
 	//0 * inf is the only nan that gets here (+ 0 : no -0)
 	f32 p = a * b + 0.0f;
+	if (XF_FAST_TU)
+		return p == p ? p : 0;
 	u32 x = xf_bits(p);
 	if (p != p)
 		return 0;
@@ -38,6 +43,8 @@ static INLINE f32 xl_mul(f32 a, f32 b)
 }
 static INLINE f32 xl_add(f32 a, f32 b)
 {
+	if (XF_FAST_TU)
+		return a + b;
 	u32 x = xf_bits(a), y = xf_bits(b);
 	s32 d = (s32)(x >> 23 & 0xFF) - (s32)(y >> 23 & 0xFF);
 	u32 h = d >= 0 ? x : y, l = d >= 0 ? y : x;
@@ -49,6 +56,8 @@ static INLINE f32 xl_add(f32 a, f32 b)
 //f64 : the 2^128 ones
 static INLINE f64 xl_rcp(f32 x)
 {
+	if (XF_FAST_TU)
+		return x != 0 ? 1.0 / x : (x < 0 || 1 / x < 0 ? -0x1.ffep126 : 0x1.ffep126);
 	u32 b = xf_bits(x), e = b >> 23 & 0xFF, t = xl_rcp_tab[b >> 15 & 0xFF];
 	u64 s = (u64)(b >> 31) << 63;
 	if (e == 253)
@@ -67,6 +76,8 @@ static INLINE f32 xl_mulw(f32 a, f64 b)
 	f64 p = a * b;
 	if (p != p)
 		return 0;
+	if (XF_FAST_TU)
+		return (f32)p;
 	if (p >= 0x1p127 || p <= -0x1p127)
 		return xf_f32((p < 0 ? 0x80000000 : 0) | 0x7F800000);
 	if (p < 0x1p-126 && p > -0x1p-126)
@@ -76,6 +87,9 @@ static INLINE f32 xl_mulw(f32 a, f64 b)
 //x >= 0
 static INLINE f32 xl_rsq(f32 x)
 {
+	if (XF_FAST_TU)
+		return x == 0 ? 0x1.6ap63f : x == (f32)INFINITY ? 0x1p-64f
+		                                                : 1.0f / sqrtf(x);
 	u32 b = xf_bits(x) & 0x7FFFFFFF, e = b >> 23, o = ~e & 1, t = xl_rsq_tab[o << 7 | (b >> 16 & 0x7F)];
 	if (e == 255)
 		return 0x1p-64f;

@@ -4,11 +4,13 @@
 //math : the hw's two truncating float units , as measured on a wii (docs/hw/GX_RASTER.md) : 24 bits for positions ,
 //projection , viewport , clipper and texgens (xf_fp.h) , 12 bits for normals and lighting (xf_lu.h) . same bits on every
 //host
+#define XF_FAST_TU xf_fast
 #include "xf.h"
 #include "xf_int.h"
 #include "xf_fp.h"
 #include "xf_lu.h"
 #include "gc/gx/gx_cp.h"
+#include "gc/gc_config.h"
 #include <stdlib.h>
 
 #define XF_MAX_VTX 65536
@@ -490,8 +492,11 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 	xf_codes(o);
 }
 
+bool xf_fast;
+
 bool xf_init()
 {
+	xf_fast = gc_cfg.xf_fast;
 	xbuf = (xf_vert*)malloc(XF_MAX_VTX * sizeof(xf_vert));
 	return xbuf != 0;
 }

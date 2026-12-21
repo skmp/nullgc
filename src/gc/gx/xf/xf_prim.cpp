@@ -32,6 +32,7 @@
 //is clipped
 //texcoord offsets (1/16 .. 1 , in normalized coordinates) go to the + side across a line , to the right (s) / bottom (t) corners of a point , for coords w/ the enable bit in their BP_TC_SCALE reg (18
 //lines , 19 points) (*) ; bits 16 (range bias) and 17 (cylindrical wrap) aren't implemented (sw_raster.cpp)
+#define XF_FAST_TU xf_fast
 #include "xf.h"
 #include "xf_int.h"
 #include "xf_fp.h"
