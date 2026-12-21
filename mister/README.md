@@ -59,8 +59,8 @@ left), except over ssh.
 
    (`--pad-map` only when a device is mapped) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
-   it and it is not loaded (an older `mem_wc`, mister-utils' or another core's, without the `abi` parameter is
-   `rmmod`ed first: nullGC's keeps `/dev/mem_wc` as it was). Every child runs in its own session (stdin /dev/null): a dropped ssh reaches the
+   it and it is not loaded (a `mem_wc` of another build, mister-utils', another core's or an older nullGC's, is
+   `rmmod`ed first, a failure said: nullGC's keeps `/dev/mem_wc` as it was; `/dev/mem_wb` gets the window's range). Every child runs in its own session (stdin /dev/null): a dropped ssh reaches the
    launcher only, which stops nullGC with SIGTERM.
 4. On every way out (Exit, a failed launch, an exception, SIGTERM / SIGHUP, Ctrl-C, a dropped ssh: output to the
    dead tty is dropped, never raised): nullGC stopped if it still runs, the CPU clock put back,
@@ -89,7 +89,7 @@ lightweight bridge out of reset, the FPGA-to-SDRAM ports out of reset (released 
 `modules_prepare` with `LOCALVERSION=-MiSTer`, the Arm 10.2 toolchain; flex, bison and bc on the host,
 `HOSTTOOLS=<dir>` when they're not installed; `FULL=1` builds the kernel too so modpost checks every symbol). Its
 default output `mister/mem_wc/mem_wc.ko` (ignored by git) is make-dist's default `MEM_WC_KO`; make-dist checks
-the `-MiSTer` vermagic and that it is nullGC's (the `abi` parameter). Without it the release mirrors guest RAM.
+the `-MiSTer` vermagic and that it is nullGC's (the `abi` parameter, a `build`). Without it the release mirrors guest RAM.
 
 Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`, the MiSTer toolchain from
 ~/toolchains or /opt) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given

@@ -70,9 +70,12 @@ CPUFREQ_MODULE = "socfpga-cpufreq"
 CPUFREQ_BOOST = "/sys/devices/system/cpu/cpufreq/boost"
 STOCK_MAX_FREQ = "800000"
 MEM_WC_SYS = "/sys/module/mem_wc"
-# nullGC's mem_wc.ko (mister/mem_wc, DE10.md 3.1) has this; an older one
-# (mister-utils', another core's) does not: it is swapped for ours
-MEM_WC_ABI_PARAM = "parameters/abi"
+# nullGC's mem_wc.ko (mister/mem_wc, DE10.md 3.1) says its sources' hash
+# here and in the .ko ("build=" modinfo); a loaded one that differs
+# (mister-utils', another core's, an older nullGC's) is swapped for ours
+MEM_WC_BUILD_PARAM = "parameters/build"
+# /dev/mem_wb (cached) maps the clipper window only
+MEM_WC_ARGS = ["wb_base=0x30000000", "wb_size=0x06000000"]
 
 
 def nullgc_path(name):
@@ -2318,17 +2321,44 @@ def exit_devices(devices, pads=None):
             if (pads.config.get(d.id) or {}).get("ButtonExit")]
 
 
+def ko_build(path):
+    """A mem_wc.ko's build (its "build=" modinfo), None w/o one."""
+    try:
+        with open(path, "rb") as f:
+            m = re.search(rb"\0build=([0-9A-Za-z]+)\0", f.read())
+    except OSError:
+        return None
+    return m.group(1).decode() if m else None
+
+
 def load_mem_wc():
-    """The release's mem_wc.ko in: an older mem_wc (no abi parameter, no
-    /dev/mem_wb) is unloaded first. Failures are nullGC's to report (it
-    mirrors guest ram then)."""
-    if not os.path.isfile(mem_wc_ko()):
+    """The release's mem_wc.ko in: a loaded mem_wc of another build (or
+    none: mister-utils', another core's) is unloaded first. A failure is
+    said here; nullGC says it mirrors guest ram then."""
+    ko = mem_wc_ko()
+    if not os.path.isfile(ko):
         return
     if os.path.isdir(MEM_WC_SYS):
-        if os.path.exists(os.path.join(MEM_WC_SYS, MEM_WC_ABI_PARAM)):
+        want = ko_build(ko)
+        try:
+            with open(os.path.join(MEM_WC_SYS, MEM_WC_BUILD_PARAM)) as f:
+                have = f.read().strip()
+        except OSError:
+            have = ""
+        if want and have == want:
             return
-        run(["rmmod", "mem_wc"], timeout=POST_TIMEOUT, cwd=NULLGC_DIR)
-    run(["insmod", mem_wc_ko()], timeout=POST_TIMEOUT, cwd=NULLGC_DIR)
+        status = run(["rmmod", "mem_wc"], timeout=POST_TIMEOUT,
+                     cwd=NULLGC_DIR)
+        if status:
+            say("mem_wc: the loaded module (build %s) not unloaded (rmmod "
+                "%s, in use?): guest ram mirrored"
+                % (have or "none", status))
+            return
+    status = run(["insmod", ko] + MEM_WC_ARGS, timeout=POST_TIMEOUT,
+                 cwd=NULLGC_DIR)
+    if status:
+        say("mem_wc: insmod %s failed (%s): guest ram mirrored"
+            % (ko, status))
 
 
 def launch(store, game):

@@ -47,10 +47,11 @@ die() {
 [ -f "$RBF" ] || die "RBF $RBF missing (fpga/board/de10nano/build.sh makes it)"
 [[ $CLIPPER_MHZ =~ ^[0-9]{1,3}(\.[0-9]+)?$ ]] || die "CLIPPER_MHZ '$CLIPPER_MHZ' is not a clock in MHz"
 [ -z "$MEM_WC_KO" ] || [ -f "$MEM_WC_KO" ] || die "MEM_WC_KO $MEM_WC_KO missing"
-#nullGC's (the abi parameter) , for a MiSTer kernel
+#nullGC's (the abi parameter , the build the launcher compares) , for a MiSTer kernel
 if [ -n "$MEM_WC_KO" ]; then
 	grep -aq "vermagic=[0-9.]*-MiSTer " "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : no -MiSTer vermagic"
 	grep -aq "parm=abi:" "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : not nullGC's mem_wc (mister/mem_wc , no abi parameter)"
+	grep -aq "build=[0-9a-f]" "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : an older nullGC mem_wc (no build , rebuild it)"
 fi
 ARM_TC=
 for d in "$HOME/toolchains" /opt; do
