@@ -1131,7 +1131,7 @@ tail_L: bl stub_timeout ; .word {smap {r3->r5}, gpc 80003100, blen 4}   ; flush 
 | **P1** nir core | arena, `.def` tables, printer/parser/validator, pass manager, G-IR, recipes + hand lifters (int/br/ls), Braun SSA, `tgt_irint` as a `cpu_if` | int/br/ls `hw_*` pass on the IR interpreter; op fuzz clean |
 | **P2** x86-64 minimal | select, NRA v2 + validator, emitter, TCB, stubs, dispatcher, linking, block-boundary timing (per-block charge, exit refunds), `interp` fallback | all `hw_*` and `hb_*` CRCs bit-identical; lockstep clean |
 | **P3** memory + FP | fastmem window + fault path + retire, smaps, GP inline, constant MMIO, IC + RAS, FP/PS exact with cold regions | FP/PS `hw_*` at level A; measured speedup |
-| **P4** A32 (primary) | encoders (llvm-mc oracle), unit classes, veneers, 1 GB window (D1), A9 divide lowering, `stub_call` records; develop with host-IR interpretation, then qemu-arm CI, then MiSTer | same CRCs on qemu-arm and MiSTer; compile budget measured |
+| **P4** A32 (primary; P2 parity landed before P3, sec. 23.6) | encoders (llvm-mc oracle), unit classes, veneers, 1 GB window (D1), A9 divide lowering, `stub_call` records; develop with host-IR interpretation, then qemu-arm CI, then MiSTer | same CRCs on qemu-arm and MiSTer; compile budget measured |
 | **P5** light tier | virtualizer (usage-count pins on A32/x64), tier-1 + hotness promotion | MiSTer compile-stall measurements |
 | **P6** full tier | loop regions, phis, SCCP/known-bits, hptr + guards, GVN, strength, fpfacts, name pinning, A32 predication, deferred FPSCR, accuracy levels; TV in CI | >=1.5x over P5 on hot loops; golden JSON tracked |
 | **P7** PS3 | ppc64 encoder from `ppu_ops.def`, vclass column audited against `cpu_ops_*.cpp`, light pipeline with seeded const-track + entry guards, explicit checks + guard reuse, optional list scheduler | `hw_*` on RPCS3/hardware |
@@ -1224,6 +1224,20 @@ The framework the three P2 modules (ra, x64, rt) work in, on disjoint files (`sr
   - Code size: 47.8 host bytes per guest instruction in the TCB (fbo 2.14 MB for 44.8 K guest insns), of which ~11 B is the per-word entry check and the rest body, exit records and timeout tails.
   - RA (fbo, 7742 regions, 188 K H nodes): 971 spills, 1524 fills, 81 remats, 2546 home refills, 20325 copies (mostly two-address `add` on a base that lives on), 1721 dropped dead defs, max 14 live GPRs. Select: 162 K M nodes, 13.4 K evcalls, 10.9 K compares fused into flags, 9.3 K `lea` pairs. `--cpu jit` prints these at exit.
 - **Deviations / open**: smaps empty (no WEAK operands yet), so precise state at a plain native store is not available (the SMC note above); unused results of non-const rows still get a register; name pinning not done; `sar_ca` with a register count is an evcall; per-op `ev_t` / `evt_t` template copies are ~2x the M op count of small functions; the gather pipe writing over its own block was not exercised.
+
+### 23.6 P4 as landed
+
+P4 was done before P3, at parity with P2 (the spec is `docs/dynarec/A32.md`, its A.16 the state as landed): the A32
+back end for the MiSTer's Cortex-A9 runs translated code for every region the lifters make, with the coverage x64 has
+in P2 (native int / CR / XER / branch / SPR / time-check rows; evcalls for memory, MMIO, time and the divides, since
+the A9 has no SDIV / UDIV; FP / PS `interp` calls). NRA v2 runs unchanged on `kA32` (r11 = `mem_base`, r10 = `dc`,
+12 GPRs, d0-d30); rt is split behind host hooks (`rt_x64.cpp`, `rt_a32.cpp`, the shared C side `rt_call.cpp`) and
+x86-64's emitted bytes are unchanged. Not in P4 (as on x64): the 1 GB window / fastmem, veneers (C calls are `bl` or
+`movw/movt ; blx`), smaps, name pinning. Under `qemu-arm -cpu cortex-a9` every hw test and every homebrew program
+ctest registers there passes on `--cpu jit` with the interpreter's frame CRCs, and every lockstep run is clean (A.16
+has the numbers; under an emulator ctest leaves out unlimited3d, 400 fields, and swiss's lockstep as on x64). The
+MiSTer launcher defaults to `--cpu jit` in a new config; the board numbers (speed, compile budget next to the GX
+thread) are still to come.
 
 ## 24. Risks
 1. **A32 register pressure:** 12 GPRs minus up to 6 pins; K is adaptive, to be measured. FP: 32 D registers hold 16 lane pairs.

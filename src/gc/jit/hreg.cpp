@@ -2,6 +2,7 @@
 //validator (hreg.h)
 #include "hreg.h"
 #include "x64_regs.h"
+#include "a32_regs.h"
 #include <stdarg.h>
 
 //---- constraint strings ----
@@ -111,10 +112,13 @@ static constexpr hop_info hop_row(const char* c, const hdesc* d, u8 tgt, u8 hf, 
 constexpr hop_info kHops[OP_COUNT - OP_H_FIRST] = {
 #define HG(n, s, f, c, h) hop_row(c, &kHNone, HT_ANY, h, 0),
 #define HX(n, s, f, c, h, z) hop_row(c, &kX64, HT_X64, h, z),
+#define HA(n, s, f, c, h, z) hop_row(c, &kA32, HT_A32, h, z),
 #include "ops_h.def"
 #include "ops_x64.def"
+#include "ops_a32.def"
 #undef HG
 #undef HX
+#undef HA
 };
 static constexpr bool hops_ok()
 {
@@ -131,7 +135,7 @@ static constexpr bool hops_ok()
 	}
 	return ok;
 }
-static_assert(hops_ok(), "an H row's constraint string doesn't parse (ops_h.def , ops_x64.def)");
+static_assert(hops_ok(), "an H row's constraint string doesn't parse (ops_h.def , ops_x64.def , ops_a32.def)");
 
 //---- names ----
 const char* hr_name(const hdesc* d, u32 h, char* buf)
@@ -161,7 +165,7 @@ u32 hr_find(const hdesc* d, const char* name, u32 len)
 
 const hdesc* hd_find(const char* name, u32 len)
 {
-	static const hdesc* const all[] = { &kX64 };
+	static const hdesc* const all[] = { &kX64, &kA32 };
 	for (u32 i = 0; i < sizeof(all) / sizeof(all[0]); i++)
 		if (strlen(all[i]->name) == len && memcmp(all[i]->name, name, len) == 0)
 			return all[i];

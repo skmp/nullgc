@@ -1,0 +1,79 @@
+//A32 host rows (design sec. 4 , 10.4 , 12.4 , docs/dynarec/A32.md A.7) , owned by the sel module (select , emit) .
+//HA(name , "signature" , op flags , "constraints" , host flags , max bytes) , names a32_<name> , max bytes exact for
+//the fixed sequences . every value lives in one gpr zero extended (i1 i8 i16 i32 cr4 ptr) , i64 has no class .
+//three address : a result w/ "r" may share a dying operand's register , the emitters read every operand first .
+//operand 1 of the data processing rows (operand 0 of mvn) is a register or a K_IMM the row's class encodes
+//(a32_imm_ok , a32_enc.h ; the alternative forms of A.6 are the emitter's) . aux of the dp rows : the shifter of
+//register operand 1 , 0 none , else type << 5 | amount (type 0 lsl 1 lsr 2 asr 3 ror , amount 1..31) . flags :
+//only the S / cmp / tst / call rows write nzcv , the nearest HF_WF row before an HF_RF one in its block is its
+//producer ; ra's rows and h_const are flag neutral (mov mvn movw movt ldr str)
+//alu , three address
+HA(add,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > r",                  0,      4)
+HA(sub,     "unk unk > *",      OF_PURE,                    "r r > r",                  0,      4)
+//op1 - a0 (neg : rsb #0)
+HA(rsb,     "unk unk > *",      OF_PURE,                    "r r > r",                  0,      4)
+HA(and,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > r",                  0,      4)
+//a0 & ~op1
+HA(bic,     "unk unk > *",      OF_PURE,                    "r r > r",                  0,      4)
+HA(orr,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > r",                  0,      4)
+HA(eor,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > r",                  0,      4)
+HA(mvn,     "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+//shifts : mov rd , a0 , <sh> #k (an imm count 0..31) / <sh> rd , a0 , rs (the count's low byte : 32..255 give 0 ,
+//the sign for asr ; ror mod 32)
+HA(lsl,     "unk unk > *",      OF_PURE,                    "r r > r",                  0,      4)
+HA(lsr,     "unk unk > *",      OF_PURE,                    "r r > r",                  0,      4)
+HA(asr,     "unk unk > *",      OF_PURE,                    "r r > r",                  0,      4)
+HA(ror,     "unk unk > *",      OF_PURE,                    "r r > r",                  0,      4)
+//flag setters : C after adds / adcs is the carry out , after subs / sbcs / rsbs / cmp not borrow : both are ppc CA
+HA(adds,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF,  4)
+HA(subs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF,  4)
+//op1 - a0 (subfic : rsbs rd , a0 , #k)
+HA(rsbs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF,  4)
+//+ C (the carry in : a32_cmp c , #1 first)
+HA(adcs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF | HF_RF, 4)
+//a0 - op1 - !C (= a0 + ~op1 + C)
+HA(sbcs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF | HF_RF, 4)
+//op1 - a0 - !C (= op1 + ~a0 + C : subfze / subfe w/ a constant b , rscs rd , a0 , #k ; op1 a modimm , sel's row)
+HA(rscs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF | HF_RF, 4)
+//movs rd , a0 , lsl #k : Z = the shifted value is 0 (sar_ca)
+HA(lsls,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF,  4)
+HA(mul,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > r",                  0,      4)
+//result 0 the low word , 1 the high one (two results of a node never share a register)
+HA(smull,   "unk unk > i32 i32", OF_PURE | OF_COMM,         "r r > r r",                0,      4)
+HA(umull,   "unk unk > i32 i32", OF_PURE | OF_COMM,         "r r > r r",                0,      4)
+//leading zeros (0 -> 32)
+HA(clz,     "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+HA(sxtb,    "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+HA(sxth,    "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+HA(uxtb,    "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+HA(uxth,    "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+//bit fields , aux = lsb | width << 8 : ubfx rd , a0 , #lsb , #w ; bfi rd (= a0) , a1 , #lsb , #w
+HA(ubfx,    "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+HA(bfi,     "unk unk > *",      OF_PURE,                    "r r > =0",                 0,      4)
+//flags only : cmp a0 , op1 (cmn #-k) ; tst a0 , op1 (readers eq ne mi pl only : V / C aren't a compare's)
+HA(cmp,     "* * >",            0,                          "r r >",                    HF_WF,  4)
+HA(tst,     "* * >",            0,                          "r r >",                    HF_WF,  4)
+//cc : A32 condition code (a32_enc.h AC_*) of the flags : mov rd , #0 ; mov<cc> rd , #1 . a1 (optional) only keeps
+//the value the flags came from alive up to here (a carry out whose sum is dead)
+HA(setcc,   "#i8 unk? > *",     0,                          "- r > r",                  HF_RF,  8)
+//mov<cc> rd (= a2) , a1 : a1 if cc , else a2
+HA(csel,    "#i8 unk unk > *",  0,                          "- r r > =2",               HF_RF,  4)
+//a cr field from the flags of a cmp (exactly one of lt gt eq holds) : mov<lt> rd , #lt ; mov<gt> rd , #gt ; mov<eq>
+//rd , #eq . a0 the kind : 0 signed nibble (8 4 2) , 1 unsigned nibble (lo hi eq) , 2 signed word (1 , 0x100 ,
+//0x10000 : the context's byte per bit) , 3 unsigned word , | 4 : the cmp's operands were swapped (lt <-> gt) . a1 as
+//setcc's . 12 bytes (16 the bound)
+HA(crf,     "#i8 unk? > *",     0,                          "- r > r",                  HF_RF,  16)
+//cr4 <-> the context's cr field word (a byte per bit) , the multiply trick (flag neutral : mul , not muls)
+HA(crpack,  "unk > *",          OF_PURE,                    "r > r ! r12",              0,      16)
+HA(crunpk,  "unk > *",          OF_PURE,                    "r > r ! r12",              0,      28)
+//context words outside the guest slots (sprs w/ storage in the context) : aux = the offset from mem_base . ldm
+//any offset (add rd , r11 , #hi first past 4095) , stm |ofs| <= 4095 (else select makes an evcall)
+HA(ldm,     "> *",              0,                          "> r",                      0,      8)
+HA(stm,     "* >",              OF_SIDE,                    "r >",                      0,      4)
+//terminator : b<cc> a1 ; b a2 (dropped when a2 is the next block)
+HA(bcc,     "#i8 blk blk >",    OF_TERM,                    "- - -",                    HF_RF,  8)
+//the eval of an M op (op rows' ev_<name>) as a call : aux = pool index of { op << 32 | the M node's aux } ,
+//operands as the M node's (constants too : mov / movw / movt into r0-r2) , rt_a32_evcall (rt.h) . time / pc /
+//exc_taken per the op's flags
+HA(evcall,  "unk? unk? unk? > *", OF_CALL | OF_SIDE,        "r0 r1 r2 > r0 ! call",     HF_WF,  72)
+HA(evcallv, "unk? unk? unk? >",   OF_CALL | OF_SIDE,        "r0 r1 r2 > ! call",        HF_WF,  72)

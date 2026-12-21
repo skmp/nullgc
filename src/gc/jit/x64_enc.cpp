@@ -17,17 +17,6 @@ static constexpr bool xe_ok()
 static_assert(xe_ok(), "an encoding row doesn't parse (x64_enc.def)");
 
 //---- buffer ----
-void cb_put32(cbuf& c, u32 ofs, u32 v)
-{
-	if (ofs + 4 > c.cap)
-	{
-		c.oflow = 1;
-		return;
-	}
-	for (u32 i = 0; i < 4; i++)
-		c.p[ofs + i] = (u8)(v >> (i * 8));
-}
-
 bool cb_reach32(const cbuf& c, u32 ofs, u64 tgt)
 {
 	s64 d = (s64)(tgt - (c.at + ofs + 4));

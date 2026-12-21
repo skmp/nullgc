@@ -20,7 +20,7 @@ class ConfigStoreTests(Sandbox):
         self.assertTrue(exists(L.STORE_PATH))
         flat = self.reopen().global_flat()
         self.assertEqual(flat["nullgc.Version"], L.CFG_VERSION)
-        self.assertEqual(flat["nullgc.Cpu"], "interp")
+        self.assertEqual(flat["nullgc.Cpu"], "jit")
         self.assertEqual(flat["nullgc.GxThread"], "threaded")
         self.assertEqual(flat["nullgc.Pads"], "auto")
         self.assertEqual(flat["nullgc.Overclock"], "off")
@@ -31,7 +31,7 @@ class ConfigStoreTests(Sandbox):
         with open(L.STORE_PATH, "w") as f:
             f.write("not [an ini\n= x\n")
         store = self.open()
-        self.assertEqual(store.global_flat()["nullgc.Cpu"], "interp")
+        self.assertEqual(store.global_flat()["nullgc.Cpu"], "jit")
 
     def test_failed_save_leaves_no_tmp(self):
         import os
@@ -156,15 +156,15 @@ class ConfigStoreTests(Sandbox):
         L.save_cfg(g)
         L.restore_defaults(g)
         flat = self.reopen().global_flat()
-        self.assertEqual(flat["nullgc.Cpu"], "interp")
+        self.assertEqual(flat["nullgc.Cpu"], "jit")
         self.assertEqual(flat["nullgc.Overclock"], "off")
         self.assertFalse(any(k.startswith("input") for k in flat))
 
     def test_bad_value_reads_as_default(self):
         store = self.open()
         g = L.global_view(store)
-        g.set("nullgc", "Cpu", "jit")
-        self.assertEqual(L.CPU_OPT.current(g), "interp")
+        g.set("nullgc", "Cpu", "dynarec")
+        self.assertEqual(L.CPU_OPT.current(g), "jit")
 
 
 if __name__ == "__main__":

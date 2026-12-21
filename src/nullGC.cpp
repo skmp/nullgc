@@ -44,7 +44,7 @@ static void usage()
 	printf("  --halt-on-invalid   log + stop on an invalid/unimplemented opcode instead of a program exception , exit 4 (--test does this)\n");
 	printf("  --cpu-exact-events  deliver events/interrupts after any instruction , not only between guest blocks\n");
 	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted) ,\n");
-	printf("                      jit (x86-64 hosts)\n");
+	printf("                      jit (x86-64 and armv7 (A32) hosts)\n");
 	printf("  --jit-lockstep      --cpu jit , every block checked against the interpreter (stops at a divergence , exit 3)\n");
 	printf("  --trace-mmio        print every hw register access\n");
 	printf("  --frames N          stop after N vi fields\n");
@@ -205,7 +205,7 @@ int main(int argc, char* argv[])
 		{
 			if (!gc_jit_available())
 			{
-				printf("%s: the jit runs on x86-64 hosts only\n", a);
+				printf("%s: the jit runs on x86-64 and armv7 (A32) hosts only\n", a);
 				return 2;
 			}
 			if (strcmp(a, "--cpu") == 0)

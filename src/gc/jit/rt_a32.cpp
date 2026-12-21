@@ -1,0 +1,393 @@
+//rt on A32 : the site emitters , stubs , entry check , link patches (rt.h , docs/dynarec/A32.md A.11) . owner : rt
+//module . r11 = mem_base , r10 = dc (ctx.dc is only right around C calls : the stubs and the timed sites store it
+//first and reload it after , C may move it) , sp = the frame (8 aligned , nothing below it is used)
+//
+//h_gblk     cmp r10,#0 ; ble tail ; sub r10,r10,#blen      tail : str lr,[sp,#SAVE_LR] ; bl s_time ; .word gpc , smap
+//h_exit     [add r10,r10,#rem] ; bl s_link ; .word gpc , kind | blk << 8          (linked : b <block>)
+//h_exit_npc ldr ip,[r11,#npc] ; str ip,[r11,#pc] ; [add r10] ; mov r0,#kind ; b s_disp
+//h_exit_ind str r,[r11,#pc] ; [add r10] ; mov r0,#kind ; b s_disp
+//calls      mov(w/t) r3,#rec ; [str r10,[r11,#dc]] ; bl fn | movw/movt ip,#fn ; blx ip ; [ldr r10,[r11,#dc]]
+//           [; cmp r1,#0 ; bne s_cont]   (rt_call.cpp ; r0-r2 the operands , r0 the result , r1 the leave flag)
+//entry      [the words , natural order][udf][bl s_stale ; .word blk] entry (16 aligned) :
+//           adr lr,table ; per run of consecutive words : sub ip,r11,#pa (mov(w/t) ip,#pa ; sub ip,r11,ip) ; per 4
+//           of them : ldmda ip!,{r0-r3} ; ldmia lr!,{r4-r7} ; cmp r3,r4 ; cmpeq r2,r5 ; cmpeq r1,r6 ; cmpeq r0,r7 ;
+//           bne stale   (the word at pa is [r11 - pa] , so ldmda gives r3 = pa , r2 = pa + 4 ..)
+//link       the exit's bl s_link word <-> b target , __builtin___clear_cache on the word
+#include "rt.h"
+#include "gc/gc_context.h"
+
+#if NGC_JIT_HOST && NGC_JIT_A32
+
+#define CX(f) CTX_OFS(f)
+
+//r10 op= k (k < 256 : a modimm ; else through ip , a site may touch it)
+static void dc_add(cbuf& c, u32 op, u32 k)
+{
+	if (!k)
+		return;
+	if (a32_modimm(k) >= 0)
+		a_dp_i(c, op, 0, A32_DC, A32_DC, k);
+	else
+	{
+		a_movk(c, A32_IP, k);
+		a_dp_r(c, op, 0, A32_DC, A32_DC, A32_IP, AS_LSL, 0);
+	}
+}
+
+void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm)
+{
+	if (b.ntail >= RT_MAXTAIL)
+	{
+		b.bad = 1;
+		return;
+	}
+	u32 si = 0xFFFFFFFF;
+	if (sm != NIR_NOSMAP)
+	{
+		const nfn& f = *b.f;
+		u32 n = (u32)f.pool[sm];
+		if (rt.nsm + n + 1 >= RT_MAXSM)
+		{
+			b.bad = 1;
+			return;
+		}
+		si = rt.nsm;
+		for (u32 i = 0; i <= n; i++)
+			rt.sm[rt.nsm++] = f.pool[sm + i];
+	}
+	a_cmp(b.cb, A32_DC, a_imm(0));
+	u32 at = a_b_fwd(b.cb, AC_LE);
+	dc_add(b.cb, AD_SUB, blen);
+	b.tail[b.ntail].at = at;
+	b.tail[b.ntail].kind = RT_TK_TIME;
+	b.tail[b.ntail].a0 = gpc;
+	b.tail[b.ntail].a1 = si;
+	b.ntail++;
+}
+
+void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem)
+{
+	if (rt.nsite >= RT_MAXSITE)
+	{
+		b.bad = 1;
+		return;
+	}
+	dc_add(b.cb, AD_ADD, rem);
+	rt.site[rt.nsite++] = (u32)(b.cb.p + b.cb.len - rt.tcb);
+	a_bl(b.cb, (u64)(uintptr_t)rt.s_link);
+	cb_u32(b.cb, gpc);
+	cb_u32(b.cb, (kind & 0xFF) | (b.blk << 8));
+	b.nexit++;
+}
+
+static void disp(rt_bld& b, u32 kind, u32 rem)
+{
+	dc_add(b.cb, AD_ADD, rem);
+	a_movk(b.cb, A_R0, kind);
+	a_b(b.cb, (u64)(uintptr_t)rt.s_disp);
+	b.nexit++;
+}
+
+void rt_a32_exit_npc(rt_bld& b, u32 kind, u32 rem)
+{
+	a_ldr(b.cb, A32_IP, A32_BASE, CX(npc));
+	a_str(b.cb, A32_IP, A32_BASE, CX(pc));
+	disp(b, kind, rem);
+}
+
+void rt_a32_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem)
+{
+	//r may be r0 : stored before mov r0 , #kind
+	a_str(b.cb, r & 15, A32_BASE, CX(pc));
+	disp(b, kind, rem);
+}
+
+//---- calls ----
+static void call(rt_bld& b, u32 op, const rt_rec& r)
+{
+	u32 idx = rt.nrec++;
+	a_movk(b.cb, A_R3, idx);
+	//the leanest C side the record allows ; the timed ones read / move dc
+	u32 k = rt_call_kind(r);
+	if (k)
+		a_str(b.cb, A32_DC, A32_BASE, CX(dc));
+	a_call(b.cb, (u64)(uintptr_t)rt_call_fn(op, k));
+	if (k)
+		a_ldr(b.cb, A32_DC, A32_BASE, CX(dc));
+	if (k == 2)
+	{
+		a_cmp(b.cb, A_R1, a_imm(0));
+		a_b(b.cb, (u64)(uintptr_t)rt.s_cont, AC_NE);
+	}
+}
+
+void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem)
+{
+	rt_rec* r = rt_rec_ev(b, op, aux, ty, gi, rem);
+	if (r)
+		call(b, op, *r);
+}
+
+void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
+{
+	rt_rec* r = rt_rec_interp(b, gi, rem);
+	if (r)
+		call(b, OP_interp, *r);
+}
+
+//---- the host hooks (rt.h) ----
+//movw / movt ip , fn ; blx ip (stubs are entered rarely : one form , any placement , thumb C too)
+static void call_c(cbuf& c, const void* fn)
+{
+	u32 a = (u32)(uintptr_t)fn;
+	a_movw(c, A32_IP, a & 0xFFFF);
+	a_movt(c, A32_IP, a >> 16);
+	a_blx(c, A32_IP);
+}
+//r0 : go on there , 0 : back to C
+static void leave(cbuf& c)
+{
+	a_cmp(c, A_R0, a_imm(0));
+	a_b(c, (u64)(uintptr_t)rt.s_toc, AC_EQ);
+	a_bx(c, A_R0);
+}
+static u8* here(cbuf& c)
+{
+	//16 aligned entries
+	while (c.len & 15)
+		a_udf(c);
+	return c.p + c.len;
+}
+static void st_dc(cbuf& c)
+{
+	a_str(c, A32_DC, A32_BASE, CX(dc));
+}
+static void ld_dc(cbuf& c)
+{
+	a_ldr(c, A32_DC, A32_BASE, CX(dc));
+}
+
+void rt_host_stubs()
+{
+	cbuf c;
+	cb_init(c, rt.tcb, 64 * 1024, (u64)(uintptr_t)rt.tcb);
+	//r4-r12 , lr (40 bytes : r12 keeps sp 8 aligned) , d8-d15
+	const u32 csave = 0x1FF0;
+	//to C : dc , drop the frame , callee saved regs , return (the C caller reads ctx.dc , rt.reason / rt.ek)
+	rt.s_toc = here(c);
+	st_dc(c);
+	a_add(c, A_SP, A_SP, a_imm(RT_A32_ALLOC));
+	a_vpop(c, 8, 8);
+	a_pop(c, csave | (1u << A_PC));
+	//enter(base , code) : the frame , r11 = mem_base , r10 = dc , bx code
+	rt.s_enter = here(c);
+	a_push(c, csave | (1u << A_LR));
+	a_vpush(c, 8, 8);
+	a_sub(c, A_SP, A_SP, a_imm(RT_A32_ALLOC));
+	a_mov(c, A32_BASE, a_reg(A_R0));
+	ld_dc(c);
+	a_bx(c, A_R1);
+	//exits : bl stub_link ; record (lr)
+	rt.s_link = here(c);
+	a_mov(c, A_R0, a_reg(A_LR));
+	st_dc(c);
+	call_c(c, (const void*)rt_c_link);
+	ld_dc(c);
+	leave(c);
+	//indirect exits : ctx.pc set , r0 = kind
+	rt.s_disp = here(c);
+	st_dc(c);
+	call_c(c, (const void*)rt_c_disp);
+	ld_dc(c);
+	leave(c);
+	//a call record asked to leave (exception , smc) : C set pc , time , the kind (the site reloaded r10)
+	rt.s_cont = here(c);
+	call_c(c, (const void*)rt_c_cont);
+	ld_dc(c);
+	leave(c);
+	//timeout tails : str lr,[sp,#SAVE_LR] ; bl stub_timeout ; record . every register into the save area (smaps)
+	rt.s_time = here(c);
+	a_str(c, A32_IP, A_SP, RT_SAVE_OFS + 4 * A32_IP);
+	a_add(c, A32_IP, A_SP, a_imm(RT_SAVE_OFS));
+	a_stm(c, A32_IP, AM_IA, false, 0x0FFF);
+	a_add(c, A32_IP, A32_IP, a_imm(RT_A32_SAVE_D - RT_SAVE_OFS));
+	a_vstm(c, A32_IP, AM_IA, true, 0, 16);
+	a_vstm(c, A32_IP, AM_IA, false, 16, 16);
+	a_mov(c, A_R0, a_reg(A_LR));
+	a_mov(c, A_R1, a_reg(A_SP));
+	st_dc(c);
+	call_c(c, (const void*)rt_c_time);
+	ld_dc(c);
+	leave(c);
+	//entry check failed : bl stub_stale ; record (C doesn't move dc here , s_toc stores r10)
+	rt.s_stale = here(c);
+	a_mov(c, A_R0, a_reg(A_LR));
+	call_c(c, (const void*)rt_c_stale);
+	leave(c);
+	here(c);
+	verify(!c.oflow);
+	rt.stub_end = (c.len + 4095) & ~4095u;
+}
+
+//rd = the address tgt , before the code (adr , or sub rd , pc , #hi ; sub rd , rd , #lo past a modimm)
+static void adr_back(cbuf& c, u32 rd, u64 tgt)
+{
+	u32 n = (u32)(cb_pc(c) + 8 - tgt);
+	if (a32_modimm(n) >= 0)
+	{
+		a_adr(c, rd, tgt);
+		return;
+	}
+	a_sub(c, rd, A_PC, a_imm(n & ~0xFFu));
+	a_sub(c, rd, rd, a_imm(n & 0xFFu));
+}
+
+void rt_host_entry(rt_bld& b)
+{
+	cbuf& c = b.cb;
+	u32 w0 = b.wd0, n = rt.nwd - b.wd0;
+	//the table , udf up to the stale record (16 aligned entry after it)
+	u64 tab = cb_pc(c);
+	for (u32 i = 0; i < n; i++)
+		cb_u32(c, (u32)rt.wd[w0 + i]);
+	while ((c.len & 15) != 8)
+		a_udf(c);
+	u64 stale = cb_pc(c);
+	a_bl(c, (u64)(uintptr_t)rt.s_stale);
+	cb_u32(c, b.blk);
+	b.pre = c.len;
+	adr_back(c, A_LR, tab);
+	for (u32 i = 0; i < n;)
+	{
+		//a run of consecutive words from pa
+		u32 pa = (u32)(rt.wd[w0 + i] >> 32), e = i + 1;
+		while (e < n && (u32)(rt.wd[w0 + e] >> 32) == pa + 4 * (e - i))
+			e++;
+		if (a32_modimm(pa) >= 0)
+			a_sub(c, A32_IP, A32_BASE, a_imm(pa));
+		else
+		{
+			a_movk(c, A32_IP, pa);
+			a_sub(c, A32_IP, A32_BASE, a_reg(A32_IP));
+		}
+		while (i < e)
+		{
+			u32 k = e - i < 4 ? e - i : 4;
+			//ip : r3 = the word at pa .. r(4-k) ; lr : r4 = the table's .. r(3+k)
+			a_ldm(c, A32_IP, AM_DA, true, (0xFu << (4 - k)) & 0xF);
+			a_ldm(c, A_LR, AM_IA, true, ((1u << k) - 1) << 4);
+			for (u32 j = 0; j < k; j++)
+				a_cmp(c, 3 - j, a_reg(4 + j), j ? AC_EQ : AC_AL);
+			a_b(c, stale, AC_NE);
+			i += k;
+		}
+	}
+}
+
+//timeout tails : the caller's lr (allocatable) into the save area , bl stub_timeout ; .word gpc , smap
+void rt_host_tails(rt_bld& b)
+{
+	for (u32 i = 0; i < b.ntail; i++)
+	{
+		a_bind(b.cb, b.tail[i].at);
+		if (b.tail[i].kind == RT_TK_TIME)
+		{
+			a_str(b.cb, A_LR, A_SP, RT_A32_SAVE_LR);
+			a_bl(b.cb, (u64)(uintptr_t)rt.s_time);
+			cb_u32(b.cb, b.tail[i].a0);
+			cb_u32(b.cb, b.tail[i].a1);
+		}
+	}
+}
+
+u32 rt_host_site(const u8* rec)
+{
+	return (u32)(rec - 4 - rt.tcb);
+}
+
+//b / bl at site to tgt
+static void put_b(u32 site, u32 op, const u8* tgt)
+{
+	u8* s = rt.tcb + site;
+	u32 w = op | ((u32)((tgt - (s + 8)) >> 2) & 0xFFFFFF);
+	//one aligned word store (the cpu thread is the only one that runs tcb code)
+	*(volatile u32*)(void*)s = w;
+	rt_iflush(s, 4);
+}
+
+void rt_host_link(u32 site, const u8* tgt)
+{
+	put_b(site, 0xEA000000, tgt);
+}
+
+void rt_host_unlink(u32 site)
+{
+	put_b(site, 0xEB000000, rt.s_link);
+}
+
+const u8* rt_host_linked(u32 site)
+{
+	const u8* s = rt.tcb + site;
+	u32 w;
+	memcpy(&w, s, 4);
+	if ((w & 0x0F000000) != 0x0A000000)
+		return 0;
+	return s + 8 + ((s32)(w << 8) >> 6);
+}
+
+//r0-r12 , (sp) , lr words , then d0-d31 (s2k , s2k+1 : dk's halves)
+u64 rt_host_saved(const u8* frame, u32 loc)
+{
+	u64 v = 0;
+	u32 r = hr_reg(loc);
+	switch (hr_cls(loc))
+	{
+	case A32C_G:
+		memcpy(&v, frame + RT_SAVE_OFS + 4 * r, 4);
+		break;
+	case A32C_S:
+		memcpy(&v, frame + RT_A32_SAVE_D + 4 * r, 4);
+		break;
+	case A32C_D:
+		memcpy(&v, frame + RT_A32_SAVE_D + 8 * r, 8);
+		break;
+	default:
+		memcpy(&v, frame + RT_A32_SAVE_D + 16 * r, 8);
+		break;
+	}
+	return v;
+}
+
+#else
+
+void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm)
+{
+	b.bad = 1;
+}
+
+void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem)
+{
+	b.bad = 1;
+}
+
+void rt_a32_exit_npc(rt_bld& b, u32 kind, u32 rem)
+{
+	b.bad = 1;
+}
+
+void rt_a32_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem)
+{
+	b.bad = 1;
+}
+
+void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem)
+{
+	b.bad = 1;
+}
+
+void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
+{
+	b.bad = 1;
+}
+
+#endif
