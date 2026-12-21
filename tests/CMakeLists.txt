@@ -13,13 +13,23 @@ set_tests_properties(jit_fuzz PROPERTIES LABELS "unit;jit")
 add_test(NAME ngc_unit_irint COMMAND ngc_unit --cpu irint)
 set_tests_properties(ngc_unit_irint PROPERTIES LABELS "unit;jit;irint")
 #P2 : the host level core , the modules (ra , the x86-64 encoder / select / emit , the runtime) , every host (the code
-#generator is host independent , the runtime tests skip w/o translated code) ; the whole runner on --cpu jit (x86-64)
+#generator is host independent , the runtime tests skip w/o translated code) ; the whole runner on --cpu jit (NGC_JIT_RT
+#hosts)
 add_test(NAME jit_p2 COMMAND ngc_unit jit_core jit_ra jit_x64 jit_rt)
 #a region that falls back to irint (a compile failure : 'jit : N x <reason>' at exit) fails them
 set_tests_properties(jit_p2 PROPERTIES LABELS "unit;jit" FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ")
-if(NGC_JIT_X64)
+#P4 (docs/dynarec/A32.md) : the A32 encoder / kA32 / its rows , select / emit , the runtime , every host
+add_test(NAME jit_p4 COMMAND ngc_unit jit_a32 jit_a32_sel jit_rt)
+set_tests_properties(jit_p4 PROPERTIES LABELS "unit;jit" FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ")
+if(NGC_JIT_RT)
 	add_test(NAME ngc_unit_jit COMMAND ngc_unit --cpu jit)
-	set_tests_properties(ngc_unit_jit PROPERTIES LABELS "unit;jit;x64" FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ")
+	set_tests_properties(ngc_unit_jit PROPERTIES LABELS "unit;jit;${NGC_JIT_LABEL}" FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ")
+	if(CMAKE_CROSSCOMPILING_EMULATOR)
+		set_tests_properties(ngc_unit_jit PROPERTIES TIMEOUT 1800)
+	endif()
+	#the runtime w/ the tcb in an rwx mmap (the .text remap's fallback)
+	add_test(NAME jit_rt_mmap COMMAND ngc_unit jit_rt)
+	set_tests_properties(jit_rt_mmap PROPERTIES LABELS "unit;jit;${NGC_JIT_LABEL}" ENVIRONMENT NGC_RT_MMAP=1 FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ")
 endif()
 if(NGC_GX_WEBGPU)
 	#the webgpu backend's unit tests alone (skip w/o an adapter) , for the webgpu label

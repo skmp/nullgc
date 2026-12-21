@@ -9,7 +9,8 @@
 //  '?' suffix                              optional (K_NONE allowed)
 //up to 3 args , 2 results . eval : ev_<name> (defined by the owner) or ev_none
 //the H rows come last (hreg.h OP_H_FIRST) : HG generic host rows (ops_h.def) , HX x86-64 rows (ops_x64.def , op
-//names x64_<name>) . their constraint columns are read by hreg.cpp (kHops) , here they are plain rows w/o eval
+//names x64_<name>) , HA A32 rows (ops_a32.def , a32_<name> , after the x64 ones : their ids don't move) . their
+//constraint columns are read by hreg.cpp (kHops) , here they are plain rows w/o eval
 #include "ops_core.def"
 #include "ops_int.def"
 #include "ops_brls.def"
@@ -18,11 +19,14 @@
 #define NIR_OPS_HG
 #define HG(n, s, f, c, h) OP(n, L_H, s, f, ev_none)
 #define HX(n, s, f, c, h, z) OP(x64_##n, L_H, s, f, ev_none)
+#define HA(n, s, f, c, h, z) OP(a32_##n, L_H, s, f, ev_none)
 #endif
 #include "ops_h.def"
 #include "ops_x64.def"
+#include "ops_a32.def"
 #ifdef NIR_OPS_HG
 #undef NIR_OPS_HG
 #undef HG
 #undef HX
+#undef HA
 #endif

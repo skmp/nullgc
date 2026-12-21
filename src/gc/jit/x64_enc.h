@@ -4,54 +4,10 @@
 //core writes the base (buffer , modrm / sib / rex , the rows the stubs need) , the x64 module adds rows and emitters
 //as select needs them . fresh code ; xbyak (BSD-3) was a reference , nothing vendored . host independent (bytes are
 //written little endian one at a time) , so its oracle test runs on every target (tests/jit_x64_test.cpp)
-#include "types.h"
+#include "cbuf.h"
 #include "x64_regs.h"
 
-//---- code buffer ----
-//bytes at p[0 .. cap) , `at` is the run time address of p[0] (rel32 math ; rx alias + delta if the tcb ever splits)
-struct cbuf
-{
-	u8* p;
-	u32 len, cap;
-	u8 oflow;//wrote past cap : the contents are garbage , the caller retries w/ more room or gives up
-	u64 at;
-};
-static INLINE void cb_init(cbuf& c, u8* p, u32 cap, u64 at)
-{
-	c.p = p;
-	c.len = 0;
-	c.cap = cap;
-	c.oflow = 0;
-	c.at = at;
-}
-static INLINE void cb_u8(cbuf& c, u32 v)
-{
-	if (c.len < c.cap)
-		c.p[c.len] = (u8)v;
-	else
-		c.oflow = 1;
-	c.len++;
-}
-static INLINE void cb_u16(cbuf& c, u32 v)
-{
-	cb_u8(c, v);
-	cb_u8(c, v >> 8);
-}
-static INLINE void cb_u32(cbuf& c, u32 v)
-{
-	cb_u16(c, v);
-	cb_u16(c, v >> 16);
-}
-static INLINE void cb_u64(cbuf& c, u64 v)
-{
-	cb_u32(c, (u32)v);
-	cb_u32(c, (u32)(v >> 32));
-}
-//address of the next byte
-static INLINE u64 cb_pc(const cbuf& c)
-{
-	return c.at + c.len;
-}
+//---- code buffer (cbuf.h) , x86 patch points ----
 //patch points : the 4 / 1 byte field at ofs (a branch's displacement , its insn ends right after it) aimed at
 //absolute address tgt , false if out of reach (rel8 : -128..127)
 bool cb_rel32(cbuf& c, u32 ofs, u64 tgt);
@@ -61,7 +17,6 @@ static INLINE bool cb_bind32(cbuf& c, u32 ofs)
 {
 	return cb_rel32(c, ofs, cb_pc(c));
 }
-void cb_put32(cbuf& c, u32 ofs, u32 v);
 //rel32 reach from the field at ofs (s32 range)
 bool cb_reach32(const cbuf& c, u32 ofs, u64 tgt);
 

@@ -9,6 +9,7 @@
 #include "gc/jit/nir.h"
 #include "gc/jit/hreg.h"
 #include "gc/jit/x64_regs.h"
+#include "gc/jit/a32_regs.h"
 #include "gc/jit/region.h"
 #include "gc/jit/jit.h"
 #include "gc/jit/rt.h"
@@ -66,6 +67,12 @@ static void t_desc()
 	CHECK(hr_find(&kX64, "h1.3", 4) == mk_hr(1, 3));
 	CHECK(hr_find(&kX64, "bogus", 5) == HR_NONE);
 	CHECK(hd_find("x64", 3) == &kX64 && hd_find("arm", 3) == 0);
+	//kA32 (P4 , tests/jit_a32_test.cpp has the rest) : one per host , by name ; i64 has no class there
+	CHECK(hd_find("a32", 3) == &kA32 && kA32.tgt == HT_A32 && kA32.nspill == kX64.nspill);
+	CHECK(hd_cls(kA32, T_I32) == A32C_G && hd_cls(kA32, T_I64) == HC_NONE && hd_cls(kA32, T_F64) == A32C_D && hd_cls(kA32, T_F32) == A32C_S);
+	CHECK(strcmp(hr_name(&kA32, mk_hr(A32C_G, A_LR), n), "lr") == 0 && hr_find(&kA32, "d16", 3) == mk_hr(A32C_D, 16));
+	CHECK(&jit_host() == &kJitX64 || &jit_host() == &kJitA32);
+	CHECK(kJitA32.hd == &kA32 && kJitX64.hd == &kX64 && kJitA32.stats && kJitX64.stats);
 }
 
 //---- text form + h_validate ----
@@ -167,7 +174,8 @@ static void t_select()
 {
 	put_prog();
 	nfn* f = 0;
-	bool ok = jit_lower(jit_host(), FZ_PC, 0, &f, err, sizeof(err));
+	//the x64 target on every host (the code generator is host independent)
+	bool ok = jit_lower(kJitX64, FZ_PC, 0, &f, err, sizeof(err));
 	//until the ra module lands the pipeline stops there , select ran
 	if (!ok)
 		CHECK(strncmp(err, "ra:", 3) == 0 || strncmp(err, "x64_sel:", 8) == 0);

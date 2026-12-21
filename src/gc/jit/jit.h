@@ -4,21 +4,32 @@
 //
 //  rgn_form -> gdead -> lift (+ braun ssa) -> ctrack -> dce -> ossa      (P1 , src/gc/jit/README.md)
 //           -> x64_legal -> x64_sel  (M -> H , x64.h)  -> ra (ra.h) -> x64_peep -> x64_emit (rt_bld , rt.h) -> TCB
+//           -> a32_legal -> a32_sel  (M -> H , a32.h)  -> ra (kA32)  -> a32_peep -> a32_emit                  (A32)
 //
 //every stage but emit is a pass of the target's profile (pass.h) , so NGC_JIT_VALIDATE / NGC_JIT_DUMP work across
 //all of them . a pass that can't handle a region calls nir_fail ; the region then runs through irint (cpu_jit.h)
-//modules : ra (ra.h , ra_*.cpp) , x64 (x64.h , x64_enc.h , x64_*.cpp , ops_x64.def) , rt (rt.h , rt_*.cpp)
+//modules : ra (ra.h , ra_*.cpp) , x64 (x64.h , x64_enc.h , x64_*.cpp , ops_x64.def) , a32 (a32.h , a32_enc.h ,
+//a32_*.cpp , ops_a32.def) , rt (rt.h , rt_*.cpp)
 #include "pass.h"
 #include "hreg.h"
 
-//translated code runs on x86-64 hosts (P2) . the code generator builds and its tests run everywhere : ra , select ,
-//the encoders , the validators are host independent ; only rt executes code (and is a stub elsewhere)
+//translated code runs on x86-64 hosts (P2) and armv7 A32 hosts (P4 , docs/dynarec/A32.md : the MiSTer's cortex-a9 ,
+//arm state , vfp + neon , hard float , little endian , linux) . the code generator builds and its tests run
+//everywhere : ra , select , the encoders , the validators are host independent ; only rt executes code (and is a
+//stub elsewhere)
 #if defined(__x86_64__) && !defined(_WIN32)
 #define NGC_JIT_X64 1
 #else
 #define NGC_JIT_X64 0
 #endif
-#define NGC_JIT_HOST NGC_JIT_X64
+#if defined(__arm__) && !defined(__aarch64__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && defined(__ARM_PCS_VFP) && defined(__ARM_NEON) && defined(__ARMEL__) && defined(__linux__)
+#define NGC_JIT_A32 1
+#else
+#define NGC_JIT_A32 0
+#endif
+//the A32 runtime runs blocks (rt flips it when rt_a32.cpp is complete , and NGC_JIT_A32_RT in CMakeLists.txt)
+#define NGC_JIT_A32_RT 0
+#define NGC_JIT_HOST (NGC_JIT_X64 || (NGC_JIT_A32 && NGC_JIT_A32_RT))
 
 struct rt_bld;
 struct jblock;
@@ -29,10 +40,12 @@ struct jit_target
 	const jit_profile* prof;//front , mid , out of ssa , legalize , select , ra , peephole (the passes)
 	//layout + emit f (P_HIR | P_RA) into the runtime's buffer (rt_begin'd) , false + nir_fail if it can't
 	bool (*emit)(nfn& f, rt_bld& b);
+	//prints the back end's counters (--cpu jit exit , after ra's line)
+	void (*stats)();
 };
-extern const jit_target kJitX64;
-//jit : light regions (one guest block , like irint) , the P2 pipeline
-extern const jit_profile kJitX64Prof;
+extern const jit_target kJitX64, kJitA32;
+//jit : light regions (one guest block , like irint) , the P2 pipeline ; jit_a32 : the same on A32 (P4)
+extern const jit_profile kJitX64Prof, kJitA32Prof;
 
 //---- compile ----
 struct jit_stats
@@ -50,7 +63,8 @@ void jit_term();
 bool jit_lower(const jit_target& t, u32 pc, u32 rfl, nfn** out, char* err, u32 errcap);
 //jit_lower + emit into the runtime , the published block , or 0 + err
 jblock* jit_compile(const jit_target& t, u32 pc, u32 rfl, char* err, u32 errcap);
-//the target cpu_jit uses (kJitX64)
+//the target cpu_jit uses : kJitA32 on A32 hosts , else kJitX64 (also where no translated code runs : the code
+//generator's tests lower w/ it)
 const jit_target& jit_host();
 
 //---- time (sec. 17) , for the emitters (irint does the same , irint.cpp) ----
@@ -64,5 +78,9 @@ u32 jit_rem_at(const nfn& f, u32 id);
 u32 jit_rem_after(const nfn& f, u32 id);
 
 //---- disassembly (lockstep reports , NGC_JIT_DUMP=host) ----
-//[p , p+len) at address addr as text into buf (llvm-mc or objdump if the host has them , else a hex dump) , buf
+//[p , p+len) at address addr as text into buf (objdump on x86-64 , llvm-mc --disassemble on A32 hosts , NGC_JIT_DIS
+//a command for the bytes' file there ; else a hex dump) , buf
 const char* jit_dis(const u8* p, u32 len, u64 addr, char* buf, u32 cap);
+//an llvm-mc to run (NGC_LLVM_MC , llvm-mc , llvm-mc-21 .. llvm-mc-14 , the first that runs) , 0 if none (or no
+//popen on this host) . looked up once
+const char* jit_llvm_mc();

@@ -38,7 +38,7 @@ int main(int argc, char** argv)
 			core = GC_CPU_JIT;
 		else if (strcmp(argv[1], "interp") != 0)
 		{
-			printf("ngc_unit: no cpu core '%s'\nusage: ngc_unit [--cpu interp|irint|jit] [test..] (jit : x86-64 hosts)\n", argv[1]);
+			printf("ngc_unit: no cpu core '%s'\nusage: ngc_unit [--cpu interp|irint|jit] [test..] (jit : x86-64 and armv7 (A32) hosts)\n", argv[1]);
 			return 1;
 		}
 		argc -= 2;

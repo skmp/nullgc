@@ -8,7 +8,6 @@
 #include "jit.h"
 #include "rt.h"
 #include "ra.h"
-#include "x64.h"
 #include "gc/gc_context.h"
 #include "gc/sched.h"
 #include "gc/mem/gmem.h"
@@ -194,7 +193,7 @@ static bool jit_cpu_init()
 {
 	if (!NGC_JIT_HOST)
 	{
-		printf("--cpu jit: translated code runs on x86-64 hosts only\n");
+		printf("--cpu jit: translated code runs on x86-64 and armv7 (A32) hosts only\n");
 		return false;
 	}
 	if (!int_cpu_init())
@@ -226,7 +225,7 @@ static void jit_cpu_term()
 	if (ra_st.regions)
 	{
 		ngc_log("jit : ra %llu nodes , %llu spills , %llu fills , %llu remats , %llu home refills , %llu copies , %llu dropped , max live %u gpr %u xmm", (unsigned long long)ra_st.nodes, (unsigned long long)ra_st.spills, (unsigned long long)ra_st.fills, (unsigned long long)ra_st.remats, (unsigned long long)ra_st.homes, (unsigned long long)ra_st.copies, (unsigned long long)ra_st.drops, ra_st.maxpress[0], ra_st.maxpress[1]);
-		ngc_log("jit : x64 %llu M nodes , %llu evcalls , %llu fused compares , %llu lea pairs", (unsigned long long)x64_st.sel_nodes, (unsigned long long)x64_st.evcalls, (unsigned long long)x64_st.fused, (unsigned long long)x64_st.peep);
+		jit_host().stats();
 	}
 	for (u32 i = 0; i < nfr; i++)
 		ngc_log("jit : %llu x %s", (unsigned long long)fr[i].n, fr[i].msg);

@@ -10,7 +10,7 @@
 #include "gc/gekko/gisa.h"
 #include "gc/gc_context.h"
 #include "jit_fuzz.h"
-#if NGC_JIT_HOST
+#if NGC_JIT_X64
 #include <unistd.h>
 #endif
 
@@ -156,8 +156,9 @@ static void t_known()
 //the oracle : llvm-mc assembles the texts , its encodings must be the table's
 static void t_oracle()
 {
-#if NGC_JIT_HOST
-	if (system("llvm-mc --version > /dev/null 2>&1") != 0)
+#if NGC_JIT_X64
+	const char* mc = jit_llvm_mc();
+	if (!mc)
 	{
 		printf("  llvm-mc not found , the oracle check is skipped (the known bytes were checked)\n");
 		return;
@@ -177,7 +178,7 @@ static void t_oracle()
 			nt++;
 		}
 	fclose(f);
-	snprintf(cmd, sizeof(cmd), "llvm-mc -triple=x86_64 -x86-asm-syntax=intel -show-encoding %s 2>&1", src);
+	snprintf(cmd, sizeof(cmd), "%s -triple=x86_64 -x86-asm-syntax=intel -show-encoding %s 2>&1", mc, src);
 	FILE* p = popen(cmd, "r");
 	u32 k = 0, seen = 0;
 	char line[512];
@@ -272,6 +273,12 @@ static bool want_all(u32 gop)
 
 static void t_fuzz()
 {
+	//translated x86-64 code : the x64 host only
+	if (jit_host().hd != &kX64)
+	{
+		printf("  not the x64 host , the jit fuzz is skipped\n");
+		return;
+	}
 	bool mine = !rt_ready();
 	if (mine && !rt_init())
 	{

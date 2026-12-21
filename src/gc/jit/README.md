@@ -29,13 +29,16 @@ Debug: `NGC_JIT_VALIDATE=1` validates after every pass, `NGC_JIT_DUMP=form,lift,
 | `lift_brls.*`, `ops_brls.def`, `ops_brls.cpp` | lift_brls | branch / CR / SPR / load-store lifters, their M ops and evals |
 | `ssa.*`, `passes.*`, `irint.*` | ssa/passes/irint | Braun SSA behind `l_rd`/`l_wr`, `P_gdead`/`P_ctrack`/`P_dce`/`P_ossa`, the IR interpreter |
 | `ops_fp.def` | later | FP/PS rows (reserved) |
-| `hreg.h`, `hreg.cpp`, `x64_regs.h`, `ops_h.def` | core (P2) | host level: register descriptions (`hdesc`, `kX64`), H row constraints (`kHops`), generic H rows, `h_validate` |
-| `jit.h`, `jit.cpp`, `jit_dis.cpp` | core (P2) | targets (`kJitX64`, profile `jit`), `jit_lower` / `jit_compile`, time helpers, host disassembly |
+| `hreg.h`, `hreg.cpp`, `x64_regs.h`, `a32_regs.h`, `ops_h.def` | core (P2) | host level: register descriptions (`hdesc`, `kX64`, `kA32`), H row constraints (`kHops`), generic H rows, `h_validate` |
+| `jit.h`, `jit.cpp`, `jit_dis.cpp` | core (P2) | targets (`kJitX64` profile `jit`, `kJitA32` profile `jit_a32`, `jit_host()`), `jit_lower` / `jit_compile`, time helpers, host disassembly (`jit_llvm_mc()`) |
 | `cpu_jit.h`, `cpu_jit.cpp`, `lockstep.h`, `lockstep.cpp` | core (P2) | `--cpu jit` (translated code , irint only for a region that fails to compile), `--jit-lockstep` |
-| `x64_enc.h`, `x64_enc.def`, `x64_enc.cpp` | core (P2) base, x64 extends | code buffer, constexpr encoding rows, typed emitters |
+| `cbuf.h` | core | the code buffer (`cbuf`, `cb_*`), every host |
+| `x64_enc.h`, `x64_enc.def`, `x64_enc.cpp` | core (P2) base, x64 extends | constexpr encoding rows, typed emitters |
+| `a32_enc.h`, `a32_enc.def`, `a32_enc.cpp` | enc (P4) | A32 encoding rows (`kAenc`), modimm, typed emitters, the literal pool (`apool`) |
 | `x64.h`, `x64_sel.cpp`, `x64_emit.cpp`, `ops_x64.def` | x64 | `P_x64_legal`, `P_x64_sel` (M -> H), `P_x64_peep`, `x64_emit` (H -> bytes) |
+| `a32.h`, `a32_sel.cpp`, `a32_emit.cpp`, `ops_a32.def` | sel (P4; enc wrote the rows) | `P_a32_legal`, `P_a32_sel`, `P_a32_peep`, `a32_emit` (stubs until sel) |
 | `ra.h`, `ra.cpp`, `ra_valid.cpp` | ra | `P_ra` (H-IR -> registers, spills, remat), `ra_validate` |
-| `rt.h`, `rt_tcb.cpp`, `rt_blk.cpp`, `rt_x64.cpp` | rt | TCB, block table, dispatcher, exits + linking, stubs, invalidation, the site emitters |
+| `rt.h`, `rt_tcb.cpp`, `rt_blk.cpp`, `rt_x64.cpp`, `rt_a32.cpp` | rt | TCB, block table, dispatcher, exits + linking, stubs, invalidation, the site emitters (`rt_a32_*` stubs until P4 rt) |
 
 A module edits only its own files. A new op row goes in the owner's `.def`; ids are the row order of `nir_ops.inc` and nothing stores them.
 
@@ -53,10 +56,21 @@ G-IR --gdead lift ctrack dce ossa--> M-IR --x64_legal x64_sel--> H-IR --ra--> H-
 - **Failures** go through `nir_fail(f, ...)`; `pm_run` stops there and gives `"<pass>: <msg>"`. `--cpu jit` would run such a region on irint (a per `(pc, mtag)` negative set, the reasons counted and printed at exit as `jit : N x <reason>`, `NGC_JIT_VERBOSE=1` prints each first time). No region the lifters make fails today; `jit_p2` and the `x64` ctests (`ngc_unit_jit` and the lockstep runs included) fail on any such line, and the codegen fuzzes fail on any region they could not compile, so the irint path is a safety net only. Exact events (`--cpu-exact-events`) are the one case that still runs on irint by design.
 - **Runtime** (`rt.h`): TCB in `.text` remapped RWX (mmap RWX fallback, logged), blocks keyed by physical address + `mtag` with a per-word entry check (correctness never depends on HID0[ICFI], which only counts), BL-trick exits patched to direct jumps, `rt_inval` retires blocks whose words changed (icbi, the dirty-page drain). Memory ops are helper calls (`evm_t`: RAM straight to guest memory, MMIO through the timed path); FP/PS are `interp` calls through `rt_c_call`.
 - **Idle**: a `b .` at the dispatcher skips to the next event (`scyc = snext`), in all three cores; the result is the same as one cycle at a time.
-- **Hosts**: the code generator (select, ra, the encoder, the validators) builds and runs everywhere; only rt executes code (`NGC_JIT_HOST`, x86-64 non-Windows). Elsewhere `--cpu jit` / `--jit-lockstep` are a clean error (exit 2).
+- **Hosts**: the code generator (select, ra, the encoder, the validators) builds and runs everywhere; only rt executes code (`NGC_JIT_HOST`, x86-64 non-Windows , A32 linux w/ `NGC_JIT_A32_RT`). Elsewhere `--cpu jit` / `--jit-lockstep` are a clean error (exit 2).
 - **Lockstep** (`--jit-lockstep`): every guest block runs on the interpreter first (each insn checked replayable: RAM only, no external control, no SPR writes outside the context; the stores' old bytes logged), is rolled back, then runs on the jit side (`cpu_jit_region`); the CPU part of the context (minus `dc`, `ileft`, `exc_taken`) and the stored bytes must match. A divergence prints `jit-lockstep: diverged at <pc>`, the block, the differing fields, the region's IR and its host code, stops the CPU, exit 3.
 
-Module tests: `ngc_unit jit_core` (core), `jit_ra`, `jit_x64` (encoder against llvm-mc where installed, known bytes always), `jit_rt` (skips w/o translated code); ctest `jit_p2` runs all four on every host. x86-64 only: `ngc_unit_jit`, `hw_*_jit`, `hw_*_lockstep` (every hw test), `hb_*_jit`, `hb_*_lockstep` (240p's mmio-trace init and the frame-CRC programs, lockstep but swiss) (label `x64`). Exit stats (`jit : ...` lines): compiles, native / irint runs, guest insns, host bytes, lower / emit time, RA and select counters, and rt's block / link / call counts.
+## P4: the A32 back end (in progress , `docs/dynarec/A32.md`)
+
+```
+G-IR --gdead lift ctrack dce ossa--> M-IR --a32_legal a32_sel--> H-IR --ra (kA32)--> --a32_peep--> a32_emit --> rt (TCB)
+                                     jit.cpp kJitA32Prof                  ra.h               a32.h       rt.h
+```
+
+- **Rows**: `ops_a32.def` (`HA(...)`, rows `a32_<name>`) after the x64 rows (their ids don't move). `kA32`: r11 = `mem_base`, r10 = `dc`, r0-r9 r12 lr allocatable (r4-r9 callee saved), a VFP bank of 64 s units (d0-d30, d31 scratch, d8-d15 callee saved), classes g / s / d / q, i64 has no class.
+- **Encoder**: `a32_enc.def` rows are bit patterns (`AE(dp_i, "cccc 001o ooos nnnn dddd iiii iiii iiii")`) parsed at compile time into masks; `tests/jit_a32_test.cpp` checks every row's cases against known bytes and , where an `llvm-mc` is found , every text (and the modimm / shifter / register sweeps) against it.
+- **Hosts**: `NGC_JIT_A32` (arm state , vfp + neon , hard float , linux) builds the A32 target ; translated code runs there once `NGC_JIT_A32_RT` is on (rt). Until then `--cpu jit` on armhf is the clean error (exit 2).
+
+Module tests: `ngc_unit jit_core` (core), `jit_ra`, `jit_x64` (encoder against llvm-mc where installed, known bytes always), `jit_rt` (skips w/o translated code); ctest `jit_p2` runs all four on every host , `jit_p4` (`jit_a32`, `jit_a32_sel`, `jit_rt`) too. Translated code hosts (`NGC_JIT_RT`) only: `ngc_unit_jit`, `hw_*_jit`, `hw_*_lockstep` (every hw test), `hb_*_jit`, `hb_*_lockstep` (240p's mmio-trace init and the frame-CRC programs, lockstep but swiss), `jit_rt_mmap` (label `x64` / `a32`). Exit stats (`jit : ...` lines): compiles, native / irint runs, guest insns, host bytes, lower / emit time, RA and select counters, and rt's block / link / call counts.
 
 ## Op rows
 
