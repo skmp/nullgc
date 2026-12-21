@@ -516,15 +516,26 @@ module crl_tex_addr
     return {x[23], !x[23] && hb == 6'd0, h[17:0]};
   endfunction
 
+  // a pixel's coordinates by a case (sv2v's packed index sq_d[px] is a multiply by 50 , a DSP in quartus)
+  function automatic logic [1:0][24:0] sqpx(input logic [3:0][1:0][24:0] d, input logic [1:0] p);
+    case (p)
+      2'd0: return d[0];
+      2'd1: return d[1];
+      2'd2: return d[2];
+      default: return d[3];
+    endcase
+  endfunction
   for (genvar i = 0; i < PIPES; i++) begin : g_px
-    logic [1:0]  px, p_px;
-    logic [19:0] p_s, p_t;
-    logic        p_pv;
+    logic [1:0]       px, p_px;
+    logic [19:0]      p_s, p_t;
+    logic             p_pv;
+    logic [1:0][24:0] st;
     assign px = 2'(int'(g) * PIPES + i);
+    assign st = sqpx(sq_d, px);
     always_ff @(posedge clk)
       if (pen) begin
-        p_s  <= lvsh(sq_d[px][0], e_l0);
-        p_t  <= lvsh(sq_d[px][1], e_l0);
+        p_s  <= lvsh(st[0], e_l0);
+        p_t  <= lvsh(st[1], e_l0);
         p_pv <= e_ok && e_mask[px];
         p_px <= px;
       end

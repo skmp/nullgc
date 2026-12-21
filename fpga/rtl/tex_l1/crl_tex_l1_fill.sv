@@ -38,7 +38,7 @@ module crl_tex_l1_fill #(
   input  logic              m_rv,
   input  logic [127:0]      m_rd_d
 );
-  logic [NFILL-1:0][LA:0] rk;
+  logic [LA:0]            rk [NFILL];  // unpacked: a mux (sv2v's packed index is a multiply , a DSP in quartus)
   logic [NFILL-1:0]       rw;
   logic [NFL:0]           ap, ip, rp, fp;
   logic                   bt;
