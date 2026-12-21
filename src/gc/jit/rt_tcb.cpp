@@ -3,6 +3,7 @@
 //and survive flushes . translated code runs on the frame the enter stub builds
 #include "rt.h"
 #include "a32_enc.h"
+#include "jit_hint.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
 
@@ -168,6 +169,9 @@ void rt_term()
 		return;
 	if (rt_st.blocks)
 		ngc_log("rt : %llu blocks , %llu KB tcb , %llu flushes , %llu links , %llu unlinks , %llu retired (%llu stale , %llu smc) , %llu runs , %llu timeouts , %llu misses , %llu calls , %llu invals , %llu icfi , %llu iflush", (unsigned long long)rt_st.blocks, (unsigned long long)(rt_st.tcb_used >> 10), (unsigned long long)rt_st.flushes, (unsigned long long)rt_st.links, (unsigned long long)rt_st.unlinks, (unsigned long long)rt_st.retired, (unsigned long long)rt_st.stale, (unsigned long long)rt_st.smc, (unsigned long long)rt_st.runs, (unsigned long long)rt_st.timeouts, (unsigned long long)rt_st.misses, (unsigned long long)rt_st.calls, (unsigned long long)rt_st.invals, (unsigned long long)rt_st.icfi, (unsigned long long)rt_st.iflush);
+	//---- fp ----
+	if (rt_st.fpx || rt_st.evall)
+		ngc_log("rt : fp %llu commit fallbacks (the interpreter) , %llu other evals (fpev rows , tails) , %u pcs hinted (HINT_FPX)", (unsigned long long)rt_st.fpx, (unsigned long long)rt_st.evall, hint_count(HINT_FPX));
 	gmem_code_clear();
 	gmem_dirty_drain(0);
 #define UNMAP(n, cnt)                                \
