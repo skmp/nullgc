@@ -1473,21 +1473,27 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
   ADV7513 as polly2's `sys_top.v`). Synthesis and simulation use `crl_board`; `crl_de10` is lint-checked against
   stub atoms in `fpga/rtl/board/stub/`.
 - **How:**
-  - **Clocks:** `clk` 100 MHz (fixed: no clock mux), `clk_hdmi` 148.5 MHz, `clk_aud` 24.576 MHz, from PLLs
-    in `crl_de10`; resets synchronized per domain. Crossings only through dual-clock M10Ks and 2-flop
+  - **Clocks:** `clk` (75 MHz on the board; two outputs of one PLL, the base and an overclock, through the hard
+    clock control block, switched by `crl_de10_csw`: BOARD.md 9.4), `clk_hdmi` 148.5 MHz, `clk_aud` 24.576 MHz,
+    from PLLs in `crl_de10`; resets synchronized per domain (crl_core's and the VI fetch's, `rst_core`, also held
+    across a clock switch). Crossings only through dual-clock M10Ks and 2-flop
     synchronizers of quasi-static or Gray-coded values.
   - **LW bridge:** polly2's `hps_lw_bridge.sv` split into the atom (in `crl_de10`) and the AXI-3 -> Avalon logic
     (in `crl_board`); offsets 0x000-0x0FC go to crl_core's register port (4.15), 0x100-0x1FC are the board's:
 
     | Offset | Name | Access | Meaning |
     |---|---|---|---|
-    | 0x100 | VI_CTRL | RW | bit 0 scan out on; bit 1 line double (a 240-line XFB at 4x vertically) |
+    | 0x100 | VI_CTRL | RW | bit 0 scan out on; bit 1 line double (a 240-line XFB at 4x vertically); bit 2 the stats band |
     | 0x104 | VI_XFB | RW | the XFB's guest address (32-byte aligned; read through the guest translation of GUEST_TOP / GUEST_FWD, sampled at the frame's start) |
     | 0x108 | VI_SIZE | RW | width (bits 0-9, even, <= 640) and lines (bits 16-25, <= 576) of the XFB |
     | 0x10C | VI_STRIDE | RW | bytes from a line to the next (a multiple of 32) |
     | 0x110 | AUDIO_DATA | RW | polly2's (0x2018): a write pushes a stereo sample (left bits 0-15, right 16-31), waiting while the 2048-entry FIFO is full; a read gives the fill level |
     | 0x114 | VI_STATUS | RO | bits 0-10 the current output line, bit 16 underrun (sticky, cleared on read) |
-    | 0x11C | BOARD_REV | RO | 1 |
+    | 0x118 | CLK | RW | bit 0 the core clock asked (0 the base, 1 the overclock: not timing closed); reads bit 1 switching (the sequencer busy, the clocks asked and running differ, or crl_core's reset held), bit 4 the clock running. A switch resets crl_core (its registers, the ring) and the VI fetch, not the board's registers (BOARD.md 9.4) |
+    | 0x11C | BOARD_REV | RO | 2 (1: no CLK, CLK_KHZ, VI_BAND) |
+    | 0x120 | CLK_KHZ0 | RO | the base clock in kHz (`build.sh --clk`) |
+    | 0x124 | CLK_KHZ1 | RO | the overclock in kHz (`build.sh --oc`, default the base * 1.4 as the VCO allows) |
+    | 0x128 | VI_BAND | RW | the stats band's phys address (32-byte aligned): 640 x 30 YUYV (1280 bytes a line), shown over output lines 0-59, 2x each way at x 320-1599, over the XFB where they meet (polly2's FB_TOP band) |
 
   - **VI:** polly2's `spg.sv` (1080p59.94 / 60 raster at `clk_hdmi`, 2x nearest in a 1280-wide window centred,
     lines past 540 source lines cropped, black borders), its fetch side changed: master 0 of mem (`vi_*`, through

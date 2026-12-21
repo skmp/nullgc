@@ -100,6 +100,17 @@ drains (6.4); 14 texture requests; 15 texture line misses; 16 texture lines pref
 skipped (clear); 22 tile z loads skipped; 23 tile colour stores; 24 tile z stores; 25 z stores elided (9.4);
 26 copies; 27 TMEM loads; 28-31 reserved.
 
+The board's registers follow at 0x100-0x13C (crl_board, RTL.md 6.14 has the table; BOARD.md 9.4 / 9.5): the VI
+(VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, VI_STATUS), AUDIO_DATA, BOARD_REV (2), and since BOARD_REV 2:
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| 0x100 | VI_CTRL | RW | bit 0 scan out, bit 1 line double, bit 2 the stats band (VI_BAND) |
+| 0x118 | CLK | RW | bit 0 the core clock asked: 0 the base (timing closed), 1 the overclock (the same PLL's second output, never timing closed); reads bit 1 switching, bit 4 the clock running. Writing a new value resets crl_core (as SOFT_RESET and more: every register of this section back to its reset value, the ring empty) for a few microseconds while the clock is gated, switched and restarted; the board's registers keep theirs. The ARM polls until switching is 0 and the running bit is the one asked, then writes the start registers again (12.1) |
+| 0x120 | CLK_KHZ0 | RO | the base clock in kHz |
+| 0x124 | CLK_KHZ1 | RO | the overclock in kHz |
+| 0x128 | VI_BAND | RW | phys of the stats band, 640 x 30 YUYV (1280 bytes a line, 32-byte aligned), shown over the output's top 60 lines |
+
 ---------------------------------------------------------------------------------------------------------------
 
 ## 3. Memory
