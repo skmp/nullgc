@@ -40,6 +40,14 @@ module crl_cp_mm #(
   input  logic               m_rv,
   input  logic [127:0]       m_rd_d
 );
+  // the read beats registered first (mem's arbiter is far: a route of 9.5 ns in a 100 MHz fit)
+  logic         m_rvq;
+  logic [127:0] m_rdq;
+  always_ff @(posedge clk) begin
+    m_rvq <= !rst && m_rv;
+    m_rdq <= m_rd_d;
+  end
+
   // a request being cut
   logic        cv;
   logic [27:0] ca;
@@ -124,7 +132,7 @@ module crl_cp_mm #(
       rf_ok <= 1'b1;
       idle  <= 1'b1;
     end else begin
-      rf_n  <= rf_n + 5'(tkr) - 5'(m_rv && rb + 6'd1 == rf_q[5:0]);
+      rf_n  <= rf_n + 5'(tkr) - 5'(m_rvq && rb + 6'd1 == rf_q[5:0]);
       rf_ok <= rf_n + 5'(tkr) <= 5'd14;
       // idle : the next clock's (a request or write taken now : not idle) ; it rises a clock late
       idle  <= !cv && wl0 && !rf_v && !m_rd && !m_wr && !rv_v && !tkr && !wq_rdy;
@@ -140,17 +148,17 @@ module crl_cp_mm #(
         wl  <= (!wl0 ? wl : wq_n) - 6'd1;
         wl0 <= (!wl0 ? wl : wq_n) == 6'd1;
       end
-      if (m_rv) rb <= (rb + 6'd1 == rf_q[5:0]) ? 6'd0 : rb + 6'd1;
+      if (m_rvq) rb <= (rb + 6'd1 == rf_q[5:0]) ? 6'd0 : rb + 6'd1;
     end
   end
 
   crl_fifo #(.W(CW + 6), .LG(4)) u_rf (.clk, .rst, .push(tkr), .d({sel, rqn[sel]}), .full(rf_full),
-    .pop(m_rv && rb + 6'd1 == rf_q[5:0]), .v(rf_v), .q(rf_q));
+    .pop(m_rvq && rb + 6'd1 == rf_q[5:0]), .v(rf_v), .q(rf_q));
 
   always_ff @(posedge clk) begin
-    rv_v <= !rst && m_rv;
+    rv_v <= !rst && m_rvq;
     rv_c <= rf_q[CW+5:6];
-    rv_d <= m_rd_d;
+    rv_d <= m_rdq;
   end
 
   assign beat = m_rv || (m_wr && !m_wait);
