@@ -28,7 +28,7 @@
 #define NGC_JIT_A32 0
 #endif
 //the A32 runtime runs blocks (rt flips it when rt_a32.cpp is complete , and NGC_JIT_A32_RT in CMakeLists.txt)
-#define NGC_JIT_A32_RT 0
+#define NGC_JIT_A32_RT 1
 #define NGC_JIT_HOST (NGC_JIT_X64 || (NGC_JIT_A32 && NGC_JIT_A32_RT))
 
 struct rt_bld;

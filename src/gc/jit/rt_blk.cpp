@@ -3,16 +3,18 @@
 //table     a u32 per ram word (rt.tab , mmap'd , untouched pages are free) : block index + 1 of a chain of the blocks
 //          starting there (ea segments 0 / 8 / C , mtags) , jblock.next . blocks , call records , links , words
 //          are bump arrays reset by a flush
-//smc       every block starts w/ an entry check of the guest words it was compiled from (cmp [r15 - pa] , word ;
-//          jne stale) , like irint's code cache : whoever wrote them (a translated store , interp , irint , the
-//          interpreter , dma , the gx thread) , the block is retired at its next entry and the region recompiled .
-//          so nothing depends on hid0[icfi] (rt_icfi only counts) , and icbi / dirty pages (rt_inval) only retire
-//          blocks whose words did change , early . a sync (dcbz) or interp store into the running block's own later
-//          words ends it : the rest of the guest block runs on the interpreter (rt_x64.cpp , rt_c_call) , as the
-//          interpreter would . a plain store there doesn't : the block finishes on its old words (rt.h smc)
-//links     an exit is `call stub_link ; .dd gpc , kind | blk << 8` : the first run looks the target up and turns the
-//          call into a jmp (sec. 14.3) , kept in the target's in links . retiring a block turns its in links back
-//          into calls ; a flush drops everything
+//smc       every block starts w/ an entry check of the guest words it was compiled from (x64 : cmp [r15 - pa] ,
+//          word ; jne stale , A32 : a table compare) , like irint's code cache : whoever wrote them (a translated
+//          store , interp , irint , the interpreter , dma , the gx thread) , the block is retired at its next entry
+//          and the region recompiled . so nothing depends on hid0[icfi] (rt_icfi only counts) , and icbi / dirty
+//          pages (rt_inval) only retire blocks whose words did change , early . a sync (dcbz) or interp store into
+//          the running block's own later words ends it : the rest of the guest block runs on the interpreter
+//          (rt_call.cpp , rt_c_call) , as the interpreter would . a plain store there doesn't : the block finishes on
+//          its old words (rt.h smc)
+//links     an exit is `call stub_link ; .dd gpc , kind | blk << 8` (A32 : bl) : the first run looks the target up and
+//          turns the call into a jmp (b , sec. 14.3) , kept in the target's in links . retiring a block turns its in
+//          links back into calls ; a flush drops everything . the patches are the host's (rt_host_link ..) , each
+//          one and every new block go through rt_iflush
 #include "rt.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
@@ -46,53 +48,45 @@ jblock* rt_find_host(const void* p)
 {
 	if (!rt.ready || !rt.nblk)
 		return 0;
-	//bump allocated : code addresses grow w/ the index
+	//bump allocated : code addresses grow w/ the index . the search is on the start (code - pre) , else an address in
+	//a block's pre area finds the block before it
 	const u8* a = (const u8*)p;
 	u32 lo = 0, hi = rt.nblk;
 	while (hi - lo > 1)
 	{
 		u32 m = (lo + hi) / 2;
-		if (rt.blk[m].code <= a)
+		if (rt.blk[m].code - rt.blk[m].pre <= a)
 			lo = m;
 		else
 			hi = m;
 	}
 	jblock& b = rt.blk[lo];
-	//the stale record sits before the entry
-	if (a >= b.code - 16 && a < b.code + b.len)
+	//the stale record (A32 : and the check table) sits before the entry
+	if (a >= b.code - b.pre && a < b.code + b.len)
 		return &b;
 	return 0;
 }
 
-//---- links ----
-static void put_call(u8* site, u8 op, const u8* tgt)
-{
-	s32 d = (s32)(tgt - (site + 5));
-	memcpy(site + 1, &d, 4);
-	site[0] = op;
-}
-
-static void link(u8* site, jblock& t)
+//---- links (the patch itself : rt_host_link / unlink / linked) ----
+static void link(u32 site, jblock& t)
 {
 	if (rt.nlnk >= RT_MAXLNK)
 		return;
 	rt_link& l = rt.lnk[rt.nlnk];
-	l.site = (u32)(site - rt.tcb);
+	l.site = site;
 	l.next = t.inl;
 	t.inl = ++rt.nlnk;
-	put_call(site, 0xE9, t.code);
+	rt_host_link(site, t.code);
 	rt_st.links++;
 }
 
 //an exit call at tcb offset site , linked or not : a call to stub_link again , out of its target's list
 void rt_unlink_site(u32 site)
 {
-	u8* s = rt.tcb + site;
-	if (s[0] != 0xE9)
+	const u8* tg = rt_host_linked(site);
+	if (!tg)
 		return;
-	s32 d;
-	memcpy(&d, s + 1, 4);
-	jblock* t = rt_find_host(s + 5 + d);
+	jblock* t = rt_find_host(tg);
 	if (t)
 		for (u32* p = &t->inl; *p; p = &rt.lnk[*p - 1].next)
 			if (rt.lnk[*p - 1].site == site)
@@ -100,7 +94,7 @@ void rt_unlink_site(u32 site)
 				*p = rt.lnk[*p - 1].next;
 				break;
 			}
-	put_call(s, 0xE8, rt.s_link);
+	rt_host_unlink(site);
 	rt_st.unlinks++;
 }
 
@@ -119,7 +113,7 @@ void rt_retire(u32 bi)
 		}
 	for (u32 i = b.inl; i; i = rt.lnk[i - 1].next)
 	{
-		put_call(rt.tcb + rt.lnk[i - 1].site, 0xE8, rt.s_link);
+		rt_host_unlink(rt.lnk[i - 1].site);
 		rt_st.unlinks++;
 	}
 	b.inl = 0;
@@ -163,7 +157,7 @@ void rt_icfi()
 }
 
 //---- the stubs' C side ----
-static u64 out(u32 reason, u32 ek)
+static uintptr_t out(u32 reason, u32 ek)
 {
 	rt.reason = reason;
 	rt.ek = ek;
@@ -171,7 +165,7 @@ static u64 out(u32 reason, u32 ek)
 }
 
 //leave the block for ctx.pc : the next block's code , or C
-static u64 go(u32 ek)
+static uintptr_t go(u32 ek)
 {
 	if (ek == EK_STOPB || ek == EK_PRECOND)
 		return out(RT_EXIT, ek);
@@ -184,10 +178,10 @@ static u64 go(u32 ek)
 		rt_st.misses++;
 		return out(RT_MISS, ek);
 	}
-	return (u64)(uintptr_t)t->code;
+	return (uintptr_t)t->code;
 }
 
-u64 rt_c_link(const u8* rec)
+uintptr_t rt_c_link(const u8* rec)
 {
 	gc_context* c = gc_ctx();
 	u32 gpc = rd32(rec), k = rd32(rec + 4);
@@ -206,23 +200,23 @@ u64 rt_c_link(const u8* rec)
 	}
 	//direct exits of the same mode (a mode change in the block exits through exit_npc / csc anyway)
 	if ((ek == EK_FIXED || ek == EK_COND || ek == EK_CALL) && src < rt.nblk && !rt.blk[src].dead && rt.blk[src].mtag == c->mtag)
-		link((u8*)rec - 5, *t);
-	return (u64)(uintptr_t)t->code;
+		link(rt_host_site(rec), *t);
+	return (uintptr_t)t->code;
 }
 
-u64 rt_c_disp(u32 kind)
+uintptr_t rt_c_disp(u32 kind)
 {
 	gc_context* c = gc_ctx();
 	c->npc = c->pc;
 	return go(kind);
 }
 
-u64 rt_c_cont()
+uintptr_t rt_c_cont()
 {
 	return go(rt.pend);
 }
 
-u64 rt_c_time(const u8* rec, u8* frame)
+uintptr_t rt_c_time(const u8* rec, u8* frame)
 {
 	gc_context* c = gc_ctx();
 	u32 gpc = rd32(rec), sm = rd32(rec + 4);
@@ -232,7 +226,6 @@ u64 rt_c_time(const u8* rec, u8* frame)
 	{
 		const u64* e = rt.sm + sm;
 		u32 n = (u32)e[0];
-		const u8* save = frame + RT_SAVE_OFS;
 		for (u32 i = 1; i <= n; i++)
 		{
 			u64 v = 0;
@@ -240,11 +233,7 @@ u64 rt_c_time(const u8* rec, u8* frame)
 			switch (sm_kind(e[i]))
 			{
 			case SMK_REG:
-				if (hr_cls(loc) == X64C_G)
-					memcpy(&v, save + 8 * hr_reg(loc), 8);
-				else
-					memcpy(&v, save + 16 * 8 + 16 * hr_reg(loc), 8);
-				slot_st(sm_slot(e[i]), v);
+				slot_st(sm_slot(e[i]), rt_host_saved(frame, loc));
 				break;
 			case SMK_SPILL:
 				memcpy(&v, frame + RT_SPILL_OFS + 8 * loc, 8);
@@ -257,7 +246,7 @@ u64 rt_c_time(const u8* rec, u8* frame)
 	return out(RT_TIME, EK_EVENT);
 }
 
-u64 rt_c_stale(const u8* rec)
+uintptr_t rt_c_stale(const u8* rec)
 {
 	gc_context* c = gc_ctx();
 	u32 bi = rd32(rec);
@@ -300,19 +289,11 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 	b.sm0 = rt.nsm;
 	u8* p = rt.tcb + rt.used;
 	cb_init(b.cb, p, RT_TCB_SIZE - rt.used, (u64)(uintptr_t)p);
-	//stale : call stub_stale ; .dd blk  , then the entry : the words it was compiled from
-	u64 stale = cb_pc(b.cb);
-	x_call(b.cb, (u64)(uintptr_t)rt.s_stale);
-	cb_u32(b.cb, b.blk);
-	while (b.cb.len & 15)
-		x_int3(b.cb);
+	//the words it was compiled from , the stale record and the entry check of them (b.pre : the entry)
 	for (u32 i = 0; i < f.ng; i++)
-	{
-		u32 pa = mem_ram_pa(f.g[i].gpc, 4);
-		rt.wd[rt.nwd++] = ((u64)pa << 32) | f.g[i].word;
-		x_alu_mi(b.cb, XA_CMP, 32, xm_b(X64_BASE, -(s32)pa), (s32)f.g[i].word);
-		x_jcc(b.cb, XC_NE, stale);
-	}
+		rt.wd[rt.nwd++] = ((u64)mem_ram_pa(f.g[i].gpc, 4) << 32) | f.g[i].word;
+	b.pre = 0;
+	rt_host_entry(b);
 	return true;
 }
 
@@ -323,24 +304,14 @@ jblock* rt_end(rt_bld& b)
 		rt_abort(b);
 		return 0;
 	}
-	//cold tails
-	for (u32 i = 0; i < b.ntail; i++)
-	{
-		cb_bind32(b.cb, b.tail[i].at);
-		if (b.tail[i].kind == RT_TK_TIME)
-		{
-			x_call(b.cb, (u64)(uintptr_t)rt.s_time);
-			cb_u32(b.cb, b.tail[i].a0);
-			cb_u32(b.cb, b.tail[i].a1);
-		}
-	}
+	rt_host_tails(b);
 	if (b.cb.oflow)
 	{
 		rt_abort(b);
 		return 0;
 	}
 	const nfn& f = *b.f;
-	u32 entry = 16;
+	u32 entry = b.pre;
 	jblock& j = rt.blk[b.blk];
 	memset(&j, 0, sizeof(j));
 	j.gpc = f.g[0].gpc;
@@ -348,13 +319,20 @@ jblock* rt_end(rt_bld& b)
 	j.rfl = (u8)b.rfl;
 	j.code = b.cb.p + entry;
 	j.len = b.cb.len - entry;
+	j.pre = (u16)entry;
 	j.ng = f.ng;
 	j.nexit = (u16)(rt.nsite - b.site0);
 	j.pa = mem_ram_pa(j.gpc, 4);
 	j.w0 = b.wd0;
 	j.s0 = b.site0;
 	rt.nblk = b.blk + 1;
+	//the alignment pad traps too (past the mmap's filled steps it would be zero)
+	u32 lo = (u32)(b.cb.p - rt.tcb);
 	rt.used += (b.cb.len + 15) & ~15u;
+	rt_tcb_wrote(rt.used);
+	rt_tcb_trap(lo + b.cb.len, rt.used);
+	//the whole block (table , record , body , tails , records) before anything can run it
+	rt_iflush(b.cb.p, b.cb.len);
 	//one block per (pc , mtag) : the new one wins
 	jblock* old = rt_lookup(j.gpc, j.mtag);
 	if (old)
@@ -379,6 +357,14 @@ void rt_abort(rt_bld& b)
 	rt.nwd = b.wd0;
 	rt.nsite = b.site0;
 	rt.nsm = b.sm0;
+	//what it wrote back to the trap (the next block may be shorter)
+	if (b.cb.p)
+	{
+		u32 lo = (u32)(b.cb.p - rt.tcb);
+		u32 n = b.cb.len < b.cb.cap ? b.cb.len : b.cb.cap;
+		rt_tcb_wrote(lo + n);
+		rt_tcb_trap(lo, lo + n);
+	}
 	b.bad = 1;
 }
 

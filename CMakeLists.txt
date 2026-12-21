@@ -156,7 +156,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMA
 	set(NGC_JIT_A32 ON)
 endif()
 #the A32 runtime runs blocks : rt flips it (w/ jit.h's NGC_JIT_A32_RT) when rt_a32.cpp is complete
-set(NGC_JIT_A32_RT OFF)
+set(NGC_JIT_A32_RT ON)
 #translated code runs here : the jit tests are registered , labelled x64 / a32
 set(NGC_JIT_RT OFF)
 set(NGC_JIT_LABEL x64)
@@ -352,6 +352,10 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 					add_test(NAME hw_${t}_${v} COMMAND nullGC_headless --test ${va} ${dol})
 				endif()
 				set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "smoke;jit;${NGC_JIT_LABEL}" FAIL_REGULAR_EXPRESSION "jit-lockstep: diverged;jit : [0-9]+ x ")
+				#lockstep under an emulator (qemu cortex-a9 : vi_timing ~31 min , vi_xfb ~11) : full , w/ the room
+				if(v STREQUAL lockstep AND CMAKE_CROSSCOMPILING_EMULATOR)
+					set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT 3600)
+				endif()
 			endforeach()
 		endif()
 		#webgpu builds : every gx test again on the webgpu backend (_webgpu) and the compare backend (_cmp , efbs
