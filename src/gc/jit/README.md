@@ -28,7 +28,8 @@ Debug: `NGC_JIT_VALIDATE=1` validates after every pass, `NGC_JIT_DUMP=form,lift,
 | `lift_int.*`, `ops_int.def`, `ops_int.cpp` | lift_int | integer lifters, integer M ops and their evals |
 | `lift_brls.*`, `ops_brls.def`, `ops_brls.cpp` | lift_brls | branch / CR / SPR / load-store lifters, their M ops and evals |
 | `ssa.*`, `passes.*`, `irint.*` | ssa/passes/irint | Braun SSA behind `l_rd`/`l_wr`, `P_gdead`/`P_ctrack`/`P_dce`/`P_ossa`, the IR interpreter |
-| `ops_fp.def` | later | FP/PS rows (reserved) |
+| `lift_fp.cpp`, `ops_fp.def`, `ops_fp.cpp`, `jit_hint.*` | lift_fp | FP/PS lifters (level B landing 1 , `acc` 2 : the interpreter's fast paths as lanes + one commit per insn), their M ops and evals ; per pc hints (`HINT_FPX` : commits that keep failing go to interp) |
+| `a32_sel.h`, `a32_emit.h`, `a32_sel_fp.cpp`, `a32_emit_fp.cpp`, `ops_a32_fp.def` | sel (fp) | A32 fp rows : native fast paths , cold tails through `s_evall` (`rt_c_evall` : the eval on the saved registers) , `fpev*` for the rest |
 | `hreg.h`, `hreg.cpp`, `x64_regs.h`, `a32_regs.h`, `ops_h.def` | core (P2) | host level: register descriptions (`hdesc`, `kX64`, `kA32`), H row constraints (`kHops`), generic H rows, `h_validate` |
 | `jit.h`, `jit.cpp`, `jit_dis.cpp` | core (P2) | targets (`kJitX64` profile `jit`, `kJitA32` profile `jit_a32`, `jit_host()`), `jit_lower` / `jit_compile`, time helpers, host disassembly (`jit_llvm_mc()`) |
 | `cpu_jit.h`, `cpu_jit.cpp`, `lockstep.h`, `lockstep.cpp` | core (P2) | `--cpu jit` (translated code , irint only for a region that fails to compile), `--jit-lockstep` |
