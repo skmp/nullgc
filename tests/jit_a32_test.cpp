@@ -875,7 +875,7 @@ static void t_rows()
 	CHECK(n == OP_COUNT - OP_a32_add);
 	const hop_info& e = hopi(OP_a32_evcall);
 	CHECK((e.hf & HF_CALL) && (e.hf & HF_WF) && e.r[0].k == HK_FIX && e.r[0].reg == A_R0);
-	CHECK(e.a[0].k == HK_FIX && e.a[0].reg == A_R0 && e.a[1].reg == A_R1 && e.a[2].reg == A_R2 && e.maxsz == 72);
+	CHECK(e.a[0].k == HK_FIX && e.a[0].reg == A_R0 && e.a[1].reg == A_R1 && e.a[2].reg == A_R2 && e.maxsz == 120);
 	CHECK(hopi(OP_a32_evcallv).r[0].k == HK_NONE && (hopi(OP_a32_evcallv).hf & HF_CALL));
 	//a call clobbers r0-r3 r12 lr , d0-d7 d16-d30
 	u64 vc = 0;
