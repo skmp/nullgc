@@ -32,6 +32,10 @@ void gc_config_init(gc_config* c)
 	c->dump_frame = -1;
 	c->pads = 1;
 	c->gx_spin = -1;
+#if defined(__arm__)
+	//32 bit arm (mister , rpi) : plain f32 t&l by default , --xf-exact for the hw's bits
+	c->xf_fast = true;
+#endif
 	c->pe_finish_delay = PE_FINISH_DELAY;
 }
 

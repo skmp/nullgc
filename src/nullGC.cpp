@@ -77,7 +77,8 @@ static void usage()
 	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --gx-profile file   gx workload profile + fpga cache models , report there (gx/prof/prf.h , implies --gx-inline)\n");
 	printf("  --gx-profile-from F --gx-profile-to G  profile vi fields F..G (G 0 : to the end)\n");
-	printf("  --xf-fast           transform/lighting in plain f32 (faster , not the hw's bits)\n");
+	printf("  --xf-fast           transform/lighting in plain f32 (faster , not the hw's bits ; the default on 32 bit arm)\n");
+	printf("  --xf-exact          transform/lighting w/ the hw's bits (the default elsewhere)\n");
 	printf("  --gx-sw-generic     sw backend : no fast paths (the same bits , slower , to check them)\n");
 	printf("  --gx-sw-threads n   sw backend : raster threads (deferred , tile parallel , the same bits) , 1 serial ,\n");
 	printf("                      default the host cpus left after the cpu (and gx) thread , at most 8\n");
@@ -285,6 +286,8 @@ int main(int argc, char* argv[])
 			cfg->gx_sw_generic = true;
 		else if (strcmp(a, "--xf-fast") == 0)
 			cfg->xf_fast = true;
+		else if (strcmp(a, "--xf-exact") == 0)
+			cfg->xf_fast = false;
 		else if (strcmp(a, "--gx-sw-threads") == 0 && more && num_arg(argv[i + 1], &n) && n >= 1 && n <= 64)
 		{
 			cfg->gx_sw_threads = (u32)n;
