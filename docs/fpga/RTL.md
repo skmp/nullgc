@@ -740,8 +740,8 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
 - **polly2:** `tsp/color_combiner.sv` (calibrated in section 9), `tsp/tsp_shade_v2_pp.sv` (the shade pipeline
   with a skid buffer).
 
-**As built** (`fpga/rtl/tev/`: `crl_tev.sv`, `crl_tev_alu.sv` a lane, `crl_tev_lram.sv` the MLAB copies;
-`fpga/sim/tev/`).
+**As built** (`fpga/rtl/tev/`: `crl_tev.sv`, `crl_tev_alu.sv` a lane, `crl_tev_lram.sv` the MLAB copies, each a
+`common/crl_mlab.sv`; `fpga/sim/tev/`).
 
 - **Shape:** a barrel of 4 contexts, each issuing a stage every 4 clocks, so a stage a clock for `LANES` pixels.
   A stage: t0 issue, t1 stage words (per slot: ops, IND_CMD, order, ksel, swap tables, konst), t2 texel /
@@ -779,7 +779,8 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   MLABs as whole LABs, 9.1: 58 LABs, the ledger's number), 2,878 FF, 16 M10K (the quad and texel FIFOs, the
   stage ops), 606 MLAB cells, 0 DSP, 8.0 levels. Over the 3,100 budget by 256 with whole LABs (the small per
   slot and per context arrays as registers instead measured no better). LANES 4 (`results/tev_l4.txt`):
-  5,301, 4,330 FF, 20 M10K, 8.0 levels.
+  5,301, 4,330 FF, 20 M10K, 8.0 levels. Quartus (9.5): 3,539 ALMs alone (`results/quartus_crl_tev.txt`), 3,206
+  in the board's fit, once the lrams are MLABs (they were registers and M10Ks: 7,439 alone, 6,622 in the core).
 - **fmax** (nextpnr-mistral, its approximate model, 9.1): LANES 2 81.4 MHz, the median of the seeds 1-3 (70.1,
   81.4, 83.5; `results/tev.txt`). The same RTL with a 9 bit tile gave 80.3, 42.0, 38.4 (median 42.0) and the
   branch's netlist 42.0, 82.0, 80.6: one bit of FIFO width moves the median by 40 MHz, so the seeds' spread, not
@@ -1951,7 +1952,7 @@ could only estimate:
   cp 4,736 (4,295), tsp_att 4,243 (4,051), pe 3,811 (5,316), tex_addr 3,367 (3,309), copy 3,355 (3,925),
   tex_l1 3,195 (3,551), tex_filt 3,120 (3,914), isp_hsr 2,143 (1,618), fog 1,370 (1,319), isp_raster 1,276
   (1,482), mem 446 (454), the top's own 326 (the glue and 605 virtual pins). The tev is twice the flow's number
-  (its products and lane RAMs as Quartus maps them; open). Worst setup slack by unit: cp -4.09 ns, tex_addr
+  (its lane RAMs as Quartus mapped them: registers and M10Ks, not MLABs; 9.5). Worst setup slack by unit: cp -4.09 ns, tex_addr
   -3.68, tex_l1 -3.02, tex_filt -1.91, tev -1.80, copy -1.76, pe -1.50, isp_hsr -1.38, fog -1.38, isp_raster
   -0.99, tsp_att -0.86, mem +0.01: every unit but mem misses 100 MHz, the cp most (`crl_cp_st`'s group pointer
   into `crl_cp_mm`'s request address: the 100 worst paths).
@@ -1964,6 +1965,56 @@ could only estimate:
   about 70 MHz, not 100: the units' nextpnr numbers (41-110 MHz) were the right warning. The flow's ALM estimate is
   near Quartus' on the whole design (37,113 against 38,617 for board + core, 4% under), not the 2.5x over-count
   of 9.2's logic products.
+
+### 9.5 Toward 100 MHz (`skmp/clipper-b2-core`)
+
+    fpga/synth/quartus.sh --top crl_tev          # a unit alone
+    fpga/board/de10nano/build.sh --clk "100.0 MHz"
+
+What Quartus did that 9.4 did not show, and what changed (every step bit exact: core_sim on the vectors the tests
+make and on local retail vectors, 0 mismatches; a few pipeline stages move the clock counts, under 1%):
+
+- **Async read RAMs.** Quartus keeps an asynchronous read out of the RAMs it infers on its own: a memory read
+  combinationally became registers, or an M10K w/ the read address absorbed when that address was a register (the
+  pop / next pointer logic then on the block's address path). The ramstyle `MLAB, no_rw_check` makes it an MLAB,
+  but only on a memory outside a generate block, and copies that share a write port (crl_tev_lram's read ports)
+  are merged into one memory of many read ports (registers) unless each is its own instance: `common/crl_mlab.sv`
+  (one copy, one instance). The projects set `MLAB_ADD_TIMING_CONSTRAINTS_FOR_MIXED_PORT_FEED_THROUGH_MODE_SETTING_DONT_CARE`
+  so a read the clock after a write is timed to see the new word (the RTL's semantics). Now MLABs: crl_tev's lrams,
+  crl_fifo (every instance: copy_fetch's u_lr was an M10K w/ copy_rf's pop logic on its address), tsp_att's sqf (8 deep; `ML`), hsr_cut's rmt, fog's RANGE_K tables.
+- **crl_tev** alone (10 ns, virtual pins): **7,439 -> 3,539 ALMs**, 8,440 -> 3,022 registers, 31 -> 13 M10K, 0 ->
+  20,672 MLAB bits (53 LABs), 107.5 -> 117.9 MHz. In the board: 3,206 ALMs, 1,872 its own logic w/ 2,475 of its
+  3,242 registers: the rest of crl_tev is a rigid 8 stage pipe for LANES pixels whose stage registers carry the
+  operands and the z (t3: texel / ras swizzles 128 , konst 128 ; t4: the ALU operands 280 , the z texture 48 ; t5-t7:
+  the z sums , compares and the quad word ~450 ; the half wait 140 ; the output word 290 ; the register file's write
+  registers 112 ; the contexts 164 , the slots 150) and the operand selects (7 way AND-OR of 11 bits , 32 a lane ,
+  and the bypass). Less of it means fewer stages or lanes, not a mapping fix.
+- **Indexes in DSP blocks.** sv2v writes a packed array's variable index as a part select at index x width; for a
+  width not a power of 2 Quartus made the product in a DSP block (9x9, ~3 ns) on the path: 10 of the 30 DSP blocks.
+  cp_st's slot arrays, cp_mm's requests and tex_l1 fill's keys are unpacked, tex_addr's pixel coordinates and the
+  TEV's fog z a case: 20 DSP blocks, all real products.
+- **Retimed by hand:** cp_st sums the request addresses a clock ahead (the cp limited the 75 MHz build); tex_addr's
+  word group registered w/ e_rem; tex_l1's fill master takes the slot's key a clock before it sums the address;
+  the TLUT write and copy_rf's row write registered (rf_lseq w/ it); fog picks E's argument in s15; copy_xfb's next
+  line and copy_fetch's strip span registered; cp_mm registers mem's read beats.
+- **M10K address muxing** (the owner's preference: a buffer / way / slot select as address bits): already so where
+  the reads are exclusive (tex_l1's way in the word address, the TEV quad FIFO's half, cp_st's group pointers by
+  slot and group, the TEV colour registers by context or slot); the separate blocks left are read in the same clock
+  (tex_l1's 8 banks, tsp_att_quad's lanes, tex_addr's even and odd levels, the PE's A / B), so no change.
+
+| build (seed 1 , 100 MHz asked) | ALM | registers | M10K | DSP | fmax , slowest corner |
+|---|---|---|---|---|---|
+| the 75 MHz bitstream (9.4's RTL) | 38,746 (92%) | 51,195 | 434 | 30 | 78.4 MHz |
+| + the MLABs of crl_tev | 35,626 (85%) | 46,001 | 416 | 30 | 79.5 MHz (cp_st -> cp_mm) |
+| + no index DSPs , the retimes above | 32,959 (79%) | 43,060 | 415 | 20 | 95.3 MHz (fog , copy) |
+| + fog , copy_xfb / fetch | 32,658 (78%) | 43,011 | 415 | 20 | 92.8 MHz (mem -> cp_mm 9.5 ns route , copy_rf) |
+| + crl_fifo MLABs , cp_mm's read beats registered | 33,423 (80%) | 42,405 | 388 | 20 | **95.9 MHz** (`results/de10.txt`) |
+
+The last fit fails 100 MHz by 0.43 ns at one corner (0.09 at the slowest): the TLUT's registered write address,
+which Quartus keeps as one register for the 4 copies (`g_c[3].w_a` feeding copy 0's block; the copies need
+their own: a dont_merge / preserve, not tried), then copy_walk's y5 adder (+0.09), cp's wait state from
+tex_l1 fill / tex_addr (+0.06 .. +0.3). Hold: -0.007 ns, crl_fifo u_lq's write pointer into its MLAB (the fitter's
+hold fixing at one corner). The other clocks: hdmi 183 MHz, aud 133, clk50 148.
 
 ## 10. What comes from polly2-rtl
 
