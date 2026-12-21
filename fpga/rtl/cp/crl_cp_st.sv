@@ -160,14 +160,21 @@ module crl_cp_st
   assign sr_slot = st == R_DRAIN ? lr : anyh_r ? hs_r : fs_r;
   assign dr_req  = st == R_DRAIN;
 
-  // memory : the header , then each ddr group
+  // memory : the header , then each ddr group ; the addresses summed a clock ahead (sq is set in R_IDLE , 2 clocks
+  // before L_HRQ ; np in L_HW , 4 before L_GRQ)
+  logic [22:0]      hq_a;
+  logic [3:0][22:0] gq_a;
+  always_ff @(posedge clk) begin
+    hq_a <= state_base[27:5] + sq[22:0];
+    for (int i = 0; i < 4; i++) gq_a[i] <= state_base[27:5] + np[i];
+  end
   always_comb begin
     rq_v = 1'b0;
-    rq_a = {state_base[27:5] + sq[22:0], 5'd0};
+    rq_a = {hq_a, 5'd0};
     rq_n = 6'd2;
     if (st == L_HRQ) rq_v = go && dq_free >= 9'd2;
     else if (st == L_GRQ) begin
-      rq_a = {state_base[27:5] + np[rg], 5'd0};
+      rq_a = {gq_a[rg], 5'd0};
       rq_n = 6'({gn[rg], 2'd0} >> 4);
       rq_v = go && !sk_g[rg] && 9'(rq_n) <= dq_free;
     end
