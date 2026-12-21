@@ -41,7 +41,7 @@ struct gc_config
 	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts) , 0 : 75
 	const char* gx_profile;//--gx-profile file : gx workload profile + cache models (gx/prof/prf.h) , 0 = off , needs gx_inline
 	u32 gx_profile_from, gx_profile_to;//--gx-profile-from F --gx-profile-to G : the window in vi fields (G 0 : to the end)
-	bool xf_fast;//--xf-fast / --xf-exact : transform/lighting in plain f32 , not the hw's bits (gx/xf/xf_fp.h) . on by default on 32 bit arm
+	bool xf_fast;//--xf-fast / --xf-exact : transform/lighting in plain f32 , not the hw's bits (gx/xf/xf_fp.h) . on by default on 32 bit arm (the frontend , not w/ --test)
 	bool gx_sw_generic;//--gx-sw-generic : the sw renderer w/o its fast paths (same bits , for comparing them)
 	u32 gx_sw_threads;//--gx-sw-threads n : sw renderer raster threads (deferred , tile parallel) , 0/1 serial ; the frontend's default : host cpus - the cpu (and gx) thread , <= 8
 

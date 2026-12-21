@@ -186,6 +186,9 @@ int main(int argc, char* argv[])
 	u32 known_cnt = 0;
 	gc_config* cfg = &gc_cfg;
 	gc_config_init(cfg);
+	//t&l : plain f32 by default on 32 bit arm (mister , rpi) , the hw's bits elsewhere and for --test (the hw tests
+	//check the hw's results) ; --xf-fast / --xf-exact say which
+	s32 xf = -1;
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -285,9 +288,9 @@ int main(int argc, char* argv[])
 		else if (strcmp(a, "--gx-sw-generic") == 0)
 			cfg->gx_sw_generic = true;
 		else if (strcmp(a, "--xf-fast") == 0)
-			cfg->xf_fast = true;
+			xf = 1;
 		else if (strcmp(a, "--xf-exact") == 0)
-			cfg->xf_fast = false;
+			xf = 0;
 		else if (strcmp(a, "--gx-sw-threads") == 0 && more && num_arg(argv[i + 1], &n) && n >= 1 && n <= 64)
 		{
 			cfg->gx_sw_threads = (u32)n;
@@ -370,6 +373,11 @@ int main(int argc, char* argv[])
 		usage();
 		return 2;
 	}
+#if defined(__arm__)
+	cfg->xf_fast = xf < 0 ? !test : xf != 0;
+#else
+	cfg->xf_fast = xf > 0;
+#endif
 
 	//sw raster threads : the cpus the cpu thread (and the gx consumer) leave , 1 (serial) w/ 1-2 cpus inline ,
 	//1-3 threaded (mister's 2 cores : the sw backend is a fallback there , serial stays lean) ; at most 8 (a frame
