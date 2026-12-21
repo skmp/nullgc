@@ -34,6 +34,8 @@
 //          sched_next far away is fine) . exits w/ EK_EXC / EK_CSC / indirect ones look the next block up , they
 //          never link ; EK_STOPB / EK_PRECOND return RT_EXIT . rt_step undoes its block's links first
 #include "jit.h"
+#include "cbuf.h"
+//the x64 internals (rt_x64.cpp , rt_tcb.cpp , rt_blk.cpp)
 #include "x64_enc.h"
 
 #define RT_TCB_SIZE (24u << 20)
@@ -136,6 +138,21 @@ void rt_x64_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem);
 void rt_x64_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem);
 //h_interp : the insn gi (f.g[gi] word , gop) by the interpreter , time and exc_taken as above
 void rt_x64_interp(rt_bld& b, u32 gi, u32 rem);
+//the same protocol on A32 (docs/dynarec/A32.md A.11.3) , a32_emit calls them ; each writes at most RT_A32_SITE_MAX
+//body bytes . registers a site may touch : r0-r3 , r12 , lr , the flags , r10 (dc) . a stub (b.bad = 1) where rt
+//hasn't the A32 runtime
+#define RT_A32_SITE_MAX 48
+//h_gblk : cmp r10 , #0 ; ble <tail> ; sub r10 , r10 , #blen (the flags)
+void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm);
+//h_exit : [add r10 , r10 , #rem] ; bl s_link ; .word gpc ; .word kind | blk << 8
+void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem);
+//h_exit_npc : ldr ip , [r11 , #npc] ; str ip , [r11 , #pc] ; [add r10] ; mov r0 , #kind ; b s_disp
+void rt_a32_exit_npc(rt_bld& b, u32 kind, u32 rem);
+//h_exit_ind : str r , [r11 , #pc] ; [add r10] ; mov r0 , #kind ; b s_disp
+void rt_a32_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem);
+//a32_evcall / evcallv : args in r0-r2 (a32_emit loaded them) , the result in r0 masked to ty (T_NONE : evcallv)
+void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem);
+void rt_a32_interp(rt_bld& b, u32 gi, u32 rem);
 
 //---- stats ----
 struct rt_stats

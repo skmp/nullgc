@@ -143,12 +143,28 @@ if(NGC_FRONTEND_SDL)
 	endif()
 endif()
 
-#the jit (src/gc/jit) runs translated code on x86-64 hosts only : the --cpu jit / lockstep tests are registered there
-#(the code generator and its unit tests build and run everywhere)
+#the jit (src/gc/jit) runs translated code on x86-64 hosts and (P4 , docs/dynarec/A32.md) armv7 A32 linux hosts : the
+#--cpu jit / lockstep tests are registered there (the code generator and its unit tests build and run everywhere)
 set(NGC_JIT_X64 OFF)
 #(and not windows : jit.h's NGC_JIT_X64 , the same gate)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT WIN32)
 	set(NGC_JIT_X64 ON)
+endif()
+#jit.h's NGC_JIT_A32 (arm state , vfp + neon , hard float : the armhf toolchains' flags)
+set(NGC_JIT_A32 OFF)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	set(NGC_JIT_A32 ON)
+endif()
+#the A32 runtime runs blocks : rt flips it (w/ jit.h's NGC_JIT_A32_RT) when rt_a32.cpp is complete
+set(NGC_JIT_A32_RT OFF)
+#translated code runs here : the jit tests are registered , labelled x64 / a32
+set(NGC_JIT_RT OFF)
+set(NGC_JIT_LABEL x64)
+if(NGC_JIT_X64 OR (NGC_JIT_A32 AND NGC_JIT_A32_RT))
+	set(NGC_JIT_RT ON)
+endif()
+if(NGC_JIT_A32)
+	set(NGC_JIT_LABEL a32)
 endif()
 
 #tests
@@ -313,8 +329,8 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			endif()
 			set_tests_properties(hw_${t}_irint PROPERTIES LABELS "smoke;irint;jit")
 		endif()
-		#and on --cpu jit (x86-64 hosts) , and under --jit-lockstep (every block against the interpreter)
-		if(NOT t_disabled AND NGC_JIT_X64)
+		#and on --cpu jit (NGC_JIT_RT hosts) , and under --jit-lockstep (every block against the interpreter)
+		if(NOT t_disabled AND NGC_JIT_RT)
 			foreach(v jit lockstep)
 				set(va --cpu jit)
 				if(v STREQUAL lockstep)
@@ -335,7 +351,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				else()
 					add_test(NAME hw_${t}_${v} COMMAND nullGC_headless --test ${va} ${dol})
 				endif()
-				set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "smoke;jit;x64" FAIL_REGULAR_EXPRESSION "jit-lockstep: diverged;jit : [0-9]+ x ")
+				set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "smoke;jit;${NGC_JIT_LABEL}" FAIL_REGULAR_EXPRESSION "jit-lockstep: diverged;jit : [0-9]+ x ")
 			endforeach()
 		endif()
 		#webgpu builds : every gx test again on the webgpu backend (_webgpu) and the compare backend (_cmp , efbs
@@ -385,15 +401,15 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			set_tests_properties(hb_${t}_irint PROPERTIES LABELS "full;jit" TIMEOUT 120
 				PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented")
 			#jit , and the whole libogc init under lockstep
-			if(NGC_JIT_X64)
+			if(NGC_JIT_RT)
 				foreach(v jit lockstep)
 					set(va --cpu jit)
 					if(v STREQUAL lockstep)
 						set(va --jit-lockstep)
 					endif()
 					add_test(NAME hb_${t}_${v} COMMAND sh -c "\"$@\"; r=$?; [ $r = 0 ] || echo \"hb: exit $r\"" sh
-						$<TARGET_FILE:nullGC_headless> ${va} --gx-inline --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
-					set_tests_properties(hb_${t}_${v} PROPERTIES LABELS "full;jit;x64" TIMEOUT 300
+						${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> ${va} --gx-inline --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
+					set_tests_properties(hb_${t}_${v} PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT 300
 						PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
 				endforeach()
 			endif()
@@ -510,26 +526,31 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 			set_tests_properties(${n} PROPERTIES LABELS full TIMEOUT ${t_tmo}
 				PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
-			#the same fields on --cpu irint (the dynarec's ir interpreter , fp/ps through interp nodes) and --cpu jit
-			#(x86-64 hosts) , inline , native only
+			#the same fields on --cpu irint (the dynarec's ir interpreter , fp/ps through interp nodes) , inline , native
+			#only
 			if(m STREQUAL inline AND NOT hb_slow)
 				add_test(NAME ${n}_irint COMMAND $<TARGET_FILE:nullGC_headless> --cpu irint ${a} ${xa}
 					--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 				set_tests_properties(${n}_irint PROPERTIES LABELS "full;jit" TIMEOUT ${t_tmo}
 					PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
-				#and under --jit-lockstep (every block against the interpreter , ~3-5x the jit run) , but swiss (the lzma
-				#unpack , ~40 minutes)
-				if(NGC_JIT_X64)
-					add_test(NAME ${n}_jit COMMAND $<TARGET_FILE:nullGC_headless> --cpu jit ${a} ${xa}
+			endif()
+			#and on --cpu jit (NGC_JIT_RT hosts , inline : native , or under the emulator w/ the hb_slow list) and under
+			#--jit-lockstep (every block against the interpreter , ~3-5x the jit run) , but swiss (the lzma unpack , ~40
+			#minutes)
+			if(m STREQUAL inline AND NGC_JIT_RT AND (NOT hb_slow OR CMAKE_CROSSCOMPILING_EMULATOR))
+				set(l_tmo 600)
+				if(hb_slow)
+					set(l_tmo 3600)
+				endif()
+				add_test(NAME ${n}_jit COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --cpu jit ${a} ${xa}
+					--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+				set_tests_properties(${n}_jit PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT ${t_tmo}
+					PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit : [0-9]+ x ")
+				if(NOT t STREQUAL swiss)
+					add_test(NAME ${n}_lockstep COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --jit-lockstep ${a} ${xa}
 						--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
-					set_tests_properties(${n}_jit PROPERTIES LABELS "full;jit;x64" TIMEOUT ${t_tmo}
-						PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit : [0-9]+ x ")
-					if(NOT t STREQUAL swiss)
-						add_test(NAME ${n}_lockstep COMMAND $<TARGET_FILE:nullGC_headless> --jit-lockstep ${a} ${xa}
-							--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
-						set_tests_properties(${n}_lockstep PROPERTIES LABELS "full;jit;x64" TIMEOUT 600
-							PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
-					endif()
+					set_tests_properties(${n}_lockstep PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT ${l_tmo}
+						PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
 				endif()
 			endif()
 			#the sw renderer's fast paths against --gx-sw-generic (gx/sw/sw_raster.cpp) : every field's crc the same , inline ,
@@ -591,7 +612,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			set(hbx_1cpu sh -c "c=$(${NGC_TASKSET} -pc $$ | sed -e 's/.*: //' -e 's/[,-].*//') && exec ${NGC_TASKSET} -c $c \"$@\"" sh
 				$<TARGET_FILE:nullGC_headless> --gx-spin 50)
 		endif()
-		if(NGC_JIT_X64)
+		if(NGC_JIT_RT)
 			list(APPEND hbx jit)
 			set(hbx_jit $<TARGET_FILE:nullGC_headless> --cpu jit)
 		endif()

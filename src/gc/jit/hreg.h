@@ -1,6 +1,6 @@
 #pragma once
 //host level (design sec. 4 , 12.1 , 12.5) , core : the register description of a host as constexpr data (banks of
-//units , classes) , the constraints of the H rows (ops_h.def , ops_x64.def) and state map entries . ra , select and
+//units , classes) , the constraints of the H rows (ops_h.def , ops_x64.def , ops_a32.def) and state map entries . ra , select and
 //the emitters read only these , so a new host (A32 in P4) is a table and a row file , not a rewrite
 //c++17 , gcc 7 safe (constexpr parsing w/o lambdas , no continue)
 #include "nir.h"
@@ -14,7 +14,8 @@
 enum : u8
 {
 	HT_ANY,//ops_h.def , every host
-	HT_X64
+	HT_X64,
+	HT_A32
 };
 
 //---- registers ----
