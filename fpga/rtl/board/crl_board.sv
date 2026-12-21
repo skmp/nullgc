@@ -7,15 +7,24 @@
 //   the audio FIFO (dual clock M10K), Gray pointers, toggles and quasi-static values through 2-flop synchronizers.
 //   f2h_irq: [0] the raster's vsync (polly2's IRQ0, GIC 72), [1] crl_core's irq (a level, GIC 73).
 //   SYNTH_1CLK 1 ties clk_hdmi and clk_aud (and their resets) to clk (the synthesis flow's one clock: the same area).
+//   rst_core: crl_core's and the VI fetch's reset (rst, or crl_de10's clock switch: the registers, the audio FIFO and
+//   the bridge keep theirs); clk_sel / clk_busy / clk_cur: the core clock's select and crl_de10's sequencer (CLK);
+//   KHZ0 / KHZ1 the two clocks (CLK_KHZ0 / 1).
 //   CORE_STUB 1 puts crl_board_cstub (a register stub w/ crl_core's ports) in crl_core's place: synthesis of the
 //   board alone, board_sim.
 // After polly2-rtl polly2-de10nano/rtl/sys_top.v (what the top holds, the IRQ lines, the HDMI and I2S outputs).
 module crl_board #(
-  parameter int SYNTH_1CLK = 0,
-  parameter int CORE_STUB  = 0
+  parameter int          SYNTH_1CLK = 0,
+  parameter int          CORE_STUB  = 0,
+  parameter logic [31:0] KHZ0       = 32'd75000,
+  parameter logic [31:0] KHZ1       = 32'd105000
 ) (
   input  logic         clk,
   input  logic         rst,
+  input  logic         rst_core,
+  output logic         clk_sel,
+  input  logic         clk_busy,
+  input  logic         clk_cur,
   input  logic         clk_hdmi,
   input  logic         rst_hdmi,
   input  logic         clk_aud,
@@ -74,22 +83,23 @@ module crl_board #(
   logic [7:0]  rg_a;
   logic        rg_rd, rg_wr, rg_wait, rg_rdv, irq;
   logic [31:0] rg_wd, rg_rd_d;
-  logic [1:0]  vi_ctrl;
-  logic [31:0] vi_xfb;
+  logic [2:0]  vi_ctrl;
+  logic [31:0] vi_xfb, vi_band;
   logic [9:0]  vi_w, vi_h;
   logic [15:0] vi_stride;
   logic [10:0] vi_line, line_h;
   logic        vi_urun, aud_wr, aud_full;
   logic [31:0] aud_wd;
   logic [11:0] aud_level;
-  crl_board_lw u_lw (
+  crl_board_lw #(.KHZ0(KHZ0), .KHZ1(KHZ1)) u_lw (
     .clk(clk), .rst(rst), .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready),
     .wdata(wdata),
     .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid),
     .araddr(araddr), .arlen(arlen), .arvalid(arvalid), .arready(arready), .rid(rid), .rdata(rdata), .rlast(rlast),
     .rvalid(rvalid),
     .rready(rready), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait), .rg_rdv(rg_rdv),
-    .rg_rd_d(rg_rd_d), .vi_ctrl(vi_ctrl), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
+    .rg_rd_d(rg_rd_d), .vi_ctrl(vi_ctrl), .vi_band(vi_band), .clk_sel(clk_sel), .clk_busy(clk_busy),
+    .clk_cur(clk_cur), .rst_core(rst_core), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
     .vi_line(vi_line), .vi_urun(vi_urun), .aud_wr(aud_wr), .aud_wd(aud_wd), .aud_full(aud_full),
     .aud_level(aud_level)
   );
@@ -103,7 +113,7 @@ module crl_board #(
   logic [7:0]   ev_op;
   if (CORE_STUB != 0) begin : g_stub
     crl_board_cstub u_core (
-      .clk(clk), .rst(rst), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait),
+      .clk(clk), .rst(rst_core), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait),
       .rg_rdv(rg_rdv), .rg_rd_d(rg_rd_d), .irq(irq), .av_a(av_a), .av_n(av_n), .av_rd(av_rd), .av_wr(av_wr),
       .av_wd(av_wd), .av_be(av_be), .av_wait(av_wait), .av_rv(av_rv), .av_rd_d(av_rd_d), .vi_rd(vi_rd),
       .vi_a(vi_a), .vi_n(vi_n), .vi_wait(vi_wait), .vi_rv(vi_rv), .vi_d(vi_d), .guest_top(guest_top),
@@ -111,7 +121,7 @@ module crl_board #(
     );
   end else begin : g_core
     crl_core u_core (
-      .clk(clk), .rst(rst), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait),
+      .clk(clk), .rst(rst_core), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait),
       .rg_rdv(rg_rdv), .rg_rd_d(rg_rd_d), .irq(irq), .av_a(av_a), .av_n(av_n), .av_rd(av_rd), .av_wr(av_wr),
       .av_wd(av_wd), .av_be(av_be), .av_wait(av_wait), .av_rv(av_rv), .av_rd_d(av_rd_d), .vi_rd(vi_rd),
       .vi_a(vi_a), .vi_n(vi_n), .vi_wait(vi_wait), .vi_rv(vi_rv), .vi_d(vi_d), .guest_top(guest_top),
@@ -120,21 +130,22 @@ module crl_board #(
   end
 
   // the VI
-  logic         req_t, req_first, done_t, urun_t, lb_we;
+  logic         req_t, req_first, req_band, done_t, done_band, urun_t, lb_we;
   logic [9:0]   req_line, done_line, w_frm;
   logic [7:0]   lb_wa, lb_ra;
   logic [127:0] lb_wd, lb_rd;
   crl_board_vif u_vif (
-    .clk(clk), .rst(rst), .req_t(req_t), .req_line(req_line), .req_first(req_first), .done_t(done_t),
-    .done_line(done_line), .urun_t(urun_t), .line_h(line_h), .urun(vi_urun), .line(vi_line), .xfb(vi_xfb),
+    .clk(clk), .rst(rst_core), .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band),
+    .done_t(done_t), .done_line(done_line), .done_band(done_band), .band(vi_band), .urun_t(urun_t), .line_h(line_h), .urun(vi_urun), .line(vi_line), .xfb(vi_xfb),
     .stride(vi_stride), .w(w_frm),
     .guest_top(guest_top), .guest_fwd(guest_fwd), .vi_rd(vi_rd), .vi_a(vi_a), .vi_n(vi_n), .vi_wait(vi_wait),
     .vi_rv(vi_rv), .vi_d(vi_d), .lb_we(lb_we), .lb_wa(lb_wa), .lb_wd(lb_wd)
   );
   crl_board_lbuf u_lbuf (.wclk(clk), .we(lb_we), .wa(lb_wa), .wd(lb_wd), .rclk(ch), .ra(lb_ra), .rd(lb_rd));
   crl_board_vi u_vi (
-    .clk(ch), .rst(rh), .cfg_on(vi_ctrl[0]), .cfg_dbl(vi_ctrl[1]), .cfg_w(vi_w), .cfg_h(vi_h), .req_t(req_t),
-    .req_line(req_line), .req_first(req_first), .done_t(done_t), .done_line(done_line), .w_frm(w_frm), .urun_t(urun_t),
+    .clk(ch), .rst(rh), .cfg_on(vi_ctrl[0]), .cfg_dbl(vi_ctrl[1]), .cfg_w(vi_w), .cfg_h(vi_h), .cfg_band(vi_ctrl[2]),
+    .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band), .done_t(done_t),
+    .done_line(done_line), .done_band(done_band), .w_frm(w_frm), .urun_t(urun_t),
     .line(line_h), .lb_ra(lb_ra),
     .lb_rd(lb_rd), .hd(hdmi_d), .hs(hdmi_hs), .vs(hdmi_vs), .de(hdmi_de)
   );

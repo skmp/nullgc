@@ -28,3 +28,16 @@ done rule's 8 LUT levels or under its 80 MHz (RTL.md 6, item 3), else ok.
 - M10K: 329 of 553, 59.5% (limit 85%)
 - DSP: 18 of 112, 16.1% (limit 85%)
 - ALM with half an ALM an MLAB cell (the plain estimate): 36923, 88.1%
+
+## Quartus
+
+The Quartus fits (RTL.md 9.4 , 9.5): `quartus.sh --save` (every port a virtual pin , fmax from the slow
+models' worst setup slack at 10 ns) and `de10` (the bitstream , build.sh : the core clock's fmax , slowest
+corner).
+
+| Fit | Top / clock | ALM | Registers | M10K | DSP | fmax |
+|---|---|---|---|---|---|---|
+| de10 | 100.0 MHz , seed 1 | 32,895 / 41,910 | 43843 | 372 / 553 | 20 / 112 | 101.03 MHz |
+| quartus_board | crl_board (SYNTH_1CLK=1 CORE_STUB=0) | 38,617 / 41,910 | 48407 | 446 / 553 | 30 / 112 | 70.4 MHz |
+| quartus_core | crl_core | 38,012 / 41,910 | 47126 | 435 / 553 | 30 / 112 | 69.1 MHz |
+| quartus_crl_tev | crl_tev | 3,539 / 41,910 | 3022 | 13 / 553 | 0 / 112 | 117.9 MHz |

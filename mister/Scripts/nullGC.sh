@@ -156,6 +156,8 @@ GuestRam = window
 GxThread = threaded
 IdleSkip = normal
 Overclock = off
+ClipperClock = base
+Stats = off
 Pads = auto
 Version = __CFG_VERSION__
 """
@@ -214,7 +216,12 @@ OVERCLOCK_OPT = Option("Overclock", "Overclock",
 # guest ram in the core's ddr3 (mem_wc.ko's two views) or mirrored there
 GRAM_OPT = Option("Guest RAM", "GuestRam",
                   [("window", "Window"), ("mirror", "Mirror")], "window")
-ALL_OPTIONS = [CPU_OPT, IDLE_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT, GRAM_OPT]
+CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
+                           [("base", "Normal"), ("oc", "Overclock")], "base")
+STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
+                   "off")
+ALL_OPTIONS = [CPU_OPT, IDLE_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT, GRAM_OPT,
+               CLIPPER_CLOCK_OPT, STATS_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1635,6 +1642,15 @@ OVERCLOCK_WARNING = [
     "800 MHz. It may be unstable on some boards.",
     "The stock clock is restored when nullGC exits.",
 ]
+CLIPPER_OC_WARNING = [
+    "Run the clipper core overclocked?",
+    "",
+    "The FPGA renderer runs about 40% above the clock",
+    "its timing is closed at. It is not timing closed",
+    "there: glitches, wrong pixels or hangs are",
+    "possible. Relaunching (a soft reset) brings the",
+    "normal clock back.",
+]
 RESTORE_WARNING = [
     "Restore all global settings to their defaults?",
     "",
@@ -1847,6 +1863,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
              ("opt", GRAM_OPT),
+             ("opt", CLIPPER_CLOCK_OPT), ("opt", STATS_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -1906,6 +1923,10 @@ def configure_screen(scr, cfg, subtitle, launch=False):
                                         -1 if ch == curses.KEY_LEFT else 1)
                 if opt is OVERCLOCK_OPT and new == "on" and not confirm_screen(
                         scr, OVERCLOCK_WARNING, "DE10-Nano Overclock"):
+                    continue
+                if opt is CLIPPER_CLOCK_OPT and new == "oc" and \
+                        not confirm_screen(scr, CLIPPER_OC_WARNING,
+                                           "Clipper Overclock"):
                     continue
                 set_option_value(cfg, opt, new)
                 save_cfg(cfg)
@@ -2234,9 +2255,13 @@ def read_mhz():
 
 def nullgc_command(view, game, mhz, pads, pad_map=True):
     """nullGC_headless's command line (DE10.md 6). No --pad-map when no
-    device is mapped (an empty map is an error to nullGC: exit 2)."""
+    device is mapped (an empty map is an error to nullGC: exit 2). No
+    --clipper-mhz: nullGC reads the clock off the bitstream (CLK_KHZ), mhz
+    (clipper.mhz) is the payload's note only."""
     cmd = [nullgc_bin(), "--gx-backend", "clipper", "--clipper-io", "hw",
-           "--clipper-mhz", mhz]
+           "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]
+    if STATS_OPT.current(view) == "on":
+        cmd.append("--stats-band")
     if pad_map:
         cmd += ["--pad-map", pads_cfg_path()]
     cmd += ["--pads", str(pads), "--sram", sram_path()]

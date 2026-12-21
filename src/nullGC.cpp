@@ -88,9 +88,13 @@ static void usage()
 #else
 	printf("                      on arm) , tape:file (the commands as a golden vector file)\n");
 #endif
-	printf("  --clipper-mhz f     the core's clock in MHz for the board's timeouts (default 75)\n");
+	printf("  --clipper-mhz f     the core's clock in MHz for the board's timeouts (default : the board's CLK_KHZ\n");
+	printf("                      of the clock running , else 75)\n");
 	printf("  --clipper-mem m     guest ram : window (in the core's ddr3 , mem_wc.ko's cached + write combining views ,\n");
 	printf("                      the default on hw when it's loaded) or mirror (uploads , read backs ; the default else)\n");
+	printf("  --clipper-clock c   base (default) or oc : the core clock (oc : the overclock , not timing closed)\n");
+	printf("  --stats-band        the clipper VI's stats band above the picture (speed , fields / s , copies / s ,\n");
+	printf("                      core busy , max wait , max core frame , clock , cpu)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
 	printf("  --wav file          write the audio output there\n");
 }
@@ -305,6 +309,10 @@ int main(int argc, char* argv[])
 			cfg->clipper_mhz = atof(argv[++i]);
 		else if (strcmp(a, "--clipper-mem") == 0 && more && (!strcmp(argv[i + 1], "window") || !strcmp(argv[i + 1], "mirror")))
 			cfg->clipper_mem = argv[++i];
+		else if (strcmp(a, "--clipper-clock") == 0 && more && (!strcmp(argv[i + 1], "base") || !strcmp(argv[i + 1], "oc")))
+			cfg->clipper_clock = !strcmp(argv[++i], "oc");
+		else if (strcmp(a, "--stats-band") == 0)
+			cfg->stats_band = true;
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
 		{
 			max_cycles = n;
@@ -407,6 +415,8 @@ int main(int argc, char* argv[])
 		max_cycles = 1000000000;
 
 	gc_set_cpu_core(core);
+	cfg->cpu_name = core == GC_CPU_JIT ? "jit" : core == GC_CPU_IRINT ? "irint"
+	                                                                  : "interp";
 
 	if (!gc_init())
 	{
