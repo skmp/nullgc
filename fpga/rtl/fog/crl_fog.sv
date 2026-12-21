@@ -507,17 +507,18 @@ module crl_fog #(
   // s15: exp2 r (r + (r >> 10)) >> 11
   logic [22:0] sq15;
   assign sq15 = {12'd0, s14_u} * {11'd0, s14_v};
-  logic [10:0] s15_u, s15_q;
+  // w: E's argument (r or exp2's) picked here , not in s16 (the table and its shift are s16's path)
+  logic [10:0] s15_u, s15_w;
   logic [2:0]  s15_ty;
   always_ff @(posedge clk) begin
     s15_ty <= s14_ty;
     s15_u  <= s14_u;
-    s15_q  <= sq15[21:11];
+    s15_w  <= s14_ty[0] ? sq15[21:11] : s14_u;
   end
 
   // s16: E(w) = exp(w & 255) >> (w >> 8)
   logic [10:0] w16;
-  assign w16 = s15_ty[0] ? s15_q : s15_u;
+  assign w16 = s15_w;
   logic [7:0]  s16_v;
   logic [10:0] s16_u;
   logic [2:0]  s16_ty;
