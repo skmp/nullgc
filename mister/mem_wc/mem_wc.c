@@ -13,12 +13,18 @@
  *                coherent w/ the fpga or w/ a mem_wc mapping of the same bytes : MEM_WC_IOC_MAINT does , on the
  *                caller's word (clean , inv , flush a range ; a batch an ioctl)
  *   MEM_WC_IOC_ABI    the abi (MEM_WC_ABI) , also /sys/module/mem_wc/parameters/abi
- *   MEM_WC_IOC_MAINT  the ranges (user va in a /dev/mem_wb mapping of the caller) in order : l1 by va (mcr , 32
- *                     byte lines , the ctr's) then the pl310 by phys (outer_*_range) ; inv and flush drop l1's lines
- *                     again after the pl310 (a prefetch in between)
+ *   MEM_WC_IOC_MAINT  the ranges (user va in a /dev/mem_wb mapping of the caller , MEM_WC_MAX_LEN bytes a batch at
+ *                     most) in order : l1 by va (mcr , 32 byte lines , the ctr's) then the pl310 by phys
+ *                     (outer_*_range) ; inv and flush drop l1's lines again after the pl310 (a prefetch in between) .
+ *                     l1 by the mapping's kernel alias (memremap , write-back ; the a9's d cache is pipt) , never by
+ *                     the caller's va (a PROT_NONE page there would fault in the kernel)
+ *   a /dev/mem_wb mapping going away (munmap , exit) flushes its range : no dirty line lands in the ddr3 later (the
+ *   next core's)
  *
- * like /dev/mem it maps any phys : root only (the node's mode) , phys_base / phys_size limit it :
- *   insmod mem_wc.ko phys_base=0x30000000 phys_size=0x06000000
+ * like /dev/mem it maps any phys : root only (the node's mode) . phys_base / phys_size limit both nodes , wb_base /
+ * wb_size /dev/mem_wb (the clipper window by default ; 0 : no cached mappings) :
+ *   insmod mem_wc.ko phys_base=0x30000000 phys_size=0x06000000 wb_base=0x30000000 wb_size=0x06000000
+ * build (the parameter , the .ko's "build=" modinfo) : the sources' hash , the launcher swaps a different one
  */
 
 #include <linux/module.h>
@@ -27,6 +33,8 @@
 #include <linux/mm.h>
 #include <linux/io.h>
 #include <linux/sched.h>
+#include <linux/slab.h>
+#include <linux/kref.h>
 #include <linux/uaccess.h>
 #include <asm/barrier.h>
 #include <asm/cputype.h>
@@ -39,17 +47,118 @@ module_param(phys_base, ulong, 0444);
 MODULE_PARM_DESC(phys_base, "if phys_size!=0, lowest physical address that may be mapped");
 module_param(phys_size, ulong, 0444);
 MODULE_PARM_DESC(phys_size, "if !=0, size of the single allowed physical window (bytes)");
+static unsigned long wb_base = 0x30000000;
+static unsigned long wb_size = 0x06000000;
+module_param(wb_base, ulong, 0444);
+MODULE_PARM_DESC(wb_base, "lowest physical address /dev/mem_wb may map");
+module_param(wb_size, ulong, 0444);
+MODULE_PARM_DESC(wb_size, "size of the range /dev/mem_wb may map (bytes, 0: none)");
 static int abi = MEM_WC_ABI;
 module_param(abi, int, 0444);
 MODULE_PARM_DESC(abi, "the ioctl abi (mem_wc_abi.h), read only");
+#ifndef MEM_WC_BUILD
+#define MEM_WC_BUILD "dev"
+#endif
+static char *build = MEM_WC_BUILD;
+module_param(build, charp, 0444);
+MODULE_PARM_DESC(build, "the sources' hash, read only");
+MODULE_INFO(build, MEM_WC_BUILD);
 
 /* the l1's line (ctr dminline) */
 static unsigned long line = 32;
+
+/* a /dev/mem_wb mapping's kernel alias , split / forked vmas share it (vm_private_data) */
+struct wb_map
+{
+	struct kref ref;
+	phys_addr_t pa;
+	size_t size;
+	u8 *kva;
+};
+
+static void wb_release(struct kref *k)
+{
+	struct wb_map *m = container_of(k, struct wb_map, ref);
+
+	memunmap(m->kva);
+	kfree(m);
+}
+
+/* l1 by the alias' va */
+static void l1_op(unsigned long a, unsigned long e, u32 op)
+{
+	if (op == MEM_WC_CLEAN)
+		for (; a < e; a += line)
+			asm volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(a) : "memory");
+	else if (op == MEM_WC_INV)
+		for (; a < e; a += line)
+			asm volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(a) : "memory");
+	else
+		for (; a < e; a += line)
+			asm volatile("mcr p15, 0, %0, c7, c14, 1" : : "r"(a) : "memory");
+	dsb(sy);
+}
+
+/* op on [pa , pa + n) (lines , inside m) , l1 then the pl310 , 1 mb at a time (a reschedule in between) */
+static void wb_op(struct wb_map *m, phys_addr_t pa, unsigned long n, u32 op)
+{
+	while (n)
+	{
+		unsigned long k = n > SZ_1M ? SZ_1M : n;
+		unsigned long a = (unsigned long)m->kva + (unsigned long)(pa - m->pa), e = a + k;
+
+		if (op == MEM_WC_CLEAN)
+		{
+			l1_op(a, e, MEM_WC_CLEAN);
+			outer_clean_range(pa, pa + k);
+		}
+		else if (op == MEM_WC_INV)
+		{
+			/* l1 first (a dirty line dropped can't be evicted into the l2 after it's invalidated) , the l2 , l1
+			 * again (a prefetch may have filled a line from the l2 in between) */
+			l1_op(a, e, MEM_WC_INV);
+			outer_inv_range(pa, pa + k);
+			l1_op(a, e, MEM_WC_INV);
+		}
+		else
+		{
+			l1_op(a, e, MEM_WC_FLUSH);
+			outer_flush_range(pa, pa + k);
+			l1_op(a, e, MEM_WC_INV);
+		}
+		pa += k;
+		n -= k;
+		if (n)
+			cond_resched();
+	}
+}
+
+static void wb_vm_open(struct vm_area_struct *vma)
+{
+	struct wb_map *m = vma->vm_private_data;
+
+	kref_get(&m->ref);
+}
+
+/* this vma's range flushed (the caller's dirty lines , before the ddr3 is someone else's) */
+static void wb_vm_close(struct vm_area_struct *vma)
+{
+	struct wb_map *m = vma->vm_private_data;
+
+	wb_op(m, (phys_addr_t)vma->vm_pgoff << PAGE_SHIFT, vma->vm_end - vma->vm_start, MEM_WC_FLUSH);
+	kref_put(&m->ref, wb_release);
+}
+
+static const struct vm_operations_struct wb_vm_ops = {
+	.open = wb_vm_open,
+	.close = wb_vm_close,
+};
 
 static int phys_map(struct vm_area_struct *vma, bool wc)
 {
 	size_t size = vma->vm_end - vma->vm_start;
 	phys_addr_t offset = (phys_addr_t)vma->vm_pgoff << PAGE_SHIFT;
+	struct wb_map *m;
 
 	if (offset + size < offset)
 		return -EINVAL;
@@ -59,9 +168,34 @@ static int phys_map(struct vm_area_struct *vma, bool wc)
 	if (!(vma->vm_flags & VM_SHARED))
 		return -EINVAL;
 	if (wc)
+	{
 		vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+		if (remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff, size, vma->vm_page_prot))
+			return -EAGAIN;
+		return 0;
+	}
+	/* cached : the window only (normal memory , not some device's registers) */
+	if (offset < wb_base || offset + size > (phys_addr_t)wb_base + wb_size)
+		return -EPERM;
+	m = kzalloc(sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return -ENOMEM;
+	m->kva = memremap(offset, size, MEMREMAP_WB);
+	if (!m->kva)
+	{
+		kfree(m);
+		return -ENOMEM;
+	}
+	kref_init(&m->ref);
+	m->pa = offset;
+	m->size = size;
 	if (remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff, size, vma->vm_page_prot))
+	{
+		wb_release(&m->ref);
 		return -EAGAIN;
+	}
+	vma->vm_private_data = m;
+	vma->vm_ops = &wb_vm_ops;
 	return 0;
 }
 
@@ -75,31 +209,12 @@ static int mem_wb_mmap(struct file *file, struct vm_area_struct *vma)
 	return phys_map(vma, false);
 }
 
-/* l1 by va , the caller's mapping (uaccess on : the domain pan keeps user pages from the kernel otherwise) */
-static void l1_op(unsigned long a, unsigned long e, u32 op)
-{
-	unsigned int ua = uaccess_save_and_enable();
-
-	if (op == MEM_WC_CLEAN)
-		for (; a < e; a += line)
-			asm volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(a) : "memory");
-	else if (op == MEM_WC_INV)
-		for (; a < e; a += line)
-			asm volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(a) : "memory");
-	else
-		for (; a < e; a += line)
-			asm volatile("mcr p15, 0, %0, c7, c14, 1" : : "r"(a) : "memory");
-	dsb(sy);
-	uaccess_restore(ua);
-}
-
-static const struct file_operations mem_wb_fops;
-
-/* one range , the mmap lock held (the vma stays) ; *v the last vma */
-static int maint_one(struct mm_struct *mm, struct vm_area_struct **v, const struct mem_wc_range *r)
+/* one range , the mmap lock held (the vma stays) ; *v the last vma , *left the batch's bytes still allowed */
+static int maint_one(struct mm_struct *mm, struct vm_area_struct **v, const struct mem_wc_range *r, u32 *left)
 {
 	unsigned long a, e;
 	phys_addr_t pa;
+	struct wb_map *m;
 	struct vm_area_struct *vma = *v;
 
 	if (r->op < MEM_WC_CLEAN || r->op > MEM_WC_FLUSH || r->va > ULONG_MAX || !r->len)
@@ -108,33 +223,21 @@ static int maint_one(struct mm_struct *mm, struct vm_area_struct **v, const stru
 	e = ((unsigned long)r->va + r->len + line - 1) & ~(line - 1);
 	if (e <= a)
 		return -EINVAL;
+	if (e - a > *left)
+		return -E2BIG;
 	if (!vma || a < vma->vm_start || e > vma->vm_end)
 	{
 		vma = vma_lookup(mm, a);
-		if (!vma || e > vma->vm_end || !vma->vm_file || vma->vm_file->f_op != &mem_wb_fops)
+		if (!vma || e > vma->vm_end || vma->vm_ops != &wb_vm_ops)
 			return -EFAULT;
 		*v = vma;
 	}
+	m = vma->vm_private_data;
 	pa = ((phys_addr_t)vma->vm_pgoff << PAGE_SHIFT) + (a - vma->vm_start);
-	if (r->op == MEM_WC_CLEAN)
-	{
-		l1_op(a, e, MEM_WC_CLEAN);
-		outer_clean_range(pa, pa + (e - a));
-	}
-	else if (r->op == MEM_WC_INV)
-	{
-		/* l1 first (a dirty line dropped can't be evicted into the l2 after it's invalidated) , the l2 , l1 again (a
-		 * prefetch may have filled a line from the l2 in between) */
-		l1_op(a, e, MEM_WC_INV);
-		outer_inv_range(pa, pa + (e - a));
-		l1_op(a, e, MEM_WC_INV);
-	}
-	else
-	{
-		l1_op(a, e, MEM_WC_FLUSH);
-		outer_flush_range(pa, pa + (e - a));
-		l1_op(a, e, MEM_WC_INV);
-	}
+	if (pa < m->pa || pa + (e - a) > m->pa + m->size)
+		return -EFAULT;
+	wb_op(m, pa, e - a, r->op);
+	*left -= e - a;
 	return 0;
 }
 
@@ -146,7 +249,7 @@ static long maint(struct mem_wc_batch __user *ub)
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma = NULL;
 	const struct mem_wc_range __user *ur;
-	u32 i = 0, k, n;
+	u32 i = 0, k, n, left = MEM_WC_MAX_LEN;
 	int err = 0;
 
 	if (copy_from_user(&b, ub, sizeof(b)))
@@ -165,7 +268,7 @@ static long maint(struct mem_wc_batch __user *ub)
 		mmap_read_lock(mm);
 		for (k = 0; k < n && !err; k++)
 		{
-			err = maint_one(mm, &vma, &r[k]);
+			err = maint_one(mm, &vma, &r[k], &left);
 			if (!err)
 				i++;
 		}
@@ -240,10 +343,11 @@ static int __init mem_wc_init(void)
 		return ret;
 	}
 	if (phys_size)
-		pr_info("mem_wc: abi %d , /dev/mem_wc + /dev/mem_wb , %lu byte lines , [0x%lx, 0x%lx)\n", abi, line,
-		        phys_base, phys_base + phys_size);
+		pr_info("mem_wc: abi %d build %s , /dev/mem_wc + /dev/mem_wb , %lu byte lines , [0x%lx, 0x%lx) , cached [0x%lx, 0x%lx)\n",
+		        abi, build, line, phys_base, phys_base + phys_size, wb_base, wb_base + wb_size);
 	else
-		pr_info("mem_wc: abi %d , /dev/mem_wc + /dev/mem_wb , %lu byte lines , unrestricted\n", abi, line);
+		pr_info("mem_wc: abi %d build %s , /dev/mem_wc + /dev/mem_wb , %lu byte lines , unrestricted , cached [0x%lx, 0x%lx)\n",
+		        abi, build, line, wb_base, wb_base + wb_size);
 	return 0;
 }
 
