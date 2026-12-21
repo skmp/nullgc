@@ -2,6 +2,7 @@
 //layout : the region's blocks in index order (block 0 the entry) , exit blocks (BF_EXIT : side exits) after them as
 //the cold part . every insn is 4 bytes and b / b<cc> reach +-32 MB (the whole tcb) , so one pass : a forward branch
 //is patched when its block is bound , a branch to the next block is dropped , b<cc> t , f w/ f next is one b<cc>
+#include "gc/mem/gmem.h"
 #include "a32.h"
 #include "a32_enc.h"
 #include "rt.h"
@@ -360,6 +361,73 @@ static void e_block(ectx& E, u32 b)
 	}
 }
 
+
+//evm_t's ram path inline (rt_call.cpp , gmem.h mem_ram_pa) : ea in r0 (a store's value in r1) , r2 r3 r12 free (the call
+//clobbers them anyway) . segments 0x0 0x8 0xC (0x51 >> (ea >> 29) & 1) , pa = ea & 0x1FFFFFFF , pa + n <= RAM_SIZE , then
+//one access at mem_base - pa + (4 - n) (the a32 target is le : ram byte reversed below r11 , no swaps) . the two misses
+//are the b<cc>s at fs[0] and fs[1] , bound to the call site by the caller
+static bool ram_fast(cbuf& c, u32 mop, u32* fs)
+{
+	u32 n, st = 0, sx = 0;
+	switch (mop)
+	{
+	case OP_ld8:
+		n = 1;
+		break;
+	case OP_ld16:
+		n = 2;
+		break;
+	case OP_ld16s:
+		n = 2;
+		sx = 1;
+		break;
+	case OP_ld32:
+		n = 4;
+		break;
+	case OP_st8:
+		n = 1;
+		st = 1;
+		break;
+	case OP_st16:
+		n = 2;
+		st = 1;
+		break;
+	case OP_st32:
+		n = 4;
+		st = 1;
+		break;
+	default:
+		return false;
+	}
+	a_shift(c, 3, A32_ARG0, AS_LSR, 29);
+	a_mov(c, 2, a_imm(0x51));
+	a_shiftr(c, 2, 2, AS_LSR, 3);
+	a_tst(c, 2, a_imm(1));
+	fs[0] = a_b_fwd(c, AC_EQ);
+	a_bic(c, 12, A32_ARG0, a_imm(0xE0000000));
+	a_add(c, 3, 12, a_imm(n));
+	a_cmp(c, 3, a_imm(RAM_SIZE));
+	fs[1] = a_b_fwd(c, AC_HI);
+	a_sub(c, 12, A32_BASE, a_reg(12));
+	s32 o = (s32)(4 - n);
+	if (st)
+	{
+		if (n == 4)
+			a_str(c, A32_ARG0 + 1, 12, o);
+		else if (n == 2)
+			a_strh(c, A32_ARG0 + 1, 12, o);
+		else
+			a_strb(c, A32_ARG0 + 1, 12, o);
+	}
+	else if (n == 4)
+		a_ldr(c, A32_ARG0, 12, o);
+	else if (n == 2)
+		sx ? a_ldrsh(c, A32_ARG0, 12, o) : a_ldrh(c, A32_ARG0, 12, o);
+	else
+		a_ldrb(c, A32_ARG0, 12, o);
+	return true;
+}
+
 static void e_node(ectx& E, u32 id)
 {
 	nfn& f = *E.f;
@@ -611,13 +679,24 @@ static void e_node(ectx& E, u32 id)
 				u32 at = k < mo.na ? (mo.at[k] == T_ANY ? n.ty : mo.at[k]) : (u32)T_I32;
 				a_movk(c, A32_ARG0 + k, kv(f, n.a[k]) & arg_mask(at));
 			}
+		//ram loads / stores : inline when the ea is ram (evm_t's test , mem_ram_pa) , the call site otherwise
+		u32 fs[2] = { 0, 0 }, fd = 0;
+		bool fast = ram_fast(c, mop, fs);
 		u32 l0 = c.len;
+		if (fast)
+		{
+			fd = a_b_fwd(c);
+			a_bind(c, fs[0]);
+			a_bind(c, fs[1]);
+		}
 		if (E.tmode)
 			e_site(E, id, 5, 0, 0, mop | (n.op == OP_a32_evcall ? (u32)n.ty : (u32)T_NONE) << 16, (u32)pw);
 		else
 			rt_a32_evcall(b, mop, (u32)pw, n.op == OP_a32_evcall ? (u32)n.ty : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id));
-		if (c.len - l0 > RT_A32_SITE_MAX && !c.oflow)
+		if (c.len - l0 > RT_A32_SITE_MAX + 4 && !c.oflow)
 			e_fail(E, "a call site past RT_A32_SITE_MAX", id);
+		if (fast)
+			a_bind(c, fd);
 		return;
 	}
 	}
