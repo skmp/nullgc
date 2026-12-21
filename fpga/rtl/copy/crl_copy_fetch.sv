@@ -58,23 +58,27 @@ module crl_copy_fetch
   logic [1:0][7:0]  slast;
   logic             mru;
 
-  // the strip's span
+  // the strip's span , registered (g moves in F_NXT , the span is read from F_CHK's second clock on)
   logic [11:0] xs;
-  logic [12:0] xm2;
-  logic [9:0]  fb0, fe0;
+  logic [9:0]  fb0;
   logic [4:0]  ca, cb;
   logic [2:0]  nb, n1;
-  always_comb begin
-    xs  = 12'(cfg.x0) + {2'd0, g, 4'd0};
-    xm2 = 13'(xs) - 13'd2;
-    if ($signed(xm2) < 0) fb0 = 10'd0;
-    else if (xm2 > 13'd639) fb0 = 10'd636;
-    else fb0 = {xm2[9:2], 2'b00};
-    fe0 = (xs + 12'd15 > 12'd639) ? 10'd639 : {xs[9:2] + 8'(xs[1:0] == 2'd0 ? 3 : 4), 2'b11};
-    ca  = fb0[9:5];
-    cb  = fe0[9:5];
-    nb  = 3'(fe0[9:2] - fb0[9:2] + 8'd1);
-    n1  = (ca == cb) ? nb : 3'(4'd8 - {1'b0, fb0[4:2]});
+  always_ff @(posedge clk) begin
+    logic [11:0] x;
+    logic [12:0] xm2;
+    logic [9:0]  b, e;
+    x   = 12'(cfg.x0) + {2'd0, g, 4'd0};
+    xm2 = 13'(x) - 13'd2;
+    if ($signed(xm2) < 0) b = 10'd0;
+    else if (xm2 > 13'd639) b = 10'd636;
+    else b = {xm2[9:2], 2'b00};
+    e   = (x + 12'd15 > 12'd639) ? 10'd639 : {x[9:2] + 8'(x[1:0] == 2'd0 ? 3 : 4), 2'b11};
+    xs  <= x;
+    fb0 <= b;
+    ca  <= b[9:5];
+    cb  <= e[9:5];
+    nb  <= 3'(e[9:2] - b[9:2] + 8'd1);
+    n1  <= (b[9:5] == e[9:5]) ? 3'(e[9:2] - b[9:2] + 8'd1) : 3'(4'd8 - {1'b0, b[4:2]});
   end
 
   // the rows of grid row i (13 bits signed before the EFB clamp)

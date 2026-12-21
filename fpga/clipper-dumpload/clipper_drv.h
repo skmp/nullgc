@@ -22,6 +22,10 @@ struct clipper_io
 	virtual u64 clk() = 0;
 	//the core's irq (f2h_irq[1]) up , within n clocks
 	virtual bool irq_wait(u32 n) = 0;
+	//the core's clock moved (clipper_set_clock) : clk / wait / irq_wait count at it
+	virtual void set_mhz(double)
+	{
+	}
 	bool board = false;//crl_board's registers (0x100-0x1FC) are there
 	u64 n_irq = 0;//interrupts taken
 };
@@ -56,6 +60,14 @@ bool clipper_soft_reset(clipper_drv* d);
 void clipper_ring_cmd(clipper_drv* d, const u32* w, u32 n);
 //the state line : STATUS , RPTR , WPTR , ERR_INFO , ERR_DATA , FENCE_DONE , PERF 0
 void clipper_diag(clipper_drv* d);
+//the core clock (crl_board's CLK , BOARD_REV 2 , BOARD.md 9.4) : sel 0 the base , 1 the overclock . khz : the clock's
+//kHz , 0 w/o a switch (an older bitstream , the sim)
+u32 clipper_clock_khz(clipper_drv* d, u32 sel);
+//the clock running : 0 / 1 , -1 w/o a switch
+int clipper_get_clock(clipper_drv* d);
+//CLK written , the switch awaited (crl_board_lw's switching bit : crl_core was reset , so the start registers again ,
+//the ring empty , RUN off) , the io's clock moved . false : no switch , or it never finished (50 ms)
+bool clipper_set_clock(clipper_drv* d, u32 sel);
 u64 clipper_ns();
 
 //the board : the lightweight bridge and the ddr3 window through /dev/mem (uncached : O_SYNC) or /dev/mem_wc (mister-utils'

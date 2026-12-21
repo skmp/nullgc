@@ -74,12 +74,26 @@ module altera_pll #(
   parameter fractional_vco_multiplier = "false", parameter reference_clock_frequency = "50.0 MHz",
   parameter operation_mode = "direct", parameter int number_of_clocks = 1,
   parameter output_clock_frequency0 = "100.0 MHz", parameter phase_shift0 = "0 ps", parameter int duty_cycle0 = 50,
+  parameter output_clock_frequency1 = "0 MHz", parameter phase_shift1 = "0 ps", parameter int duty_cycle1 = 50,
   parameter pll_type = "General", parameter pll_subtype = "General"
 ) (
   input logic rst, output logic [number_of_clocks-1:0] outclk, output logic locked, input logic fbclk,
   input logic refclk
 );
   assign {outclk, locked} = '0;
+endmodule
+module cyclonev_clkselect #(parameter lpm_type = "cyclonev_clkselect") (
+  input logic [3:0] inclk, input logic [1:0] clkselect, output logic outclk
+);
+  assign outclk = inclk[clkselect];
+endmodule
+module cyclonev_clkena #(
+  parameter clock_type = "auto", parameter ena_register_mode = "always enabled", parameter lpm_type = "cyclonev_clkena",
+  parameter ena_register_power_up = "high", parameter disable_mode = "low", parameter test_syn = "high"
+) (
+  input logic inclk, input logic ena, output logic enaout, output logic outclk
+);
+  assign {enaout, outclk} = {ena, inclk && ena};
 endmodule
 module altddio_out #(
   parameter extend_oe_disable = "OFF", parameter intended_device_family = "Cyclone V",

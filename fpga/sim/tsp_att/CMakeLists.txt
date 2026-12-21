@@ -4,7 +4,8 @@
 #tsp_att_dl : the divide lane alone
 set(tsp_att_rtl common/crl_fifo.sv tsp_att/crl_tsp_att_pkg.sv tsp_att/crl_tsp_att_smul.sv
 	tsp_att/crl_tsp_att_div.sv tsp_att/crl_tsp_att_start.sv tsp_att/crl_tsp_att_quad.sv tsp_att/crl_tsp_att_dl.sv
-	tsp_att/crl_tsp_att_tf.sv tsp_att/crl_tsp_att_tc.sv tsp_att/crl_tsp_att_mfifo.sv tsp_att/crl_tsp_att.sv)
+	tsp_att/crl_tsp_att_tf.sv tsp_att/crl_tsp_att_tc.sv tsp_att/crl_tsp_att_mfifo.sv tsp_att/crl_tsp_att.sv
+	common/crl_mlab.sv)
 crl_bench(tsp_att TOP crl_tsp_att RTL ${tsp_att_rtl} SRCS tsp_att_tb.cpp)
 crl_bench(tsp_att_d1 TOP crl_tsp_att RTL ${tsp_att_rtl} SRCS tsp_att_tb.cpp
 	VARGS -GDIV=1 -GPR_LAT=1 -GCTX=4 -GLG_SQ=1 -GLG_CF=2)

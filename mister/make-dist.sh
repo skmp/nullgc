@@ -4,7 +4,7 @@
 #env:
 #  RBF           the clipper-rtl-lite rbf (default /tmp/ngc-board-$USER/output_files/clipper.rbf ,
 #                fpga/board/de10nano/build.sh's output ; this never runs Quartus)
-#  CLIPPER_MHZ   the rbf's core clock , build.sh --clk (default 75) -> nullGC/clipper.mhz
+#  CLIPPER_MHZ   the rbf's core clock , build.sh --clk (default 100) -> nullGC/clipper.mhz
 #  MEM_WC_KO     optional mem_wc.ko (built against the MiSTer kernel , mister-utils/mem_wc , MIT)
 #  BUILD_DIR     build dir (default a temp dir , removed after)
 #  DIST_DIR      where the zip goes (default mister/dist , gitignored)
@@ -27,7 +27,7 @@ if [ $# -ne 1 ] || [ -z "$1" ]; then
 fi
 REL=$1
 RBF=${RBF:-/tmp/ngc-board-${USER:-$(id -un)}/output_files/clipper.rbf}
-CLIPPER_MHZ=${CLIPPER_MHZ:-75}
+CLIPPER_MHZ=${CLIPPER_MHZ:-100}
 MEM_WC_KO=${MEM_WC_KO:-}
 DIST_DIR=${DIST_DIR:-$ROOT/mister/dist}
 JOBS=${JOBS:-6}

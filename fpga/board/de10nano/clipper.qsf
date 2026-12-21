@@ -9,6 +9,8 @@ set_global_assignment -name VERILOG_FILE crl.v
 set_global_assignment -name SDC_FILE clipper.sdc
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
 set_global_assignment -name NUM_PARALLEL_PROCESSORS 4
+# crl_mlab's asynchronous reads: a read the clock after a write gets the new word
+set_global_assignment -name MLAB_ADD_TIMING_CONSTRAINTS_FOR_MIXED_PORT_FEED_THROUGH_MODE_SETTING_DONT_CARE ON
 set_global_assignment -name MIN_CORE_JUNCTION_TEMP 0
 set_global_assignment -name MAX_CORE_JUNCTION_TEMP 100
 set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS ON

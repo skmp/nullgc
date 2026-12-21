@@ -27,7 +27,7 @@ class CommandLineTests(Sandbox):
         n = self.paths["NULLGC_DIR"]
         self.assertEqual(L.nullgc_command(self.view(), GAME, "75", 1), [
             os.path.join(n, "nullGC_headless"), "--gx-backend", "clipper",
-            "--clipper-io", "hw", "--clipper-mhz", "75",
+            "--clipper-io", "hw", "--clipper-clock", "base",
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
@@ -37,10 +37,18 @@ class CommandLineTests(Sandbox):
         cmd = L.nullgc_command(self.view(GX_OPT="inline", CPU_OPT="irint"),
                                GAME, "62.5", 3)
         self.assertEqual(cmd[cmd.index("--pads") + 1], "3")
-        self.assertEqual(cmd[cmd.index("--clipper-mhz") + 1], "62.5")
+        self.assertNotIn("--clipper-mhz", cmd)
         self.assertIn("--gx-inline", cmd)
         self.assertEqual(cmd[cmd.index("--cpu") + 1], "irint")
         self.assertEqual(cmd[-2:], ["--disc", GAME])
+
+    def test_clipper_clock_and_stats(self):
+        cmd = L.nullgc_command(self.view(CLIPPER_CLOCK_OPT="oc",
+                                         STATS_OPT="on"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--clipper-clock") + 1], "oc")
+        self.assertIn("--stats-band", cmd)
+        cmd = L.nullgc_command(self.view(), GAME, "75", 1)
+        self.assertNotIn("--stats-band", cmd)
 
     def test_global_setting_reaches_the_game(self):
         store = L.open_store()
