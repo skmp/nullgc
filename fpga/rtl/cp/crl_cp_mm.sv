@@ -73,6 +73,15 @@ module crl_cp_mm #(
     for (int i = 0; i < NR; i++) rq_rdy[i] = rq_ok && sel == CW'(i);
   assign wq_rdy = fr && wq_v && (!wl0 || (idle_c && wq_vr));
 
+  // the clients' requests unpacked: sel picks by a mux (sv2v's packed index is a multiply by the width)
+  logic [27:0] rqa [NR];
+  logic [5:0]  rqn [NR];
+  always_comb
+    for (int i = 0; i < NR; i++) begin
+      rqa[i] = rq_a[i];
+      rqn[i] = rq_n[i];
+    end
+
   // the command : n = min(cn , 32 , beats to the 4 KB boundary)
   logic [8:0] to4k;
   logic [5:0] nc;
@@ -96,8 +105,8 @@ module crl_cp_mm #(
       end
     end
     if (tkr) begin
-      ca <= rq_a[sel];
-      cn <= rq_n[sel];
+      ca <= rqa[sel];
+      cn <= rqn[sel];
     end else if (cv && fr) begin
       ca[27:4] <= ca[27:4] + 24'(nc);
       cn <= cn - nc;
@@ -135,7 +144,7 @@ module crl_cp_mm #(
     end
   end
 
-  crl_fifo #(.W(CW + 6), .LG(4)) u_rf (.clk, .rst, .push(tkr), .d({sel, rq_n[sel]}), .full(rf_full),
+  crl_fifo #(.W(CW + 6), .LG(4)) u_rf (.clk, .rst, .push(tkr), .d({sel, rqn[sel]}), .full(rf_full),
     .pop(m_rv && rb + 6'd1 == rf_q[5:0]), .v(rf_v), .q(rf_q));
 
   always_ff @(posedge clk) begin
