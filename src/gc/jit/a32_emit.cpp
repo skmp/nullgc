@@ -363,10 +363,11 @@ static void e_block(ectx& E, u32 b)
 
 
 //evm_t's ram path inline (rt_call.cpp , gmem.h mem_ram_pa) : ea in r0 (a store's value in r1) , r2 r3 r12 free (the call
-//clobbers them anyway) . segments 0x0 0x8 0xC (0x51 >> (ea >> 29) & 1) , pa = ea & 0x1FFFFFFF , pa + n <= RAM_SIZE , then
+//clobbers them anyway) . the segments gmem_fast lets through (gmem_fast >> (ea >> 29) & 1 : 0x51 , 0x11 w/ the window's
+//two views , 0 while maintenance is queued ; tmode : 0x51) , pa = ea & 0x1FFFFFFF , pa + n <= RAM_SIZE , then
 //one access at mem_base - pa + (4 - n) (the a32 target is le : ram byte reversed below r11 , no swaps) . the two misses
 //are the b<cc>s at fs[0] and fs[1] , bound to the call site by the caller
-static bool ram_fast(cbuf& c, u32 mop, u32* fs)
+static bool ram_fast(cbuf& c, u32 mop, u32* fs, bool tmode)
 {
 	u32 n, st = 0, sx = 0;
 	switch (mop)
@@ -400,7 +401,15 @@ static bool ram_fast(cbuf& c, u32 mop, u32* fs)
 		return false;
 	}
 	a_shift(c, 3, A32_ARG0, AS_LSR, 29);
-	a_mov(c, 2, a_imm(0x51));
+	if (tmode)
+		a_mov(c, 2, a_imm(0x51));
+	else
+	{
+		u32 g = (u32)(uintptr_t)&gmem_fast;
+		a_movw(c, 2, g & 0xFFFF);
+		a_movt(c, 2, g >> 16);
+		a_ldr(c, 2, 2, 0);
+	}
 	a_shiftr(c, 2, 2, AS_LSR, 3);
 	a_tst(c, 2, a_imm(1));
 	fs[0] = a_b_fwd(c, AC_EQ);
@@ -681,7 +690,7 @@ static void e_node(ectx& E, u32 id)
 			}
 		//ram loads / stores : inline when the ea is ram (evm_t's test , mem_ram_pa) , the call site otherwise
 		u32 fs[2] = { 0, 0 }, fd = 0;
-		bool fast = ram_fast(c, mop, fs);
+		bool fast = ram_fast(c, mop, fs, E.tmode);
 		u32 l0 = c.len;
 		if (fast)
 		{

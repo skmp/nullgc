@@ -58,6 +58,12 @@ class CommandLineTests(Sandbox):
         self.assertIn("--gx-inline", cmd)
         self.assertEqual(cmd[cmd.index("--cpu") + 1], "jit")
 
+    def test_guest_ram_mirror(self):
+        cmd = L.nullgc_command(self.view(GRAM_OPT="mirror"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--clipper-mem") + 1], "mirror")
+        cmd = L.nullgc_command(self.view(GRAM_OPT="window"), GAME, "75", 1)
+        self.assertNotIn("--clipper-mem", cmd)
+
     def test_interp_has_no_cpu_arg(self):
         cmd = L.nullgc_command(self.view(CPU_OPT="interp"), GAME, "75", 1)
         self.assertNotIn("--cpu", cmd)
@@ -271,6 +277,62 @@ class MainTests(MainBase):
         self.assertTrue(os.path.isdir(self.paths["SAVES_DIR"]))
         self.assertEqual(read(os.path.join(self.paths["TMP_DIR"], "status")),
                          "3\n")
+
+    def mem_wc_launch(self, loaded=None, codes=None):
+        """A launch w/ mem_wc.ko (build abc123) in the release; loaded: None,
+        "old" (no build parameter), another build or "abc123"."""
+        self.quiet()
+        self.payload()
+        (self.fat / "nullGC" / "mem_wc.ko").write_bytes(
+            b"\x7fELF\0license=Dual MIT/GPL\0build=abc123\0parm=build:x\0")
+        sysm = Path(self.paths["MEM_WC_SYS"])
+        if loaded:
+            (sysm / "parameters").mkdir(parents=True)
+            (sysm / "parameters" / "abi").write_text("1\n")
+            if loaded != "old":
+                (sysm / "parameters" / "build").write_text(loaded + "\n")
+        f = Fakes(self, ui=self.pick, codes=codes)
+        self.assertEqual(f.main(), 0)
+        self.said = sys.stdout.getvalue()
+        self.cmds = f.cmds
+        return f.events[f.events.index("ui") + 1:
+                        f.events.index("run clipper-load clipper.rbf")]
+
+    def test_mem_wc_loaded(self):
+        self.assertEqual(self.mem_wc_launch(), ["run insmod mem_wc.ko"])
+        # /dev/mem_wb : the clipper window only
+        ins = [c for c in self.cmds if c[0] == "insmod"][0]
+        self.assertEqual(ins[2:], ["wb_base=0x30000000",
+                                   "wb_size=0x06000000"])
+
+    def test_older_mem_wc_swapped(self):
+        self.assertEqual(self.mem_wc_launch("old"),
+                         ["run rmmod mem_wc", "run insmod mem_wc.ko"])
+
+    def test_other_build_swapped(self):
+        self.assertEqual(self.mem_wc_launch("fff000"),
+                         ["run rmmod mem_wc", "run insmod mem_wc.ko"])
+
+    def test_our_mem_wc_kept(self):
+        self.assertEqual(self.mem_wc_launch("abc123"), [])
+
+    def test_busy_mem_wc_said(self):
+        self.assertEqual(self.mem_wc_launch(
+            "fff000", codes={("rmmod", "mem_wc"): 1}), ["run rmmod mem_wc"])
+        self.assertIn("mem_wc: the loaded module (build fff000) not unloaded",
+                      self.said)
+
+    def test_failed_insmod_said(self):
+        self.mem_wc_launch(codes={("insmod", "mem_wc.ko"): 1})
+        self.assertIn("mem_wc: insmod", self.said)
+        self.assertIn("failed (1): guest ram mirrored", self.said)
+
+    def test_no_mem_wc_in_the_release(self):
+        self.quiet()
+        self.payload()
+        f = Fakes(self, ui=self.pick)
+        self.assertEqual(f.main(), 0)
+        self.assertNotIn("run insmod mem_wc.ko", f.events)
 
     def test_failed_clipper_load_post(self):
         self.quiet()

@@ -220,7 +220,7 @@ Measured on a DE1-SoC (Cyclone V SE, DDR3 at 800 MT/s, same as the DE10-Nano), Q
 - The DDR3 is shared by both A9 cores (through L2), the L3 interconnect (DMA, peripherals) and the f2sdram ports [S 1].
 - **f2sdram is not cache coherent.** Coherent FPGA access goes through the FPGA-to-HPS bridge into the ACP only; Intel recommends ACP for small data and software-managed coherency for large data [S 5]. Consequences for nullGC:
   - Guest RAM (24 MB MEM1) must live at a physical address the f2sdram port can reach, in memory Linux does not use [U: exact reservation].
-  - If the CPU thread maps guest RAM cacheable (it must, for speed), every texture, TLUT and display list the FPGA reads must be cleaned from L1/L2 before the FPGA reads it, and every EFB-to-texture copy the FPGA writes into guest RAM must be invalidated in the CPU caches before the CPU reads it. The natural points are the GX sync points already planned (COMMANDS.md barriers). The cost of cleaning megabytes of L2 per frame is [M].
+  - If the CPU thread maps guest RAM cacheable (it must, for speed), every texture, TLUT and display list the FPGA reads must be cleaned from L1/L2 before the FPGA reads it, and every EFB-to-texture copy the FPGA writes into guest RAM must be invalidated in the CPU caches before the CPU reads it. The natural points are the GX sync points already planned (COMMANDS.md barriers). The cost of cleaning megabytes of L2 per frame is [M]. nullGC's window mode (DE10.md 3.1) does it where the guest's own cache ops are (dcbst / dcbf / dcbi, batched at `sync` and before each doorbell), as a GameCube needs them for its own non-coherent GP.
   - polly2 cleared (flushed) its own texture caches at every render start, because it had no other coherency [S 14].
 - MiSTer address map: the wiki recommends cores set the top four address bits to 3, i.e. use 0x30000000-0x3FFFFFFF, because writes elsewhere can crash Linux [S 20]. `ascal` uses 0x20000000 + 8 MB [S 6]. A forum post says Linux frame buffers sit at the 512 MB boundary [U 21]. The memory map in COMMANDS.md should place guest RAM and any FPGA-owned DDR3 region in 0x30000000-0x3FFFFFFF until the kernel's reservation is confirmed [U].
 - The dynarec design asks for a 1 GB contiguous virtual window for guest addressing (`docs/dynarec/DESIGN.md`); that is virtual and does not conflict with a 24 MB physical region for MEM1, but both must be checked together on the MiSTer kernel [U].
@@ -441,7 +441,10 @@ update `touch`, is fixed at the source: its variable is set before the loop; the
   every 1.3 s (a monitor plugged in later is set up within that). polly2 did this from the ARM over the HPS I2C
   (minicast); the FPGA owning the bus needs no Linux side tool. The values are from the ADV7513 programming guide,
   not yet checked on the board [U].
-- **Caches:** the ring, arenas and the readback through uncached `/dev/mem` mappings (COMMANDS.md 12.2).
+- **Caches:** the ring, arenas and the readback through uncached `/dev/mem` mappings (COMMANDS.md 12.2). nullGC's
+  window mode (DE10.md 3.1) maps guest RAM's 24 MB cached (`/dev/mem_wb`) and write combining (`/dev/mem_wc`) through
+  its `mem_wc.ko` and cleans / invalidates L1 and the PL310 by range where the guest's dcbst / dcbf / dcbi say;
+  the mirror mode keeps the uploads and read backs.
 - **Running a test:** `clipper-dumpload` (`fpga/clipper-dumpload`), with `--mhz` set to the clock the bitstream was built for (75 by default, `build.sh --clk`): its timeouts and clock counts come from the wall clock.
 
 ### 9.7 Open

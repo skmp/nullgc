@@ -5,7 +5,8 @@
 #  RBF           the clipper-rtl-lite rbf (default /tmp/ngc-board-$USER/output_files/clipper.rbf ,
 #                fpga/board/de10nano/build.sh's output ; this never runs Quartus)
 #  CLIPPER_MHZ   the rbf's core clock , build.sh --clk (default 75) -> nullGC/clipper.mhz
-#  MEM_WC_KO     optional mem_wc.ko (built against the MiSTer kernel , mister-utils/mem_wc , MIT)
+#  MEM_WC_KO     mem_wc.ko (mister/mem_wc/build.sh : against the MiSTer kernel , MIT) , default mister/mem_wc/mem_wc.ko
+#                when it's there ; none : guest ram mirrored on the board (DE10.md 3.1)
 #  BUILD_DIR     build dir (default a temp dir , removed after)
 #  DIST_DIR      where the zip goes (default mister/dist , gitignored)
 #  JOBS          build jobs (default 6)
@@ -28,6 +29,9 @@ fi
 REL=$1
 RBF=${RBF:-/tmp/ngc-board-${USER:-$(id -un)}/output_files/clipper.rbf}
 CLIPPER_MHZ=${CLIPPER_MHZ:-75}
+if [ -z "${MEM_WC_KO+x}" ] && [ -f "$ROOT/mister/mem_wc/mem_wc.ko" ]; then
+	MEM_WC_KO=$ROOT/mister/mem_wc/mem_wc.ko
+fi
 MEM_WC_KO=${MEM_WC_KO:-}
 DIST_DIR=${DIST_DIR:-$ROOT/mister/dist}
 JOBS=${JOBS:-6}
@@ -43,6 +47,12 @@ die() {
 [ -f "$RBF" ] || die "RBF $RBF missing (fpga/board/de10nano/build.sh makes it)"
 [[ $CLIPPER_MHZ =~ ^[0-9]{1,3}(\.[0-9]+)?$ ]] || die "CLIPPER_MHZ '$CLIPPER_MHZ' is not a clock in MHz"
 [ -z "$MEM_WC_KO" ] || [ -f "$MEM_WC_KO" ] || die "MEM_WC_KO $MEM_WC_KO missing"
+#nullGC's (the abi parameter , the build the launcher compares) , for a MiSTer kernel
+if [ -n "$MEM_WC_KO" ]; then
+	grep -aq "vermagic=[0-9.]*-MiSTer " "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : no -MiSTer vermagic"
+	grep -aq "parm=abi:" "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : not nullGC's mem_wc (mister/mem_wc , no abi parameter)"
+	grep -aq "build=[0-9a-f]" "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : an older nullGC mem_wc (no build , rebuild it)"
+fi
 ARM_TC=
 for d in "$HOME/toolchains" /opt; do
 	if [ -x "$d/$TC/bin/arm-none-linux-gnueabihf-gcc" ]; then
@@ -74,7 +84,7 @@ echo "  nullGC_headless  armhf , glibc dynamic , $ROOT (cmake/toolchains/armhf-m
 echo "  clipper-load     make -C fpga/board/de10nano"
 echo "  nullGC           $NGC_VER ($NGC_COMMIT)"
 echo "  clipper.rbf      $RBF , $CLIPPER_MHZ MHz"
-echo "  mem_wc.ko        ${MEM_WC_KO:-(none)}"
+echo "  mem_wc.ko        ${MEM_WC_KO:-(none : guest ram mirrored)}${MEM_WC_KO:+ , $(grep -ao 'vermagic=[^[:cntrl:]]*' "$MEM_WC_KO" | head -1)}"
 if [ $DRY = 1 ]; then
 	echo "make-dist: dry run , inputs ok"
 	exit 0

@@ -89,6 +89,8 @@ static void usage()
 	printf("                      on arm) , tape:file (the commands as a golden vector file)\n");
 #endif
 	printf("  --clipper-mhz f     the core's clock in MHz for the board's timeouts (default 75)\n");
+	printf("  --clipper-mem m     guest ram : window (in the core's ddr3 , mem_wc.ko's cached + write combining views ,\n");
+	printf("                      the default on hw when it's loaded) or mirror (uploads , read backs ; the default else)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
 	printf("  --wav file          write the audio output there\n");
 }
@@ -301,6 +303,8 @@ int main(int argc, char* argv[])
 			cfg->clipper_io = argv[++i];
 		else if (strcmp(a, "--clipper-mhz") == 0 && more && atof(argv[i + 1]) > 0)
 			cfg->clipper_mhz = atof(argv[++i]);
+		else if (strcmp(a, "--clipper-mem") == 0 && more && (!strcmp(argv[i + 1], "window") || !strcmp(argv[i + 1], "mirror")))
+			cfg->clipper_mem = argv[++i];
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
 		{
 			max_cycles = n;

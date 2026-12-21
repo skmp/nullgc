@@ -52,9 +52,11 @@ INLINE u16 ls_bswap16(u32 v)
 	return (u16)(((v >> 8) & 0xFF) | ((v & 0xFF) << 8));
 }
 
-//icbi , the dynarec drops the translations of the line (ram only , nothing else is translated from)
+//icbi , the dynarec drops the translations of the line (ram only , nothing else is translated from) ; the queued
+//maintenance runs (a dcbi before it : the fetch reads what's below)
 INLINE void ls_icbi_hook(u32 ea)
 {
+	gmem_cm_flush();
 	u32 pa = mem_ram_pa(ea & ~31u, 32);
 	if (pa != 0xFFFFFFFF)
 		cpu_code_inval(pa, 32);

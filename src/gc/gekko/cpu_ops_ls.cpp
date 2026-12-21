@@ -578,7 +578,8 @@ cpu_op(stfiwx)
 	WriteMem32(ea, (u32)ls_ps0_bits(ofS));
 }
 
-//cache ops , no cache model , ram is always coherent
+//cache ops , no cache model : ram is always coherent , but w/ two views of it (gmem.h , the clipper's window) dcbst
+//dcbf dcbi queue the host's maintenance , sync runs it
 //dcbz 0 1 1 1 1 1 0 0 0 0 0 A B 1 1 1 1 1 1 0 1 1 0 0
 //zeroes the 32 byte line , 0xC (cache inhibited bat) -> alignment exception (750cl)
 cpu_op(dcbz)
@@ -592,7 +593,7 @@ cpu_op(dcbz)
 	u32 la = ea & ~31;
 	u32 pa = mem_ram_pa(la, 32);
 	if (pa != 0xFFFFFFFF)
-		g_fill(pa, 0, 32);
+		g_zline(pa);
 	else if (l2c_window(la) && l2c_enabled())
 		l2c_zero_line(la);
 	else
@@ -628,11 +629,15 @@ cpu_op(dcbz_l)
 //dcbst 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 0 1 1 0 1 1 0 0
 cpu_op(dcbst)
 {
+	if (gmem_cm_fn)
+		gmem_cm_ea(ea_x, GMEM_CM_CLEAN);
 }
 
 //dcbf 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 1 0 1 0 1 1 0 0
 cpu_op(dcbf)
 {
+	if (gmem_cm_fn)
+		gmem_cm_ea(ea_x, GMEM_CM_FLUSH);
 }
 
 //dcbtst 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 1 1 1 1 0 1 1 0 0
@@ -646,11 +651,13 @@ cpu_op(dcbt)
 }
 
 //dcbi 0 1 1 1 1 1 0 0 0 0 0 A B 0 1 1 1 0 1 0 1 1 0 0
-//supervisor , would drop dirty data , ram is never stale here
+//supervisor , would drop dirty data , ram is never stale here (but the host's lines of the cached view are)
 cpu_op(dcbi)
 {
 	if (priv_check())
 		return;
+	if (gmem_cm_fn)
+		gmem_cm_ea(ea_x, GMEM_CM_INV);
 }
 
 //icbi 0 1 1 1 1 1 0 0 0 0 0 A B 1 1 1 1 0 1 0 1 1 0 0
@@ -670,9 +677,10 @@ cpu_op(isync)
 }
 
 //sync 0 1 1 1 1 1 0 0 0 L L 0 0 0 0 0 0 0 0 0 0 1 0 0 1 0 1 0 1 1 0 0
-//l (later isas' lwsync/ptesync) is ignored , sdl2's spinlock issues lwsync on gc
+//l (later isas' lwsync/ptesync) is ignored , sdl2's spinlock issues lwsync on gc . the queued maintenance runs
 cpu_op(sync)
 {
+	gmem_cm_flush();
 }
 
 //segment registers , supervisor , stored only (no translation in phase 2)

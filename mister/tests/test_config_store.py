@@ -24,6 +24,7 @@ class ConfigStoreTests(Sandbox):
         self.assertEqual(flat["nullgc.GxThread"], "threaded")
         self.assertEqual(flat["nullgc.Pads"], "auto")
         self.assertEqual(flat["nullgc.Overclock"], "off")
+        self.assertEqual(flat["nullgc.GuestRam"], "window")
 
     def test_unreadable_store_starts_over(self):
         import os
@@ -149,7 +150,8 @@ class ConfigStoreTests(Sandbox):
         store = self.open()
         g = L.global_view(store)
         for opt, val in ((L.CPU_OPT, "irint"), (L.GX_OPT, "inline"),
-                         (L.PADS_OPT, "4"), (L.OVERCLOCK_OPT, "on")):
+                         (L.PADS_OPT, "4"), (L.OVERCLOCK_OPT, "on"),
+                         (L.GRAM_OPT, "mirror")):
             L.set_option_value(g, opt, val)
         g.add_section("input0")
         g.set("input0", "DeviceId", "x")
@@ -158,6 +160,7 @@ class ConfigStoreTests(Sandbox):
         flat = self.reopen().global_flat()
         self.assertEqual(flat["nullgc.Cpu"], "jit")
         self.assertEqual(flat["nullgc.Overclock"], "off")
+        self.assertEqual(flat["nullgc.GuestRam"], "window")
         self.assertFalse(any(k.startswith("input") for k in flat))
 
     def test_bad_value_reads_as_default(self):

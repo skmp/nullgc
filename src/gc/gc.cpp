@@ -90,6 +90,8 @@ void gc_reset(u32 reset_vector)
 {
 	gx_stop();
 	sched_reset();
+	//the hle ipl's stores (mem_reset's fill too) : the cpu's , the cached view (gmem.h)
+	gmem_ipl_begin();
 	mem_reset();
 	cpu->reset(reset_vector);
 
@@ -113,6 +115,7 @@ void gc_reset(u32 reset_vector)
 
 	//after everything is ready , boot the bootrom (fake one here , just inits regs/mem/spr/mmr)
 	bootrom_fakeboot();
+	gmem_ipl_end();
 
 	gx_start();
 }

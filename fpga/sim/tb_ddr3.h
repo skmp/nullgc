@@ -48,6 +48,9 @@ struct tb_ddr3
 	u64 now = 0, rs;
 	double tok = 1;
 	std::unordered_map<u64, std::vector<u8>> pg;//64 kb pages
+	//a range held outside (nullGC_clipsim's window mode : guest ram's bytes , ext_set) , 64 kb pages
+	u8* ext = 0;
+	u64 ext_lo = 0, ext_n = 0;
 	std::deque<burst> q;
 	u64 last_t = 0;
 	//the write burst being taken
@@ -75,9 +78,17 @@ struct tb_ddr3
 			fprintf(stderr, "tb_ddr3: clock %llu : %s\n", (unsigned long long)now, what);
 	}
 
+	void ext_set(u8* p, u64 lo, u64 n)
+	{
+		ext = p;
+		ext_lo = lo;
+		ext_n = n;
+	}
 	//bytes , for the bench . unwritten bytes read 0xA5 (counted in poison by the port)
 	u8* page(u64 a, bool mk)
 	{
+		if (ext && a - ext_lo < ext_n)
+			return ext + ((a & ~0xFFFFull) - ext_lo);
 		auto it = pg.find(a >> 16);
 		if (it != pg.end())
 			return it->second.data();

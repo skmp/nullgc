@@ -147,7 +147,7 @@ void ev_dcbz(u64* r, const u64* a, u32 aux)
 	u32 la = ea & ~31;
 	u32 pa = mem_ram_pa(la, 32);
 	if (pa != 0xFFFFFFFF)
-		g_fill(pa, 0, 32);
+		g_zline(pa);
 	else if (l2c_window(la) && l2c_enabled())
 		l2c_zero_line(la);
 	else
