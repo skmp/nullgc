@@ -2014,13 +2014,18 @@ make and on local retail vectors, 0 mismatches; a few pipeline stages move the c
 | + the MLABs of crl_tev | 35,626 (85%) | 46,001 | 416 | 30 | 79.5 MHz (cp_st -> cp_mm) |
 | + no index DSPs , the retimes above | 32,959 (79%) | 43,060 | 415 | 20 | 95.3 MHz (fog , copy) |
 | + fog , copy_xfb / fetch | 32,658 (78%) | 43,011 | 415 | 20 | 92.8 MHz (mem -> cp_mm 9.5 ns route , copy_rf) |
-| + crl_fifo MLABs , cp_mm's read beats registered | 33,423 (80%) | 42,405 | 388 | 20 | **95.9 MHz** (`results/de10.txt`) |
+| + crl_fifo MLABs , cp_mm's read beats registered | 33,423 (80%) | 42,405 | 388 | 20 | 95.9 MHz |
+| + the clock switch and the stats band (BOARD.md 9.4) , the TLUT copies' write registers dont_merge | 32,981 (79%) | 43,992 | 372 | 20 | 97.5 MHz (f2sdram -> the TLUT's write address) |
+| + cp's TLUT address / data w/o the memory's ready | 32,895 (78%) | 43,843 | 372 | 20 | **101.0 MHz** , closes (`results/de10.txt`) |
 
-The last fit fails 100 MHz by 0.43 ns at one corner (0.09 at the slowest): the TLUT's registered write address,
+The 95.9 MHz fit failed 100 MHz by 0.43 ns at one corner (0.09 at the slowest): the TLUT's registered write address,
 which Quartus keeps as one register for the 4 copies (`g_c[3].w_a` feeding copy 0's block; the copies need
 their own: a dont_merge / preserve, not tried), then copy_walk's y5 adder (+0.09), cp's wait state from
 tex_l1 fill / tex_addr (+0.06 .. +0.3). Hold: -0.007 ns, crl_fifo u_lq's write pointer into its MLAB (the fitter's
-hold fixing at one corner). The other clocks: hdmi 183 MHz, aud 133, clk50 148.
+hold fixing at one corner). The other clocks: hdmi 183 MHz, aud 133, clk50 148. The TLUT's registers kept apart
+moved the worst path to the F2SDRAM read data through cp's TLUT write select (the select waited for the memory's
+ready); w/ only the enable waiting, 100 MHz closes on every corner (setup 0.102 ns at slow 0 C, hold 0.092 ns at
+fast 0 C; worst paths cp_reg's `ctrl` and copy_fetch's `u_lr` read address; BOARD.md 9.4).
 
 ## 10. What comes from polly2-rtl
 

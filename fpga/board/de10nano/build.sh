@@ -4,7 +4,7 @@
 #.qpf) in the build dir , quartus_sh --flow compile , the rbf (quartus_cpf , compressed : the de10-nano's msel) ,
 #then each corner's worst slack per clock (setup , hold , recovery , removal) , the clocks' fmax and the
 #unconstrained paths
-#  build.sh [--clk "75.0 MHz"] [--oc "105.0 MHz"] [--seed n] [--report] [-o dir]
+#  build.sh [--clk "100.0 MHz"] [--oc "140.0 MHz"] [--seed n] [--report] [-o dir]
 #--clk : the base core clock (crl_de10's CLK_FREQ , altera_pll's form , the one the sdc signs off) . --oc : the
 #overclock , the pll's second output (CLK_OC , never timing closed ; default the base * 1.4 , rounded to what one vco
 #makes w/ the base : 50 MHz * m / n in 600-1300 MHz , both outputs vco / c) . --seed : the fitter's seed (1) . --report : the
@@ -14,7 +14,7 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-clk="75.0 MHz"
+clk="100.0 MHz"
 seed=1
 report=0
 oc=
