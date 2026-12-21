@@ -1,6 +1,6 @@
-//rt : tcb (rwx in .text) , stubs , dispatcher entry (rt.h) . owner : rt module
-//the stubs are emitted at tcb offset 0 by the x86-64 encoder (no asm file) and survive flushes . translated code runs
-//on the frame the enter stub builds , stubs call C through `mov rax , imm64 ; call rax` (any tcb placement)
+//rt : tcb (rwx in .text) , dispatcher entry (rt.h) . owner : rt module
+//the stubs (rt_host_stubs : rt_x64.cpp , rt_a32.cpp) are emitted at tcb offset 0 by the host's encoder (no asm file)
+//and survive flushes . translated code runs on the frame the enter stub builds
 #include "rt.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
@@ -10,7 +10,9 @@ rt_stats rt_st;
 #if NGC_JIT_HOST
 #include <sys/mman.h>
 
-//24 MB of int3 in .text (sec. 14.1 , owner decision) , page aligned , remapped rwx at init
+//24 MB in .text (sec. 14.1 , owner decision) , page aligned , remapped rwx at init : int3 on x86-64 , udf on A32
+//(`@` starts a comment there : %progbits)
+#if NGC_JIT_X64
 asm(".pushsection .text.ngc_rt_tcb,\"ax\",@progbits\n"
     ".balign 4096\n"
     ".globl ngc_rt_tcb\n"
@@ -18,106 +20,42 @@ asm(".pushsection .text.ngc_rt_tcb,\"ax\",@progbits\n"
     "ngc_rt_tcb:\n"
     ".fill 25165824,1,0xCC\n"
     ".popsection\n");
+static_assert((RT_ALLOC & 15) == 8, "pushes + the allocation keep rsp 16 aligned");
+#else
+asm(".pushsection .text.ngc_rt_tcb,\"ax\",%progbits\n"
+    ".balign 4096\n"
+    ".globl ngc_rt_tcb\n"
+    ".hidden ngc_rt_tcb\n"
+    "ngc_rt_tcb:\n"
+    ".fill 6291456,4,0xE7F000F0\n"
+    ".popsection\n");
+static_assert((RT_A32_ALLOC & 7) == 0, "sp stays 8 aligned");
+//b / bl between any two tcb addresses reach (+-32 MB)
+static_assert(RT_TCB_SIZE <= (32u << 20) - 8, "the tcb in b / bl reach");
+#endif
 extern "C" u8 ngc_rt_tcb[];
 static_assert(RT_TCB_SIZE == 25165824, "the .fill above");
-static_assert((RT_ALLOC & 15) == 8, "pushes + the allocation keep rsp 16 aligned");
 
 rt_glob rt;
 static u8* tcb_map;//the mmap fallback
 
-//mov rax , fn ; call rax
-static void call_c(cbuf& c, const void* fn)
+void rt_iflush(const u8* p, u32 n)
 {
-	x_mov_ri(c, 64, X_RAX, (u64)(uintptr_t)fn);
-	x_call_r(c, X_RAX);
-}
-//rax : go on there , 0 : back to C
-static void leave(cbuf& c)
-{
-	x_test(c, 64, X_RAX, X_RAX);
-	x_jcc(c, XC_E, (u64)(uintptr_t)rt.s_toc);
-	x_jmp_r(c, X_RAX);
-}
-static u8* here(cbuf& c)
-{
-	//16 aligned entries
-	while (c.len & 15)
-		x_int3(c);
-	return c.p + c.len;
-}
-//movdqu [rsp + d] , xmm n
-static void st_xmm(cbuf& c, u32 n, s32 d)
-{
-	cb_u8(c, 0xF3);
-	if (n >= 8)
-		cb_u8(c, 0x44);
-	cb_u8(c, 0x0F);
-	cb_u8(c, 0x7F);
-	cb_u8(c, 0x84 | ((n & 7) << 3));
-	cb_u8(c, 0x24);
-	cb_u32(c, (u32)d);
+#if NGC_JIT_A32
+	__builtin___clear_cache((char*)p, (char*)p + n);
+#endif
+	u32 i = (u32)(rt_st.iflush++ % RT_NFL);
+	rt.fl_lo[i] = (u32)(p - rt.tcb);
+	rt.fl_hi[i] = (u32)(p + n - rt.tcb);
 }
 
-static void stubs_emit()
+bool rt_iflushed(u32 lo, u32 hi)
 {
-	cbuf c;
-	cb_init(c, rt.tcb, 64 * 1024, (u64)(uintptr_t)rt.tcb);
-	static const u8 csave[6] = { X_RBX, X_RBP, X_R12, X_R13, X_R14, X_R15 };
-	//to C : drop the frame , callee saved regs , ret (the C caller reads rt.reason / rt.ek)
-	rt.s_toc = here(c);
-	x_alu_ri(c, XA_ADD, 64, X_RSP, RT_ALLOC);
-	for (u32 i = 6; i-- > 0;)
-		x_pop(c, csave[i]);
-	x_ret(c);
-	//enter(base , code) : the frame , r15 = mem_base , jmp code
-	rt.s_enter = here(c);
-	for (u32 i = 0; i < 6; i++)
-		x_push(c, csave[i]);
-	x_alu_ri(c, XA_SUB, 64, X_RSP, RT_ALLOC);
-	x_mov(c, 64, X_R15, X_RDI);
-	x_jmp_r(c, X_RSI);
-	//exits : call stub_link ; record (the return address)
-	rt.s_link = here(c);
-	x_pop(c, X_RDI);
-	call_c(c, (const void*)rt_c_link);
-	leave(c);
-	//indirect exits : ctx.pc set , edi = kind
-	rt.s_disp = here(c);
-	call_c(c, (const void*)rt_c_disp);
-	leave(c);
-	//a call record asked to leave (exception , smc) : C set pc , time , the kind
-	rt.s_cont = here(c);
-	call_c(c, (const void*)rt_c_cont);
-	leave(c);
-	//timeout tails : call stub_timeout ; record . every register into the save area first (smaps)
-	rt.s_time = here(c);
-	for (u32 r = 0; r < 16; r++)
-		if (r != X_RSP)
-			x_st(c, 64, xm_b(X_RSP, 8 + RT_SAVE_OFS + 8 * r), r);
-	for (u32 r = 0; r < 16; r++)
-		st_xmm(c, r, 8 + RT_SAVE_OFS + 16 * 8 + 16 * r);
-	x_pop(c, X_RDI);
-	x_mov(c, 64, X_RSI, X_RSP);
-	call_c(c, (const void*)rt_c_time);
-	leave(c);
-	//entry check failed : call stub_stale ; record
-	rt.s_stale = here(c);
-	x_pop(c, X_RDI);
-	call_c(c, (const void*)rt_c_stale);
-	leave(c);
-	//veneers to the call records' C side , for blocks out of rel32 reach of it (the mmap fallback) : jmp [rip+0]
-	const void* vf[3] = { (const void*)rt_c_ev, (const void*)rt_c_evt, (const void*)rt_c_call };
-	for (u32 i = 0; i < 3; i++)
-	{
-		rt.v_call[i] = here(c);
-		cb_u8(c, 0xFF);
-		cb_u8(c, 0x25);
-		cb_u32(c, 0);
-		cb_u64(c, (u64)(uintptr_t)vf[i]);
-	}
-	here(c);
-	verify(!c.oflow);
-	rt.stub_end = (c.len + 4095) & ~4095u;
+	u32 n = rt_st.iflush < RT_NFL ? (u32)rt_st.iflush : RT_NFL;
+	for (u32 i = 0; i < n; i++)
+		if (rt.fl_lo[i] <= lo && hi <= rt.fl_hi[i])
+			return true;
+	return false;
 }
 
 static void* map_rw(u64 n)
@@ -140,7 +78,8 @@ bool rt_init()
 	const char* fm = getenv("NGC_RT_MMAP");
 	if ((fm && *fm && *fm != '0') || mprotect(t, RT_TCB_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
 	{
-		//no rwx .text (selinux execmod , ..) : an rwx mapping , C is reached through the stubs / the veneer
+		//no rwx .text (selinux execmod , ..) : an rwx mapping , C is reached through the stubs / the veneer (x64) /
+		//movw , movt ; blx (A32)
 		void* p = mmap(0, RT_TCB_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (p == MAP_FAILED)
 		{
@@ -168,7 +107,8 @@ bool rt_init()
 		rt_term();
 		return false;
 	}
-	stubs_emit();
+	rt_host_stubs();
+	rt_iflush(rt.tcb, rt.stub_end);
 	rt.used = rt.stub_end;
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;
 	rt.maxng = 1;
@@ -185,7 +125,7 @@ void rt_term()
 	if (!rt.ready || --rt.refs)
 		return;
 	if (rt_st.blocks)
-		ngc_log("rt : %llu blocks , %llu KB tcb , %llu flushes , %llu links , %llu unlinks , %llu retired (%llu stale , %llu smc) , %llu runs , %llu timeouts , %llu misses , %llu calls , %llu invals , %llu icfi", (unsigned long long)rt_st.blocks, (unsigned long long)(rt_st.tcb_used >> 10), (unsigned long long)rt_st.flushes, (unsigned long long)rt_st.links, (unsigned long long)rt_st.unlinks, (unsigned long long)rt_st.retired, (unsigned long long)rt_st.stale, (unsigned long long)rt_st.smc, (unsigned long long)rt_st.runs, (unsigned long long)rt_st.timeouts, (unsigned long long)rt_st.misses, (unsigned long long)rt_st.calls, (unsigned long long)rt_st.invals, (unsigned long long)rt_st.icfi);
+		ngc_log("rt : %llu blocks , %llu KB tcb , %llu flushes , %llu links , %llu unlinks , %llu retired (%llu stale , %llu smc) , %llu runs , %llu timeouts , %llu misses , %llu calls , %llu invals , %llu icfi , %llu iflush", (unsigned long long)rt_st.blocks, (unsigned long long)(rt_st.tcb_used >> 10), (unsigned long long)rt_st.flushes, (unsigned long long)rt_st.links, (unsigned long long)rt_st.unlinks, (unsigned long long)rt_st.retired, (unsigned long long)rt_st.stale, (unsigned long long)rt_st.smc, (unsigned long long)rt_st.runs, (unsigned long long)rt_st.timeouts, (unsigned long long)rt_st.misses, (unsigned long long)rt_st.calls, (unsigned long long)rt_st.invals, (unsigned long long)rt_st.icfi, (unsigned long long)rt_st.iflush);
 	gmem_code_clear();
 	gmem_dirty_drain(0);
 #define UNMAP(n, cnt)                                \
