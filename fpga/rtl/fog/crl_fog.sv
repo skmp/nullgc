@@ -113,7 +113,9 @@ module crl_fog #(
   logic [19:0]     m_b [4];
   logic [3:0][3:0] r_bh;
   logic [19:0]     m_a [4], m_c [4];
-  logic [11:0]     m_klo [32], m_khi [32];
+  // the range table: async reads, MLABs (Quartus: registers w/o the ramstyle)
+  (* ramstyle = "MLAB, no_rw_check" *) logic [11:0] m_klo [32];
+  (* ramstyle = "MLAB, no_rw_check" *) logic [11:0] m_khi [32];
   logic [3:0][4:0] r_sh;
   logic [3:0][3:0] r_ty;
   always_ff @(posedge clk) begin

@@ -50,7 +50,7 @@ module crl_isp_hsr_cut #(
   output logic            busy   // a buffer or marker in k0 .. k3
 );
   // ------------------------------------------------------------------------------------------------ k0
-  logic [23:0] rmt [64];
+  (* ramstyle = "MLAB, no_rw_check" *) logic [23:0] rmt [64];  // async read: an MLAB (Quartus: registers w/o it)
   logic [23:0] nx;
   logic        cb, ord, pez, eot, one, iss, mk;
   logic [4:0]  b, b1, n;
