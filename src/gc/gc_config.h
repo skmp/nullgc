@@ -38,6 +38,7 @@ struct gc_config
 	u32 gx_golden_skip, gx_golden_count;//--gx-golden-frames skip:count : xfb copies before recording , how many it keeps (0 all)
 	const char* clipper_io;//--clipper-io hw|sim|tape:file : the clipper backend's io (gx/clipper/clipper.h) , 0 : hw on arm
 	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts) , 0 : 75
+	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko abi 1) , else mirror
 	const char* gx_profile;//--gx-profile file : gx workload profile + cache models (gx/prof/prf.h) , 0 = off , needs gx_inline
 	u32 gx_profile_from, gx_profile_to;//--gx-profile-from F --gx-profile-to G : the window in vi fields (G 0 : to the end)
 	bool gx_sw_generic;//--gx-sw-generic : the sw renderer w/o its fast paths (same bits , for comparing them)

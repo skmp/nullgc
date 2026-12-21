@@ -259,7 +259,7 @@ static bool boot_disc()
 	return true;
 }
 
-bool bootrom_boot()
+static bool boot_any()
 {
 	if (!gc_cfg.dol_file)
 	{
@@ -286,6 +286,15 @@ bool bootrom_boot()
 	gc_reset_cpu(entry);
 	boot_cpu_state();
 	return true;
+}
+
+//the loaders' stores : the ipl's cpu's (gmem.h)
+bool bootrom_boot()
+{
+	gmem_ipl_begin();
+	bool ok = boot_any();
+	gmem_ipl_end();
+	return ok;
 }
 
 //cpu state , after a cpu reset (msr ir/dr/fp , hid2 , stack set there)

@@ -1,5 +1,7 @@
 //the verilated crl_core's io (core_io.h) : out of core_tb.cpp , the same clocks
 #include "core_io.h"
+#include <sys/mman.h>
+#include <unistd.h>
 
 Vcrl_core* core_v;
 tb<Vcrl_core>* core_t;
@@ -139,6 +141,39 @@ struct sim_io : clipper_io
 			core_step();
 		}
 	}
+	//nullGC's window mode as the board's , w/o caches : a memfd mapped over guest ram and again (the "write
+	//combining" view) , the model's ddr3 there ; the maintenance counted (one host , coherent)
+	u8* gram(u8* lo, u32 pa, u32 n, char* why, u32 nwhy) override
+	{
+		int f = memfd_create("nullGC_gram", MFD_CLOEXEC);
+		void* uc = MAP_FAILED;
+		if (f >= 0 && !ftruncate(f, n))
+			uc = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+		if (uc == MAP_FAILED || (pa & 0xFFFF) || (n & 0xFFFF))
+		{
+			snprintf(why, nwhy, "the sim's window : memfd / mmap failed");
+			if (f >= 0)
+				close(f);
+			return 0;
+		}
+		memcpy(uc, lo, n);
+		if (mmap(lo, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, f, 0) != lo)
+		{
+			fprintf(stderr, "%s: the sim's window over guest ram failed\n", core_who);
+			exit(1);
+		}
+		close(f);
+		core_d->ext_set((u8*)uc, pa, n);
+		return (u8*)uc;
+	}
+	bool cm(const mem_wc_range* r, u32 n) override
+	{
+		n_cm++;
+		for (u32 i = 0; i < n; i++)
+			n_cml += r[i].len >> 5;
+		return true;
+	}
+	u64 n_cm = 0, n_cml = 0;
 };
 static sim_io sio;
 
