@@ -145,7 +145,7 @@ def write_corename():
 DEFAULT_CFG = """\
 [nullgc]
 ContentPath =
-Cpu = interp
+Cpu = jit
 GxThread = threaded
 Overclock = off
 Pads = auto
@@ -188,8 +188,9 @@ class Option:
 
 
 CPU_OPT = Option("CPU Core", "Cpu",
-                 [("interp", "Interpreter"), ("irint", "IR Interpreter")],
-                 "interp")
+                 [("jit", "JIT"), ("interp", "Interpreter"),
+                  ("irint", "IR Interpreter")],
+                 "jit")
 GX_OPT = Option("GX Thread", "GxThread",
                 [("threaded", "Threaded"), ("inline", "Inline")], "threaded")
 PADS_OPT = Option("Controllers", "Pads",
@@ -2224,8 +2225,9 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     cmd += ["--pads", str(pads), "--sram", sram_path()]
     if GX_OPT.current(view) == "inline":
         cmd.append("--gx-inline")
-    if CPU_OPT.current(view) == "irint":
-        cmd += ["--cpu", "irint"]
+    # interp is nullGC's default, no --cpu for it
+    if CPU_OPT.current(view) != "interp":
+        cmd += ["--cpu", CPU_OPT.current(view)]
     return cmd + ["--disc", game]
 
 

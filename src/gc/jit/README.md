@@ -36,9 +36,9 @@ Debug: `NGC_JIT_VALIDATE=1` validates after every pass, `NGC_JIT_DUMP=form,lift,
 | `x64_enc.h`, `x64_enc.def`, `x64_enc.cpp` | core (P2) base, x64 extends | constexpr encoding rows, typed emitters |
 | `a32_enc.h`, `a32_enc.def`, `a32_enc.cpp` | enc (P4) | A32 encoding rows (`kAenc`), modimm, typed emitters, the literal pool (`apool`) |
 | `x64.h`, `x64_sel.cpp`, `x64_emit.cpp`, `ops_x64.def` | x64 | `P_x64_legal`, `P_x64_sel` (M -> H), `P_x64_peep`, `x64_emit` (H -> bytes) |
-| `a32.h`, `a32_sel.cpp`, `a32_emit.cpp`, `ops_a32.def` | sel (P4; enc wrote the rows) | `P_a32_legal`, `P_a32_sel`, `P_a32_peep`, `a32_emit` (stubs until sel) |
+| `a32.h`, `a32_sel.cpp`, `a32_emit.cpp`, `ops_a32.def` | sel (P4; enc wrote the rows) | `P_a32_legal`, `P_a32_sel`, `P_a32_peep`, `a32_emit` (`a32_emit_t`: the tests' run modes) |
 | `ra.h`, `ra.cpp`, `ra_valid.cpp` | ra | `P_ra` (H-IR -> registers, spills, remat), `ra_validate` |
-| `rt.h`, `rt_tcb.cpp`, `rt_blk.cpp`, `rt_x64.cpp`, `rt_a32.cpp` | rt | TCB, block table, dispatcher, exits + linking, stubs, invalidation, the site emitters (`rt_a32_*` stubs until P4 rt) |
+| `rt.h`, `rt_tcb.cpp`, `rt_blk.cpp`, `rt_call.cpp`, `rt_x64.cpp`, `rt_a32.cpp` | rt | TCB, block table, dispatcher, exits + linking, invalidation (host independent, the host parts behind `rt_host_*` hooks); the call records' C side (`rt_call.cpp`); per host the stubs, entry check, site emitters and link patches |
 
 A module edits only its own files. A new op row goes in the owner's `.def`; ids are the row order of `nir_ops.inc` and nothing stores them.
 
@@ -59,7 +59,7 @@ G-IR --gdead lift ctrack dce ossa--> M-IR --x64_legal x64_sel--> H-IR --ra--> H-
 - **Hosts**: the code generator (select, ra, the encoder, the validators) builds and runs everywhere; only rt executes code (`NGC_JIT_HOST`, x86-64 non-Windows , A32 linux w/ `NGC_JIT_A32_RT`). Elsewhere `--cpu jit` / `--jit-lockstep` are a clean error (exit 2).
 - **Lockstep** (`--jit-lockstep`): every guest block runs on the interpreter first (each insn checked replayable: RAM only, no external control, no SPR writes outside the context; the stores' old bytes logged), is rolled back, then runs on the jit side (`cpu_jit_region`); the CPU part of the context (minus `dc`, `ileft`, `exc_taken`) and the stored bytes must match. A divergence prints `jit-lockstep: diverged at <pc>`, the block, the differing fields, the region's IR and its host code, stops the CPU, exit 3.
 
-## P4: the A32 back end (in progress , `docs/dynarec/A32.md`)
+## P4: the A32 back end (landed , `docs/dynarec/A32.md` A.16)
 
 ```
 G-IR --gdead lift ctrack dce ossa--> M-IR --a32_legal a32_sel--> H-IR --ra (kA32)--> --a32_peep--> a32_emit --> rt (TCB)
@@ -68,9 +68,11 @@ G-IR --gdead lift ctrack dce ossa--> M-IR --a32_legal a32_sel--> H-IR --ra (kA32
 
 - **Rows**: `ops_a32.def` (`HA(...)`, rows `a32_<name>`) after the x64 rows (their ids don't move). `kA32`: r11 = `mem_base`, r10 = `dc`, r0-r9 r12 lr allocatable (r4-r9 callee saved), a VFP bank of 64 s units (d0-d30, d31 scratch, d8-d15 callee saved), classes g / s / d / q, i64 has no class.
 - **Encoder**: `a32_enc.def` rows are bit patterns (`AE(dp_i, "cccc 001o ooos nnnn dddd iiii iiii iiii")`) parsed at compile time into masks; `tests/jit_a32_test.cpp` checks every row's cases against known bytes and , where an `llvm-mc` is found , every text (and the modimm / shifter / register sweeps) against it.
-- **Hosts**: `NGC_JIT_A32` (arm state , vfp + neon , hard float , linux) builds the A32 target ; translated code runs there once `NGC_JIT_A32_RT` is on (rt). Until then `--cpu jit` on armhf is the clean error (exit 2).
+- **Select / emit**: P2's coverage (native int / CR / XER / branch / SPR / time-check rows, evcall for memory, MMIO, time and divides: the A9 has no SDIV / UDIV, `interp` for FP / PS); `sar_ca` with a register count is native. Compares deferred to their consumer, ARM C after `subs` / `sbcs` / `rsbs` is PPC CA; `crpack` / `crunpk` w/o a multiply. Peephole: an imm shift folded into the next row's shifter. Emit is one pass (fixed 4 byte insns), exit blocks last.
+- **Runtime**: rt's A32 hooks (`rt_a32.cpp`): r10 = `dc` (stored to `ctx.dc` around the C calls that read it), the entry check as `ldmda` / `ldm` groups against a table of the guest words, exits `bl s_link` patched to `b target` (one aligned word store + `__builtin___clear_cache`), C calls by `bl` (TCB in `.text`) or `movw/movt ip ; blx ip` (the mmap TCB). Unused / old TCB bytes trap (udf) on both TCB forms.
+- **Hosts**: `NGC_JIT_A32` (arm state , vfp + neon , hard float , linux) builds the A32 target and runs translated code (`NGC_JIT_A32_RT`). The armhf tests run under `qemu-arm -cpu cortex-a9` (the toolchain file's emulator), so SDIV / UDIV or ARMv8 encodings trap.
 
-Module tests: `ngc_unit jit_core` (core), `jit_ra`, `jit_x64` (encoder against llvm-mc where installed, known bytes always), `jit_rt` (skips w/o translated code); ctest `jit_p2` runs all four on every host , `jit_p4` (`jit_a32`, `jit_a32_sel`, `jit_rt`) too. Translated code hosts (`NGC_JIT_RT`) only: `ngc_unit_jit`, `hw_*_jit`, `hw_*_lockstep` (every hw test), `hb_*_jit`, `hb_*_lockstep` (240p's mmio-trace init and the frame-CRC programs, lockstep but swiss), `jit_rt_mmap` (label `x64` / `a32`). Exit stats (`jit : ...` lines): compiles, native / irint runs, guest insns, host bytes, lower / emit time, RA and select counters, and rt's block / link / call counts.
+Module tests: `ngc_unit jit_core` (core), `jit_ra`, `jit_x64` (encoder against llvm-mc where installed, known bytes always), `jit_rt` (skips w/o translated code); ctest `jit_p2` runs all four on every host , `jit_p4` (`jit_a32`, `jit_a32_sel`, `jit_rt`) too. Translated code hosts (`NGC_JIT_RT`) only: `ngc_unit_jit`, `hw_*_jit`, `hw_*_lockstep` (every hw test), `hb_*_jit`, `hb_*_lockstep` (240p's mmio-trace init and the frame-CRC programs, lockstep but swiss), `jit_rt_mmap` (label `x64` / `a32`; under an emulator the lockstep runs are also `long`). Exit stats (`jit : ...` lines): compiles, native / irint runs, guest insns, host bytes, lower / emit time, RA and select counters, and rt's block / link / call counts.
 
 ## Op rows
 

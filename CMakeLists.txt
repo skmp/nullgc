@@ -352,9 +352,10 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 					add_test(NAME hw_${t}_${v} COMMAND nullGC_headless --test ${va} ${dol})
 				endif()
 				set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "smoke;jit;${NGC_JIT_LABEL}" FAIL_REGULAR_EXPRESSION "jit-lockstep: diverged;jit : [0-9]+ x ")
-				#lockstep under an emulator (qemu cortex-a9 : vi_timing ~31 min , vi_xfb ~11) : full , w/ the room
+				#lockstep under an emulator (qemu cortex-a9 : vi_timing ~31-36 min , vi_xfb ~11) : full and long , w/ the room
+				#for a slower ci runner
 				if(v STREQUAL lockstep AND CMAKE_CROSSCOMPILING_EMULATOR)
-					set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT 3600)
+					set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "full;long;jit;${NGC_JIT_LABEL}" TIMEOUT 5400)
 				endif()
 			endforeach()
 		endif()
@@ -415,6 +416,10 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 						${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> ${va} --gx-inline --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
 					set_tests_properties(hb_${t}_${v} PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT 300
 						PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
+					#qemu cortex-a9 : the lockstep init ~200 s
+					if(CMAKE_CROSSCOMPILING_EMULATOR)
+						set_tests_properties(hb_${t}_${v} PROPERTIES TIMEOUT 900)
+					endif()
 				endforeach()
 			endif()
 		endif()
@@ -555,6 +560,10 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 						--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 					set_tests_properties(${n}_lockstep PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT ${l_tmo}
 						PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
+					#qemu cortex-a9 : 2-18 min (Light1_ab , 240p_menu , CubedTileDemo the longest)
+					if(hb_slow)
+						set_tests_properties(${n}_lockstep PROPERTIES LABELS "full;long;jit;${NGC_JIT_LABEL}")
+					endif()
 				endif()
 			endif()
 			#the sw renderer's fast paths against --gx-sw-generic (gx/sw/sw_raster.cpp) : every field's crc the same , inline ,

@@ -7,7 +7,9 @@ from the keyboard (console or ssh) or a gamepad.
 **Status:** on a DE10-Nano the bitstream loaded with `clipper-load` and ran a recorded vector with
 `clipper-dumpload`, 0 mismatches (`docs/fpga/BOARD.md` 9); nullGC itself and this launcher have not run on a board
 yet. Before trying a release on a board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9
-nullGC runs the interpreter: games are slow.
+nullGC runs the A32 JIT by default (`docs/dynarec/A32.md`: integer code native, memory and FP through helpers; it
+passed every test under qemu cortex-a9, not yet run on a board: when a game misbehaves, try CPU Core Interpreter):
+games are slow.
 
 ## Setup
 
@@ -24,7 +26,7 @@ MiSTer, and the games. Picking a game opens its settings (each one
 
 | Setting | Values | nullGC |
 |---|---|---|
-| CPU Core | Interpreter / IR Interpreter | `--cpu irint` for the latter |
+| CPU Core | JIT (default) / Interpreter / IR Interpreter | `--cpu jit` / none / `--cpu irint` (a store written before the JIT keeps its `Cpu = interp`) |
 | GX Thread | Threaded / Inline | `--gx-inline` for the latter |
 | Controllers | Auto (up to the highest mapped port) / 1-4 | `--pads N` |
 | Pad Mapping Source (games) | Use Global / Per Game | which `[inputN]` sections go to `--pad-map` |
@@ -51,7 +53,7 @@ left), except over ssh.
    the clipper bitstream, or the core does not answer), then
 
        nullGC_headless --gx-backend clipper --clipper-io hw --clipper-mhz <clipper.mhz> [--pad-map /tmp/nullGC/pads.cfg]
-         --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu irint] --disc <image>
+         --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint] --disc <image>
 
    (`--pad-map` only when a device is mapped) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has

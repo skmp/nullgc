@@ -1,5 +1,5 @@
 #pragma once
-//--cpu jit (x86-64 hosts) : the interpreter's dispatch loop over translated code (rt.h) . events and interrupts are
+//--cpu jit (x86-64 and A32 hosts) : the interpreter's dispatch loop over translated code (rt.h) . events and interrupts are
 //delivered between dispatches , which end on guest block boundaries (sec. 17) . a region the back end can't compile
 //yet (a pass gave up : nir_fail , or the runtime isn't there) runs through irint's code cache instead (cpu_irint.h) ,
 //so everything runs end to end whatever has landed ; the reasons are counted and printed at exit

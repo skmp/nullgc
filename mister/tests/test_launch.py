@@ -31,7 +31,7 @@ class CommandLineTests(Sandbox):
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
-            "--disc", GAME])
+            "--cpu", "jit", "--disc", GAME])
 
     def test_inline_and_irint(self):
         cmd = L.nullgc_command(self.view(GX_OPT="inline", CPU_OPT="irint"),
@@ -49,6 +49,10 @@ class CommandLineTests(Sandbox):
         L.save_cfg(g)
         cmd = L.nullgc_command(L.game_view(store, GAME), GAME, "75", 1)
         self.assertIn("--gx-inline", cmd)
+        self.assertEqual(cmd[cmd.index("--cpu") + 1], "jit")
+
+    def test_interp_has_no_cpu_arg(self):
+        cmd = L.nullgc_command(self.view(CPU_OPT="interp"), GAME, "75", 1)
         self.assertNotIn("--cpu", cmd)
 
     def test_no_pad_map_without_devices(self):
