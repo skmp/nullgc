@@ -7,9 +7,9 @@ from the keyboard (console or ssh) or a gamepad.
 **Status:** on a DE10-Nano the bitstream loaded with `clipper-load` and ran a recorded vector with
 `clipper-dumpload`, 0 mismatches (`docs/fpga/BOARD.md` 9); nullGC itself and this launcher have not run on a board
 yet. Before trying a release on a board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9
-nullGC runs the A32 JIT by default (`docs/dynarec/A32.md`: integer code native, memory and FP through helpers; it
-passed every test under qemu cortex-a9, not yet run on a board: when a game misbehaves, try CPU Core Interpreter):
-games are slow.
+nullGC runs the A32 JIT by default in a new nullGC.CFG (one from before keeps CPU Core Interpreter;
+`docs/dynarec/A32.md`: integer code native, memory and FP through helpers; it passed every test under qemu
+cortex-a9, not yet run on a board: when a game misbehaves, try CPU Core Interpreter): games are slow.
 
 ## Setup
 

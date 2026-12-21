@@ -1233,9 +1233,11 @@ in P2 (native int / CR / XER / branch / SPR / time-check rows; evcalls for memor
 the A9 has no SDIV / UDIV; FP / PS `interp` calls). NRA v2 runs unchanged on `kA32` (r11 = `mem_base`, r10 = `dc`,
 12 GPRs, d0-d30); rt is split behind host hooks (`rt_x64.cpp`, `rt_a32.cpp`, the shared C side `rt_call.cpp`) and
 x86-64's emitted bytes are unchanged. Not in P4 (as on x64): the 1 GB window / fastmem, veneers (C calls are `bl` or
-`movw/movt ; blx`), smaps, name pinning. Under `qemu-arm -cpu cortex-a9` every hw and homebrew test passes on
-`--cpu jit` with the interpreter's frame CRCs and every lockstep run is clean (A.16 has the numbers). The MiSTer
-launcher defaults to `--cpu jit`; the board numbers (speed, compile budget next to the GX thread) are still to come.
+`movw/movt ; blx`), smaps, name pinning. Under `qemu-arm -cpu cortex-a9` every hw test and every homebrew program
+ctest registers there passes on `--cpu jit` with the interpreter's frame CRCs, and every lockstep run is clean (A.16
+has the numbers; under an emulator ctest leaves out unlimited3d, 400 fields, and swiss's lockstep as on x64). The
+MiSTer launcher defaults to `--cpu jit` in a new config; the board numbers (speed, compile budget next to the GX
+thread) are still to come.
 
 ## 24. Risks
 1. **A32 register pressure:** 12 GPRs minus up to 6 pins; K is adaptive, to be measured. FP: 32 D registers hold 16 lane pairs.

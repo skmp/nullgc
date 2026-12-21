@@ -319,6 +319,7 @@ u32 rt_host_site(const u8* rec);
 void rt_host_link(u32 site, const u8* tgt);
 void rt_host_unlink(u32 site);
 const u8* rt_host_linked(u32 site);
-//the saved register loc (hreg) of a timeout's save area (rt_c_time , smaps)
+//the saved register loc (hreg) of a timeout's save area (rt_c_time , smaps) . the low 8 bytes : a slot is one lane ,
+//a q / xmm reg holding ps1 too needs a lane in the smap entry first (P3 , P2 emits no smaps)
 u64 rt_host_saved(const u8* frame, u32 loc);
 #endif
