@@ -183,6 +183,9 @@ if(Python3_Interpreter_FOUND)
 	#ipl fonts : yay0 , the committed blobs (+ fresh renders w/ the pinned pillow and fonts , skipped otherwise)
 	add_test(NAME iplfont_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/iplfont/test_iplfont.py)
 	set_tests_properties(iplfont_test PROPERTIES LABELS "full;lint")
+	#disc images from dols : tools/mkgcm (our apploader , the image layout ; the blob against a fresh build w/ clang)
+	add_test(NAME mkgcm_test COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/mkgcm/test_mkgcm.py)
+	set_tests_properties(mkgcm_test PROPERTIES LABELS unit)
 	#the wii runner refuses the tests that can hang a console
 	add_test(NAME wii_run_guard COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/hw-tests/wii/test_wiimon.py)
 	set_tests_properties(wii_run_guard PROPERTIES LABELS "full;lint")
@@ -390,6 +393,26 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	#later (~140M , field 17) gx init ends with a draw done (bp 0x45 = 2 via the gather pipe) , the gx consumer raises pe finish
 	#and it goes on drawing frames (draw done + pe isr each frame) ; inline here , hb_240p_menu_threaded runs the gx thread
 	set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
+	#the same programs booted from a disc image (tools/mkgcm , --disc : nullGC's ipl hle runs our apploader) : the dol's
+	#field 29/30 crcs show up later (the disc reads take dvd time : cube_tex +24 fields , 3D_Light1 +35)
+	if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+		foreach(e "cube_tex opengx/cube_tex/cube_tex.dol 60 0xD08AD573 0x12CCB04D"
+				"3D_Light1 grrlib/3D_Light1/3D_Light1.dol 70 0x3DF4B910 0xCC12E561")
+			string(REPLACE " " ";" e "${e}")
+			list(GET e 0 t)
+			list(GET e 1 dol)
+			list(GET e 2 nf)
+			list(GET e 3 c1)
+			list(GET e 4 c2)
+			#checked by grep : a failing (.*\n)* pass regex backtracks for minutes in ctest
+			add_test(NAME hb_${t}_iso COMMAND sh -c "${Python3_EXECUTABLE} -I $1 $2 $3 || exit 1 ; c1=$4 ; c2=$5 ; shift 5 ; \"$@\" > $0.log 2>&1 ; r=$? ; grep -q '^boot: disc N01E00 , apploader' $0.log && grep -A1 \"crc $c1\" $0.log | grep -q \"crc $c2\" && [ $r = 0 ] && echo 'iso: the dol frames' || { tail -5 $0.log ; echo \"iso: fail , exit $r\" ; }"
+				${CMAKE_CURRENT_BINARY_DIR}/hb_${t}_iso ${CMAKE_SOURCE_DIR}/tools/mkgcm/mkgcm.py ${NGC_HB}/${dol}
+				${CMAKE_CURRENT_BINARY_DIR}/hb_${t}.iso ${c1} ${c2} $<TARGET_FILE:nullGC_headless> --gx-inline --gx-sw-threads 2
+				--rtc 0 --halt-on-invalid --frame-crc --frames ${nf} --disc ${CMAKE_CURRENT_BINARY_DIR}/hb_${t}.iso)
+			set_tests_properties(hb_${t}_iso PROPERTIES LABELS full TIMEOUT 300
+				PASS_REGULAR_EXPRESSION "iso: the dol frames" FAIL_REGULAR_EXPRESSION "iso: fail")
+		endforeach()
+	endif()
 	set(NGC_HB_240p 240p/240pSuite-1.10b.dol 32000000 "mmio: w32 0xCC006430 = 0xF60280\n.*\nmmio: w16 0xCC002034 = 0x1001\nmmio: r16 0xCC002038 = 0x0\nmmio: r16 0xCC00203C = 0x0\nmmio: r16 0xCC00203C = 0x0")
 	foreach(t 240p)
 		list(GET NGC_HB_${t} 0 dol)
