@@ -51,6 +51,12 @@ class CommandLineTests(Sandbox):
         self.assertIn("--gx-inline", cmd)
         self.assertEqual(cmd[cmd.index("--cpu") + 1], "jit")
 
+    def test_guest_ram_mirror(self):
+        cmd = L.nullgc_command(self.view(GRAM_OPT="mirror"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--clipper-mem") + 1], "mirror")
+        cmd = L.nullgc_command(self.view(GRAM_OPT="window"), GAME, "75", 1)
+        self.assertNotIn("--clipper-mem", cmd)
+
     def test_interp_has_no_cpu_arg(self):
         cmd = L.nullgc_command(self.view(CPU_OPT="interp"), GAME, "75", 1)
         self.assertNotIn("--cpu", cmd)
@@ -264,6 +270,39 @@ class MainTests(MainBase):
         self.assertTrue(os.path.isdir(self.paths["SAVES_DIR"]))
         self.assertEqual(read(os.path.join(self.paths["TMP_DIR"], "status")),
                          "3\n")
+
+    def mem_wc_launch(self, loaded=None):
+        """A launch w/ mem_wc.ko in the release; loaded: None, "old" (no
+        abi parameter) or "ours"."""
+        self.quiet()
+        self.payload()
+        (self.fat / "nullGC" / "mem_wc.ko").write_text("x")
+        sysm = Path(self.paths["MEM_WC_SYS"])
+        if loaded:
+            (sysm / "parameters").mkdir(parents=True)
+            if loaded == "ours":
+                (sysm / "parameters" / "abi").write_text("1\n")
+        f = Fakes(self, ui=self.pick)
+        self.assertEqual(f.main(), 0)
+        return f.events[f.events.index("ui") + 1:
+                        f.events.index("run clipper-load clipper.rbf")]
+
+    def test_mem_wc_loaded(self):
+        self.assertEqual(self.mem_wc_launch(), ["run insmod mem_wc.ko"])
+
+    def test_older_mem_wc_swapped(self):
+        self.assertEqual(self.mem_wc_launch("old"),
+                         ["run rmmod mem_wc", "run insmod mem_wc.ko"])
+
+    def test_our_mem_wc_kept(self):
+        self.assertEqual(self.mem_wc_launch("ours"), [])
+
+    def test_no_mem_wc_in_the_release(self):
+        self.quiet()
+        self.payload()
+        f = Fakes(self, ui=self.pick)
+        self.assertEqual(f.main(), 0)
+        self.assertNotIn("run insmod mem_wc.ko", f.events)
 
     def test_failed_clipper_load_post(self):
         self.quiet()

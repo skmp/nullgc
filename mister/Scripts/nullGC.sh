@@ -70,6 +70,9 @@ CPUFREQ_MODULE = "socfpga-cpufreq"
 CPUFREQ_BOOST = "/sys/devices/system/cpu/cpufreq/boost"
 STOCK_MAX_FREQ = "800000"
 MEM_WC_SYS = "/sys/module/mem_wc"
+# nullGC's mem_wc.ko (mister/mem_wc, DE10.md 3.1) has this; an older one
+# (mister-utils', another core's) does not: it is swapped for ours
+MEM_WC_ABI_PARAM = "parameters/abi"
 
 
 def nullgc_path(name):
@@ -146,6 +149,7 @@ DEFAULT_CFG = """\
 [nullgc]
 ContentPath =
 Cpu = jit
+GuestRam = window
 GxThread = threaded
 Overclock = off
 Pads = auto
@@ -198,7 +202,10 @@ PADS_OPT = Option("Controllers", "Pads",
                    ("3", "3"), ("4", "4")], "auto")
 OVERCLOCK_OPT = Option("Overclock", "Overclock",
                        [("off", "No overclock"), ("on", "1 GHz")], "off")
-ALL_OPTIONS = [CPU_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT]
+# guest ram in the core's ddr3 (mem_wc.ko's two views) or mirrored there
+GRAM_OPT = Option("Guest RAM", "GuestRam",
+                  [("window", "Window"), ("mirror", "Mirror")], "window")
+ALL_OPTIONS = [CPU_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT, GRAM_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1830,6 +1837,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     if game_scope:
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
+             ("opt", GRAM_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -2228,6 +2236,10 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     # interp is nullGC's default, no --cpu for it
     if CPU_OPT.current(view) != "interp":
         cmd += ["--cpu", CPU_OPT.current(view)]
+    # window is nullGC's default on the board when mem_wc.ko can (else it
+    # says why and mirrors)
+    if GRAM_OPT.current(view) == "mirror":
+        cmd += ["--clipper-mem", "mirror"]
     return cmd + ["--disc", game]
 
 
@@ -2306,6 +2318,19 @@ def exit_devices(devices, pads=None):
             if (pads.config.get(d.id) or {}).get("ButtonExit")]
 
 
+def load_mem_wc():
+    """The release's mem_wc.ko in: an older mem_wc (no abi parameter, no
+    /dev/mem_wb) is unloaded first. Failures are nullGC's to report (it
+    mirrors guest ram then)."""
+    if not os.path.isfile(mem_wc_ko()):
+        return
+    if os.path.isdir(MEM_WC_SYS):
+        if os.path.exists(os.path.join(MEM_WC_SYS, MEM_WC_ABI_PARAM)):
+            return
+        run(["rmmod", "mem_wc"], timeout=POST_TIMEOUT, cwd=NULLGC_DIR)
+    run(["insmod", mem_wc_ko()], timeout=POST_TIMEOUT, cwd=NULLGC_DIR)
+
+
 def launch(store, game):
     say("\n=== %s ===" % TITLE)
     say("Launching: %s\n" % game)
@@ -2342,9 +2367,7 @@ def launch(store, game):
     overclock = OVERCLOCK_OPT.current(view) == "on"
     prev = overclock_on() if overclock else None
     try:
-        if os.path.isfile(mem_wc_ko()) and not os.path.isdir(MEM_WC_SYS):
-            run(["insmod", mem_wc_ko()], timeout=POST_TIMEOUT,
-                cwd=NULLGC_DIR)
+        load_mem_wc()
         status = run([clipper_load(), clipper_rbf()], timeout=LOAD_TIMEOUT,
                      cwd=NULLGC_DIR)
         if status:
