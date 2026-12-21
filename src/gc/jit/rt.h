@@ -173,7 +173,7 @@ void rt_a32_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem);
 void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem);
 void rt_a32_interp(rt_bld& b, u32 gi, u32 rem);
 
-//---- fastmem (A32 , design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.12) ----
+//---- fastmem (A32 , design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.17) ----
 //rt_fm_on : the window is there (gmem_window_size 1 gb) , the fault handler is installed , NGC_JIT_FORCECHECK isn't
 //set : a32_sel lowers ld8 / ld16 / ld16s / ld32 / st8 / st16 / st32 to the fm rows (bic + one access below r11) .
 //0 elsewhere (tests may set it : select / emit w/o a runtime)

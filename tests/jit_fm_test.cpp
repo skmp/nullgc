@@ -1,4 +1,4 @@
-//fastmem (rt.h fastmem , src/gc/jit/rt_fault.cpp , a32_sel_mem.cpp , a32_emit_mem.cpp , docs/dynarec/A32.md A.12) .
+//fastmem (rt.h fastmem , src/gc/jit/rt_fault.cpp , a32_sel_mem.cpp , a32_emit_mem.cpp , docs/dynarec/A32.md A.17) .
 //every host : select picks the fm rows w/ rt_fm_on and no HINT_SLOWMEM (the evcall otherwise) , ra keeps flags and
 //d registers in place across them and their operands off ip . A32 w/ the window : guest code on --cpu jit vs the
 //interpreter (ram at every size , mmio , the gather pipe , the guard , flags across a faulting load) , the resume

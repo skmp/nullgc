@@ -1,4 +1,4 @@
-//rt : the fastmem fault path (rt.h fastmem , design sec. 15.3 w/ the A32 amendment , docs/dynarec/A32.md A.12) .
+//rt : the fastmem fault path (rt.h fastmem , design sec. 15.3 w/ the A32 amendment , docs/dynarec/A32.md A.17) .
 //owner : rt module . A32 w/ the 1 gb window only (elsewhere rt_fm_on stays 0 , the check form everywhere)
 //
 //handler   SIGSEGV / SIGBUS , async signal safe (table lookups only) : the pc in the tcb , its block (rt_find_host) ,
