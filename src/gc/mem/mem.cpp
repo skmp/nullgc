@@ -250,15 +250,16 @@ static void slow_wbytes(u32 ea, u64 v, u32 n)
 }
 #define slow_straddle(ea) (mem_ram_pa(ea,1)!=0xFFFFFFFF)
 
-//0xC w/ two views (gmem.h) : the write combining one , after the queued maintenance (the guest's order)
+//ram w/ two views (gmem.h) : the queued maintenance first (the guest's order) , 0xC the write combining view , a
+//barrier after its stores (the cached view's next access , the core's reads see them)
 static INLINE bool uc_seg(u32 ea)
 {
+	gmem_cm_flush();
 	return gmem_uc && (ea >> 29) == 6;
 }
 template<typename T>
 static T uc_r(u32 pa)
 {
-	gmem_cm_flush();
 	T v;
 	memcpy(&v, gptr_uc(pa, sizeof(T)), sizeof(T));
 	return v;
@@ -266,8 +267,8 @@ static T uc_r(u32 pa)
 template<typename T>
 static void uc_w(u32 pa, T v)
 {
-	gmem_cm_flush();
 	memcpy(gptr_uc(pa, sizeof(T)), &v, sizeof(T));
+	gmem_uc_barrier();
 }
 
 u8 mem_slow_r8(u32 ea)

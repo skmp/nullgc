@@ -130,7 +130,8 @@ u32 gmem_dirty_drain(void (*inval)(u32 pa, u32 len));
 //cpu's uncached 0xC accesses , every dma : g_copy_in / g_copy_out / g_fill , gptr_dma) . same layout , the same
 //bytes , a host cache in between that only the guest's dcbst / dcbf / dcbi keep straight (gmem_cm_*) . gmem_uc is
 //the byte offset uc - cached , 0 w/ one view (everywhere else) ; gmem_fast the segments the inline paths (mem.h ,
-//the jit's evm_t) take as ram : 0x51 (0x0 0x8 0xC) , 0x11 w/ two views (0xC through mem_slow_* , gptr_uc)
+//the jit's evm_t) take as ram : 0x51 (0x0 0x8 0xC) , 0x11 w/ two views (0xC through mem_slow_* , gptr_uc) , 0 while
+//maintenance is queued (mem_slow_* runs it first : a load after a dcbi reads what's below , a store isn't dropped)
 extern ptrdiff_t gmem_uc;
 extern u32 gmem_fast;
 static INLINE u8* gptr_uc(u32 pa, u32 n)
@@ -151,7 +152,8 @@ void gmem_ipl_end();
 
 //cache maintenance the guest drives (two views) : dcbst clean , dcbf flush , dcbi inv , queued (the next one merges
 //w/ the last when it's the same op and adjacent) , run as one batch (gmem_cm_fn) at the guest's sync , before the
-//clipper's doorbell , before a write combining access (the guest's order kept) and when the queue fills . off
+//clipper's doorbell , before the cpu's next ram access , a dcbz , an icbi or a write combining access (the guest's
+//order kept) and when the queue fills . off
 //(gmem_cm_fn 0) : nothing queued
 #define GMEM_CM_CLEAN 1
 #define GMEM_CM_INV 2
@@ -193,9 +195,10 @@ static INLINE void g_fill(u32 pa, u8 v, u32 len)
 		gmem_uc_barrier();
 	gmem_dirty(pa, len);
 }
-//dcbz : a line zeroed through the cached view (a cpu store)
+//dcbz : a line zeroed through the cached view (a cpu store , after the queued maintenance)
 static INLINE void g_zline(u32 pa)
 {
+	gmem_cm_flush();
 	memset(gptr(pa, 32), 0, 32);
 	gmem_dirty(pa, 32);
 }

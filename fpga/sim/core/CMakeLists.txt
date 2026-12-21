@@ -157,9 +157,10 @@ foreach(c "smoke|opengx/cube_tex/cube_tex|8|unit;fpga;sim" "cube_tex|opengx/cube
 			PASS_REGULAR_EXPRESSION "clipsim: ${nf} fields the same" FAIL_REGULAR_EXPRESSION "clipsim: differ")
 	endif()
 endforeach()
-#window mode (--clipper-mem window , DE10.md 3.1) : guest ram is the model's ddr3 (a memfd mapped over gmem and as its
-#second view , core_io.cpp) , no uploads or read backs : the sw backend's crcs still ; on the jit too (the cache ops
-#lifted to the interpreter , 0xC through the slow path) : name , dol , fields , more args , label
+#window mode (--clipper-mem window , DE10.md 3.1) : the model's ddr3 is guest ram's second view , not coherent w/ gmem
+#(the cached one : only the guest's maintenance moves lines , core_io.cpp) , no uploads or read backs : the sw backend's
+#crcs still ; on the jit too (the cache ops lifted to the interpreter , 0xC through the slow path) : name , dol ,
+#fields , more args , label
 foreach(c "smoke_window|opengx/cube_tex/cube_tex|8||unit;fpga;sim" "smoke_window_jit|opengx/cube_tex/cube_tex|8|--cpu jit|unit;fpga;sim;jit"
 		"3D_Light1_window|grrlib/3D_Light1/3D_Light1|31||full;fpga;sim" "fbo_window|opengx/fbo/fbo|31||full;fpga;sim")
 	string(REPLACE "|" ";" c "${c}")

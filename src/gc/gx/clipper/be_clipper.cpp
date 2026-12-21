@@ -773,7 +773,9 @@ static void cb_term()
 		readback();
 		if (win)
 		{
-			//the window stays gmem's ram (the cached view) , one view again
+			//the window stays gmem's ram (the cached view) , one view again ; no dirty line left to land in the ddr3
+			//later (the next core's) : all of it flushed
+			gmem_cm_add(0, RAM_SIZE, GMEM_CM_FLUSH);
 			gmem_cm_set(0);
 			gmem_views(0);
 			printf("gx: clipper : window : %llu lines maintained , %llu ranges in %llu batches\n",

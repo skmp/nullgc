@@ -1,7 +1,6 @@
 //the verilated crl_core's io (core_io.h) : out of core_tb.cpp , the same clocks
 #include "core_io.h"
 #include <sys/mman.h>
-#include <unistd.h>
 
 Vcrl_core* core_v;
 tb<Vcrl_core>* core_t;
@@ -141,38 +140,46 @@ struct sim_io : clipper_io
 			core_step();
 		}
 	}
-	//nullGC's window mode as the board's , w/o caches : a memfd mapped over guest ram and again (the "write
-	//combining" view) , the model's ddr3 there ; the maintenance counted (one host , coherent)
+	//nullGC's window mode as the board's , non coherent as it is : guest ram (lo) stays the cached view , the model's
+	//ddr3 is a second buffer (the write combining view , what the core sees) ; only the maintenance moves bytes in
+	//between , whole 32 byte lines : clean / flush cached -> ddr3 , inv ddr3 -> cached (a flush's inv drops lines that
+	//are the same then)
 	u8* gram(u8* lo, u32 pa, u32 n, char* why, u32 nwhy) override
 	{
-		int f = memfd_create("nullGC_gram", MFD_CLOEXEC);
-		void* uc = MAP_FAILED;
-		if (f >= 0 && !ftruncate(f, n))
-			uc = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+		void* uc = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (uc == MAP_FAILED || (pa & 0xFFFF) || (n & 0xFFFF))
 		{
-			snprintf(why, nwhy, "the sim's window : memfd / mmap failed");
-			if (f >= 0)
-				close(f);
+			snprintf(why, nwhy, "the sim's window : mmap failed");
 			return 0;
 		}
 		memcpy(uc, lo, n);
-		if (mmap(lo, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, f, 0) != lo)
-		{
-			fprintf(stderr, "%s: the sim's window over guest ram failed\n", core_who);
-			exit(1);
-		}
-		close(f);
 		core_d->ext_set((u8*)uc, pa, n);
+		g_lo = lo;
+		g_uc = (u8*)uc;
+		g_n = n;
 		return (u8*)uc;
 	}
 	bool cm(const mem_wc_range* r, u32 n) override
 	{
 		n_cm++;
 		for (u32 i = 0; i < n; i++)
-			n_cml += r[i].len >> 5;
+		{
+			u64 a = (r[i].va & ~31ull) - (uintptr_t)g_lo, e = ((r[i].va + r[i].len + 31) & ~31ull) - (uintptr_t)g_lo;
+			if (!g_lo || e > g_n || a >= e)
+			{
+				fprintf(stderr, "%s: cm : va %llx + %u outside guest ram\n", core_who, (unsigned long long)r[i].va, r[i].len);
+				return false;
+			}
+			if (r[i].op == MEM_WC_INV)
+				memcpy(g_lo + a, g_uc + a, e - a);
+			else
+				memcpy(g_uc + a, g_lo + a, e - a);
+			n_cml += (e - a) >> 5;
+		}
 		return true;
 	}
+	u8 *g_lo = 0, *g_uc = 0;
+	u64 g_n = 0;
 	u64 n_cm = 0, n_cml = 0;
 };
 static sim_io sio;

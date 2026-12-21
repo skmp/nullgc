@@ -150,6 +150,8 @@ u32 gmem_dirty_drain(void (*inval)(u32 pa, u32 len))
 //---- the two views
 ptrdiff_t gmem_uc;
 u32 gmem_fast = 0x51;
+//the views' segments , gmem_fast w/ nothing queued
+static u32 cm_fast = 0x51;
 
 u8* gmem_ram_lo()
 {
@@ -159,7 +161,8 @@ u8* gmem_ram_lo()
 void gmem_views(u8* uc_lo)
 {
 	gmem_uc = uc_lo ? uc_lo - gmem_ram_lo() : 0;
-	gmem_fast = gmem_uc ? 0x11 : 0x51;
+	cm_fast = gmem_uc ? 0x11 : 0x51;
+	__atomic_store_n(&gmem_fast, gmem_cm_n ? 0 : cm_fast, __ATOMIC_RELAXED);
 }
 
 void gmem_uc_barrier()
@@ -217,6 +220,7 @@ static void cm_issue()
 	if (gmem_cm_fn)
 		gmem_cm_fn(cm_q, gmem_cm_n);
 	__atomic_store_n(&gmem_cm_n, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&gmem_fast, cm_fast, __ATOMIC_RELAXED);
 }
 
 void gmem_cm_set(void (*fn)(const gmem_cr* r, u32 n))
@@ -251,6 +255,8 @@ void gmem_cm_add(u32 pa, u32 n, u32 op)
 			cm_issue();
 		cm_q[gmem_cm_n] = { lo, hi - lo, op };
 		__atomic_store_n(&gmem_cm_n, gmem_cm_n + 1, __ATOMIC_RELAXED);
+		//every ram access through mem_slow_* (it runs the queue first) until the queue ran
+		__atomic_store_n(&gmem_fast, 0, __ATOMIC_RELAXED);
 	}
 	plat_mutex_unlock(cm_mx);
 }

@@ -1,8 +1,10 @@
 //guest ram's two views (gmem.h , the clipper's window mode , docs/de10/DE10.md 3.1) w/o a board : the write combining
 //view a separate buffer here (not the same bytes) , so where each access went shows . the queue (merges , op changes ,
 //a full queue , the ipl's flush) , which view each access class takes (cached , 0xC , dma , dcbz) , the queue run
-//before a write combining access , and a program on every cpu core : dcbst dcbf dcbi queued , sync runs them as one
-//batch , 0xC stores / loads in the other view . mem_wc_abi.h (the module's and nullGC's) : its layout and numbers
+//before a write combining access and the cpu's next ram access , and programs on every cpu core : dcbst dcbf dcbi
+//queued , sync runs them as one batch , 0xC stores / loads in the other view ; non coherent (the batches run as the
+//board's : the guest's maintenance is what moves bytes) dma then dcbi then a load , dcbi then a store , dcbf then dma .
+//mem_wc_abi.h (the module's and nullGC's) : its layout and numbers
 #include "unit.h"
 #include "gc/gc.h"
 #include "gc/cpu_if.h"
@@ -26,11 +28,18 @@ static_assert(MEM_WC_IOC_ABI == 0x80045740u && MEM_WC_IOC_MAINT == 0xC0105741u, 
 static_assert(MEM_WC_ABI == 1 && MEM_WC_CLEAN == GMEM_CM_CLEAN && MEM_WC_INV == GMEM_CM_INV && MEM_WC_FLUSH == GMEM_CM_FLUSH, "ops");
 #endif
 
-//---- the batches gmem_cm_fn got
+//---- the batches gmem_cm_fn got ; nc : run them as the board would , the write combining buffer the memory below
+//(clean / flush : the cached view's lines into it , inv : its lines into the cached view)
 static std::vector<std::vector<gmem_cr>> got;
+static bool nc;
 static void rec(const gmem_cr* r, u32 n)
 {
 	got.push_back(std::vector<gmem_cr>(r, r + n));
+	for (u32 i = 0; nc && i < n; i++)
+		if (r[i].op == GMEM_CM_INV)
+			memcpy(gptr(r[i].pa, r[i].n), gptr_uc(r[i].pa, r[i].n), r[i].n);
+		else
+			memcpy(gptr_uc(r[i].pa, r[i].n), gptr(r[i].pa, r[i].n), r[i].n);
 }
 
 static bool is(const gmem_cr& r, u32 pa, u32 n, u32 op)
@@ -132,10 +141,17 @@ static void t_views()
 	gmem_cm_add(A, 32, GMEM_CM_CLEAN);
 	g_copy_in(A, b, 8);
 	CHECK(got.size() == 3 && gmem_cm_n == 0);
+	//and before the cpu's next ram access (gmem_fast 0 meanwhile) , a dcbz , an icbi
 	gmem_cm_add(A, 32, GMEM_CM_CLEAN);
+	CHECK(gmem_fast == 0);
 	ReadMem32(0x80000000 | A);
-	CHECK(got.size() == 3 && gmem_cm_n == 1);
-	gmem_cm_flush();
+	CHECK(got.size() == 4 && gmem_cm_n == 0 && gmem_fast == 0x11);
+	gmem_cm_add(A, 32, GMEM_CM_CLEAN);
+	WriteMem8(A, 0);
+	CHECK(got.size() == 5 && gmem_cm_n == 0);
+	gmem_cm_add(A, 32, GMEM_CM_CLEAN);
+	g_zline(A + 0x80);
+	CHECK(got.size() == 6 && gmem_cm_n == 0);
 	//the ipl's stores : the cached view , then all of ram flushed
 	got.clear();
 	gmem_ipl_begin();
@@ -198,6 +214,53 @@ static void t_prog(cpu_if* core, const char* name)
 	got.clear();
 }
 
+//non coherent (nc) : a dma's bytes through the write combining view , then the guest's dcbi and a load : the new
+//bytes (the queue ran before the load) ; dcbi , a store , dcbf : the store reaches the memory below (it isn't dropped
+//by the inv after it) ; a store and dcbf , no sync : a dma read sees it
+static void t_nc(cpu_if* core, const char* name)
+{
+	static const u32 code[] = {
+		D_(15, 4, 0, 0x8010),//lis r4,0x8010
+		D_(14, 4, 4, 0x100),//addi r4,r4,0x100
+		X_(0, 4, 470),//dcbi 0,r4
+		D_(32, 7, 4, 0),//lwz r7,0(r4)
+		D_(14, 5, 4, 32),//addi r5,r4,32
+		X_(0, 5, 470),//dcbi 0,r5
+		D_(14, 6, 0, 0x1234),//li r6,0x1234
+		D_(36, 6, 5, 0),//stw r6,0(r5)
+		X_(0, 5, 86),//dcbf 0,r5
+		0x7C0004AC,//sync
+		D_(14, 6, 0, 0x5678),//li r6,0x5678
+		D_(36, 6, 5, 32),//stw r6,32(r5)
+		X_(0, 5, 86),//dcbf 0,r5 (the line before)
+		D_(14, 5, 5, 32),//addi r5,r5,32
+		X_(0, 5, 86),//dcbf 0,r5
+		0x48000000,//b .
+	};
+	cpu_if* old = cpu;
+	cpu = core;
+	gc_reset(P0);
+	for (u32 i = 0; i < sizeof(code) / 4; i++)
+		g_w32((P0 & 0x01FFFFFF) + i * 4, code[i]);
+	//the program through the write combining view too (the core's fetch : the cached one)
+	g_copy_in(0x100100, "\0\0\xAA\xAA", 4);
+	memset(gptr(0x100100, 96), 0, 96);
+	memset(gptr_uc(0x100120, 64), 0, 64);
+	nc = true;
+	gc_set_test_mode(true, 100000);
+	cpu->run();
+	gc_set_test_mode(false, 0);
+	u8 o[4];
+	g_copy_out(o, 0x100140, 4);
+	nc = false;
+	bool ok = gpr[7] == 0xAAAA && uc32(0x100120) == 0x1234 && o[2] == 0x56 && o[3] == 0x78;
+	if (!ok)
+		printf("  %s nc : r7 %X , %X , %02X%02X\n", name, gpr[7], uc32(0x100120), o[2], o[3]);
+	CHECK(ok);
+	cpu = old;
+	got.clear();
+}
+
 static int gmem_views_tests()
 {
 	fails = 0;
@@ -209,12 +272,19 @@ static int gmem_views_tests()
 	t_queue();
 	t_views();
 	t_prog(GetInterpreter(), "interp");
+	t_nc(GetInterpreter(), "interp");
 	cpu_if* ir = GetIrint();
 	if (cpu == ir || ir->init())
+	{
 		t_prog(ir, "irint");
+		t_nc(ir, "irint");
+	}
 	cpu_if* jt = GetJit();
 	if (cpu == jt || jt->init())
+	{
 		t_prog(jt, "jit");
+		t_nc(jt, "jit");
+	}
 	gmem_cm_set(0);
 	gmem_views(0);
 	CHECK(!gmem_uc && gmem_fast == 0x51);
