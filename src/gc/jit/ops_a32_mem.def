@@ -1,1 +1,13 @@
 //A32 memory rows (ops_a32.def's format) , sel module : a32_sel_mem.cpp , a32_emit_mem.cpp
+//fastmem (design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.12 , rt.h fastmem) : ram through the 1 gb window , aux = the
+//M node's aux . a0 the ea (a store's value a1) . ip = ea w/ bits 30-31 clear (bic) , then one access below r11 :
+//fld32 / fst32 ldr / str [r11 , -ip] ; the 16 / 8 bit ones sub ip , r11 , ip ; ldrh / ldrsh / ldrb / strh / strb
+//[ip , #(4-N)] . the access is the row's last word (a fault there resumes at the next one , the result written by
+//the slow path) , the operands keep their registers up to it (HF_SCR : neither is ip) , flag neutral
+HA(fld8,    "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR, 12)
+HA(fld16,   "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR, 12)
+HA(fld16s,  "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR, 12)
+HA(fld32,   "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR, 8)
+HA(fst8,    "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR, 12)
+HA(fst16,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR, 12)
+HA(fst32,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR, 8)

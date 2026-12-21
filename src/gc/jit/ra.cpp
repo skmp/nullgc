@@ -664,9 +664,10 @@ static void ra_node(rstate& S, u32 id)
 					R = want[i];
 				else
 				{
+					//HF_SCR rows write their clobbers before they read the operands
 					u64 av[HB_MAX];
 					for (u32 b = 0; b < HB_MAX; b++)
-						av[b] = lk[b] | cl[b];
+						av[b] = lk[b] | cl[b] | ((h.hf & HF_SCR) ? clob[b] : 0);
 					u32 c = hd_cls(d, v_ty(f, vx));
 					R = pick(S, c, av, v_hint(S, id, vx), v_cross(S, id, vx));
 					if (R == HR_NONE)

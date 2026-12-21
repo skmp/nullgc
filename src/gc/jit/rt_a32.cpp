@@ -135,6 +135,27 @@ void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
 		call(b, OP_interp, *r);
 }
 
+//---- fastmem ----
+void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld)
+{
+	if (rt.nfm >= RT_MAXFM)
+	{
+		b.bad = 1;
+		return;
+	}
+	rt_rec* r = rt_rec_ev(b, op, aux, ty, gi, rem);
+	if (!r)
+		return;
+	rt_fm& s = rt.fm[rt.nfm++];
+	s.at = (u32)(b.cb.p + b.cb.len - rt.tcb);
+	s.rec = rt.nrec++;
+	s.ea = (u8)ea;
+	s.val = (u8)val;
+	s.kind = (u8)(n | (ld ? FM_LD : 0));
+	s.rsvd = 0;
+	rt_st.fm_emitted++;
+}
+
 //---- the host hooks (rt.h) ----
 //movw / movt ip , fn ; blx ip (stubs are entered rarely : one form , any placement , thumb C too)
 void rt_a32_call_c(cbuf& c, const void* fn)
@@ -254,6 +275,17 @@ void rt_host_stubs()
 	a_mov(c, A_R0, a_reg(A_LR));
 	rt_a32_call_c(c, (const void*)rt_c_stale);
 	leave(c);
+	//---- fastmem ----
+	//a fault at a fastmem site : the handler aimed the pc here (rt.fm_cur , rt.fm_ret) . every register (lr , the
+	//flags , FPSCR , d0-d31) to the save area , the slow access (it writes a load's result and r10 into the frame) ,
+	//back , on after the access word
+	rt.s_fmslow = here(c);
+	rt_a32_save_all(c, true);
+	rt_a32_st_dc(c);
+	a_mov(c, A_R0, a_reg(A_SP));
+	rt_a32_call_c(c, (const void*)rt_c_fmslow);
+	rt_a32_restore_all(c, true);
+	a_ldr(c, A_PC, A_SP, RT_A32_SAVE_RET);
 	here(c);
 	verify(!c.oflow);
 	rt.stub_end = (c.len + 4095) & ~4095u;
@@ -416,6 +448,11 @@ void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem)
 }
 
 void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
+{
+	b.bad = 1;
+}
+
+void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld)
 {
 	b.bad = 1;
 }

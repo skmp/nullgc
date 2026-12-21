@@ -106,6 +106,8 @@ struct jblock
 	u32 s0;//exit sites rt_glob.site[s0 ..] , nexit of them (tcb offsets of the calls)
 	u8 dead;//retired (out of the table , code stays till a flush)
 	u16 pre;//host bytes before code (the stale record , A32 : the check table) , rt_find_host
+	//---- fastmem ----
+	u32 fm0, nfm;//fastmem sites rt_glob.fm[fm0 ..] (tcb offset order)
 };
 jblock* rt_lookup(u32 pc, u32 mtag);
 //the block whose code holds host address p (fault / profiler reverse lookup) , 0 if none
@@ -129,6 +131,8 @@ struct rt_bld
 	u8 bad;//a site emitter failed (records full , ..) : rt_end refuses
 	//rt internal : the block's index , rt_glob counts at rt_begin (rt_abort rolls back) , the entry's offset in cb
 	u32 blk, rec0, wd0, site0, sm0, pre;
+	//---- fastmem ----
+	u32 fm0;
 };
 //room in the tcb for f (flushes when full) , b.cb aimed there . false : not ready / doesn't fit an empty tcb
 bool rt_begin(rt_bld& b, const nfn& f, u32 rfl);
@@ -169,6 +173,16 @@ void rt_a32_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem);
 void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem);
 void rt_a32_interp(rt_bld& b, u32 gi, u32 rem);
 
+//---- fastmem (A32 , design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.12) ----
+//rt_fm_on : the window is there (gmem_window_size 1 gb) , the fault handler is installed , NGC_JIT_FORCECHECK isn't
+//set : a32_sel lowers ld8 / ld16 / ld16s / ld32 / st8 / st16 / st32 to the fm rows (bic + one access below r11) .
+//0 elsewhere (tests may set it : select / emit w/o a runtime)
+extern u8 rt_fm_on;
+//the access word an fm row emits next is a fastmem site : a fault there runs the evcall record of (op , aux , ty , gi ,
+//rem) w/ ea in gpr ea (a store's value in val , a load's result into val) , n the access bytes , ld a load . call
+//it right before the access word (it records the cb offset)
+void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld);
+
 //---- stats ----
 struct rt_stats
 {
@@ -182,6 +196,10 @@ struct rt_stats
 	u64 stale, retired, smc, calls;
 	//icache flushes (A32 : __builtin___clear_cache per block and per patched word ; x64 counts the same points)
 	u64 iflush;
+	//---- fastmem ----
+	//faults at fm sites (the slow access ran , the code went on) , sites that faulted first (hinted , their block
+	//retired) , faults in a block retired already (a loop in it before it left) , fm sites emitted
+	u64 fm_faults, fm_sites, fm_refaults, fm_emitted;
 };
 extern rt_stats rt_st;
 
@@ -246,6 +264,13 @@ struct rt_glob
 	u32 rfl, maxng;
 	//the last RT_NFL icache flushes (tcb offsets [lo , hi)) , tests check that every written word lies in one
 	u32 fl_lo[RT_NFL], fl_hi[RT_NFL];
+	//---- fastmem ----
+	//sites (rt_fm) , the handler's hand off to s_fmslow (the site , where to go on) , the stub
+	struct rt_fm* fm;
+	u32 nfm;
+	const struct rt_fm* fm_cur;
+	u32 fm_ret;
+	u8* s_fmslow;
 };
 extern rt_glob rt;
 #define RT_MAXBLK (1u << 17)
@@ -254,6 +279,19 @@ extern rt_glob rt;
 #define RT_MAXWD (1u << 21)
 #define RT_MAXSITE (1u << 19)
 #define RT_MAXSM (1u << 18)
+//---- fastmem ----
+//a site : the access word's tcb offset , its record (rt_rec_ev's) , ea / val gprs , n | FM_LD
+struct rt_fm
+{
+	u32 at, rec;
+	u8 ea, val, kind, rsvd;
+};
+#define FM_LD 0x10
+#define RT_MAXFM (1u << 19)
+//the fault path (rt_fault.cpp) : handlers in / out (rt_init / rt_term , A32 w/ the window) , the slow access
+bool rt_fm_install();
+void rt_fm_remove();
+uintptr_t rt_c_fmslow(u8* frame);
 //room a compile needs in the tcb (a region's worst case , rt_begin flushes below it)
 #define RT_MINROOM (2u << 20)
 //c side of the stubs : a host address to go on at , 0 : back to C (rt.reason / rt.ek)

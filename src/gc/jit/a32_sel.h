@@ -75,3 +75,6 @@ typedef bool sel_fn(sctx& S, u32 id, const irn& n);
 void sel_reg(u32 op, sel_fn* fn);
 void a32_sel_mem_reg();
 void a32_sel_fp_reg();
+//---- fastmem ----
+//ld / st of insn gi go through the fm rows (rt.h rt_fm_on , no HINT_SLOWMEM at its pc)
+bool a32_fm_ok(const nfn& f, u32 gi);

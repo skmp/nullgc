@@ -280,7 +280,7 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 		rt_flush();
 		rt.rfl = rfl;
 	}
-	if (RT_TCB_SIZE - rt.used < RT_MINROOM || rt.nblk + 1 >= RT_MAXBLK || rt.nrec + f.nn >= RT_MAXREC || rt.nwd + f.ng >= RT_MAXWD || rt.nsite + f.nn >= RT_MAXSITE || rt.nsm + f.npool + 1 >= RT_MAXSM)
+	if (RT_TCB_SIZE - rt.used < RT_MINROOM || rt.nblk + 1 >= RT_MAXBLK || rt.nrec + f.nn >= RT_MAXREC || rt.nwd + f.ng >= RT_MAXWD || rt.nsite + f.nn >= RT_MAXSITE || rt.nsm + f.npool + 1 >= RT_MAXSM || rt.nfm + f.nn >= RT_MAXFM)
 		rt_flush();
 	if (rt.flush_pend)
 		return false;
@@ -290,6 +290,7 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 	b.wd0 = rt.nwd;
 	b.site0 = rt.nsite;
 	b.sm0 = rt.nsm;
+	b.fm0 = rt.nfm;
 	u8* p = rt.tcb + rt.used;
 	cb_init(b.cb, p, RT_TCB_SIZE - rt.used, (u64)(uintptr_t)p);
 	//the words it was compiled from , the stale record and the entry check of them (b.pre : the entry)
@@ -351,6 +352,8 @@ jblock* rt_end(rt_bld& b)
 	j.pa = mem_ram_pa(j.gpc, 4);
 	j.w0 = b.wd0;
 	j.s0 = b.site0;
+	j.fm0 = b.fm0;
+	j.nfm = rt.nfm - b.fm0;
 	rt.nblk = b.blk + 1;
 	perfmap(j);
 	//the alignment pad traps too (past the mmap's filled steps it would be zero)
@@ -384,6 +387,7 @@ void rt_abort(rt_bld& b)
 	rt.nwd = b.wd0;
 	rt.nsite = b.site0;
 	rt.nsm = b.sm0;
+	rt.nfm = b.fm0;
 	//what it wrote back to the trap (the next block may be shorter)
 	if (b.cb.p)
 	{
