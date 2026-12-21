@@ -33,6 +33,8 @@ HA(rsbs,    "unk unk > *",      OF_PURE,                    "r r > r",          
 HA(adcs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF | HF_RF, 4)
 //a0 - op1 - !C (= a0 + ~op1 + C)
 HA(sbcs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF | HF_RF, 4)
+//op1 - a0 - !C (= op1 + ~a0 + C : subfze / subfe w/ a constant b , rscs rd , a0 , #k ; op1 a modimm , sel's row)
+HA(rscs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF | HF_RF, 4)
 //movs rd , a0 , lsl #k : Z = the shifted value is 0 (sar_ca)
 HA(lsls,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF,  4)
 HA(mul,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > r",                  0,      4)
@@ -56,9 +58,10 @@ HA(tst,     "* * >",            0,                          "r r >",            
 HA(setcc,   "#i8 unk? > *",     0,                          "- r > r",                  HF_RF,  8)
 //mov<cc> rd (= a2) , a1 : a1 if cc , else a2
 HA(csel,    "#i8 unk unk > *",  0,                          "- r r > =2",               HF_RF,  4)
-//a cr field from the flags of a compare : mov rd , #0 ; orr<lt> ; orr<gt> ; orr<eq> . a0 the kind : 0 signed nibble
-//(8 4 2) , 1 unsigned nibble , 2 signed word (1 , 0x100 , 0x10000 : the context's byte per bit) , 3 unsigned word .
-//a1 as setcc's
+//a cr field from the flags of a cmp (exactly one of lt gt eq holds) : mov<lt> rd , #lt ; mov<gt> rd , #gt ; mov<eq>
+//rd , #eq . a0 the kind : 0 signed nibble (8 4 2) , 1 unsigned nibble (lo hi eq) , 2 signed word (1 , 0x100 ,
+//0x10000 : the context's byte per bit) , 3 unsigned word , | 4 : the cmp's operands were swapped (lt <-> gt) . a1 as
+//setcc's . 12 bytes (16 the bound)
 HA(crf,     "#i8 unk? > *",     0,                          "- r > r",                  HF_RF,  16)
 //cr4 <-> the context's cr field word (a byte per bit) , the multiply trick (flag neutral : mul , not muls)
 HA(crpack,  "unk > *",          OF_PURE,                    "r > r ! r12",              0,      16)
