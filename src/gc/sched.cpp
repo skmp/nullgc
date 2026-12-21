@@ -68,6 +68,17 @@ bool sched_pending(u64 id)
 	return sched_find(id) != 0;
 }
 
+u64 sched_first_except(u64 id)
+{
+	u64 n = ~(u64)0;
+	for (u32 i = 0; i < SCHED_MAX; i++)
+	{
+		if (sched_evs[i].id && sched_evs[i].id != id && sched_evs[i].when < n)
+			n = sched_evs[i].when;
+	}
+	return n;
+}
+
 void sched_run_due()
 {
 	for (;;)

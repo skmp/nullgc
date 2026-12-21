@@ -47,6 +47,11 @@ void int_cpu_term()
 	ngc_log("cpu term");
 }
 
+u64 cpu_slice_id()
+{
+	return slice_ev;
+}
+
 //bounds a run , the loop then sees gc_stop and pi_irq_raise from other threads
 static void slice_event(u32 param, u32 late)
 {

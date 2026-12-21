@@ -80,7 +80,9 @@ void msr_write(u32 v)
 	u32 old = msr;
 	msr = v;
 	mtag_update();
-	if (!(old & MSR_EE) && (v & MSR_EE))
+	//ee on : what check_interrupts would take now (the same ext_irq_pending , at the same point : the gx is synced
+	//there either way) . nothing pending , no break (the os' disable/restore pairs , millions a second)
+	if (!(old & MSR_EE) && (v & MSR_EE) && ((gc_ctx()->exc_pending & EXC_PEND_DEC) || ext_irq_pending()))
 		sched_break();
 	if (!(old & (MSR_FE0 | MSR_FE1)) && (v & (MSR_FE0 | MSR_FE1)) && (fpscr & FPSCR_FEX))
 		raise_exception(EXC_PROGRAM, npc, SRR1_PROG_FPE | SRR1_PROG_NEXT);

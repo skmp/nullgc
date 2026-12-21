@@ -18,6 +18,9 @@
 #include "rt.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #if NGC_JIT_HOST
 
@@ -297,6 +300,29 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 	return true;
 }
 
+//NGC_JIT_PERFMAP=1 : /tmp/perf-<pid>.map , a line a block (perf report names translated code by its guest pc)
+static void perfmap(const jblock& j)
+{
+	static FILE* pm;
+	static int on = -1;
+	if (on < 0)
+	{
+		const char* e = getenv("NGC_JIT_PERFMAP");
+		on = e && *e && *e != '0';
+		if (on)
+		{
+			char n[64];
+			snprintf(n, sizeof(n), "/tmp/perf-%d.map", (int)getpid());
+			pm = fopen(n, "w");
+			on = pm != 0;
+		}
+	}
+	if (!on)
+		return;
+	fprintf(pm, "%llx %x g_%08X_%u\n", (unsigned long long)(uintptr_t)j.code, j.len, j.gpc, j.ng);
+	fflush(pm);
+}
+
 jblock* rt_end(rt_bld& b)
 {
 	if (b.bad || b.cb.oflow || !rt.ready)
@@ -326,6 +352,7 @@ jblock* rt_end(rt_bld& b)
 	j.w0 = b.wd0;
 	j.s0 = b.site0;
 	rt.nblk = b.blk + 1;
+	perfmap(j);
 	//the alignment pad traps too (past the mmap's filled steps it would be zero)
 	u32 lo = (u32)(b.cb.p - rt.tcb);
 	rt.used += (b.cb.len + 15) & ~15u;
