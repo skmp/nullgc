@@ -12,7 +12,8 @@
 enum : u32
 {
 	RF_STOPB = 1 << 0,//test mode (gc_set_test_mode) : stop before a 'b .' that isn't the region entry (EK_STOPB exit)
-	RF_EXACT = 1 << 1//--cpu-exact-events : one insn per guest block
+	RF_EXACT = 1 << 1,//--cpu-exact-events : one insn per guest block
+	RF_IDLE = 1 << 2//idle skip (--idle-skip) : an idle loop is its own region , its back edge an EK_IDLE exit
 };
 //f is reset (nfn_init on its arena) , props = P_GIR , mtag = ctx.mtag
 void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags);
@@ -20,3 +21,8 @@ void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags);
 u32 rgn_blk_at(const nfn& f, u32 pc);
 //branch target of a bx / bcx word at pc (AA honoured)
 u32 rgn_br_target(u32 gop, u32 word, u32 pc);
+//an idle loop at pc : its insns (the guest block , 0 if not one) . loads w/o update (lbz lhz lha lwz and the x
+//forms) , compares (cmp cmpi cmpl cmpli) and register tests (rlwinm andi. andis.) , ending in a b / bc (no lk , no
+//ctr decrement) back to pc . no stores , calls or other side effects , and every register (gpr / cr field) the
+//loop writes is written before it is read in an iteration : w/ memory unchanged each iteration is the one before
+u32 rgn_idle_len(u32 pc);

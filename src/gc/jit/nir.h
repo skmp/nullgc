@@ -303,6 +303,7 @@ enum : u32
 	EK_PRECOND,//guard failed at entry
 	EK_STOPB,//test mode : the region stops before a 'b .' , the dispatcher stops the cpu (gc_set_test_mode)
 	EK_EVENT,//irint : a block head inside the region found time up , pc = that block
+	EK_IDLE,//an idle loop's back edge (RF_IDLE , region.h) : pc = its head , idle_exit may skip to the next event
 	EK_COUNT
 };
 
@@ -333,7 +334,8 @@ enum : u8
 	BF_LOOP = 1 << 1,//loop header
 	BF_EXIT = 1 << 2,//exit block (side exit)
 	BF_CAP = 1 << 3,//G : the guest block ended at the insn cap , not a block ending op
-	BF_STOPB = 1 << 4//G : ended before a 'b .' (test mode)
+	BF_STOPB = 1 << 4,//G : ended before a 'b .' (test mode)
+	BF_IDLE = 1 << 5//G : an idle loop (rgn_idle_len) , its back edge is an EK_IDLE exit
 };
 struct irb
 {

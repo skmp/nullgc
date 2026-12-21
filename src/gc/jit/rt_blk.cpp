@@ -167,7 +167,7 @@ static uintptr_t out(u32 reason, u32 ek)
 //leave the block for ctx.pc : the next block's code , or C
 static uintptr_t go(u32 ek)
 {
-	if (ek == EK_STOPB || ek == EK_PRECOND)
+	if (ek == EK_STOPB || ek == EK_PRECOND || ek == EK_IDLE)
 		return out(RT_EXIT, ek);
 	if (rt.step)
 		return out(RT_DONE, ek);
@@ -190,7 +190,7 @@ uintptr_t rt_c_link(const u8* rec)
 	//test mode stops before a 'b .' ; one a store in the block wrote over isn't one any more
 	if (ek == EK_STOPB && g_fetch32(gpc) != 0x48000000)
 		ek = EK_FIXED;
-	if (ek == EK_STOPB || ek == EK_PRECOND || rt.step)
+	if (ek == EK_STOPB || ek == EK_PRECOND || ek == EK_IDLE || rt.step)
 		return go(ek);
 	jblock* t = rt_lookup(gpc, c->mtag);
 	if (!t)

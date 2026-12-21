@@ -155,6 +155,12 @@ static void br2(lctx& L, opnd c, bool sense, u16 t, u32 tpc, u32 tk, u16 f, u32 
 	}
 }
 
+//an idle loop's back edge (BF_IDLE) : to C (EK_IDLE) , the region former left it out of the region
+static INLINE u32 l_tk(lctx& L, u32 t, u32 kind)
+{
+	return (L.f.b[L.gb].fl & BF_IDLE) && t == L.f.b[L.gb].gpc ? (u32)EK_IDLE : kind;
+}
+
 //b ba bl bla
 static bool l_bx(lctx& L)
 {
@@ -162,7 +168,7 @@ static bool l_bx(lctx& L)
 	u32 t = (((L.op >> 1) & 1) ? 0 : L.gpc) + (u32)((s32)(L.op << 6) >> 6 & ~3);
 	if (lk)
 		l_wr(L, S_LR, l_k32(L, L.gpc + 4));
-	go(L, lk ? (u16)NIR_NOBLK : l_taken_blk(L), t, lk ? EK_CALL : EK_FIXED);
+	go(L, lk ? (u16)NIR_NOBLK : l_taken_blk(L), t, lk ? EK_CALL : l_tk(L, t, EK_FIXED));
 	return true;
 }
 
@@ -180,11 +186,11 @@ static bool l_bcx(lctx& L)
 	opnd c;
 	bool sense;
 	if (!br_cond(L, bo, bi, &c, &sense))
-		go(L, tb, t, lk ? EK_CALL : EK_FIXED);
+		go(L, tb, t, lk ? EK_CALL : l_tk(L, t, EK_FIXED));
 	else if (t == fpc)
 		go(L, fb, fpc, EK_FIXED);
 	else
-		br2(L, c, sense, tb, t, lk ? EK_CALL : EK_COND, fb, fpc, EK_COND);
+		br2(L, c, sense, tb, t, lk ? EK_CALL : l_tk(L, t, EK_COND), fb, fpc, EK_COND);
 	return true;
 }
 

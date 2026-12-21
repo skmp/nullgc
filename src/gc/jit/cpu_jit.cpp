@@ -5,6 +5,7 @@
 #include "irint.h"
 #include "passes.h"
 #include "region.h"
+#include "idle.h"
 #include "jit.h"
 #include "rt.h"
 #include "ra.h"
@@ -219,6 +220,7 @@ static bool jit_cpu_init()
 
 static void jit_cpu_term()
 {
+	idle_log();
 	ngc_log("jit : %llu compiles , %llu failed , %llu emitted , %llu native runs , %llu irint runs , %llu guard fails", (unsigned long long)jit_st.compiles, (unsigned long long)jit_st.fails, (unsigned long long)jit_st.emitted, (unsigned long long)cpu_jit_st.native, (unsigned long long)cpu_jit_st.fallback, (unsigned long long)cpu_jit_st.guards);
 	if (jit_st.compiles)
 		ngc_log("jit : %llu guest insns , %llu host bytes , lower %llu us , emit %llu us", (unsigned long long)jit_st.ginsns, (unsigned long long)jit_st.hbytes, (unsigned long long)jit_st.us_lower, (unsigned long long)jit_st.us_emit);
@@ -286,6 +288,8 @@ static void jit_thread_run()
 				continue;
 			}
 			u32 rfl = (int_stop_on_self_branch ? (u32)RF_STOPB : 0u) | (int_exact_events ? (u32)RF_EXACT : 0u);
+			if (!jit_lockstep)
+				rfl = idle_rfl(rfl);
 			u32 ek;
 			if (jit_lockstep)
 			{
@@ -313,6 +317,8 @@ static void jit_thread_run()
 				miss = false;
 				ek = cpu_jit_region(rfl);
 			}
+			if (ek == EK_IDLE)
+				idle_exit(c);
 			if (ek == EK_STOPB)
 			{
 				b_cpu_run = false;

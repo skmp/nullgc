@@ -250,6 +250,8 @@ static void slow_wbytes(u32 ea, u64 v, u32 n)
 }
 #define slow_straddle(ea) (mem_ram_pa(ea,1)!=0xFFFFFFFF)
 
+u32 mem_io_timed;
+
 u8 mem_slow_r8(u32 ea)
 {
 	u32 pa = mem_ram_pa(ea, 1);

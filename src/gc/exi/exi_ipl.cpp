@@ -1,4 +1,5 @@
 #include "exi_dev.h"
+#include "gc/mem/gmem.h"
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/sched.h"
@@ -70,6 +71,7 @@ const u8* exi_sram()
 
 u32 exi_rtc_now()
 {
+	mem_io_timed++;
 	return ipl.rtc_base + (u32)((sched_now() - ipl.rtc_cyc) / GEKKO_CLOCK);
 }
 

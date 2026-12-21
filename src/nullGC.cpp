@@ -10,6 +10,7 @@
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
 #include "gc/host/pad_evdev.h"
+#include "gc/jit/idle.h"
 #ifndef __PSL1GHT__
 #include <signal.h>
 #endif
@@ -43,6 +44,10 @@ static void usage()
 	printf("  --known-fail ids    with --test , these failing check ids (and only these) still count as a pass\n");
 	printf("  --halt-on-invalid   log + stop on an invalid/unimplemented opcode instead of a program exception , exit 4 (--test does this)\n");
 	printf("  --cpu-exact-events  deliver events/interrupts after any instruction , not only between guest blocks\n");
+	printf("  --idle-skip off|normal|aggressive  irint / jit : an idle loop (loads , compares , a branch back) skips to the\n");
+	printf("                      next event (normal , the default) ; aggressive also jumps 1000 cycles a time\n");
+	printf("                      dependent iteration (vi position polls ..) , not interpreter exact\n");
+	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped\n");
 	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted) ,\n");
 	printf("                      jit (x86-64 and armv7 (A32) hosts)\n");
 	printf("  --jit-lockstep      --cpu jit , every block checked against the interpreter (stops at a divergence , exit 3)\n");
@@ -199,6 +204,14 @@ int main(int argc, char* argv[])
 			halt_invalid = true;
 		else if (strcmp(a, "--cpu-exact-events") == 0)
 			gc_set_exact_events(true);
+		else if (strcmp(a, "--idle-skip") == 0 && more && (strcmp(argv[i + 1], "off") == 0 || strcmp(argv[i + 1], "normal") == 0 || strcmp(argv[i + 1], "aggressive") == 0))
+		{
+			i++;
+			jit_idle_skip = strcmp(argv[i], "off") == 0 ? IDLE_OFF : strcmp(argv[i], "normal") == 0 ? IDLE_NORMAL
+			                                                                                        : IDLE_AGGR;
+		}
+		else if (strcmp(a, "--speed-log") == 0 && more)
+			gc_cfg.speed_log = (u32)atoi(argv[++i]);
 		else if (strcmp(a, "--cpu") == 0 && more && (strcmp(argv[i + 1], "interp") == 0 || strcmp(argv[i + 1], "irint") == 0))
 			core = strcmp(argv[++i], "irint") == 0 ? GC_CPU_IRINT : GC_CPU_INTERPRETER;
 		else if ((strcmp(a, "--cpu") == 0 && more && strcmp(argv[i + 1], "jit") == 0) || strcmp(a, "--jit-lockstep") == 0)

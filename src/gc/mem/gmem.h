@@ -200,6 +200,10 @@ static INLINE u32 mem_ram_pa(u32 ea, u32 n)
 
 //slow path , everything that isn't ram (mmio , gather pipe , unmapped) , takes any ea
 //one entry per size/direction , dynarec thunks call these
+//mem_io_timed : counts the mmio reads whose value is a function of the time , not only of what events did (vi beam
+//position , ai sample counter , dsp csr's reset / init windows , the rtc) : the idle skip (jit/idle.h) doesn't skip
+//a poll of one . every other register changes only when an event (or a store) changes it
+extern u32 mem_io_timed;
 u8 mem_slow_r8(u32 ea);
 u16 mem_slow_r16(u32 ea);
 u32 mem_slow_r32(u32 ea);

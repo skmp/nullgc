@@ -3,6 +3,10 @@
 #include "gc/gc_config.h"
 #include "gc/mem/gmem.h"
 #include "platform/plat.h"
+#include "gc/sched.h"
+#include "gc/cpu_if.h"
+#include "gc/jit/idle.h"
+#include <stdio.h>
 
 #define VO_BUF_SIZE (VO_MAX_W * 2 * VO_MAX_H)
 
@@ -114,6 +118,40 @@ static void vo_do_pace(u32 rate_mhz)
 
 void (*vo_post_hook)(const vo_field* f);
 
+//--speed-log : guest speed (guest time against wall time) , vi fields and frames (a new xfb) a second , the guest
+//time the idle skip jumped over
+static void speed_field(const vo_field* f)
+{
+	static u64 t0, c0, i0;
+	static u32 nf, nfr, last_xfb;
+	u64 now = plat_time_us();
+	if (!t0)
+	{
+		t0 = now;
+		c0 = sched_now();
+		i0 = idle_st.cyc;
+		return;
+	}
+	nf++;
+	if (f->width && f->xfb != last_xfb)
+		nfr++;
+	last_xfb = f->width ? f->xfb : 0;
+	u64 dt = now - t0;
+	if (dt < (u64)gc_cfg.speed_log * 1000000)
+		return;
+	u64 dc = sched_now() - c0, di = idle_st.cyc - i0;
+	u64 khz = dc * 1000 / dt;
+	printf("speed : %u%% (%u.%u MHz guest) , %u.%u fields/s , %u.%u frames/s , idle skipped %u%%\n",
+	       (u32)(dc * 100000 / ((u64)GEKKO_CLOCK / 1000 * dt)), (u32)(khz / 1000), (u32)(khz % 1000 / 100),
+	       (u32)(nf * 1000000ull / dt), (u32)(nf * 10000000ull / dt % 10), (u32)(nfr * 1000000ull / dt),
+	       (u32)(nfr * 10000000ull / dt % 10), dc ? (u32)(di * 100 / dc) : 0u);
+	fflush(stdout);
+	t0 = now;
+	c0 = sched_now();
+	i0 = idle_st.cyc;
+	nf = nfr = 0;
+}
+
 void vo_post(const vo_field* in)
 {
 	vo_field f = *in;
@@ -124,6 +162,8 @@ void vo_post(const vo_field* in)
 	f.width &= ~1;
 	if (vo_post_hook)
 		vo_post_hook(&f);
+	if (gc_cfg.speed_log)
+		speed_field(&f);
 	u32 n = vo_fields++;
 
 	bool dump = gc_cfg.dump_frame == (s64)n && gc_cfg.dump_file;

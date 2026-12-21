@@ -1,4 +1,5 @@
 #include "dsp.h"
+#include "gc/mem/gmem.h"
 #include "dsp_core.h"
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
@@ -214,6 +215,7 @@ static void aid_ctl_write(u16 v)
 //csr
 static u16 csr_read()
 {
+	mem_io_timed++;
 	u64 now = sched_now();
 	u32 v = dsp.csr;
 	if (now < dsp.res_end)

@@ -16,7 +16,7 @@
 //          rfl (region.h RF_*) is constant during a run (rt_flush when it changes)
 //exits     the BL trick w/ an inline record (sec. 14.3) : add [dc],rem ; call stub_link ; record . stub_link looks the
 //          target up , rewrites the call into a jmp (linked , in links of the target for unlinking) , or returns
-//          RT_MISS to C . EK_STOPB / EK_PRECOND / EK_EXC .. never link (cpu_jit handles them) ; indirect exits look up
+//          RT_MISS to C . EK_STOPB / EK_PRECOND / EK_IDLE / EK_EXC .. never link (cpu_jit handles them) ; indirect exits look up
 //          (an IC is P3)
 //smc       a block is valid while its guest words are unchanged and correctness may not depend on hid0[icfi]
 //          (libogc flash invalidates many times a frame : rt_icfi must not drop the cache) . rt's pick : every block

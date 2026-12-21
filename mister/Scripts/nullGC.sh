@@ -147,6 +147,7 @@ DEFAULT_CFG = """\
 ContentPath =
 Cpu = jit
 GxThread = threaded
+IdleSkip = normal
 Overclock = off
 Pads = auto
 Version = __CFG_VERSION__
@@ -191,6 +192,11 @@ CPU_OPT = Option("CPU Core", "Cpu",
                  [("jit", "JIT"), ("interp", "Interpreter"),
                   ("irint", "IR Interpreter")],
                  "jit")
+# the ir cores' (jit , irint) idle loop skip : aggressive is faster , not
+# interpreter exact (nullGC --idle-skip)
+IDLE_OPT = Option("Idle Skip", "IdleSkip",
+                  [("normal", "Normal"), ("aggressive", "Aggressive"),
+                   ("off", "Off")], "normal")
 GX_OPT = Option("GX Thread", "GxThread",
                 [("threaded", "Threaded"), ("inline", "Inline")], "threaded")
 PADS_OPT = Option("Controllers", "Pads",
@@ -198,7 +204,7 @@ PADS_OPT = Option("Controllers", "Pads",
                    ("3", "3"), ("4", "4")], "auto")
 OVERCLOCK_OPT = Option("Overclock", "Overclock",
                        [("off", "No overclock"), ("on", "1 GHz")], "off")
-ALL_OPTIONS = [CPU_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT]
+ALL_OPTIONS = [CPU_OPT, IDLE_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1826,7 +1832,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     game_scope = cfg._game is not None
     rows = [("launch",)] if launch else []
     rows += [("back",), ("header", "nullGC"), ("opt", CPU_OPT),
-             ("opt", GX_OPT), ("header", "Controllers"), ("opt", PADS_OPT)]
+             ("opt", IDLE_OPT), ("opt", GX_OPT), ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
@@ -2227,7 +2233,10 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd.append("--gx-inline")
     # interp is nullGC's default, no --cpu for it
     if CPU_OPT.current(view) != "interp":
-        cmd += ["--cpu", CPU_OPT.current(view)]
+        cmd += ["--cpu", CPU_OPT.current(view),
+                "--idle-skip", IDLE_OPT.current(view)]
+    # a speed line every 5 s in the log (Last Run)
+    cmd += ["--speed-log", "5"]
     return cmd + ["--disc", game]
 
 

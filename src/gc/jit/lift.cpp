@@ -180,7 +180,7 @@ static void lift_run(nfn& f, const jit_profile& p)
 			if (x.fl & BF_STOPB)
 				l_exit(L, x.fpc, EK_STOPB);
 			else if (L.interp_last && gisa::ends_block(L.gop, L.op))
-				l_exit_npc(L, EK_FIXED);
+				l_exit_npc(L, (x.fl & BF_IDLE) ? (u32)EK_IDLE : (u32)EK_FIXED);
 			else if (L.gsucc[b][1] != NIR_NOBLK && x.fpc)
 				l_br(L, L.gsucc[b][1]);
 			else

@@ -300,6 +300,35 @@ static void t_lockstep()
 	irint_cache_term();
 }
 
+//rgn_idle_len : idle loops (loads , compares , tests , a branch back) and what isn't one
+static void t_idle()
+{
+	static const struct
+	{
+		u32 n, len;
+		u32 w[4];
+	} cases[] = {
+		{ 3, 3, { 0x80EA0000, 0x70E70001, 0x40A2FFF8 } },//lwz r7,0(r10) ; andi. r7,r7,1 ; bne- -8 (an mmio poll)
+		{ 3, 3, { 0x800D0008, 0x2C000000, 0x4182FFF8 } },//lwz r0,8(r13) ; cmpwi r0,0 ; beq -8
+		{ 4, 4, { 0x808D0000, 0x80040004, 0x2C000000, 0x4182FFF4 } },//a pointer , then its field
+		{ 3, 0, { 0x80630000, 0x2C030000, 0x4082FFF8 } },//lwz r3,0(r3) : r3 read before it's written
+		{ 2, 0, { 0x90030000, 0x4BFFFFFC } },//a store
+		{ 2, 0, { 0x80030000, 0x4200FFFC } },//bdnz : ctr
+		{ 2, 0, { 0x84030004, 0x4BFFFFFC } },//lwzu : an update
+		{ 3, 0, { 0x800D0008, 0x2C000000, 0x4182FFF4 } },//the branch goes before the head
+	};
+	for (const auto& t : cases)
+	{
+		for (u32 i = 0; i < t.n; i++)
+			g_w32((FZ_PC & 0x01FFFFFF) + i * 4, t.w[i]);
+		g_w32((FZ_PC & 0x01FFFFFF) + t.n * 4, 0);
+		u32 n = rgn_idle_len(FZ_PC);
+		if (n != t.len)
+			printf("  idle %08X .. : %u insns , want %u\n", t.w[0], n, t.len);
+		CHECK(n == t.len);
+	}
+}
+
 static int t_core()
 {
 	fails = 0;
@@ -313,6 +342,7 @@ static int t_core()
 	t_select();
 	t_fuzz();
 	t_lockstep();
+	t_idle();
 	return fails;
 }
 UNIT_TEST(jit_core, t_core);
