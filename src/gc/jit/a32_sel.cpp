@@ -6,7 +6,7 @@
 //cmp r , #0 (the flags of adds / subs / ands would give a wrong signed condition : V) ; C after subs / sbcs / rsbs /
 //cmp is ppc CA (no inversion , sec. 10.4) . every operand of a flags producer is materialized before it : nothing
 //between a cmp c , #1 and its adcs writes the flags
-#include "a32.h"
+#include "a32_sel.h"
 #include "a32_enc.h"
 #include "gc/gc_context.h"
 #include "gc/gekko/spr.h"
@@ -52,53 +52,10 @@ static void legal_run(nfn& f, const jit_profile& p)
 const jit_pass P_a32_legal = { "a32_legal", legal_run, P_MIR, 0, 0 };
 
 //---- select ----
-//map turns an M value into the H operand that holds it (0 : a deferred node not materialized yet) . uses : M uses of
-//each result (dead pure nodes are skipped , a dead sum w/ a live carry keeps its def used) . flags : what the last
-//flags writer selected in this block compared (cmp / tst of two H operands) , so a cr store and its branch share
-//one compare ; any HF_WF / HF_CALL row clears it
-struct sctx
-{
-	nfn* f;
-	opnd map[NIR_MAXN][2];
-	u16 uses[NIR_MAXN][2];
-	u8 dfr[NIR_MAXN];
-	u16 gi, fop;
-	u8 fok, fty;
-	opnd fa, fb;
-};
-static_assert(sizeof(sctx) <= NIR_SCRATCH, "select state fits the scratch");
+//(the select state , sctx : a32_sel.h)
 
-static INLINE u32 ty_mask(u32 ty)
-{
-	switch (ty)
-	{
-	case T_I1:
-		return 1;
-	case T_I8:
-		return 0xFF;
-	case T_I16:
-		return 0xFFFF;
-	case T_CR4:
-		return 0xF;
-	}
-	return 0xFFFFFFFF;
-}
-//a constant operand : an imm , a pool word , or the value of an M const (the lifters make one for a constant that
-//isn't a K_IMM) , so the rows see its value (imm forms , folding)
-static INLINE bool is_kop(opnd o)
-{
-	return okind(o) == K_IMM || okind(o) == K_POOL;
-}
-static INLINE bool kdef(const nfn& f, opnd o)
-{
-	return okind(o) == K_VAL && f.n[val_id(o)].op == OP_const && !f.n[val_id(o)].a[0] && !val_res(o);
-}
-static INLINE bool isk(const sctx& S, opnd o)
-{
-	return is_kop(o) || kdef(*S.f, o);
-}
 //a constant operand's value masked to ty
-static u32 kval(const sctx& S, opnd o, u32 ty)
+u32 kval(const sctx& S, opnd o, u32 ty)
 {
 	const nfn& f = *S.f;
 	u64 v = okind(o) == K_POOL ? f.pool[pool_idx(o)] : okind(o) == K_VAL ? f.aux[val_id(o)]
@@ -134,26 +91,22 @@ static bool field(u32 m, u32* p, u32* w)
 	return true;
 }
 
-static u16 s_add(sctx& S, u16 op, u8 ty, opnd a0, opnd a1, opnd a2, u32 aux)
+u16 s_add(sctx& S, u16 op, u8 ty, opnd a0, opnd a1, opnd a2, u32 aux)
 {
 	u32 hf = is_hop(op) ? hopi(op).hf : 0;
 	if (hf & (HF_WF | HF_CALL))
 		S.fok = 0;
 	return nb_add(*S.f, op, ty, a0, a1, a2, aux, S.gi);
 }
-static INLINE opnd vo(u16 h, u32 r = 0)
-{
-	return mk_val(h, r);
-}
 //the H operand of an immediate v (ty) : K_IMM if it fits , else a pool word
-static opnd s_kop(sctx& S, u32 v, u32 ty)
+opnd s_kop(sctx& S, u32 v, u32 ty)
 {
 	v &= ty_mask(ty);
 	s32 s = (s32)v;
 	return imm_fits(s) ? mk_imm(s) : mk_pool(nir_pool(*S.f, v));
 }
 //a register value holding v
-static opnd s_const(sctx& S, u32 v, u32 ty)
+opnd s_const(sctx& S, u32 v, u32 ty)
 {
 	return vo(s_add(S, OP_h_const, (u8)ty, 0, 0, 0, v & ty_mask(ty)));
 }
@@ -166,7 +119,7 @@ static opnd s_k(sctx& S, u16 op, u32 v, u32 ty)
 
 static void s_mat(sctx& S, u32 id);
 //the H operand of M operand o (a deferred value gets materialized here)
-static opnd s_op(sctx& S, opnd o)
+opnd s_op(sctx& S, opnd o)
 {
 	if (okind(o) != K_VAL)
 		return o;
@@ -183,15 +136,11 @@ static opnd s_in(sctx& S, u16 op, opnd o, u32 ty)
 	return s_k(S, op, kval(S, o, ty), ty);
 }
 //an operand in a register (an M const : its h_const)
-static opnd s_reg(sctx& S, opnd o, u32 ty)
+opnd s_reg(sctx& S, opnd o, u32 ty)
 {
 	if (is_kop(o))
 		return s_const(S, kval(S, o, ty), ty);
 	return s_op(S, o);
-}
-static INLINE void s_def(sctx& S, u32 id, u32 r, opnd v)
-{
-	S.map[id][r] = v;
 }
 //the M node that defines o , 0 if o isn't a value
 static const irn* m_def(sctx& S, opnd o)
@@ -387,10 +336,7 @@ static opnd s_cond_reg(sctx& S, u32 cc)
 }
 
 //---- rows ----
-//a row : true when it lowered node id (false : the next row for the op is tried , none left -> the evcall fallback ,
-//then nir_fail)
-typedef bool sel_fn(sctx& S, u32 id, const irn& n);
-
+//(rows : sel_fn , a32_sel.h)
 static bool sel_nop(sctx& S, u32 id, const irn& n)
 {
 	return true;
@@ -1256,7 +1202,7 @@ struct sel_tab
 static sel_tab st;
 static bool st_done;
 
-static void sel_reg(u32 op, sel_fn* fn)
+void sel_reg(u32 op, sel_fn* fn)
 {
 	for (u32 i = 0; i < SEL_MAX; i++)
 		if (!st.f[op][i])
@@ -1334,6 +1280,8 @@ static void sel_init()
 	sel_reg(OP_xer_bcw, sel_xer_bcw);
 	sel_reg(OP_ldspr, sel_ldspr);
 	sel_reg(OP_stspr, sel_stspr);
+	a32_sel_mem_reg();
+	a32_sel_fp_reg();
 	st_done = true;
 }
 

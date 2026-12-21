@@ -77,3 +77,6 @@ HA(bcc,     "#i8 blk blk >",    OF_TERM,                    "- - -",            
 //exc_taken per the op's flags
 HA(evcall,  "unk? unk? unk? > *", OF_CALL | OF_SIDE,        "r0 r1 r2 > r0 ! call",     HF_WF,  72)
 HA(evcallv, "unk? unk? unk? >",   OF_CALL | OF_SIDE,        "r0 r1 r2 > ! call",        HF_WF,  72)
+//the row files' rows (a32_sel_mem.cpp / a32_emit_mem.cpp , a32_sel_fp.cpp / a32_emit_fp.cpp)
+#include "ops_a32_mem.def"
+#include "ops_a32_fp.def"

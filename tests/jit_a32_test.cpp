@@ -852,8 +852,8 @@ static void t_desc()
 //---- the A32 rows (ops_a32.def) ----
 static void t_rows()
 {
-	//after every x64 row (their ids don't move) , the last rows of the table
-	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_evcallv == OP_COUNT - 1);
+	//after every x64 row (their ids don't move) , the last rows of the table (ops_a32.def , then its row files')
+	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_evcallv < OP_COUNT && hopi(OP_COUNT - 1).tgt == HT_A32);
 	u32 n = 0;
 	for (u32 op = OP_H_FIRST; op < OP_COUNT; op++)
 	{

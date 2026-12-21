@@ -137,13 +137,48 @@ void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
 
 //---- the host hooks (rt.h) ----
 //movw / movt ip , fn ; blx ip (stubs are entered rarely : one form , any placement , thumb C too)
-static void call_c(cbuf& c, const void* fn)
+void rt_a32_call_c(cbuf& c, const void* fn)
 {
 	u32 a = (u32)(uintptr_t)fn;
 	a_movw(c, A32_IP, a & 0xFFFF);
 	a_movt(c, A32_IP, a >> 16);
 	a_blx(c, A32_IP);
 }
+//the save area (rt.h) : ip first (the base) , r0-r11 , [lr] , APSR , FPSCR , d0-d31
+static_assert(RT_A32_SAVE_RET + 4 <= 4095 && RT_A32_ALLOC >= RT_A32_SAVE_RET + 4, "the save area in ldr / str reach");
+void rt_a32_save_all(cbuf& c, bool slr)
+{
+	a_str(c, A32_IP, A_SP, RT_SAVE_OFS + 4 * A32_IP);
+	a_add(c, A32_IP, A_SP, a_imm(RT_SAVE_OFS));
+	a_stm(c, A32_IP, AM_IA, false, 0x0FFF);
+	if (slr)
+		a_str(c, A_LR, A_SP, RT_A32_SAVE_LR);
+	//mrs r0 , apsr ; vmrs r1 , fpscr
+	cb_u32(c, 0xE10F0000 | (A_R0 << 12));
+	cb_u32(c, 0xEEF10A10 | (A_R1 << 12));
+	a_str(c, A_R0, A_SP, RT_A32_SAVE_PSR);
+	a_str(c, A_R1, A_SP, RT_A32_SAVE_FPSCR);
+	a_add(c, A32_IP, A32_IP, a_imm(RT_A32_SAVE_D - RT_SAVE_OFS));
+	a_vstm(c, A32_IP, AM_IA, true, 0, 16);
+	a_vstm(c, A32_IP, AM_IA, false, 16, 16);
+}
+void rt_a32_restore_all(cbuf& c, bool slr)
+{
+	//vmsr fpscr , r1 ; msr apsr_nzcvq , r0
+	a_ldr(c, A_R0, A_SP, RT_A32_SAVE_PSR);
+	a_ldr(c, A_R1, A_SP, RT_A32_SAVE_FPSCR);
+	cb_u32(c, 0xEEE10A10 | (A_R1 << 12));
+	cb_u32(c, 0xE128F000 | A_R0);
+	a_add(c, A32_IP, A_SP, a_imm(RT_A32_SAVE_D));
+	a_vldm(c, A32_IP, AM_IA, true, 0, 16);
+	a_vldm(c, A32_IP, AM_IA, false, 16, 16);
+	if (slr)
+		a_ldr(c, A_LR, A_SP, RT_A32_SAVE_LR);
+	//ldm ip , {r0-r12} : ip (the base) loads last
+	a_add(c, A32_IP, A_SP, a_imm(RT_SAVE_OFS));
+	a_ldm(c, A32_IP, AM_IA, false, 0x1FFF);
+}
+
 //r0 : go on there , 0 : back to C
 static void leave(cbuf& c)
 {
@@ -158,11 +193,11 @@ static u8* here(cbuf& c)
 		a_udf(c);
 	return c.p + c.len;
 }
-static void st_dc(cbuf& c)
+void rt_a32_st_dc(cbuf& c)
 {
 	a_str(c, A32_DC, A32_BASE, CX(dc));
 }
-static void ld_dc(cbuf& c)
+void rt_a32_ld_dc(cbuf& c)
 {
 	a_ldr(c, A32_DC, A32_BASE, CX(dc));
 }
@@ -175,7 +210,7 @@ void rt_host_stubs()
 	const u32 csave = 0x1FF0;
 	//to C : dc , drop the frame , callee saved regs , return (the C caller reads ctx.dc , rt.reason / rt.ek)
 	rt.s_toc = here(c);
-	st_dc(c);
+	rt_a32_st_dc(c);
 	a_add(c, A_SP, A_SP, a_imm(RT_A32_ALLOC));
 	a_vpop(c, 8, 8);
 	a_pop(c, csave | (1u << A_PC));
@@ -185,44 +220,39 @@ void rt_host_stubs()
 	a_vpush(c, 8, 8);
 	a_sub(c, A_SP, A_SP, a_imm(RT_A32_ALLOC));
 	a_mov(c, A32_BASE, a_reg(A_R0));
-	ld_dc(c);
+	rt_a32_ld_dc(c);
 	a_bx(c, A_R1);
 	//exits : bl stub_link ; record (lr)
 	rt.s_link = here(c);
 	a_mov(c, A_R0, a_reg(A_LR));
-	st_dc(c);
-	call_c(c, (const void*)rt_c_link);
-	ld_dc(c);
+	rt_a32_st_dc(c);
+	rt_a32_call_c(c, (const void*)rt_c_link);
+	rt_a32_ld_dc(c);
 	leave(c);
 	//indirect exits : ctx.pc set , r0 = kind
 	rt.s_disp = here(c);
-	st_dc(c);
-	call_c(c, (const void*)rt_c_disp);
-	ld_dc(c);
+	rt_a32_st_dc(c);
+	rt_a32_call_c(c, (const void*)rt_c_disp);
+	rt_a32_ld_dc(c);
 	leave(c);
 	//a call record asked to leave (exception , smc) : C set pc , time , the kind (the site reloaded r10)
 	rt.s_cont = here(c);
-	call_c(c, (const void*)rt_c_cont);
-	ld_dc(c);
+	rt_a32_call_c(c, (const void*)rt_c_cont);
+	rt_a32_ld_dc(c);
 	leave(c);
 	//timeout tails : str lr,[sp,#SAVE_LR] ; bl stub_timeout ; record . every register into the save area (smaps)
 	rt.s_time = here(c);
-	a_str(c, A32_IP, A_SP, RT_SAVE_OFS + 4 * A32_IP);
-	a_add(c, A32_IP, A_SP, a_imm(RT_SAVE_OFS));
-	a_stm(c, A32_IP, AM_IA, false, 0x0FFF);
-	a_add(c, A32_IP, A32_IP, a_imm(RT_A32_SAVE_D - RT_SAVE_OFS));
-	a_vstm(c, A32_IP, AM_IA, true, 0, 16);
-	a_vstm(c, A32_IP, AM_IA, false, 16, 16);
+	rt_a32_save_all(c, false);
 	a_mov(c, A_R0, a_reg(A_LR));
 	a_mov(c, A_R1, a_reg(A_SP));
-	st_dc(c);
-	call_c(c, (const void*)rt_c_time);
-	ld_dc(c);
+	rt_a32_st_dc(c);
+	rt_a32_call_c(c, (const void*)rt_c_time);
+	rt_a32_ld_dc(c);
 	leave(c);
 	//entry check failed : bl stub_stale ; record (C doesn't move dc here , s_toc stores r10)
 	rt.s_stale = here(c);
 	a_mov(c, A_R0, a_reg(A_LR));
-	call_c(c, (const void*)rt_c_stale);
+	rt_a32_call_c(c, (const void*)rt_c_stale);
 	leave(c);
 	here(c);
 	verify(!c.oflow);

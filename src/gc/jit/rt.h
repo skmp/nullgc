@@ -53,10 +53,14 @@
 #define RT_SAVE_OFS RT_FRAME
 #define RT_ALLOC (((RT_SAVE_OFS + 16 * 8 + 16 * 16 + 15) & ~15) + 8)
 //A32 (A.4) : the same spill slots and names , then r0-r12 , (sp) , lr (the timeout tail stores it) as words and
-//d0-d31 ; 8 aligned (push {r4-r12 , lr} + vpush {d8-d15} keep sp 8 aligned)
+//d0-d31 , then APSR , the host FPSCR and a return address (rt_a32_save_all's , slow paths that resume) ; 8 aligned
+//(push {r4-r12 , lr} + vpush {d8-d15} keep sp 8 aligned)
 #define RT_A32_SAVE_LR (RT_SAVE_OFS + 4 * 14)
 #define RT_A32_SAVE_D (RT_SAVE_OFS + 4 * 16)
-#define RT_A32_ALLOC ((RT_A32_SAVE_D + 8 * 32 + 7) & ~7)
+#define RT_A32_SAVE_PSR (RT_A32_SAVE_D + 8 * 32)
+#define RT_A32_SAVE_FPSCR (RT_A32_SAVE_PSR + 4)
+#define RT_A32_SAVE_RET (RT_A32_SAVE_PSR + 8)
+#define RT_A32_ALLOC ((RT_A32_SAVE_PSR + 16 + 7) & ~7)
 
 //---- life ----
 //tcb , table , stubs . false : translated code can't run here (no rwx , not an x86-64 host) , cpu_jit then runs
@@ -319,6 +323,16 @@ u32 rt_host_site(const u8* rec);
 void rt_host_link(u32 site, const u8* tgt);
 void rt_host_unlink(u32 site);
 const u8* rt_host_linked(u32 site);
+#if NGC_JIT_A32
+//A32 stub pieces (rt_a32.cpp) : save_all stores ip , r0-r11 , [lr] , APSR , the host FPSCR , d0-d31 into the save
+//area (r0-r3 , ip free after it) ; restore_all the reverse , ip last . lr : the save area's lr slot too (a timeout
+//tail stored lr itself , its bl wrote lr) . call_c : movw / movt ip , fn ; blx ip . st_dc / ld_dc : r10 <-> ctx.dc
+void rt_a32_save_all(cbuf& c, bool slr);
+void rt_a32_restore_all(cbuf& c, bool slr);
+void rt_a32_call_c(cbuf& c, const void* fn);
+void rt_a32_st_dc(cbuf& c);
+void rt_a32_ld_dc(cbuf& c);
+#endif
 //the saved register loc (hreg) of a timeout's save area (rt_c_time , smaps) . the low 8 bytes : a slot is one lane ,
 //a q / xmm reg holding ps1 too needs a lane in the smap entry first (P3 , P2 emits no smaps)
 u64 rt_host_saved(const u8* frame, u32 loc);
