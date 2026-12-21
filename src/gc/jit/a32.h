@@ -12,7 +12,7 @@
 //  block , first matching row per M op , a32_evcall of the eval for any op w/ one and <= 1 result , nir_fail
 //  otherwise . native rows for every int , cr , xer , branch condition and context spr op x64 has native ;
 //  evcall for memory (the evm_t ram path in C , no fastmem) , mmio / gather pipe , rdtime , the trapping ops ,
-//  divs / divu / divsov (no divide on the a9) , sar_ca w/ a variable count ; interp for fp / ps . deferred compares
+//  divs / divu / divsov (no divide on the a9) ; interp for fp / ps . deferred compares
 //  (cmp4s cmp4u cmpeq crbit , i1 select) materialize at their consumer ; every operand is materialized before a
 //  flags producer is emitted (a deferred compare between cmp c , #1 and adcs would clobber C) . flags (sec. 10.4) :
 //  a compare against 0 is cmp r , #0 (V = 0) , never the flags of adds / subs / ands for a signed condition ; tst
@@ -42,7 +42,6 @@ struct a32_stats
 	u64 blocks, insns, bytes, pool;
 };
 extern a32_stats a32_st;
-//tests (sel) : a32_emit w/o a runtime (rt_begin) , on every host . 1 : a placeholder (udf #0xA5n , n the site's kind)
-//for each rt site instead of the rt_a32_* emitters . 2 : run sites , gblk nothing , an exit stores ctx.pc and returns
-//through the word at [sp , #RT_FRAME] (the test's trampoline) , evcall / interp fail the region
-extern u8 a32_emit_nosites;
+//tests (sel) : bool a32_emit_t (nfn& f , rt_bld& b , u32 tmode) is a32_emit w/o a runtime (rt_begin) , on every host ,
+//declared by its users . tmode 1 : a placeholder (udf #0xA5n , n the site's kind) for each rt site instead of the
+//rt_a32_* emitters . 2 : run sites for the tests' trampoline (a32_emit.cpp e_site) . 0 : a32_emit

@@ -12,6 +12,7 @@
 #include "gc/jit/ra.h"
 #include "gc/jit/rt.h"
 #include "gc/jit/passes.h"
+#include "gc/jit/irint.h"
 #include "gc/gekko/cpu_ops.h"
 #if defined(__unix__) || defined(__APPLE__)
 #include <unistd.h>
@@ -69,7 +70,8 @@ static bool lower(const jit_target& t, const u32* w, u32 n, nfn** f)
 	return ok;
 }
 
-//the emitter into a local buffer (no rt_begin : the sites are placeholders)
+//the emitter into a local buffer (no rt_begin : the sites are placeholders , a32_emit_t mode 1)
+bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode);
 static rt_bld B;
 static u8 code[256 * 1024];
 static bool emit(nfn& f)
@@ -77,9 +79,7 @@ static bool emit(nfn& f)
 	memset(&B, 0, sizeof(B));
 	cb_init(B.cb, code, sizeof(code), 0x10000000);
 	B.f = &f;
-	a32_emit_nosites = 1;
-	bool ok = a32_emit(f, B);
-	a32_emit_nosites = 0;
+	bool ok = a32_emit_t(f, B, 1);
 	if (!ok)
 		printf("  emit : %s\n", f.fail ? nir_fail_msg(f) : "?");
 	return ok && !B.cb.oflow;
@@ -145,14 +145,23 @@ static bool dis(const u32* w, u32 n, char* out, u32 cap)
 }
 
 
+static bool has_op(const nfn& f, u32 op)
+{
+	for (u32 i = 0; i < f.nseq; i++)
+		if (f.n[f.seq[i]].op == op)
+			return true;
+	return false;
+}
+
 //---- runs (A32 hosts) ----
-//the region w/ run sites behind a trampoline : push {r4-r12 , lr} ; vpush {d8-d15} ; the frame + the return word at
-//[sp , #RT_FRAME] ; r11 = mem_base ; bx the code . an exit loads pc from the word : add sp ; vpop ; pop {.. , pc}
+//the region w/ run sites (a32_emit_t mode 2) behind a trampoline : push {r4-r12 , lr} ; vpush {d8-d15} ; the frame +
+//16 : [sp , #RT_FRAME] the return , +4 / +8 the evcall / interp thunks ; r11 = mem_base ; bx the code . an exit loads
+//pc from the return word : add sp ; vpop ; pop {.. , pc}
 
 static u64 runs;
 #if SELT_RUN
-static u64 rskips;
-typedef void tramp_fn(const void* code, u8* base);
+static u64 rskips, rcalls, rsk_ev, rsk_in;//skips (rsk_* : traps in an evcall / an interp) , calls made
+typedef void tramp_fn(const void* code, u8* base, const void* ev, const void* in);
 static u8* xmem;
 #define XMEM_SIZE (256 * 1024)
 static rt_bld XB;
@@ -166,9 +175,47 @@ static bool xinit()
 	xmem = (u8*)p;
 	return true;
 }
+//the thunks (r3 : the site's two words) . an evcall as rt's : the operands masked to the op's types , the result to
+//the node's . a run that traps (exc_taken , an interpreted insn's npc not the next) or reads time is a skip : rt
+//leaves the region there , the run sites go on
+static bool xskip;
+static u32 x_ev(u32 a0, u32 a1, u32 a2, const u32* d)
+{
+	u32 op = d[0] & 0xFFFF, ty = d[0] >> 16;
+	const op_info& o = kOps[op];
+	u64 a[3] = { a0, a1, a2 }, r[2] = { 0, 0 };
+	for (u32 j = 0; j < 3; j++)
+		a[j] = j < o.na ? ty_mask(o.at[j] == T_ANY ? ty : o.at[j], a[j]) : 0;
+	gc_context* c = gc_ctx();
+	c->exc_taken = 0;
+	o.eval(r, a, d[1]);
+	if (c->exc_taken || ((o.fl & OF_TIME) && !(o.fl & (OF_MEMR | OF_MEMW))))
+	{
+		xskip = true;
+		rsk_ev++;
+	}
+	rcalls++;
+	return (u32)ty_mask(ty, r[0]);
+}
+static u32 x_in(u32, u32, u32, const u32* d)
+{
+	gc_context* c = gc_ctx();
+	c->exc_taken = 0;
+	c->pc = d[1];
+	c->npc = d[1] + 4;
+	cpu_op_table[gisa::decode(d[0])](d[0]);
+	if (c->exc_taken || c->npc != d[1] + 4)
+	{
+		xskip = true;
+		rsk_in++;
+	}
+	rcalls++;
+	return 0;
+}
 //the cpu part of the context , w/o the bookkeeping (npc , dc , the scheduler , exc_taken , ileft)
 #define RUN_BYTES offsetof(gc_context, cp)
-static u8 c0[RUN_BYTES], c1[RUN_BYTES], c2[RUN_BYTES];
+static u8 c0[RUN_BYTES], c1[RUN_BYTES], c2[RUN_BYTES], full[RUN_BYTES];
+static u8 w0[FZ_WIN_SIZE], w1[FZ_WIN_SIZE];
 static void ctx_take(u8* s)
 {
 	gc_context* x = gc_ctx();
@@ -196,9 +243,16 @@ static void interp(u32 n)
 			break;
 	}
 }
-//the words (put at FZ_PC) from the current state : interpreter vs the region run , false on a mismatch (a region the
-//run sites can't take , evcalls : memory , is a skip , the interpreter doesn't run it either)
-static bool run_one(const u32* w, u32 n, const char* what)
+static u8* win()
+{
+	return gptr(FZ_WIN & 0x01FFFFFF, FZ_WIN_SIZE);
+}
+//region stats (xrun) : regions run , w/ fills , w/ a bcc , w/ calls (evcall , interp)
+static u32 xn, xfill, xbcc, xcall;
+//the words (put at FZ_PC) from the current state : the region run vs the interpreter (n insns , or w/ fwd up to the
+//pc the region left at : forward branches inside it) , the context's cpu part and , w/ calls , the window compared .
+//false on a mismatch ; a region that doesn't lower / emit , or traps , is a skip
+static bool xrun(const u32* w, u32 n, const char* what, bool fwd = false)
 {
 	if (!xinit())
 		return true;
@@ -213,43 +267,46 @@ static bool run_one(const u32* w, u32 n, const char* what)
 	nfn* f = 0;
 	if (!jit_lower(t, FZ_PC, 0, &f, err, sizeof(err)))
 	{
+		if (show)
+			printf("  skip %s : %s\n", what, err);
 		rskips++;
 		return true;
 	}
-	//the trampoline (13 words , the return at 9) , the region
 	memset(&XB, 0, sizeof(XB));
 	cb_init(XB.cb, xmem, XMEM_SIZE, (u64)(uintptr_t)xmem);
 	cbuf& c = XB.cb;
 	a_push(c, 0x5FF0);
 	a_vpush(c, 8, 8);
 	a_sub(c, A_SP, A_SP, a_imm(RT_FRAME));
-	a_sub(c, A_SP, A_SP, a_imm(8));
-	u32 back = (u32)(uintptr_t)xmem + 9 * 4;
+	a_sub(c, A_SP, A_SP, a_imm(16));
+	u32 back = (u32)(uintptr_t)xmem + 11 * 4;
 	a_movw(c, A32_IP, back & 0xFFFF);
 	a_movt(c, A32_IP, back >> 16);
 	a_str(c, A32_IP, A_SP, RT_FRAME);
+	a_str(c, A_R2, A_SP, RT_FRAME + 4);
+	a_str(c, A_R3, A_SP, RT_FRAME + 8);
 	a_mov(c, A32_BASE, a_reg(A_R1));
 	a_bx(c, A_R0);
+	CHECK(c.len == 11 * 4);
 	a_add(c, A_SP, A_SP, a_imm(RT_FRAME));
-	a_add(c, A_SP, A_SP, a_imm(8));
+	a_add(c, A_SP, A_SP, a_imm(16));
 	a_vpop(c, 8, 8);
 	a_pop(c, 0x9FF0);
 	u32 entry = c.len;
 	XB.f = f;
-	a32_emit_nosites = 2;
-	bool ok = a32_emit(*f, XB);
-	a32_emit_nosites = 0;
+	bool ok = a32_emit_t(*f, XB, 2);
 	if (!ok || c.oflow)
 	{
+		if (show)
+			printf("  skip %s : %s\n", what, f->fail ? nir_fail_msg(*f) : "oflow");
 		rskips++;
 		return true;
 	}
-	ctx_take(c0);
-	static u8 full[RUN_BYTES];
-	memcpy(full, x, RUN_BYTES);
-	interp(n);
-	ctx_take(c1);
-	memcpy(x, full, RUN_BYTES);
+	bool call = has_op(*f, OP_a32_evcall) || has_op(*f, OP_a32_evcallv) || has_op(*f, OP_h_interp);
+	xn++;
+	xfill += has_op(*f, OP_h_fill);
+	xbcc += has_op(*f, OP_a32_bcc);
+	xcall += call;
 	__builtin___clear_cache((char*)xmem, (char*)xmem + c.len);
 	if (trace)
 	{
@@ -259,15 +316,49 @@ static bool run_one(const u32* w, u32 n, const char* what)
 		printf("\n");
 		fflush(stdout);
 	}
-	((tramp_fn*)(uintptr_t)xmem)(xmem + entry, mem_base);
-	runs++;
+	ctx_take(c0);
+	memcpy(full, x, RUN_BYTES);
+	if (call)
+		memcpy(w0, win(), FZ_WIN_SIZE);
+	xskip = false;
+	((tramp_fn*)(uintptr_t)xmem)(xmem + entry, mem_base, (const void*)x_ev, (const void*)x_in);
 	ctx_take(c2);
-	if (memcmp(c1, c2, RUN_BYTES) == 0)
+	u32 jpc = x->pc;
+	memcpy(x, full, RUN_BYTES);
+	if (call)
+	{
+		memcpy(w1, win(), FZ_WIN_SIZE);
+		memcpy(win(), w0, FZ_WIN_SIZE);
+	}
+	if (xskip)
+	{
+		rskips++;
+		return true;
+	}
+	runs++;
+	if (!fwd)
+		interp(n);
+	else
+		for (u32 k = 0; k < n && x->pc != jpc; k++)
+		{
+			u32 op = g_fetch32(x->pc);
+			x->npc = x->pc + 4;
+			x->ileft = 2;
+			cpu_op_table[gisa::decode(op)](op);
+			x->pc = x->npc;
+			if (x->pc < FZ_PC || x->pc >= FZ_PC + 4 * n)
+				break;
+		}
+	ctx_take(c1);
+	bool wok = !call || memcmp(win(), w1, FZ_WIN_SIZE) == 0;
+	if (memcmp(c1, c2, RUN_BYTES) == 0 && wok)
 		return true;
 	printf("  run %s :", what);
 	for (u32 i = 0; i < n; i++)
 		printf(" %08X (%s)", w[i], gisa::desc(gisa::decode(w[i])).name);
 	printf("\n");
+	if (!wok)
+		printf("    the window differs\n");
 	u32 shown = 0;
 	for (u32 o = 0; o < RUN_BYTES && shown < 8; o += 4)
 	{
@@ -287,6 +378,10 @@ static bool run_one(const u32* w, u32 n, const char* what)
 		printf("%s", tbuf);
 	}
 	return false;
+}
+static bool run_one(const u32* w, u32 n, const char* what)
+{
+	return xrun(w, n, what);
 }
 #else
 static bool run_one(const u32* w, u32 n, const char* what)
@@ -1202,16 +1297,16 @@ static const rcase rcases[] = {
 	  "  %2:i32 = a32_crunpk %1^ hr=r3\n"
 	  "  %3:i32 = h_stctx cr1, %2^\n"
 	  "  %4 = h_exit #0\n",
-	  "E59B128C E300C201 E340C804 E0000C91 E1A00C20 E300C201 E340C804 E0030C90 E1A031A3 E300C101 E340C101 E003300C E58B3288",
-	  "ldr r1, [r11, #652] ; movw r12, #513 ; movt r12, #2052 ; mul r0, r1, r12 ; lsr r0, r0, #24 ; movw r12, #513 ; movt r12, #2052 ; mul r3, r0, r12 ; lsr r3, r3, #3 ; movw r12, #257 ; movt r12, #257 ; and r3, r3, r12 ; str r3, [r11, #648]" },
+	  "E59B128C E0810481 E0800900 E1A00C20 E0803480 E0833903 E1A031A3 E300C101 E340C101 E003300C E58B3288",
+	  "ldr r1, [r11, #652] ; add r0, r1, r1, lsl #9 ; add r0, r0, r0, lsl #18 ; lsr r0, r0, #24 ; add r3, r0, r0, lsl #9 ; add r3, r3, r3, lsl #18 ; lsr r3, r3, #3 ; movw r12, #257 ; movt r12, #257 ; and r3, r3, r12 ; str r3, [r11, #648]" },
 	{ "crpack ip", 0,
 	  "  %0:i32 = h_ldctx cr2 hr=r12\n"
 	  "  %1:cr4 = a32_crpack %0^ hr=r0\n"
 	  "  %2:i32 = a32_crunpk %1^ hr=r12\n"
 	  "  %3:i32 = h_stctx cr1, %2^\n"
 	  "  %4 = h_exit #0\n",
-	  "E59BC28C E3000201 E3400804 E000009C E1A00C20 E300C201 E340C804 E00C0C90 E1A0C1AC E300C101 E340C101 E00CC00C E58BC288",
-	  "ldr r12, [r11, #652] ; movw r0, #513 ; movt r0, #2052 ; mul r0, r12, r0 ; lsr r0, r0, #24 ; movw r12, #513 ; movt r12, #2052 ; mul r12, r0, r12 ; lsr r12, r12, #3 ; movw r12, #257 ; movt r12, #257 ; and r12, r12, r12 ; str r12, [r11, #648]" },
+	  "E59BC28C E08C048C E0800900 E1A00C20 E080C480 E08CC90C E1A0C1AC E300C101 E340C101 E00CC00C E58BC288",
+	  "ldr r12, [r11, #652] ; add r0, r12, r12, lsl #9 ; add r0, r0, r0, lsl #18 ; lsr r0, r0, #24 ; add r12, r0, r0, lsl #9 ; add r12, r12, r12, lsl #18 ; lsr r12, r12, #3 ; movw r12, #257 ; movt r12, #257 ; and r12, r12, r12 ; str r12, [r11, #648]" },
 	{ "ldm far", 0,
 	  "  %0:i32 = a32_ldm aux=0x1380 hr=r0\n"
 	  "  %1:i32 = h_stctx r5, %0^\n"
@@ -1520,12 +1615,34 @@ static u32 oc_of(u32 g)
 	return OC_ALU;
 }
 static u64 oc_n[OC_N], oc_w[OC_N], oc_ev[OC_N], oc_in[OC_N];
-static bool has_op(const nfn& f, u32 op)
+//memory words (fz_seq's) : the base (rA) one of r28-r31 , an index (rB) r27 ; st_mem points them into the window (16
+//aligned , r27 4 aligned) , so the runs' stores stay where xrun compares them
+static u32 mem_steer(u32 g, u32 w)
 {
-	for (u32 i = 0; i < f.nseq; i++)
-		if (f.n[f.seq[i]].op == op)
-			return true;
-	return false;
+	if (!w || oc_of(g) != OC_MEM)
+		return w;
+	//fp / ps : aligned displacements (an unaligned one is an alignment exception , a skip)
+	const gisa::op_desc& d = gisa::desc(g);
+	bool fpm = strncmp(d.name, "lf", 2) == 0 || strncmp(d.name, "stf", 3) == 0 || strncmp(d.name, "psq", 3) == 0;
+	for (u32 i = 0; i < d.nopr; i++)
+	{
+		u32 k = d.opr[i].kind, lo = d.opr[i].lo;
+		if (k == gisa::K_rA || k == gisa::K_rA0)
+			w = (w & ~(31u << lo)) | ((28 + fz_rnd() % 4) << lo);
+		else if (k == gisa::K_rB)
+			w = (w & ~(31u << lo)) | (27u << lo);
+		else if ((k == gisa::K_d || k == gisa::K_d12) && fpm)
+			w &= ~(7u << lo);
+	}
+	return gisa::decode(w) == g ? w : 0;
+}
+static void st_mem()
+{
+	gc_context* x = gc_ctx();
+	for (u32 i = 28; i < 32; i++)
+		x->gpr[i] = FZ_WIN + 0x10000 + (fz_rnd() & 0x7FF0);
+	x->gpr[27] = fz_rnd() & 0xFC;
+	x->msr |= 0x2000;//fp available : the interpreted fp / ps insns run
 }
 //random words of every fz_safe op , one insn regions : lowered to H (no row missing) , ra , the validators , emitted ;
 //on A32 hosts run against the interpreter from random states
@@ -1544,10 +1661,11 @@ static void t_sweep()
 			continue;
 		for (u32 it = 0; it < 32; it++)
 		{
-			u32 w = fz_word(g);
+			u32 w = mem_steer(g, fz_word(g));
 			if (!w)
 				continue;
 			fz_state();
+			st_mem();
 			nfn* f = 0;
 			u64 ev = a32_st.evcalls;
 			bool ok = lower(kJitA32, &w, 1, &f);
@@ -1591,14 +1709,17 @@ static void t_sweep()
 //values chain : carries , flags , cr fields and the peephole across insns
 static u32 seq_word(u32 g)
 {
-	u32 w = fz_word(g);
+	u32 w = mem_steer(g, fz_word(g));
 	if (!w)
 		return 0;
 	const gisa::op_desc& d = gisa::desc(g);
+	bool mem = oc_of(g) == OC_MEM;
 	for (u32 i = 0; i < d.nopr; i++)
 	{
 		u32 k = d.opr[i].kind;
 		if (k != gisa::K_rD && k != gisa::K_rS && k != gisa::K_rA && k != gisa::K_rA0 && k != gisa::K_rB)
+			continue;
+		if (mem && k != gisa::K_rD && k != gisa::K_rS)
 			continue;
 		u32 lo = d.opr[i].lo;
 		w = (w & ~(31u << lo)) | ((3 + fz_rnd() % 6) << lo);
@@ -1612,7 +1733,7 @@ static void t_seq()
 	for (u32 g = 0; g < gisa::GOP_COUNT; g++)
 	{
 		const gisa::op_desc& d = gisa::desc(g);
-		if (runok[g] && !(d.flags & (gisa::F_BRANCH | gisa::F_ENDBLK)) && g != gisa::GOP_mtspr)
+		if (runok[g] && !(d.flags & (gisa::F_BRANCH | gisa::F_ENDBLK)) && !(d.mem & (gisa::MF_MULTI | gisa::MF_STR)) && g != gisa::GOP_mtspr)
 			ops[nops++] = (u16)g;
 	}
 	if (show)
@@ -1636,6 +1757,7 @@ static void t_seq()
 				w[n++] = v;
 		}
 		fz_state();
+		st_mem();
 		if (!run_one(w, n, "seq") && bad++ > 8)
 			break;
 	}
@@ -1730,6 +1852,263 @@ static void t_fuzz()
 		rt_term();
 }
 
+//---- edge grids and branchy regions (A32 hosts) ----
+//t_adv : the int ops over edge value grids , operands from the seeded constants (r2 , r13 : ctrack_seed , CC_K
+//folding , kval / imm_ok , constant carry ins) and aliased , every crf , carry chains w/ compares between .
+//NGC_A32_SEL_ADV=full : every grid point (default : a third of some)
+#if SELT_RUN
+static bool adv_full;
+//word makers : XO / X form (the one operand ones w/ rB 0) , D form , M form
+static u32 XO(u32 xo, u32 d, u32 a, u32 b, u32 oe = 0, u32 rc = 0)
+{
+	if (xo == 104 || xo == 200 || xo == 202 || xo == 232 || xo == 234 || xo == 26 || xo == 922 || xo == 954) b = 0;
+	return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (oe << 10) | (xo << 1) | rc;
+}
+static u32 DF(u32 op, u32 d, u32 a, u32 imm)
+{
+	return (op << 26) | (d << 21) | (a << 16) | (imm & 0xFFFF);
+}
+static u32 MF(u32 op, u32 s, u32 a, u32 sh, u32 mb, u32 me, u32 rc = 0)
+{
+	return (op << 26) | (s << 21) | (a << 16) | (sh << 11) | (mb << 6) | (me << 1) | rc;
+}
+static const u32 EV[] = { 0, 1, 2, 31, 32, 33, 63, 64, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFF, 0x8000, 0xFF, 0x80, 0x12345678, 0xFFFFFFE1, 0x100, 0x3F, 0x40 };
+#define NEV (sizeof(EV) / 4)
+static u32 abad;
+static void arun(const u32* w, u32 n, const char* what)
+{
+	if (!run_one(w, n, what))
+		abad++;
+}
+static void st_regs(u32 a, u32 b, u32 ca, u32 so)
+{
+	gc_context* c = gc_ctx();
+	c->gpr[4] = a;
+	c->gpr[5] = b;
+	c->gpr[2] = b;
+	c->gpr[13] = a;
+	c->xer.ca = (u8)ca;
+	c->xer.so = (u8)so;
+}
+static void t_adv()
+{
+	ctrack_seed = true;
+	u32 r0 = (u32)runs;
+	u64 sk0 = rskips;
+	//XO ops (divw / divwu : evcalls) , edge pairs , both CA , OE and Rc on and off , operands from {4 , 5} , {13 , 2}
+	//(seeded constants) , aliased
+	static const u32 xos[] = { 266, 10, 138, 202, 234, 40, 8, 136, 200, 232, 104, 235, 75, 11, 491, 459 };
+	static const u32 regs[][3] = { { 3, 4, 5 }, { 3, 13, 2 }, { 3, 4, 2 }, { 3, 13, 5 }, { 4, 4, 5 }, { 5, 4, 5 }, { 3, 4, 4 }, { 4, 4, 4 }, { 3, 2, 2 } };
+	for (u32 x = 0; x < sizeof(xos) / 4; x++)
+		for (u32 r = 0; r < sizeof(regs) / sizeof(regs[0]); r++)
+			for (u32 fl = 0; fl < 4; fl++)
+				for (u32 i = 0; i < NEV; i++)
+					for (u32 j = 0; j < NEV; j += (r == 0 || adv_full ? 1 : 3))
+					{
+						u32 oe = fl & 1, rc = fl >> 1;
+						if ((xos[x] == 75 || xos[x] == 11) && oe)
+							continue;
+						u32 w = XO(xos[x], regs[r][0], regs[r][1], regs[r][2], oe, rc);
+						fz_state();
+						st_regs(EV[i], EV[j], (i + j) & 1, (i >> 1) & 1);
+						arun(&w, 1, "xo");
+					}
+	printf("  adv xo : %u runs , %u bad\n", (u32)runs - r0, abad);
+	//D form imm ops : addic addic. subfic mulli addi addis ori oris xori xoris andi. andis. cmpi cmpli , edge imms
+	static const u32 dops[] = { 12, 13, 8, 7, 14, 15, 24, 25, 26, 27, 28, 29 };
+	static const u32 imms[] = { 0, 1, 0xFFFF, 0x8000, 0x7FFF, 0xFF, 0x100, 0xFF00, 0x0101, 3, 5, 7, 9, 0xFFFE, 0x8001, 31, 33 };
+	r0 = (u32)runs;
+	for (u32 x = 0; x < sizeof(dops) / 4; x++)
+		for (u32 ra = 0; ra < 3; ra++)
+			for (u32 k = 0; k < sizeof(imms) / 4; k++)
+				for (u32 i = 0; i < NEV; i++)
+				{
+					u32 a = ra == 0 ? 4 : ra == 1 ? 13
+					                              : 0;
+					u32 w = dops[x] >= 24 && dops[x] <= 29 ? DF(dops[x], a, 3, imms[k]) : DF(dops[x], 3, a, imms[k]);
+					fz_state();
+					st_regs(EV[i], EV[(i * 7) % NEV], i & 1, (i >> 2) & 1);
+					gc_ctx()->gpr[3] = EV[(i * 5 + 3) % NEV];
+					arun(&w, 1, "d");
+				}
+	//compares , every crf , and then a cr store use , vs constants
+	for (u32 crf = 0; crf < 8; crf++)
+		for (u32 r = 0; r < sizeof(regs) / sizeof(regs[0]); r++)
+			for (u32 i = 0; i < NEV; i++)
+				for (u32 j = 0; j < NEV; j += 2)
+				{
+					u32 w[3];
+					w[0] = (31u << 26) | (crf << 23) | (regs[r][1] << 16) | (regs[r][2] << 11) | ((j & 2) ? (32u << 1) : 0);
+					w[1] = (crf & 1) ? DF(11, crf ^ 1, regs[r][1], EV[j]) : DF(10, crf ^ 1, regs[r][2], EV[j]);
+					w[1] = (w[1] & ~(31u << 21)) | ((crf ^ 1) << 23);
+					fz_state();
+					st_regs(EV[i], EV[j], 0, (i ^ j) & 1);
+					arun(w, 2, "cmp");
+				}
+	printf("  adv d / cmp : %u runs , %u bad\n", (u32)runs - r0, abad);
+	//shifts : slw srw sraw w/ every edge count , srawi every sh
+	r0 = (u32)runs;
+	static const u32 sx[] = { 24, 536, 792, 26, 954, 922, 28, 60, 444, 412, 316, 476, 124, 284 };
+	for (u32 x = 0; x < sizeof(sx) / 4; x++)
+		for (u32 r = 0; r < sizeof(regs) / sizeof(regs[0]); r++)
+			for (u32 rc = 0; rc < 2; rc++)
+				for (u32 i = 0; i < NEV; i++)
+					for (u32 j = 0; j < NEV; j += (r == 0 || adv_full ? 1 : 3))
+					{
+						u32 w = XO(sx[x], regs[r][1], regs[r][0], regs[r][2], 0, rc);
+						fz_state();
+						st_regs(EV[i], EV[j], 1, j & 1);
+						gc_ctx()->gpr[3] = EV[(i + j) % NEV];
+						arun(&w, 1, "x");
+					}
+	for (u32 sh = 0; sh < 32; sh++)
+		for (u32 rc = 0; rc < 2; rc++)
+			for (u32 i = 0; i < NEV; i++)
+				for (u32 a = 0; a < 2; a++)
+				{
+					u32 w = XO(824, a ? 13 : 4, a ? 4 : 3, sh, 0, rc);
+					fz_state();
+					st_regs(EV[i], EV[i], 0, i & 1);
+					arun(&w, 1, "srawi");
+				}
+	printf("  adv shifts : %u runs , %u bad\n", (u32)runs - r0, abad);
+	//rlwinm / rlwimi exhaustive sh mb me , rlwnm every mb me w/ edge counts ; sources 4 (a register) and 13 (seeded)
+	r0 = (u32)runs;
+	for (u32 op = 20; op <= 21; op++)
+		for (u32 sh = 0; sh < 32; sh++)
+			for (u32 mb = 0; mb < 32; mb++)
+				for (u32 me = 0; me < 32; me++)
+				{
+					if (!adv_full && (sh * 7 + mb + me) % 3)
+						continue;
+					u32 s = (sh + mb + me) % 3 == 0 ? 13 : 4, a = (me & 7) == 0 ? 4 : 3;
+					u32 w = MF(op, s, a, sh, mb, me, (mb ^ me) & 1);
+					fz_state();
+					st_regs(EV[(sh + me) % NEV], 0x80000001, 0, 0);
+					arun(&w, 1, "rlw");
+				}
+	for (u32 mb = 0; mb < 32; mb++)
+		for (u32 me = 0; me < 32; me++)
+			for (u32 j = 0; j < NEV; j += 3)
+			{
+				u32 w = MF(23, (mb & 1) ? 4 : 13, 3, (me & 1) ? 5 : 2, mb, me, me & 1);
+				fz_state();
+				st_regs(0x89ABCDEF, EV[j], 0, 0);
+				arun(&w, 1, "rlwnm");
+			}
+	printf("  adv rlw : %u runs , %u bad\n", (u32)runs - r0, abad);
+	//carry chains w/ compares and Rc between (the cmp c , #1 / flags hazards)
+	r0 = (u32)runs;
+	for (u32 it = 0; it < 20000; it++)
+	{
+		static const u32 cx[] = { 10, 138, 202, 234, 8, 136, 200, 232, 266, 40 };
+		u32 w[8], n = 2 + it % 6;
+		for (u32 k = 0; k < n; k++)
+		{
+			u32 sel = fz_rnd() % 6;
+			u32 d = 3 + fz_rnd() % 3, a = (fz_rnd() & 3) == 0 ? 13 : 3 + fz_rnd() % 3, b = (fz_rnd() & 3) == 0 ? 2 : 3 + fz_rnd() % 3;
+			if (sel < 3)
+				w[k] = XO(cx[fz_rnd() % 10], d, a, b, fz_rnd() & 1, fz_rnd() & 1);
+			else if (sel == 3)
+				w[k] = (31u << 26) | ((fz_rnd() % 8) << 23) | (a << 16) | (b << 11) | ((fz_rnd() & 1) ? 64 : 0);
+			else if (sel == 4)
+				w[k] = DF(12 + (fz_rnd() & 1), d, a, EV[fz_rnd() % NEV]);
+			else
+				w[k] = DF(8, d, a, EV[fz_rnd() % NEV]);
+		}
+		fz_state();
+		st_regs(EV[fz_rnd() % NEV], EV[fz_rnd() % NEV], fz_rnd() & 1, 0);
+		gc_ctx()->gpr[3] = EV[fz_rnd() % NEV];
+		arun(w, n, "chain");
+	}
+	printf("  adv chains : %u runs , %u bad\n", (u32)runs - r0, abad);
+	printf("  adv : skips %llu\n", (unsigned long long)(rskips - sk0));
+	CHECK(abad == 0);
+}
+//a word for g w/ the memory bases (r27-r31) only as bases : no other operand names them ; the seeded constants (r2 ,
+//r13) as sources now and then
+static u32 adv_word(u32 g)
+{
+	u32 w = mem_steer(g, fz_word(g));
+	if (!w)
+		return 0;
+	const gisa::op_desc& d = gisa::desc(g);
+	bool mem = oc_of(g) == OC_MEM;
+	for (u32 i = 0; i < d.nopr; i++)
+	{
+		u32 k = d.opr[i].kind, lo = d.opr[i].lo;
+		if (k != gisa::K_rD && k != gisa::K_rS && k != gisa::K_rA && k != gisa::K_rA0 && k != gisa::K_rB)
+			continue;
+		if (mem && k != gisa::K_rD && k != gisa::K_rS)
+			continue;
+		u32 r = (w >> lo) & 31;
+		if (k != gisa::K_rD && (fz_rnd() & 7) == 0)
+			r = (fz_rnd() & 1) ? 2 : 13;
+		else if (r >= 27)
+			r = fz_rnd() % 27;
+		w = (w & ~(31u << lo)) | (r << lo);
+	}
+	return gisa::decode(w) == g ? w : 0;
+}
+//t_adv2 : regions of 4-59 insns of the ops that ran (memory , fp / ps through the thunks) w/ forward bc inside , a
+//bc / bclr / bcctr last , all 32 gprs , edge values : ra w/ fills , calls , mid region branches and exits
+static void t_adv2()
+{
+	ctrack_seed = true;
+	static u16 ops[gisa::GOP_COUNT];
+	u32 nops = 0;
+	for (u32 g = 0; g < gisa::GOP_COUNT; g++)
+	{
+		const gisa::op_desc& d = gisa::desc(g);
+		if (runok[g] && !(d.flags & (gisa::F_BRANCH | gisa::F_ENDBLK)) && !(d.mem & (gisa::MF_MULTI | gisa::MF_STR)) && g != gisa::GOP_mtspr)
+			ops[nops++] = (u16)g;
+	}
+	u32 bad = 0, r0 = (u32)runs, x0 = xn, xf0 = xfill, xb0 = xbcc, xc0 = xcall;
+	u64 sk0 = rskips;
+	static const u32 bos[] = { 12, 4, 16, 18, 8, 0, 10, 2, 20, 13, 5 };
+	for (u32 it = 0; it < (adv_full ? 60000u : 6000u); it++)
+	{
+		u32 w[64], n = 4 + fz_rnd() % 56;
+		u32 i = 0;
+		while (i < n)
+		{
+			u32 r = fz_rnd() % 16;
+			if (r == 0 && i + 2 < n)
+			{
+				//a forward bc inside the region (or out of it)
+				u32 tgt = i + 1 + fz_rnd() % (n - i);
+				w[i] = (16u << 26) | (bos[fz_rnd() % 11] << 21) | ((fz_rnd() % 32) << 16) | (((tgt - i) * 4) & 0xFFFC) | ((fz_rnd() % 8) == 0 ? 1 : 0);
+				i++;
+				continue;
+			}
+			u32 v = adv_word(ops[fz_rnd() % nops]);
+			if (v)
+				w[i++] = v;
+		}
+		//the last : bc / bclr / bcctr to out of the region
+		u32 e = fz_rnd() % 4;
+		if (e == 0)
+			w[n - 1] = (16u << 26) | (bos[fz_rnd() % 11] << 21) | ((fz_rnd() % 32) << 16) | 0x100 | (fz_rnd() & 1);
+		else if (e == 1)
+			w[n - 1] = (19u << 26) | (bos[fz_rnd() % 11] << 21) | ((fz_rnd() % 32) << 16) | (16 << 1) | (fz_rnd() & 1);
+		else if (e == 2)
+			w[n - 1] = (19u << 26) | ((bos[fz_rnd() % 11] | 4) << 21) | ((fz_rnd() % 32) << 16) | (528 << 1) | (fz_rnd() & 1);
+		fz_state();
+		st_mem();
+		gc_context* c = gc_ctx();
+		for (u32 k = 0; k < 8; k++)
+			c->gpr[fz_rnd() % 27] = EV[fz_rnd() % NEV];
+		c->spr_lr = FZ_PC + 0x1000 + (fz_rnd() & 0xFC);
+		if (fz_rnd() & 1)
+			c->spr_ctr = FZ_PC + 0x2000 + (fz_rnd() & 0xFF);
+		if (!xrun(w, n, "adv2", true) && bad++ > 10)
+			break;
+	}
+	printf("  adv2 : %u runs , %u bad , %llu skips ; %u regions : %u w/ fills , %u w/ a bcc , %u w/ calls\n", (u32)runs - r0, bad, (unsigned long long)(rskips - sk0), xn - x0, xfill - xf0, xbcc - xb0, xcall - xc0);
+	CHECK(bad == 0);
+}
+#endif
+
 static int t_sel()
 {
 	fails = 0;
@@ -1747,11 +2126,15 @@ static int t_sel()
 #if SELT_RUN
 	t_seq();
 	t_grun();
+	e = getenv("NGC_A32_SEL_ADV");
+	adv_full = e && strcmp(e, "full") == 0;
+	t_adv();
+	t_adv2();
 #endif
 	ctrack_seed = true;
 	t_fuzz();
 #if SELT_RUN
-	printf("  runs %llu , skipped %llu\n", (unsigned long long)runs, (unsigned long long)rskips);
+	printf("  runs %llu , skipped %llu (traps : %llu evcall , %llu interp) ; regions %u : %u w/ fills , %u w/ a bcc , %u w/ calls (%llu made)\n", (unsigned long long)runs, (unsigned long long)rskips, (unsigned long long)rsk_ev, (unsigned long long)rsk_in, xn, xfill, xbcc, xcall, (unsigned long long)rcalls);
 #endif
 	return fails;
 }

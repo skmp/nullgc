@@ -11,8 +11,6 @@
 static_assert(RT_SPILL_OFS + 8 * RT_NSPILL <= 1020, "spill slots past vldr's reach");
 static_assert(RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0) <= 4095, "synthetic names past ldr's reach");
 
-u8 a32_emit_nosites;
-
 //the shift type of an imm shift row , 0xFF if op isn't one
 static u32 sh_of(u32 op)
 {
@@ -119,6 +117,7 @@ struct ectx
 	u32 nfix;
 	u32 cur;//current block
 	bool bad;
+	u8 tmode;//a32_emit_t's mode (0 : the rt_a32_* sites)
 	apool pool;
 };
 
@@ -226,7 +225,8 @@ static void e_shift(ectx& E, u32 id, u32 sh, u32 s)
 		a_dp(*E.c, AD_MOV, s, rd, 0, a_regr(rm, sh, hreg_of(f, n.a[1])));
 }
 //a register / spill slot / name load or store by class : g ldr / str (ldrb / strb for byte slots) , d vldr / vstr ,
-//s the f32 forms
+//s the f32 forms . q none (false , the region fails) : ra never spills a v2f64 ("ra: a 16 byte value to spill" , the
+//slots are 8 bytes) and no context slot is one ; P6's (paired singles native) w/ 16 byte slots
 static bool e_ldst(cbuf& c, bool st, u32 cls, u32 r, u32 base, s32 ofs, bool byte)
 {
 	switch (cls)
@@ -257,12 +257,14 @@ static void slot_at(u32 s, u32* base, s32* ofs, bool* byte)
 	*ofs = si.ofs;
 	*byte = si.ty == T_I1 || si.ty == T_I8;
 }
-//a site w/o a runtime (a32_emit_nosites) . 1 : udf #0xA5n . 2 : gblk nothing , an exit stores its pc (r = the
-//register , else ip = pc_k (kind 2) or npc (3)) and returns through the word at [sp , #RT_FRAME] , evcall / interp fail
-static void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0)
+//a site w/o a runtime (a32_emit_t , tests) . mode 1 : udf #0xA5n , n the kind . 2 : the test's trampoline frame :
+//[sp , #RT_FRAME] the return , +4 an evcall thunk , +8 an interp thunk . gblk nothing , an exit stores its pc (r = the
+//register , else ip = pc_k (kind 2) or npc (3)) and returns through the return word ; an evcall (5) / interp (1)
+//calls its thunk w/ r3 = two words after the call (d0 , d1) : op | ty << 16 , aux / the guest word , its pc
+static void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0, u32 d0 = 0, u32 d1 = 0)
 {
 	cbuf& c = E.b->cb;
-	if (a32_emit_nosites == 1)
+	if (E.tmode == 1)
 	{
 		a_udf(c, 0xA50 | kind);
 		return;
@@ -270,6 +272,15 @@ static void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0)
 	switch (kind)
 	{
 	case 0:
+		return;
+	case 1:
+	case 5:
+		a_adr(c, A_R3, cb_pc(c) + 16);
+		a_ldr(c, A32_IP, A_SP, RT_FRAME + (kind == 5 ? 4 : 8));
+		a_blx(c, A32_IP);
+		a_b(c, cb_pc(c) + 12);
+		cb_u32(c, d0);
+		cb_u32(c, d1);
 		return;
 	case 2:
 	case 3:
@@ -284,7 +295,7 @@ static void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0)
 		a_ldr(c, A_PC, A_SP, RT_FRAME);
 		return;
 	}
-	e_fail(E, "the run sites have no evcall / interp", id);
+	e_fail(E, "no such site", id);
 }
 
 //the evcall's argument masks : the M op's operand types (a32_evcall imms are loaded into r0-r2 masked like irint)
@@ -421,14 +432,14 @@ static void e_node(ectx& E, u32 id)
 		return;
 	}
 	case OP_h_gblk:
-		if (a32_emit_nosites)
+		if (E.tmode)
 			e_site(E, id, 0);
 		else
 			rt_a32_gblk(b, f.aux[id], jit_blen(f, f.gidx[id]), f.smap ? f.smap[id] : NIR_NOSMAP);
 		return;
 	case OP_h_interp:
-		if (a32_emit_nosites)
-			e_site(E, id, 1);
+		if (E.tmode)
+			e_site(E, id, 1, 0, 0, f.gidx[id] < f.ng ? f.g[f.gidx[id]].word : 0, f.gidx[id] < f.ng ? f.g[f.gidx[id]].gpc : 0);
 		else
 			rt_a32_interp(b, f.gidx[id], jit_rem_at(f, id));
 		return;
@@ -444,7 +455,7 @@ static void e_node(ectx& E, u32 id)
 	case OP_h_exit_ind: {
 		u32 k = kv(f, n.a[n.op == OP_h_exit_ind ? 1 : 0]);
 		u32 rem = jit_rem_after(f, id);
-		if (a32_emit_nosites)
+		if (E.tmode)
 			e_site(E, id, n.op == OP_h_exit ? 2 : n.op == OP_h_exit_npc ? 3
 			                                                            : 4,
 			       n.op == OP_h_exit_ind ? hreg_of(f, n.a[0]) : 0, f.aux[id]);
@@ -541,19 +552,20 @@ static void e_node(ectx& E, u32 id)
 		return;
 	}
 	case OP_a32_crpack: {
-		//word * 0x08040201 : the four bytes' low bits meet in bits 24-27 (lt 27 .. so 24 , no carries)
-		//`! r12` : the result is never ip , the operand may be (it dies here) , then the constant goes in rd
-		u32 d = dreg(f, id), a = hreg_of(f, n.a[0]), t = a == A32_IP ? d : A32_IP;
-		a_movk(c, t, 0x08040201);
-		a_mul(c, d, a, t);
+		//word * 0x08040201 (= (1 + 2^9) (1 + 2^18) : two adds , no constant) : the four bytes' low bits meet in bits
+		//24-27 (lt 27 .. so 24 , no carries)
+		u32 d = dreg(f, id), a = hreg_of(f, n.a[0]);
+		a_add(c, d, a, a_reg(a, AS_LSL, 9));
+		a_add(c, d, d, a_reg(d, AS_LSL, 18));
 		a_shift(c, d, d, AS_LSR, 24);
 		return;
 	}
 	case OP_a32_crunpk: {
-		//nibble * 0x08040201 >> 3 : bit 3 to 0 , 2 to 8 , 1 to 16 , 0 to 24 ; & 0x01010101
-		u32 d = dreg(f, id), a = hreg_of(f, n.a[0]), t = a == A32_IP ? d : A32_IP;
-		a_movk(c, t, 0x08040201);
-		a_mul(c, d, a, t);
+		//nibble * 0x08040201 >> 3 : bit 3 to 0 , 2 to 8 , 1 to 16 , 0 to 24 ; & 0x01010101 (ip : the result is never
+		//ip , the operand is read by then)
+		u32 d = dreg(f, id), a = hreg_of(f, n.a[0]);
+		a_add(c, d, a, a_reg(a, AS_LSL, 9));
+		a_add(c, d, d, a_reg(d, AS_LSL, 18));
 		a_shift(c, d, d, AS_LSR, 3);
 		a_movk(c, A32_IP, 0x01010101);
 		a_and(c, d, d, a_reg(A32_IP));
@@ -600,8 +612,8 @@ static void e_node(ectx& E, u32 id)
 				a_movk(c, A32_ARG0 + k, kv(f, n.a[k]) & arg_mask(at));
 			}
 		u32 l0 = c.len;
-		if (a32_emit_nosites)
-			e_site(E, id, 5);
+		if (E.tmode)
+			e_site(E, id, 5, 0, 0, mop | (n.op == OP_a32_evcall ? (u32)n.ty : (u32)T_NONE) << 16, (u32)pw);
 		else
 			rt_a32_evcall(b, mop, (u32)pw, n.op == OP_a32_evcall ? (u32)n.ty : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id));
 		if (c.len - l0 > RT_A32_SITE_MAX && !c.oflow)
@@ -614,9 +626,16 @@ static void e_node(ectx& E, u32 id)
 
 static ectx ex;
 
+bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode);
 bool a32_emit(nfn& f, rt_bld& b)
 {
+	return a32_emit_t(f, b, 0);
+}
+//tmode : e_site's (tests w/o a runtime , every host)
+bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
+{
 	ectx& E = ex;
+	E.tmode = (u8)tmode;
 	E.f = &f;
 	E.b = &b;
 	E.c = &b.cb;
