@@ -313,7 +313,7 @@ module crl_tex_addr
   logic [NG-1:0] e_rem, gm, lo1, n_rem;
   logic          n_k, n_lst;
   logic [4:0]    n_f;
-  logic [1:0]    g;
+  logic [1:0]    g, g_n;
   rwd_t          wd5;
   lvl_t          l0d, l1d;
   assign wd5 = rc_wd[a5];
@@ -321,9 +321,6 @@ module crl_tex_addr
   assign l1d = l05[0] ? lv_de : lv_do;
   always_comb begin
     for (int i = 0; i < NG; i++) gm[i] = q5.mask[i * PIPES +: PIPES] != '0;
-    g = '0;
-    for (int i = NG - 1; i >= 0; i--)
-      if (e_rem[i]) g = 2'(i);
     lo1 = e_rem & (e_rem - NG'(1));
     // the word after this one: its pixels, k, f; wlast is registered from them
     n_rem = e_rem;
@@ -338,6 +335,10 @@ module crl_tex_addr
       if (!n_k) n_rem = lo1;
     end
     n_lst = (n_rem & (n_rem - NG'(1))) == '0 && (n_k || n_f == 5'd0);
+    // the word's group: e_rem's lowest , registered w/ it (g: the pixel stage's coordinate mux)
+    g_n = '0;
+    for (int i = NG - 1; i >= 0; i--)
+      if (n_rem[i]) g_n = 2'(i);
   end
   assign e_go   = e_v && pen;
   assign e_take = v5 && (!e_v || (e_go && wlast));
@@ -346,6 +347,7 @@ module crl_tex_addr
 
   always_ff @(posedge clk) begin
     e_rem <= n_rem;
+    g     <= g_n;
     e_k   <= n_k;
     e_f   <= n_f;
     wlast <= n_lst;
