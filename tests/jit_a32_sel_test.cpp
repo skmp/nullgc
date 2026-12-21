@@ -2210,6 +2210,9 @@ static int t_sel()
 	trace = e && *e && *e != '0';
 	t_rows();
 	t_legal();
+	//the goldens / runs are the check form (--cpu jit has rt up , rt_fm_on set) , the fuzz runs real blocks
+	u8 fm0 = rt_fm_on;
+	rt_fm_on = 0;
 	ctrack_seed = false;
 	t_golden();
 	t_sweep();
@@ -2221,6 +2224,7 @@ static int t_sel()
 	t_adv();
 	t_adv2();
 #endif
+	rt_fm_on = fm0;
 	ctrack_seed = true;
 	t_fuzz();
 #if SELT_RUN
