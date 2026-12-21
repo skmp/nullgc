@@ -18,9 +18,9 @@ module crl_tex_filt_tlut #(
   output logic [R*16-1:0] rd
 );
   for (genvar c = 0; c < COPIES; c++) begin : g_c
-    logic        w_e;
-    logic [11:0] w_a;
-    logic [15:0] w_d;
+    (* dont_merge *) logic        w_e;  // a register set a copy (quartus merged the copies' : -0.4 ns at 100 MHz)
+    (* dont_merge *) logic [11:0] w_a;
+    (* dont_merge *) logic [15:0] w_d;
     always_ff @(posedge clk) begin
       w_e <= we;
       w_a <= wa;
