@@ -42,3 +42,7 @@ struct a32_stats
 	u64 blocks, insns, bytes, pool;
 };
 extern a32_stats a32_st;
+//tests (sel) : a32_emit w/o a runtime (rt_begin) , on every host . 1 : a placeholder (udf #0xA5n , n the site's kind)
+//for each rt site instead of the rt_a32_* emitters . 2 : run sites , gblk nothing , an exit stores ctx.pc and returns
+//through the word at [sp , #RT_FRAME] (the test's trampoline) , evcall / interp fail the region
+extern u8 a32_emit_nosites;
