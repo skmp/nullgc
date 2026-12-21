@@ -69,12 +69,14 @@ module crl_tex_l1_fill #(
     else ap <= ap + (NFL + 1)'(pre[3] + {2'b0, a_miss[3]});
   end
 
-  // the master: one burst a slot, in order ; one adder: guest_top - 32 - x = (guest_top - 31) + ~x
+  // the master: one burst a slot, in order ; one adder: guest_top - 32 - x = (guest_top - 31) + ~x. The slot's key is
+  // taken (ik , av) a clock before its address is summed into m_a (the ring's read mux and the adder in two clocks)
   logic [LA:0]  ik;
+  logic         av, bf;
   logic [31:0]  ia, ib, io, gtm;
   always_ff @(posedge clk) gtm <= guest_top - 32'd31;
+  assign bf = !m_rd || !m_wait;
   always_comb begin
-    ik = rk[ip[NFL-1:0]];
     ib = ik[LA] ? tmem_base : guest_fwd ? guest_top : gtm;
     io = ik[LA] ? {12'b0, ik[14:0], 5'b0} : {6'b0, ik[LA-1:0], 5'b0};
     ia = ib + (!ik[LA] && !guest_fwd ? ~io : io);
@@ -82,12 +84,19 @@ module crl_tex_l1_fill #(
   always_ff @(posedge clk) begin
     if (rst) begin
       m_rd <= 1'b0;
+      av   <= 1'b0;
       ip   <= '0;
-    end else if (!m_rd || !m_wait) begin
-      m_rd <= ip != ap;
-      if (ip != ap) begin
-        m_a <= ia;
-        ip  <= ip + 1'b1;
+    end else begin
+      if (!av || bf) begin
+        av <= ip != ap;
+        if (ip != ap) begin
+          ik <= rk[ip[NFL-1:0]];
+          ip <= ip + 1'b1;
+        end
+      end
+      if (bf) begin
+        m_rd <= av;
+        if (av) m_a <= ia;
       end
     end
   end
