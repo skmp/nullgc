@@ -111,9 +111,10 @@ struct gc_context
 	//dynarec downcount , snext - scyc at the end of the running block (clamped) . the interpreter doesn't use it
 	s32 dc;
 	//scheduler (gc/sched.h , sched_cyc / sched_next) , the cpu thread owns them . 8 aligned in the struct ,
-	//4 at runtime on le hosts (the context is at base+4 , like fpr) , fine for x86 and a32 ldrd/vldr
-	u64 scyc;//current cycle
-	u64 snext;//cycle of the earliest event (or sooner , sched_break)
+	//4 at runtime on le hosts (the context is at base+4 , like fpr) , fine for x86 and a32 ldrd/vldr . alignas : the
+	//same layout on every host (i686 aligns u64 to 4) , the a32 back end's offsets are the armv7 ones on any of them
+	alignas(8) u64 scyc;//current cycle
+	alignas(8) u64 snext;//cycle of the earliest event (or sooner , sched_break)
 	//mode tag (gekko/mtag.h) , the mode bits translated code depends on
 	u16 mtag;
 	//an exception was raised (or the cpu halted) , the guest block ends after the op . for the dynarec (it clears it
@@ -130,8 +131,8 @@ struct gc_context
 	u32 sr[16];
 
 	//tb/dec , see gekko/timer.h
-	u64 tb_ofs;//tb = ticks(now) + tb_ofs
-	u64 dec_tick;//tick of the last dec write
+	alignas(8) u64 tb_ofs;//tb = ticks(now) + tb_ofs
+	alignas(8) u64 dec_tick;//tick of the last dec write
 	u32 dec_base;//value written then
 
 	//write gather pipe , fill + buffer stored like ram (byte reversed on le) so a burst is one memcpy
@@ -211,5 +212,6 @@ CTX_REACH(tb_ofs, 4, 4095);
 CTX_REACH(dec_tick, 4, 4095);
 CTX_REACH(dec_base, 0, 4095);
 static_assert(offsetof(gc_context, scyc) % 8 == 0 && offsetof(gc_context, snext) % 8 == 0, "sched u64s aligned");
+static_assert(offsetof(gc_context, tb_ofs) % 8 == 0 && offsetof(gc_context, dec_tick) % 8 == 0, "tb u64s aligned");
 CTX_REACH(gp_fill, 0, 4095);
 CTX_REACH(gp_buf, GP_BUF_SIZE - 8, 4095);

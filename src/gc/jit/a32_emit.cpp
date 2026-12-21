@@ -254,7 +254,7 @@ static void slot_at(u32 s, u32* base, s32* ofs, bool* byte)
 	}
 	slot_info si = slot_inf(s);
 	*base = A32_BASE;
-	*ofs = si.ofs;
+	*ofs = a32_cofs(si.ofs);
 	*byte = si.ty == T_I1 || si.ty == T_I8;
 }
 //a site w/o a runtime (a32_emit_t , tests) . mode 1 : udf #0xA5n , n the kind . 2 : the test's trampoline frame :
@@ -287,11 +287,11 @@ static void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0, u32 d0 = 
 		if (kind == 2)
 			a_movk(c, A32_IP, pc_k);
 		else
-			a_ldr(c, A32_IP, A32_BASE, CTX_OFS(npc));
+			a_ldr(c, A32_IP, A32_BASE, a32_cofs(CTX_OFS(npc)));
 		r = A32_IP;
 		[[fallthrough]];
 	case 4:
-		a_str(c, r, A32_BASE, CTX_OFS(pc));
+		a_str(c, r, A32_BASE, a32_cofs(CTX_OFS(pc)));
 		a_ldr(c, A_PC, A_SP, RT_FRAME);
 		return;
 	}
