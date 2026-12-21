@@ -21,6 +21,8 @@
 //  --xfb f.ngv  as --vi w/ a homebrew frame : the last xfb copy of golden vectors (its CHECK_RAM before an end of
 //         frame MARK , the width and lines from the COPY's stride) , recorded at test time
 //  --irq  IRQ_EN / IRQ_MASK / IRQ_STATUS through the stub -> f2h_irq[1] ; f2h_irq[0] is the raster's vsync
+//  --band w/ --vi : the stats band on too (VI_BAND , VI_CTRL bit 2) : a random 640 x 30 yuyv band at 0x30080000 , the
+//         output's lines 0-59 its lines 2x each way at x 320-1599 , black around it , over the xfb where they meet
 //the summary line : board_sim: <tests> : n failures
 #include "Vcrl_board.h"
 #include "board_vi.h"
@@ -42,7 +44,7 @@ static u32 fails;
 //the c model of the register window (crl_board_lw , crl_board_cstub)
 struct regs
 {
-	u32 ctrl = 0, xfb = 0, size = 0, stride = 0;
+	u32 ctrl = 0, xfb = 0, size = 0, stride = 0, clk = 0, band = 0;
 	u32 e = 0, ist = 0, imk = 0, gtop = 0;
 	bool ien = false, fwd = false;
 	bool irq() const
@@ -68,7 +70,11 @@ struct regs
 				gtop = d;
 		}
 		else if (a == 0x100)
-			ctrl = d & 3;
+			ctrl = d & 7;
+		else if (a == 0x118)
+			clk = d & 1;
+		else if (a == 0x128)
+			band = d & ~31u;
 		else if (a == 0x104)
 			xfb = d & ~31u;
 		else if (a == 0x108)
@@ -97,8 +103,16 @@ struct regs
 			*v = 0, *m = ~0xFFFu;
 		else if (a == 0x114)//the line moves ; underrun : the vi tests
 			*v = 0, *m = ~0x107FFu;
+		else if (a == 0x118)//the sequencer is the bench's loop back : the clock asked runs
+			*v = clk | clk << 4;
 		else if (a == 0x11C)
-			*v = 1;
+			*v = 2;
+		else if (a == 0x120)
+			*v = 75000;
+		else if (a == 0x124)
+			*v = 105000;
+		else if (a == 0x128)
+			*v = band;
 		else
 			*v = 0;
 	}
@@ -154,12 +168,13 @@ struct bench
 		v->av_wait = 0;
 		v->av_rv = 0;
 		v->clk = v->clk_hdmi = v->clk_aud = 0;
-		v->rst = v->rst_hdmi = v->rst_aud = 1;
+		v->rst = v->rst_core = v->rst_hdmi = v->rst_aud = 1;
+		v->clk_busy = v->clk_cur = 0;
 		v->eval();
 		//every domain >= 4 clocks of reset
 		while (na < 6 || nclk < 40)
 			step();
-		v->rst = v->rst_hdmi = v->rst_aud = 0;
+		v->rst = v->rst_core = v->rst_hdmi = v->rst_aud = 0;
 		in_rst = false;
 	}
 	virtual ~bench()
@@ -296,6 +311,7 @@ struct bench
 				v->av_rd_d[i] = o.rd[i];
 			axi_drive();
 		}
+		v->clk_cur = v->clk_sel;
 		v->clk = v->clk_hdmi = v->clk_aud = 0;
 		v->eval();
 		bool haw = 0, hw = 0, har = 0, hb = 0, hr = 0;
@@ -412,9 +428,9 @@ static void test_lw(const tb_ddr3::cfg& c, u64 seed, u32 iters, u32 stall, bool 
 		if (k < 45)
 			a = r.u32n(64) * 4;
 		else if (k < 80)
-			a = 0x100 + r.u32n(8) * 4;
+			a = 0x100 + r.u32n(16) * 4;
 		else if (k < 88)
-			a = 0x120 + r.u32n(56) * 4;
+			a = 0x140 + r.u32n(48) * 4;
 		else
 			a = 0x200 + r.u32n((0x200000 - 0x200) / 4) * 4;
 		bool w = r.pct(50);
@@ -433,8 +449,8 @@ static void test_lw(const tb_ddr3::cfg& c, u64 seed, u32 iters, u32 stall, bool 
 			for (u32 k = 0; k < n; k++)
 			{
 				bd[k] = (u32)r.next();
-				if (a + 4 * k == 0x100)//scan out stays off
-					bd[k] &= ~1u;
+				if (a + 4 * k == 0x100)//scan out and the band stay off
+					bd[k] &= ~5u;
 			}
 			b.wr(a, bd[0], r.pct(10) ? (u8)r.u32n(15) : 0xF, 0, n, bd);
 			nb += n > 1;
@@ -489,8 +505,8 @@ static void test_irq(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb)
 //--vi
 struct vi_bench : bench
 {
-	u32 w, h, stride, xfb, gtop, frames;
-	bool fwd, dbl;
+	u32 w = 0, h = 0, stride = 0, xfb = 0, gtop = 0, frames = 0;
+	bool fwd = false, dbl = false;//vi_setup's tests leave them (GUEST_FWD 0 , no line double)
 	std::vector<u8> exp, exp2, out;//1920 x 1080 rgb : expected (exp2 : from frame 2 , if set) , the first checked frame
 	u32 f0 = 1, sk0 = 0, sk1 = 0;//the first frame checked ; rows [sk0 , sk1) not checked
 	//the raster as it comes out ; clocks since the last de fall , hs fall , vs rise , vs fall (cdf , chf , cvr , cvf)
@@ -612,8 +628,12 @@ struct vi_bench : bench
 	}
 };
 
-//the expected screen of an xfb (g : its bytes from line 0) ; its first row (y0)
-static u32 vi_exp(const std::vector<u8>& g, u32 w, u32 h, u32 stride, bool dbl, std::vector<u8>* e)
+static bool g_band;
+static const u32 BAND_PA = 0x30080000;
+
+//the expected screen of an xfb (g : its bytes from line 0) ; its first row (y0) . bd : the band's bytes over it
+static u32 vi_exp(const std::vector<u8>& g, u32 w, u32 h, u32 stride, bool dbl, std::vector<u8>* e,
+                  const std::vector<u8>* bd = 0)
 {
 	u32 wc = w > 640 ? 640 : w & ~1u, oh = dbl ? 4 * h : 2 * h;
 	if (oh > 1080)
@@ -627,6 +647,18 @@ static u32 vi_exp(const std::vector<u8>& g, u32 w, u32 h, u32 stride, bool dbl, 
 			const u8* p = &g[sy * stride + (sx & ~1u) * 2];
 			board_yuv_rgb(sx & 1 ? p[2] : p[0], p[1], p[3], &(*e)[(yy * 1920 + xx) * 3]);
 		}
+	if (bd)
+		for (u32 yy = 0; yy < 60; yy++)
+			for (u32 xx = 0; xx < 1920; xx++)
+			{
+				u8* o = &(*e)[(yy * 1920 + xx) * 3];
+				o[0] = o[1] = o[2] = 0;
+				if (xx < 320 || xx >= 1600)
+					continue;
+				u32 sx = (xx - 320) >> 1, sy = yy >> 1;
+				const u8* p = &(*bd)[sy * 1280 + (sx & ~1u) * 2];
+				board_yuv_rgb(sx & 1 ? p[2] : p[0], p[1], p[3], o);
+			}
 	return y0;
 }
 
@@ -656,8 +688,14 @@ static void test_vi(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 w, 
 		g[i] = img && i < img->size() ? (*img)[i] : (u8)r.next();
 	for (u32 i = 0; i < sz; i++)
 		b.ddr.wr(b.phys(b.xfb + i), &g[i], 1);
+	//the band
+	std::vector<u8> bd(1280 * 30);
+	for (u8& x : bd)
+		x = (u8)r.next();
+	if (g_band)
+		b.ddr.wr(BAND_PA, bd.data(), (u32)bd.size());
 	//the expected screen
-	vi_exp(g, w, h, stride, dbl, &b.exp);
+	vi_exp(g, w, h, stride, dbl, &b.exp, g_band ? &bd : 0);
 	b.out.assign(1920 * 1080 * 3, 0);
 	//as the arm : the core's guest translation , then the vi
 	b.wr(0x030, b.gtop);
@@ -665,7 +703,8 @@ static void test_vi(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 w, 
 	b.wr(0x104, b.xfb);
 	b.wr(0x108, h << 16 | w);
 	b.wr(0x10C, stride);
-	b.wr(0x100, 1 | (dbl ? 2 : 0));
+	b.wr(0x128, BAND_PA);
+	b.wr(0x100, 1 | (dbl ? 2 : 0) | (g_band ? 4 : 0));
 	b.drain();
 	u64 lim = (u64)(frames + 2) * 2475000 + 100000;
 	while (b.frame <= frames && b.nh < lim)
@@ -989,6 +1028,8 @@ int main(int argc, char** argv)
 			irq = any = true;
 		else if (!strcmp(argv[i], "--urun"))
 			urun = true;
+		else if (!strcmp(argv[i], "--band"))
+			g_band = true;
 		else if (!strcmp(argv[i], "--wchg"))
 			wchg = any = true;
 		else if (!strcmp(argv[i], "--restart"))

@@ -31,6 +31,8 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Controllers | Auto (up to the highest mapped port) / 1-4 | `--pads N` |
 | Pad Mapping Source (games) | Use Global / Per Game | which `[inputN]` sections go to `--pad-map` |
 | Overclock | off / 1 GHz | DreamSTer's cpufreq boost, restored after |
+| Clipper Clock | Normal / Overclock | `--clipper-clock base` / `oc`: the core's PLL overclock (about 1.4x, not timing closed: a warning to confirm; a relaunch brings the base back) |
+| Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target
 (the d-pad, A B X Y Z Start, digital L R, the analog triggers, both sticks, and Exit Emulator). Sticks are mapped by
@@ -52,8 +54,8 @@ left), except over ssh.
 3. The menu. Launch: `clipper-load nullGC/clipper.rbf`, `clipper-load --post` (stops when it fails: not
    the clipper bitstream, or the core does not answer), then
 
-       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-mhz <clipper.mhz> [--pad-map /tmp/nullGC/pads.cfg]
-         --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint] --disc <image>
+       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc [--stats-band]
+         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint] --disc <image>
 
    (`--pad-map` only when a device is mapped) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has

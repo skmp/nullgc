@@ -45,14 +45,23 @@
 #define CLIPPER_DBG_TST 0x20000000u//the per tile state , word 4 t + k
 
 //crl_board (RTL.md 6.14)
-#define CLIPPER_VI_CTRL 0x100//bit 0 scan out , bit 1 line double
+#define CLIPPER_VI_CTRL 0x100//bit 0 scan out , bit 1 line double , bit 2 the stats band
+#define CLIPPER_VI_CTRL_BAND 0x04u
 #define CLIPPER_VI_DOUBLE_MAX 270//line double up to this many lines : 1080p shows 540 source lines , 4 x 270 (RTL.md 6.14)
 #define CLIPPER_VI_XFB 0x104//guest address
 #define CLIPPER_VI_SIZE 0x108//width bits 0-9 , lines bits 16-25
 #define CLIPPER_VI_STRIDE 0x10C
 #define CLIPPER_AUDIO_DATA 0x110
 #define CLIPPER_VI_STATUS 0x114
-#define CLIPPER_BOARD_REV 0x11C
+#define CLIPPER_CLK 0x118//bit 0 the core clock asked (0 base , 1 overclock) ; reads bit 1 switching , bit 4 the one running
+#define CLIPPER_CLK_SW 0x02u
+#define CLIPPER_CLK_CUR 0x10u
+#define CLIPPER_BOARD_REV 0x11C//2 : CLK , CLK_KHZ0 / 1 , VI_BAND
+#define CLIPPER_CLK_KHZ0 0x120//the base clock in kHz
+#define CLIPPER_CLK_KHZ1 0x124//the overclock in kHz
+#define CLIPPER_VI_BAND 0x128//the stats band's phys (32 byte aligned) : 640 x 30 yuyv over the output's lines 0-59
+#define CLIPPER_BAND_W 640
+#define CLIPPER_BAND_H 30
 
 //f2h_irq[1] , GIC 73 (SPI 41) : crl_core's irq (a level : IRQ_STATUS & IRQ_MASK , CTRL.IRQ_EN)
 #define CLIPPER_GIC_IRQ 73
@@ -63,6 +72,7 @@
 #define CLIPPER_RING 0x30000000u
 #define CLIPPER_RING_SZ 0x40000u
 #define CLIPPER_FENCE 0x30040000u
+#define CLIPPER_BAND 0x30080000u//the stats band , 38400 bytes
 #define CLIPPER_TMEM 0x30100000u
 #define CLIPPER_EFB 0x32C00000u//colour tiles , z at +0x200000 , the copy's staging at +0x380000
 #define CLIPPER_GTOP 0x35800000u//GUEST_FWD 0 : guest ram reversed below it

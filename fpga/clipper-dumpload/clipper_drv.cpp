@@ -161,3 +161,39 @@ void clipper_ring_cmd(clipper_drv* d, const u32* w, u32 n)
 	io->wr(CLIPPER_RING_WPTR, d->wp);
 	d->pend = true;
 }
+
+static bool has_clock(clipper_drv* d)
+{
+	return d->io->board && d->io->rd(CLIPPER_BOARD_REV) >= 2;
+}
+
+u32 clipper_clock_khz(clipper_drv* d, u32 sel)
+{
+	return has_clock(d) ? d->io->rd(sel ? CLIPPER_CLK_KHZ1 : CLIPPER_CLK_KHZ0) : 0;
+}
+
+int clipper_get_clock(clipper_drv* d)
+{
+	return has_clock(d) ? (d->io->rd(CLIPPER_CLK) & CLIPPER_CLK_CUR) != 0 : -1;
+}
+
+bool clipper_set_clock(clipper_drv* d, u32 sel)
+{
+	clipper_io* io = d->io;
+	if (!has_clock(d))
+		return false;
+	sel &= 1;
+	//crl_de10_csw : crl_core reset , the f2sdram port quiet , the clock gated , switched , let go (a few us ; the
+	//bridge waits while the clock is off)
+	io->wr(CLIPPER_CLK, sel);
+	u64 t0 = clipper_ns();
+	u32 c;
+	while (((c = io->rd(CLIPPER_CLK)) & CLIPPER_CLK_SW) || ((c & CLIPPER_CLK_CUR) != 0) != (sel != 0))
+		if (clipper_ns() - t0 > 50000000ull)
+			return false;
+	io->set_mhz(io->rd(sel ? CLIPPER_CLK_KHZ1 : CLIPPER_CLK_KHZ0) / 1000.0);
+	d->wp = d->rp = 0;
+	d->pend = false;
+	clipper_start(d);
+	return true;
+}
