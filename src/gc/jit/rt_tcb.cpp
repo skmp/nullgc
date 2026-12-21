@@ -2,6 +2,7 @@
 //the stubs (rt_host_stubs : rt_x64.cpp , rt_a32.cpp) are emitted at tcb offset 0 by the host's encoder (no asm file)
 //and survive flushes . translated code runs on the frame the enter stub builds
 #include "rt.h"
+#include "a32_enc.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
 
@@ -30,6 +31,7 @@ asm(".pushsection .text.ngc_rt_tcb,\"ax\",%progbits\n"
     ".fill 6291456,4,0xE7F000F0\n"
     ".popsection\n");
 static_assert((RT_A32_ALLOC & 7) == 0, "sp stays 8 aligned");
+static_assert(a32_modimm(RT_A32_ALLOC) >= 0, "the frame size a modimm");
 //b / bl between any two tcb addresses reach (+-32 MB)
 static_assert(RT_TCB_SIZE <= (32u << 20) - 8, "the tcb in b / bl reach");
 #endif

@@ -14,6 +14,8 @@
 //           bne stale   (the word at pa is [r11 - pa] , so ldmda gives r3 = pa , r2 = pa + 4 ..)
 //link       the exit's bl s_link word <-> b target , __builtin___clear_cache on the word
 #include "rt.h"
+#include "irint.h"
+#include "jit_hint.h"
 #include "gc/gc_context.h"
 
 #if NGC_JIT_HOST && NGC_JIT_A32
@@ -167,6 +169,60 @@ static void ld_dc(cbuf& c)
 	a_ldr(c, A32_DC, A32_BASE, CX(dc));
 }
 
+//---- step 0 (fastmem , fp) ----
+void rt_a32_call_c(cbuf& c, const void* fn)
+{
+	call_c(c, fn);
+}
+void rt_a32_st_dc(cbuf& c)
+{
+	st_dc(c);
+}
+void rt_a32_ld_dc(cbuf& c)
+{
+	ld_dc(c);
+}
+//r0-r11 , apsr , host fpscr , d0-d31 (lr : the caller's , ip first)
+void rt_a32_save_all(cbuf& c)
+{
+	a_str(c, A32_IP, A_SP, RT_SAVE_OFS + 4 * A32_IP);
+	a_add(c, A32_IP, A_SP, a_imm(RT_SAVE_OFS));
+	a_stm(c, A32_IP, AM_IA, false, 0x0FFF);
+	a_mrs(c, A_R0);
+	a_str(c, A_R0, A_SP, RT_A32_SAVE_PSR);
+	a_vmrs(c, A_R0);
+	a_str(c, A_R0, A_SP, RT_A32_SAVE_FPSCR);
+	a_add(c, A32_IP, A_SP, a_imm(RT_A32_SAVE_D));
+	a_vstm(c, A32_IP, AM_IA, true, 0, 16);
+	a_vstm(c, A32_IP, AM_IA, false, 16, 16);
+}
+void rt_a32_restore_all(cbuf& c)
+{
+	a_add(c, A32_IP, A_SP, a_imm(RT_A32_SAVE_D));
+	a_vldm(c, A32_IP, AM_IA, true, 0, 16);
+	a_vldm(c, A32_IP, AM_IA, false, 16, 16);
+	a_ldr(c, A_R0, A_SP, RT_A32_SAVE_FPSCR);
+	a_vmsr(c, A_R0);
+	a_ldr(c, A_R0, A_SP, RT_A32_SAVE_PSR);
+	a_msr(c, A_R0);
+	a_add(c, A32_IP, A_SP, a_imm(RT_SAVE_OFS));
+	a_ldm(c, A32_IP, AM_IA, false, 0x0FFF);
+	a_ldr(c, A_LR, A_SP, RT_A32_SAVE_LR);
+	a_ldr(c, A32_IP, A_SP, RT_SAVE_OFS + 4 * A32_IP);
+}
+static_assert(RT_A32_SAVE_PSR + 12 <= 4095, "the save area in ldr / str reach");
+
+//---- fp ----
+void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx)
+{
+	if (!rt_rec_evall(b, op, aux, gi, ha, hr, fpx))
+		return;
+	u32 idx = rt.nrec++;
+	a_str(b.cb, A_LR, A_SP, RT_A32_SAVE_LR);
+	a_bl(b.cb, (u64)(uintptr_t)rt.s_evall);
+	cb_u32(b.cb, idx);
+}
+
 void rt_host_stubs()
 {
 	cbuf c;
@@ -224,6 +280,18 @@ void rt_host_stubs()
 	a_mov(c, A_R0, a_reg(A_LR));
 	call_c(c, (const void*)rt_c_stale);
 	leave(c);
+	//---- fp ----
+	//fp cold tails : str lr,[sp,#SAVE_LR] ; bl s_evall ; record . every register saved , rt_c_evall (no time , no exits) ,
+	//restored , on past the record
+	rt.s_evall = here(c);
+	rt_a32_save_all(c);
+	a_add(c, A_R0, A_LR, a_imm(4));
+	a_str(c, A_R0, A_SP, RT_A32_SAVE_RET);
+	a_mov(c, A_R0, a_reg(A_LR));
+	a_mov(c, A_R1, a_reg(A_SP));
+	call_c(c, (const void*)rt_c_evall);
+	rt_a32_restore_all(c);
+	a_ldr(c, A_PC, A_SP, RT_A32_SAVE_RET);
 	here(c);
 	verify(!c.oflow);
 	rt.stub_end = (c.len + 4095) & ~4095u;
@@ -336,6 +404,54 @@ const u8* rt_host_linked(u32 site)
 }
 
 //r0-r12 , (sp) , lr words , then d0-d31 (s2k , s2k+1 : dk's halves)
+//---- fp ----
+//a saved register (rt_host_saved's layout) <- v
+static void saved_put(u8* frame, u32 loc, u64 v)
+{
+	u32 r = hr_reg(loc);
+	switch (hr_cls(loc))
+	{
+	case A32C_G:
+		memcpy(frame + RT_SAVE_OFS + 4 * r, &v, 4);
+		break;
+	case A32C_S:
+		memcpy(frame + RT_A32_SAVE_D + 4 * r, &v, 4);
+		break;
+	case A32C_D:
+		memcpy(frame + RT_A32_SAVE_D + 8 * r, &v, 8);
+		break;
+	}
+}
+
+void rt_c_evall(const u8* recp, u8* frame)
+{
+	u32 idx;
+	memcpy(&idx, recp, 4);
+	const rt_rec& r = rt.rec[idx];
+	gc_context* c = gc_ctx();
+	c->pc = r.gpc;
+	c->npc = r.gpc + 4;
+	const op_info& o = kOps[r.xop];
+	u64 a[3] = { 0, 0, 0 };
+	for (u32 j = 0; j < o.na; j++)
+		if (r.xa[j] != HR_NONE)
+			a[j] = ty_mask(o.at[j], rt_host_saved(frame, r.xa[j]));
+	u64 v[2] = { 0, 0 };
+	r.ev(v, a, r.aux);
+	for (u32 k = 0; k < o.nr; k++)
+		if (r.xr[k] != HR_NONE)
+			saved_put(frame, r.xr[k], ty_mask(o.rt[k], v[k]));
+	if (r.fl & RR_FPX)
+	{
+		rt_st.fpx++;
+		//that many and the block is compiled again w/ the insn on the interpreter
+		if (hint_bump(r.gpc, HINT_FPX) == FPX_MAXFAIL)
+			rt_retire(r.blk);
+	}
+	else
+		rt_st.evall++;
+}
+
 u64 rt_host_saved(const u8* frame, u32 loc)
 {
 	u64 v = 0;
@@ -386,6 +502,12 @@ void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem)
 }
 
 void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
+{
+	b.bad = 1;
+}
+
+//---- fp ----
+void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx)
 {
 	b.bad = 1;
 }

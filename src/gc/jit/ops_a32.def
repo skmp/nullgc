@@ -74,6 +74,8 @@ HA(stm,     "* >",              OF_SIDE,                    "r >",              
 HA(bcc,     "#i8 blk blk >",    OF_TERM,                    "- - -",                    HF_RF,  8)
 //the eval of an M op (op rows' ev_<name>) as a call : aux = pool index of { op << 32 | the M node's aux } ,
 //operands as the M node's (constants too : mov / movw / movt into r0-r2) , rt_a32_evcall (rt.h) . time / pc /
-//exc_taken per the op's flags
-HA(evcall,  "unk? unk? unk? > *", OF_CALL | OF_SIDE,        "r0 r1 r2 > r0 ! call",     HF_WF,  72)
-HA(evcallv, "unk? unk? unk? >",   OF_CALL | OF_SIDE,        "r0 r1 r2 > ! call",        HF_WF,  72)
+//exc_taken per the op's flags . 88 : a C function out of bl reach (movw / movt / blx) behind the inline ram path
+HA(evcall,  "unk? unk? unk? > *", OF_CALL | OF_SIDE,        "r0 r1 r2 > r0 ! call",     HF_WF,  88)
+HA(evcallv, "unk? unk? unk? >",   OF_CALL | OF_SIDE,        "r0 r1 r2 > ! call",        HF_WF,  88)
+//---- fp ----
+#include "ops_a32_fp.def"

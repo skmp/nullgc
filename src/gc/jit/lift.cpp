@@ -13,6 +13,8 @@ void lift_init()
 	memset(&lift_table, 0, sizeof(lift_table));
 	lift_int_reg(lift_table);
 	lift_brls_reg(lift_table);
+	//---- fp ----
+	lift_fp_reg(lift_table);
 	lift_ready = true;
 }
 
@@ -57,6 +59,12 @@ void l_sync(lctx& L)
 void l_forget(lctx& L)
 {
 	ssa_forget(L);
+}
+
+//---- fp ----
+void l_flush(lctx& L, u32 s)
+{
+	ssa_flush_slot(L, s);
 }
 
 u16 l_newblk(lctx& L, u8 fl)

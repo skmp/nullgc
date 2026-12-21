@@ -355,4 +355,26 @@ RT_NOSP rt_ret rt_c_call(rt_word a0, rt_word a1, rt_word a2, u32 idx)
 	return rt_ret_mk(ov, 0);
 }
 
+//---- fp ----
+rt_rec* rt_rec_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx)
+{
+	const op_info& o = kOps[op];
+	rt_rec* r = o.eval ? rec_new(b, gi, 0) : 0;
+	if (!r)
+	{
+		b.bad = 1;
+		return 0;
+	}
+	r->ev = o.eval;
+	r->aux = aux;
+	r->fl = RR_EVALL | (fpx ? RR_FPX : 0);
+	r->xop = (u16)op;
+	for (u32 j = 0; j < 3; j++)
+		r->xa[j] = j < o.na ? ha[j] : HR_NONE;
+	for (u32 j = 0; j < 2; j++)
+		r->xr[j] = j < o.nr ? hr[j] : HR_NONE;
+	return r;
+}
+
+
 #endif

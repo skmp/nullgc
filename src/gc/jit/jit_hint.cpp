@@ -1,0 +1,68 @@
+//per guest pc hints (jit_hint.h)
+#include "jit_hint.h"
+
+//pc << 2 | kind (pcs are word aligned) , 0 empty
+#define HINT_N 8192
+static u32 hk[HINT_N];
+static u16 hc[HINT_N];
+static u32 hn;
+
+static INLINE u32 hint_key(u32 pc, u32 kind)
+{
+	return (pc & ~3u) | (kind & 3);
+}
+static INLINE u32 hint_h(u32 k)
+{
+	return (k * 0x9E3779B1u) >> 19;
+}
+
+u32 hint_bump(u32 pc, u32 kind)
+{
+	u32 k = hint_key(pc, kind);
+	for (u32 i = hint_h(k), n = 0; n < HINT_N; i = (i + 1) & (HINT_N - 1), n++)
+	{
+		if (hk[i] == k)
+		{
+			if (hc[i] != 0xFFFF)
+				hc[i]++;
+			return hc[i];
+		}
+		if (!hk[i])
+		{
+			//half full : no new ones (probes stay short)
+			if (hn >= HINT_N / 2)
+				return 0;
+			hk[i] = k;
+			hc[i] = 1;
+			hn++;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+bool hint_has(u32 pc, u32 kind, u32 min)
+{
+	if (!hn)
+		return false;
+	u32 k = hint_key(pc, kind);
+	for (u32 i = hint_h(k), n = 0; n < HINT_N && hk[i]; i = (i + 1) & (HINT_N - 1), n++)
+		if (hk[i] == k)
+			return hc[i] >= min;
+	return false;
+}
+
+void hint_clear()
+{
+	memset(hk, 0, sizeof(hk));
+	memset(hc, 0, sizeof(hc));
+	hn = 0;
+}
+
+u32 hint_count(u32 kind)
+{
+	u32 n = 0;
+	for (u32 i = 0; i < HINT_N; i++)
+		n += hk[i] && (hk[i] & 3) == kind;
+	return n;
+}

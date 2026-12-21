@@ -5,6 +5,7 @@
 #include "gc/mem/gmem.h"
 #include "a32.h"
 #include "a32_enc.h"
+#include "a32_emit.h"
 #include "rt.h"
 #include "gc/gc_context.h"
 
@@ -101,62 +102,21 @@ static void peep_run(nfn& f, const jit_profile& p)
 const jit_pass P_a32_peep = { "a32_peep", peep_run, P_HIR | P_RA, 0, 0 };
 
 //---- emit ----
-#define EMAXFIX 1024
-struct ectx
-{
-	nfn* f;
-	rt_bld* b;
-	cbuf* c;
-	u16 order[NIR_MAXB], pos[NIR_MAXB];//layout , block -> its index in it
-	u32 boff[NIR_MAXB];//block offsets in c (bound ones)
-	u8 bound[NIR_MAXB];
-	struct
-	{
-		u32 at;//the b / b<cc> word
-		u16 blk;
-	} fix[EMAXFIX];
-	u32 nfix;
-	u32 cur;//current block
-	bool bad;
-	u8 tmode;//a32_emit_t's mode (0 : the rt_a32_* sites)
-	apool pool;
-};
-
-static INLINE u32 hreg_of(const nfn& f, opnd o)
-{
-	return hr_reg(f.hreg[val_id(o)][val_res(o)]);
-}
-static INLINE u32 hcls_of(const nfn& f, opnd o)
-{
-	return hr_cls(f.hreg[val_id(o)][val_res(o)]);
-}
-static INLINE u32 dreg(const nfn& f, u32 id, u32 r = 0)
-{
-	return hr_reg(f.hreg[id][r]);
-}
-static INLINE bool is_kop(opnd o)
-{
-	return okind(o) == K_IMM || okind(o) == K_POOL;
-}
-static INLINE u32 kv(const nfn& f, opnd o)
-{
-	return okind(o) == K_POOL ? (u32)f.pool[pool_idx(o)] : (u32)imm_val(o);
-}
-
-static void e_fail(ectx& E, const char* what, u32 id)
+//ectx and the helpers : a32_emit.h
+void e_fail(ectx& E, const char* what, u32 id)
 {
 	if (!E.bad)
 		nir_fail(*E.f, "a32_emit: %s (%s)", what, op_name(E.f->n[id].op));
 	E.bad = true;
 }
-static INLINE void e_chk(ectx& E, bool ok, const char* what, u32 id)
+void e_chk(ectx& E, bool ok, const char* what, u32 id)
 {
 	if (!ok)
 		e_fail(E, what, id);
 }
 
 //a branch to block t (b<cc> , AC_AL : b)
-static void e_branch(ectx& E, u32 cc, u32 t)
+void e_branch(ectx& E, u32 cc, u32 t)
 {
 	cbuf& c = *E.c;
 	if (E.bound[t])
@@ -172,6 +132,31 @@ static void e_branch(ectx& E, u32 cc, u32 t)
 	E.fix[E.nfix].at = a_b_fwd(c, cc);
 	E.fix[E.nfix].blk = (u16)t;
 	E.nfix++;
+}
+
+//---- step 0 : cold tails ----
+u32 e_cold(ectx& E, u32 kind, u32 id)
+{
+	if (E.ncold >= ECOLD_MAX)
+	{
+		e_fail(E, "too many cold tails", id);
+		return ECOLD_MAX;
+	}
+	u32 ci = E.ncold++;
+	E.cold[ci].nat = 0;
+	E.cold[ci].back = 0;
+	E.cold[ci].kind = (u16)kind;
+	E.cold[ci].id = (u16)id;
+	return ci;
+}
+void e_cold_br(ectx& E, u32 ci, u32 cc)
+{
+	if (ci >= E.ncold || E.cold[ci].nat >= ECOLD_BR)
+	{
+		e_fail(E, "a cold tail's branches", ci < E.ncold ? E.cold[ci].id : 0);
+		return;
+	}
+	E.cold[ci].at[E.cold[ci].nat++] = a_b_fwd(*E.c, cc);
 }
 
 //operand 1 of a dp row as a register (+ shifter) : the row's aux , or a fused shift's (the peephole) source
@@ -262,7 +247,7 @@ static void slot_at(u32 s, u32* base, s32* ofs, bool* byte)
 //[sp , #RT_FRAME] the return , +4 an evcall thunk , +8 an interp thunk . gblk nothing , an exit stores its pc (r = the
 //register , else ip = pc_k (kind 2) or npc (3)) and returns through the return word ; an evcall (5) / interp (1)
 //calls its thunk w/ r3 = two words after the call (d0 , d1) : op | ty << 16 , aux / the guest word , its pc
-static void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0, u32 d0 = 0, u32 d1 = 0)
+void e_site(ectx& E, u32 id, u32 kind, u32 r, u32 pc_k, u32 d0, u32 d1)
 {
 	cbuf& c = E.b->cb;
 	if (E.tmode == 1)
@@ -472,7 +457,9 @@ static void e_node(ectx& E, u32 id)
 	case OP_h_const: {
 		if (hr_cls(f.hreg[id][0]) != A32C_G)
 		{
-			e_fail(E, "an fp constant", id);
+			//---- step 0 : fp constants (a32_emit_fp.cpp) ----
+			if (!a32_emit_fp(E, id))
+				e_fail(E, "an fp constant", id);
 			return;
 		}
 		u64 v = okind(n.a[0]) == K_POOL ? f.pool[pool_idx(n.a[0])] : f.aux[id];
@@ -700,6 +687,9 @@ static void e_node(ectx& E, u32 id)
 		return;
 	}
 	}
+	//---- step 0 : the row modules ----
+	if (a32_emit_fp(E, id))
+		return;
 	e_fail(E, "no emitter", id);
 }
 
@@ -738,6 +728,7 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 	cbuf& c = b.cb;
 	u32 base = c.len;
 	E.nfix = 0;
+	E.ncold = 0;
 	E.bad = false;
 	memset(E.bound, 0, sizeof(E.bound));
 	ap_init(E.pool);
@@ -768,6 +759,22 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 	//the literal pool after the cold blocks
 	if (E.pool.nw)
 		ap_flush(c, E.pool, false);
+	//---- step 0 : the row modules' cold tails , after the pool (nothing falls into them) ----
+	for (u32 i = 0; i < E.ncold && !E.bad; i++)
+	{
+		for (u32 j = 0; j < E.cold[i].nat; j++)
+			a_bind(c, E.cold[i].at[j]);
+		if (E.cold[i].kind < ECK_MEM)
+			a32_emit_fp_tail(E, i);
+		else
+			e_fail(E, "a cold tail of no module", E.cold[i].id);
+	}
+	if (E.bad)
+	{
+		if (!f.fail)
+			nir_fail(f, "a32_emit: failed");
+		return false;
+	}
 	u32 words = (c.len - base) / 4;
 	a32_st.blocks++;
 	a32_st.pool += E.pool.words;

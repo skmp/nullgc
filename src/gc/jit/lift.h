@@ -36,6 +36,8 @@ struct lift_tab
 //the module tables , each sets its own ops' entries (lift_int.cpp , lift_brls.cpp)
 void lift_int_reg(lift_tab& t);
 void lift_brls_reg(lift_tab& t);
+//---- fp ----
+void lift_fp_reg(lift_tab& t);
 //fills the table once (thread safe enough : the cpu thread / tests)
 void lift_init();
 extern lift_tab lift_table;
@@ -56,6 +58,9 @@ void l_wr(lctx& L, u32 s, opnd v);
 //guest state canonical in the context before a helper (OF_SYNC op) / cached values dropped after one that may write it
 void l_sync(lctx& L);
 void l_forget(lctx& L);
+//---- fp ----
+//slot s into the context if this block wrote it since its last store (ssa_flush_slot)
+void l_flush(lctx& L, u32 s);
 //blocks : a new M block (BF_EXIT w/ exit) , emit into b from now on , the current one , ended already
 u16 l_newblk(lctx& L, u8 fl);
 void l_at(lctx& L, u16 b);

@@ -654,7 +654,7 @@ static void t_smc()
 	static const u32 synced[] = { BL(0x80), SMC_ST, e_x(0, 0, 5, 54), 0x7C0004AC, e_x(0, 0, 5, 982), 0x4C00012C, BL(0x80 - 0x28), I_B_SELF };
 	static const u32 dma[] = { BL(0x80), I_B_SELF };
 	static const u32 self[] = { ADDIS(4, 0, SMC_NEW >> 16), ORI(4, 4, SMC_NEW & 0xFFFF), ADDIS(5, 0, 0x8000), ORI(5, 5, 0x3114), STW(4, 5, 0), ADDI(3, 3, 1), I_B_SELF };
-	//the same through a sync store (stfd , interp in P2) : f1 = { addi r3,r3,2 , b . } over the words at +0x14
+	//the same through stfd (a sync store while it was interp , P2) : f1 = { addi r3,r3,2 , b . } over the words at +0x14
 	//lis r5,0x8000 ; ori r5,r5,0x3200 ; lfd f1,0(r5) ; stfd f1,-0xEC(r5) ; addi r3,r3,1 ; addi r3,r3,1 ; b .
 	static const u32 selff[] = { ADDIS(5, 0, 0x8000), ORI(5, 5, 0x3200), e_d(50, 1, 5, 0), e_d(54, 1, 5, -0xEC), ADDI(3, 3, 1), ADDI(3, 3, 1), I_B_SELF };
 	//over the 'b .' the region stops before (test mode) : the new addi runs , then the 'b .' after it
@@ -672,7 +672,9 @@ static void t_smc()
 		{ "dcbst/icbi/isync", synced, sizeof(synced) / 4, 0, 3, 3 },
 		{ "dma", dma, sizeof(dma) / 4, 1, 3, 3 },
 		{ "own later word", self, sizeof(self) / 4, 2, 4, 3 },
-		{ "own later words , stfd", selff, sizeof(selff) / 4, 2, 6, 6 },
+		//stfd is lifted where the profile has fp (acc 2 , A32 : lift_fp , two st32) : a plain store , the old words run
+		//as w/ stw
+		{ "own later words , stfd", selff, sizeof(selff) / 4, 2, 6, NGC_JIT_A32 ? 5u : 6u },
 		{ "own 'b .' , stfd", selfb, sizeof(selfb) / 4, 2, 8, 8 },
 	};
 	for (u32 k = 0; k < sizeof(cases) / sizeof(cases[0]); k++)

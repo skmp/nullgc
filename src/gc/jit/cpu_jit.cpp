@@ -6,6 +6,7 @@
 #include "passes.h"
 #include "region.h"
 #include "idle.h"
+#include "jit_hint.h"
 #include "jit.h"
 #include "rt.h"
 #include "ra.h"
@@ -244,6 +245,7 @@ static void jit_cpu_term()
 static void jit_cpu_reset(u32 reset_vector)
 {
 	int_cpu_reset(reset_vector);
+	hint_clear();
 	jit_flush_all_blocks();
 	irint_cache_drop();
 }
