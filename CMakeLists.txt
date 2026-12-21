@@ -156,7 +156,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMA
 	set(NGC_JIT_A32 ON)
 endif()
 #the A32 runtime runs blocks : rt flips it (w/ jit.h's NGC_JIT_A32_RT) when rt_a32.cpp is complete
-set(NGC_JIT_A32_RT OFF)
+set(NGC_JIT_A32_RT ON)
 #translated code runs here : the jit tests are registered , labelled x64 / a32
 set(NGC_JIT_RT OFF)
 set(NGC_JIT_LABEL x64)
