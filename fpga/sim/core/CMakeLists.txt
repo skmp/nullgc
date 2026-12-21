@@ -20,7 +20,7 @@ set(core_rtl common/crl_fifo.sv common/crl_sdp.sv common/crl_skid.sv
 	tex_l1/crl_tex_l1.sv
 	tex_filt/crl_tex_filt_pkg.sv tex_filt/crl_tex_filt_dec.sv tex_filt/crl_tex_filt_dec2.sv
 	tex_filt/crl_tex_filt_tlut.sv tex_filt/crl_tex_filt_bil.sv tex_filt/crl_tex_filt.sv
-	tev/crl_tev.sv tev/crl_tev_alu.sv tev/crl_tev_lram.sv fog/crl_fog_rcp.sv fog/crl_fog.sv
+	tev/crl_tev.sv tev/crl_tev_alu.sv tev/crl_tev_lram.sv common/crl_mlab.sv fog/crl_fog_rcp.sv fog/crl_fog.sv
 	pe/crl_pe4_pkg.sv pe/crl_pe4_buf.sv pe/crl_pe4.sv
 	copy/crl_copy_pkg.sv copy/crl_copy_ar.sv copy/crl_copy_fq.sv copy/crl_copy_gam.sv copy/crl_copy_walk.sv
 	copy/crl_copy_fetch.sv copy/crl_copy_rf.sv copy/crl_copy_xfb.sv copy/crl_copy_tex.sv copy/crl_copy_clr.sv
