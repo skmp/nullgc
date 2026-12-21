@@ -1474,7 +1474,7 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
   ADV7513 as polly2's `sys_top.v`). Synthesis and simulation use `crl_board`; `crl_de10` is lint-checked against
   stub atoms in `fpga/rtl/board/stub/`.
 - **How:**
-  - **Clocks:** `clk` (75 MHz on the board; two outputs of one PLL, the base and an overclock, through the hard
+  - **Clocks:** `clk` (100 MHz on the board, 140 the overclock; two outputs of one PLL, the base and an overclock, through the hard
     clock control block, switched by `crl_de10_csw`: BOARD.md 9.4), `clk_hdmi` 148.5 MHz, `clk_aud` 24.576 MHz,
     from PLLs in `crl_de10`; resets synchronized per domain (crl_core's and the VI fetch's, `rst_core`, also held
     across a clock switch). Crossings only through dual-clock M10Ks and 2-flop
@@ -2016,7 +2016,8 @@ make and on local retail vectors, 0 mismatches; a few pipeline stages move the c
 | + fog , copy_xfb / fetch | 32,658 (78%) | 43,011 | 415 | 20 | 92.8 MHz (mem -> cp_mm 9.5 ns route , copy_rf) |
 | + crl_fifo MLABs , cp_mm's read beats registered | 33,423 (80%) | 42,405 | 388 | 20 | 95.9 MHz |
 | + the clock switch and the stats band (BOARD.md 9.4) , the TLUT copies' write registers dont_merge | 32,981 (79%) | 43,992 | 372 | 20 | 97.5 MHz (f2sdram -> the TLUT's write address) |
-| + cp's TLUT address / data w/o the memory's ready | 32,895 (78%) | 43,843 | 372 | 20 | **101.0 MHz** , closes (`results/de10.txt`) |
+| + cp's TLUT address / data w/o the memory's ready | 32,895 (78%) | 43,843 | 372 | 20 | **101.0 MHz** , closes |
+| + the band's buffer flip , the terminator's quiet registered , the TLUT write registered once before the copies | 33,053 (79%) | 44,092 | 372 | 20 | **101.2 MHz** , closes (`results/de10.txt`) |
 
 The 95.9 MHz fit failed 100 MHz by 0.43 ns at one corner (0.09 at the slowest): the TLUT's registered write address,
 which Quartus keeps as one register for the 4 copies (`g_c[3].w_a` feeding copy 0's block; the copies need
@@ -2025,7 +2026,10 @@ tex_l1 fill / tex_addr (+0.06 .. +0.3). Hold: -0.007 ns, crl_fifo u_lq's write p
 hold fixing at one corner). The other clocks: hdmi 183 MHz, aud 133, clk50 148. The TLUT's registers kept apart
 moved the worst path to the F2SDRAM read data through cp's TLUT write select (the select waited for the memory's
 ready); w/ only the enable waiting, 100 MHz closes on every corner (setup 0.102 ns at slow 0 C, hold 0.092 ns at
-fast 0 C; worst paths cp_reg's `ctrl` and copy_fetch's `u_lr` read address; BOARD.md 9.4).
+fast 0 C; worst paths cp_reg's `ctrl` and copy_fetch's `u_lr` read address; BOARD.md 9.4). That margin was the
+fitter's: the next small board change missed by 0.058 ns (seed 1: cp's `tm_tl` into the copies' write data) and
+0.261 ns (seed 2: the F2SDRAM ready into their enable); a shared register stage ahead of the copies' (TLUT writes
+two clocks late, the cp's barrier as before) closes again: setup 0.117 ns (slow 0 C), hold 0.093 ns (slow 0 C).
 
 ## 10. What comes from polly2-rtl
 

@@ -4,7 +4,8 @@
 // the slave side waits and sees no read data, and the port side: the command that was waiting when rst came is
 // kept up till taken (a write w/ no byte enabled), the rest of a write burst goes out w/ no byte enabled, and the
 // read beats still due are counted off. rst is synchronous to clk (crl_board_rsync). quiet: no command kept up, no
-// write beat or read beat due (crl_de10_csw stops the clock only then, w/ rst held).
+// write beat or read beat due (crl_de10_csw stops the clock only then, w/ rst held; a register, as crl_de10_csw
+// samples it on its own clock).
 // After polly2-rtl mister/ (the reason, and the port's 128-bit Avalon side: 28-bit 16-byte word address, 8-bit burst
 // count); written for this board.
 module crl_de10_term (
@@ -47,7 +48,6 @@ module crl_de10_term (
 
   assign own = dr || rst;
   assign pc = dr ? pend : u;
-  assign quiet = !pc && wc == 8'd0 && rc == 12'd0;
   always_comb begin
     if (!own) begin
       {m_a, m_n, m_rd, m_wr, m_wd, m_be} = {s_a, s_n, s_rd, s_wr, s_wd, s_be};
@@ -79,6 +79,7 @@ module crl_de10_term (
     end
     wc <= wcn;
     rc <= rcn;
+    quiet <= !pc && wc == 8'd0 && rc == 12'd0;
   end
   // power up: idle (the FPGA's registers come up 0)
   initial begin
@@ -87,5 +88,6 @@ module crl_de10_term (
     pend = 1'b0;
     wc = 8'd0;
     rc = 12'd0;
+    quiet = 1'b1;
   end
 endmodule

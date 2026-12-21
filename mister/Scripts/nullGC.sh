@@ -1632,8 +1632,8 @@ CLIPPER_OC_WARNING = [
     "The FPGA renderer runs about 40% above the clock",
     "its timing is closed at. It is not timing closed",
     "there: glitches, wrong pixels or hangs are",
-    "possible. Relaunching (a soft reset) brings the",
-    "normal clock back.",
+    "possible. Set Clipper Clock back to Normal to",
+    "return to the timing-closed clock.",
 ]
 RESTORE_WARNING = [
     "Restore all global settings to their defaults?",

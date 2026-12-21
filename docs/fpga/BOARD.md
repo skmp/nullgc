@@ -371,23 +371,26 @@ menu core (u-boot then also applies the FPGA-to-SDRAM port configuration, 9.6).
 
 The core clock is the highest round PLL frequency that closed with positive setup and hold slack on all four
 corners (slow and fast models at 0 and 100 C, 1.1 V; the junction range is 0-100 C as polly2's and MiSTer's).
-**100 MHz** (2026-12-21, w/ RTL.md 9.5's work, the switch and the band; 100 / 140 MHz, seed 1):
+**100 MHz** (2026-12-21, w/ RTL.md 9.5's work, the switch and the band; 100 / 140 MHz, seed 1; the overclock's line
+in the base's place, below, from all four corners):
 
 | Corner | `clk` setup / hold (ns) | `clk_hdmi` setup / hold | `clk_aud` setup / hold |
 |---|---|---|---|
-| slow, 100 C | 0.238 / 0.151 | 0.834 / 0.282 | 6.046 / 0.419 |
-| slow, 0 C | **0.102** / 0.096 | 0.941 / 0.265 | 6.202 / 0.432 |
-| fast, 100 C | 3.620 / 0.116 | 3.265 / 0.151 | 8.007 / 0.185 |
-| fast, 0 C | 3.833 / **0.092** | 3.641 / 0.136 | 8.188 / 0.176 |
+| slow, 100 C | 0.221 / 0.192 | 0.657 / 0.310 | 5.357 / 0.414 |
+| slow, 0 C | **0.117** / **0.093** | 0.885 / 0.290 | 5.556 / 0.424 |
+| fast, 100 C | 3.410 / 0.140 | 3.198 / 0.165 | 7.538 / 0.181 |
+| fast, 0 C | 3.649 / 0.101 | 3.440 / 0.146 | 7.782 / 0.170 |
 
-- **100 MHz** (seed 1): 32,895 ALMs (78%), 43,843 registers, 372 M10K (67%), 20 DSP blocks (18%), 145 pins, 3 PLLs,
-  0 critical warnings, 0 latches; fmax of `clk` 101.0 MHz at its slowest corner (slow, 0 C), `clk_hdmi` 169.6 MHz;
-  the minimum pulse width's worst slack 0.714 ns (both core clocks). The worst `clk` paths: the cp's `ctrl` register
-  (`crl_cp_reg`) and copy_fetch's `u_lr` FIFO read address. rbf 4,111,080 bytes; the compile 26 minutes. The first
-  100 MHz fit failed by 0.260 ns on the TLUT copies' write registers (fed from the F2SDRAM read data through the
-  cp's write select): the copies' registers kept apart (`dont_merge`) and the cp's TLUT address / data no longer
-  wait for the memory's ready (only the write enable does) closed it. The overclock in the base's place: setup
-  -2.620 ns (slow 100 C) / -2.756 ns (slow 0 C), hold 0.096 ns: 140 MHz is about 37% over what the model signs off.
+- **100 MHz** (seed 1): 33,053 ALMs (79%), 44,092 registers, 372 M10K (67%), 20 DSP blocks (18%), 145 pins, 3 PLLs,
+  0 critical warnings, 0 latches; fmax of `clk` 101.2 MHz at its slowest corner (slow, 0 C), `clk_hdmi` 173.8 MHz;
+  the minimum pulse width's worst slack 0.714 ns (both core clocks). The worst `clk` paths: tex_filt's `s0_tm` into
+  the TLUT's read address, tex_l1's queue read pointer, the cp's `ctrl` register (`crl_cp_reg`). rbf 4,145,704
+  bytes; the compile 94 minutes (the machine loaded). The first 100 MHz fit failed by 0.260 ns on the
+  TLUT copies' write registers (fed from the F2SDRAM read data through the cp's write select): the copies' registers
+  kept apart (`dont_merge`), the cp's TLUT address / data no longer waiting for the memory's ready (only the write
+  enable does) and a shared register stage ahead of the copies' (RTL.md 9.5) closed it. The overclock in the base's
+  place: setup -2.637 ns (slow 100 C) / -2.741 ns (slow 0 C), hold 0.093 ns (all four corners): 140 MHz is about
+  37% over what the model signs off.
 
 At 75 MHz, before RTL.md 9.5 (2026-12-20):
 
@@ -468,7 +471,7 @@ The first fit w/ the switch and the band (75 / 105 MHz, seed 1): 39,334 ALMs (94
 (76%), 30 DSP, 3 PLLs; the base closes on every corner (setup 0.091 ns at slow 0 C, hold 0.058 ns at fast 0 C; fmax
 75.5 MHz); the minimum pulse width's worst slack 0.952 ns, none violated. The overclock in the base's place: setup
 -3.566 ns (slow 100 C) / -3.719 ns (slow 0 C), the same cp path as the base's worst (`crl_cp_st` `rg` into
-`crl_cp_mm` `ca`): a 105 MHz part runs about 38% over what the model signs off at 75 MHz. Hold closes (0.116 ns).
+`crl_cp_mm` `ca`): a 105 MHz part runs about 38% over what the model signs off at 75 MHz. Hold closes (0.116 ns, the slow corners only).
 Whether the silicon runs it is for the board test.
 
 ### 9.5 What the ARM sees
@@ -493,7 +496,8 @@ Whether the silicon runs it is for the board test.
   3 the ADV7513 setup writing, 4 crl_core's irq, 5 the overclock running.
 - **Stats band:** VI_BAND (phys, 32-byte aligned) and VI_CTRL bit 2: a 640 x 30 YUYV image shown over the output's
   top 60 lines, 2x each way (x 320-1599), above a 480-line picture (which starts at line 60) and over a taller one;
-  fetched like the XFB's lines, through the same line buffers (polly2's FB_TOP band). nullGC's `--stats-band` draws
+  fetched like the XFB's lines, through the same line buffers (polly2's FB_TOP band; the band's buffers flipped so its
+  last line never shares one w/ the first XFB line under it, whatever the picture's height). nullGC's `--stats-band` draws
   it at 0x30080000 (`cb_stats.cpp`, its own 5x7 font) once a second: speed, VI fields / s, copies / s, core busy,
   the ARM's longest wait, the most core busy time in a field, the clock, the cpu core.
 
@@ -515,7 +519,7 @@ Whether the silicon runs it is for the board test.
   (minicast); the FPGA owning the bus needs no Linux side tool. The values are from the ADV7513 programming guide,
   not yet checked on the board [U].
 - **Caches:** the ring, arenas and the readback through uncached `/dev/mem` mappings (COMMANDS.md 12.2).
-- **Running a test:** `clipper-dumpload` (`fpga/clipper-dumpload`), with `--mhz` set to the clock the bitstream was built for (75 by default, `build.sh --clk`): its timeouts and clock counts come from the wall clock.
+- **Running a test:** `clipper-dumpload` (`fpga/clipper-dumpload`), with `--mhz` the core clock (by default the board's `CLK_KHZ`, the running clock; 75 for a `BOARD_REV` 1 bitstream): its timeouts and clock counts come from the wall clock.
 
 ### 9.7 Open
 

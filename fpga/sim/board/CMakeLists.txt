@@ -23,7 +23,13 @@ add_test(NAME board_aud COMMAND board_sim --aud 2200)
 add_test(NAME board_vi_band COMMAND board_sim --vi 640:480:0:0 --band --lat 200:200 --wait 30 --seed 8)
 add_test(NAME board_vi_band_crop COMMAND board_sim --vi 338:576:0:0:1024 --band --lat 40:80 --seed 9)
 add_test(NAME board_vi_band_dbl COMMAND board_sim --vi 320:240:1:1 --band --lat 100:200 --wait 30 --seed 10)
-set_tests_properties(board_vi_band board_vi_band_crop board_vi_band_dbl PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+#the first xfb line under the band odd (the band's buffers flipped) , and shown on line 60 only (its next line's request
+#waits for the band's reads)
+add_test(NAME board_vi_band_odd COMMAND board_sim --vi 640:486:0:0 --band --lat 40:80 --seed 8)
+add_test(NAME board_vi_band_late COMMAND board_sim --vi 640:487:0:0 --band --lat 200:200 --wait 30 --seed 5)
+add_test(NAME board_vi_band_odd_dbl COMMAND board_sim --vi 320:262:1:1 --band --lat 100:200 --wait 30 --seed 11)
+set_tests_properties(board_vi_band board_vi_band_crop board_vi_band_dbl board_vi_band_odd board_vi_band_late
+	board_vi_band_odd_dbl PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
 	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 set_tests_properties(board_lw board_lw_nostall board_irq board_vi_640_f0 board_vi_640_f1 board_vi_320_f0_dbl
 	board_vi_320_f1 board_vi_f1_dbl board_vi_f0_crop board_aud PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600

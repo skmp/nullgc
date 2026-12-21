@@ -3,9 +3,8 @@
 // synthesized by the yosys flow; linted against stub atoms (fpga/rtl/board/stub/, de10_lint).
 //   clocks: clk CLK_FREQ or CLK_OC (a PLL off FPGA_CLK2_50, two outputs of one VCO, through the hard clock control
 //   block's clkselect and clkena, switched by crl_de10_csw on FPGA_CLK2_50: crl_core, the bridge, the F2SDRAM port),
-//   clk_hdmi 148.5 MHz off
-//   FPGA_CLK1_50 (1080p60), clk_aud 24.576 MHz off FPGA_CLK3_50 (also the ADV7513's MCLK), FPGA_CLK1_50 itself for
-//   the ADV7513's I2C (crl_de10_adv).
+//   clk_hdmi 148.5 MHz off FPGA_CLK1_50 (1080p60), clk_aud 24.576 MHz off FPGA_CLK3_50 (also the ADV7513's MCLK),
+//   FPGA_CLK1_50 itself for the ADV7513's I2C (crl_de10_adv).
 //   resets: the loader's handshake on the HPS gp register (gp_out[31:30]: 01 asserts, 00 -> 10 releases), the HPS
 //   h2f reset, a 2^21-clock power-on hold and the PLLs' lock, through crl_board_rsync into each domain; crl_core's
 //   (rst_core: crl_core, the VI fetch, the F2SDRAM terminator) also while a clock switch runs.
@@ -184,7 +183,8 @@ module crl_de10 #(
   logic         hs, vs, de;
   logic         sclk, lrclk, sd;
   crl_board #(.CORE_STUB(CORE_STUB), .KHZ0(KHZ0), .KHZ1(KHZ1)) u_board (
-    .clk(clk), .rst(rst), .rst_core(rst_core), .clk_sel(clk_sel), .clk_busy(cbusy), .clk_cur(csel), .clk_hdmi(clk_hdmi), .rst_hdmi(rst_hdmi), .clk_aud(clk_aud), .rst_aud(rst_aud),
+    .clk(clk), .rst(rst), .rst_core(rst_core), .clk_sel(clk_sel), .clk_busy(cbusy), .clk_cur(csel), .clk_hdmi(clk_hdmi),
+    .rst_hdmi(rst_hdmi), .clk_aud(clk_aud), .rst_aud(rst_aud),
     .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready), .wdata(wdata),
     .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid),
     .araddr(araddr), .arlen(arlen), .arvalid(arvalid), .arready(arready), .rid(rid), .rdata(rdata), .rlast(rlast),

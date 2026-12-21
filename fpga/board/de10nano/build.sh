@@ -122,13 +122,13 @@ report_timing -setup -npaths 10 -detail summary -to_clock [get_clocks {u_pll_hdm
 #the minimum pulse width / period checks of every clock , the overclock's too (a hard block's highest clock : the
 #f2sdram port , the bridge , the m10ks) , the slow corner
 #for information only : the overclock signed off in the base's place (clipper_oc.sdc : the two swapped , the base
-#false) , the slow corners ; never part of the sign off
+#false) , all four corners ; never part of the sign off
 reset_design
 read_sdc clipper_oc.sdc
 update_timing_netlist
 set o [get_clocks {u_pll|general\[1\]*divclk}]
 set f [open timing.txt a]
-foreach oc [lrange [get_available_operating_conditions] 0 1] {
+foreach oc [get_available_operating_conditions] {
 	set_operating_conditions $oc
 	update_timing_netlist
 	set r [report_timing -setup -npaths 10 -from_clock $o -to_clock $o -file paths_oc_$oc.txt -detail summary]

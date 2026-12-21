@@ -37,7 +37,7 @@ corner).
 
 | Fit | Top / clock | ALM | Registers | M10K | DSP | fmax |
 |---|---|---|---|---|---|---|
-| de10 | 100.0 MHz , seed 1 | 32,895 / 41,910 | 43843 | 372 / 553 | 20 / 112 | 101.03 MHz |
+| de10 | 100.0 MHz , seed 1 | 33,053 / 41,910 | 44092 | 372 / 553 | 20 / 112 | 101.18 MHz |
 | quartus_board | crl_board (SYNTH_1CLK=1 CORE_STUB=0) | 38,617 / 41,910 | 48407 | 446 / 553 | 30 / 112 | 70.4 MHz |
 | quartus_core | crl_core | 38,012 / 41,910 | 47126 | 435 / 553 | 30 / 112 | 69.1 MHz |
 | quartus_crl_tev | crl_tev | 3,539 / 41,910 | 3022 | 13 / 553 | 0 / 112 | 117.9 MHz |

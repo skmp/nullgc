@@ -10,7 +10,7 @@
 // guest_top, guest_fwd and the raster's frame width (crl_board_vi's w_frm, quasi-static, so the fetch and the window
 // agree); the line's offset is the stride added once a line, a clock each, from the last line fetched (requests come
 // in order; a line that never came, after an underrun, is stepped over, not lost). A request that comes while a line
-// is fetched waits (the newest one; the buffer is the line's parity). Also the VI's status crossings: the raster's
+// is fetched waits (the newest one; the buffer is the request's, req_buf). Also the VI's status crossings: the raster's
 // line (stability filter) and the underrun toggle.
 // A band request (req_band, crl_board_vi's stats band) fetches its line at band + line * 1280 phys, 80 beats forward
 // (no guest translation, no stride stepping: the XFB's offset is left as it was), done w/ done_band.
@@ -23,6 +23,7 @@ module crl_board_vif (
   input  logic [9:0]   req_line,
   input  logic         req_first,
   input  logic         req_band,
+  input  logic         req_buf,
   output logic         done_t,
   output logic [9:0]   done_line,
   output logic         done_band,
@@ -53,7 +54,7 @@ module crl_board_vif (
   st_t st;
 
   // crossings
-  logic       r1, r2, r3, u1, u2, u3, pend, pf, pb;
+  logic       r1, r2, r3, u1, u2, u3, pend, pf, pb, pk;
   logic [9:0] pl;
   logic [10:0] l1, l2, l3;
   assign urun = u2 ^ u3;
@@ -65,6 +66,7 @@ module crl_board_vif (
     if (r2 ^ r3) begin
       pl <= req_line;
       pb <= req_band;
+      pk <= req_buf;
       if (!req_band) pf <= req_first || pf && pend && st != S_IDLE;
     end
     if (rst) begin
@@ -97,7 +99,7 @@ module crl_board_vif (
     case (st)
       S_IDLE:
         if (pend) begin
-          bf <= pl[0];
+          bf <= pk;
           tl <= pl;
           tb <= pb;
           if (pf && !pb) begin
