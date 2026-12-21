@@ -31,7 +31,7 @@ struct clipper_hw : clipper_io
 {
 	volatile u32* lw;
 	volatile u8* m;
-	u64 t0;
+	u64 t0, c0 = 0;
 	double mhz;
 	int fd = -1;//the irq's
 	bool uio = false, armed = false;
@@ -91,7 +91,13 @@ struct clipper_hw : clipper_io
 	}
 	u64 clk() override
 	{
-		return (u64)((clipper_ns() - t0) * mhz / 1000);
+		return c0 + (u64)((clipper_ns() - t0) * mhz / 1000);
+	}
+	void set_mhz(double m) override
+	{
+		c0 = clk();
+		t0 = clipper_ns();
+		mhz = m;
 	}
 	void wait(u32 n) override
 	{
