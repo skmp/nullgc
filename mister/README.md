@@ -80,19 +80,20 @@ lightweight bridge out of reset, the FPGA-to-SDRAM ports out of reset (released 
 
     [RBF=clipper.rbf] [CLIPPER_MHZ=75] [MEM_WC_KO=mem_wc.ko] mister/make-dist.sh [--dry-run] <release>
 
-Builds `nullGC_headless` (armhf, static, Release, `cmake/toolchains/armhf-mister.cmake`, the MiSTer toolchain from
+Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`, the MiSTer toolchain from
 ~/toolchains or /opt) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given
 (default `/tmp/ngc-board-$USER/output_files/clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus)
 and writes `nullGC-r<release>.zip` to `DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the
 inputs only. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
-launcher in the zip says `r<release> <commit>` under its title. Both binaries link glibc statically: the zip has
-the LGPL 2.1 (`COPYING.LIB`, from `LGPL_TEXT`, default `/usr/share/common-licenses/LGPL-2.1`) and `SOURCE.txt`
-(nullGC's repository and commit, the toolchain and its glibc, how to relink). NOTICE's font licenses ship too.
+launcher in the zip says `r<release> <commit>` under its title. Both binaries link glibc dynamically (the MiSTer
+image's: Main_MiSTer is built with the same toolchain and links it dynamically) and the gcc runtime statically;
+make-dist checks the loader (`/lib/ld-linux-armhf.so.3`) and that only glibc's libraries are needed. `SOURCE.txt`
+has nullGC's repository and commit and the toolchain. NOTICE's font licenses ship too.
 
     Scripts/nullGC.sh
     nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
     nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
-    nullGC/COPYING.LIB  nullGC/SOURCE.txt  [nullGC/mem_wc.ko]
+    nullGC/SOURCE.txt  [nullGC/mem_wc.ko]
 
 ## Tests
 

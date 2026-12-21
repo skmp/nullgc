@@ -6,10 +6,12 @@ MISTER_TC = $(firstword $(foreach d,$(HOME)/toolchains /opt,$(if $(wildcard $(d)
 CROSS ?= $(if $(MISTER_TC),$(MISTER_TC),arm-linux-gnueabihf-)
 CC = $(CROSS)gcc
 OUT ?= clipper-load
+#static by default (bring-up , any image) ; mister/make-dist.sh passes LDSTATIC= (glibc dynamic , as nullGC_headless)
+LDSTATIC ?= -static
 CFLAGS ?= -O2 -mcpu=cortex-a9 -marm -mfpu=neon -mfloat-abi=hard
 
 $(OUT): clipper-load.c
-	$(CC) $(CFLAGS) -std=gnu11 -Wall -Wextra -static -o $@ clipper-load.c
+	$(CC) $(CFLAGS) -std=gnu11 -Wall -Wextra $(LDSTATIC) -o $@ clipper-load.c
 
 clean:
 	rm -f $(OUT)
