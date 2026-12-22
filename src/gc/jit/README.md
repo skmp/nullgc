@@ -27,7 +27,8 @@ Debug: `NGC_JIT_VALIDATE=1` validates after every pass, `NGC_JIT_DUMP=form,lift,
 | `cpu_irint.h`, `cpu_irint.cpp` | core | `--cpu irint` backend, code cache |
 | `lift_int.*`, `ops_int.def`, `ops_int.cpp` | lift_int | integer lifters, integer M ops and their evals |
 | `lift_brls.*`, `ops_brls.def`, `ops_brls.cpp` | lift_brls | branch / CR / SPR / load-store lifters, their M ops and evals |
-| `pins.*` | core | registers across a region's blocks, lazy context stores (tier 2, A32.md A.18) |
+| `pins.*` | core | registers across a region's blocks (fpr lanes that only hold singles as f32), lazy context stores (tier 2, A32.md A.18) |
+| `cse.cpp` | core | `P_cse` (A32 pipelines, after ctrack): pure ops and, in regions with `--fp fast`, ram loads a block does twice (A32.md A.18.1) |
 | `ssa.*`, `passes.*`, `irint.*` | ssa/passes/irint | Braun SSA behind `l_rd`/`l_wr`, `P_gdead`/`P_ctrack`/`P_dce`/`P_ossa`, the IR interpreter |
 | `lift_fp.cpp`, `ops_fp.def`, `ops_fp.cpp`, `jit_hint.*` | lift_fp | FP/PS lifters (level B landing 1 , `acc` 2 : the interpreter's fast paths as lanes + one commit per insn), their M ops and evals ; per pc hints (`HINT_FPX` : commits that keep failing go to interp) |
 | `a32_sel.h`, `a32_emit.h`, `a32_sel_fp.cpp`, `a32_emit_fp.cpp`, `ops_a32_fp.def` | sel (fp) | A32 fp rows : native fast paths , cold tails through `s_evall` (`rt_c_evall` : the eval on the saved registers) , `fpev*` for the rest |
@@ -68,7 +69,7 @@ G-IR --gdead lift ctrack dce ossa--> M-IR --x64_legal x64_sel--> H-IR --ra--> H-
 ## P4: the A32 back end (landed , `docs/dynarec/A32.md` A.16)
 
 ```
-G-IR --gdead lift ctrack dce ossa--> M-IR --a32_legal a32_sel a32_mem--> H-IR --ra (kA32)--> --a32_peep--> a32_emit --> rt (TCB)
+G-IR --gdead lift ctrack cse dce ossa--> M-IR --a32_legal a32_sel a32_mem--> H-IR --ra (kA32)--> --a32_peep--> a32_emit --> rt (TCB)
                                      jit.cpp kJitA32Prof                  ra.h               a32.h       rt.h
 ```
 

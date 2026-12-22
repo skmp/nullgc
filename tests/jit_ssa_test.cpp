@@ -145,6 +145,15 @@ static u32 diff(const snap& a, const snap& b, bool print, bool noflags = false)
 			u32 o = f.ofs + k * f.size;
 			if (memcmp(a.ctx + o, b.ctx + o, f.size) == 0)
 				continue;
+			//(--fp fast : a single op whose operands a region knows to be singles runs as f32 , tier 1's as f64 : 2 ulp)
+			if (jit_fp_fast && f.ofs == offsetof(gc_context, fpr))
+			{
+				u64 x, y;
+				memcpy(&x, a.ctx + o, 8);
+				memcpy(&y, b.ctx + o, 8);
+				if ((x > y ? x - y : y - x) <= 2ull << 29)
+					continue;
+			}
 			if (print && n < 8)
 			{
 				u64 x = 0, y = 0;
@@ -848,6 +857,17 @@ static bool rg_run(bool fast, bool print)
 	take(s1);
 	//(fast : nor at an alignment exception)
 	u32 d = diff(s1, s2, print, !gdead_strict && (fast || why == RT_TIME));
+	//an event : a flag that is stale there must be one nothing reads later on
+	if (!d && why == RT_TIME && !gdead_strict)
+	{
+		put(s2);
+		interp_to(end + 256);
+		take(s2);
+		put(s1);
+		interp_to(end + 256);
+		take(s1);
+		d = diff(s1, s2, print, true);
+	}
 	put(s0);
 	return d == 0;
 }
@@ -980,7 +1000,7 @@ static u32 rg_fuzz(u32 iters, bool fast)
 		bad++;
 		if (rep++ >= 3)
 			continue;
-		printf("  jit_region %s (it %u , snext +%llu) :", fast ? "fast" : "exact", it, (unsigned long long)(C()->snext - C()->scyc));
+		printf("  jit_region %s (it %u , snext +%llu , rn %u) :", fast ? "fast" : "exact", it, (unsigned long long)(C()->snext - C()->scyc), C()->fpscr & 3);
 		for (u32 k = 0; k < n; k++)
 			printf(" %08X", w[k]);
 		printf("\n");

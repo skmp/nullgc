@@ -140,6 +140,15 @@ static u32 cs_ld_of(u32 op)
 	}
 	return 0;
 }
+//exact fp ops depend on fpscr , it changes in between
+static bool cs_fp(const irn& n)
+{
+	const op_info& o = kOps[n.op];
+	bool f = n.ty == T_F32 || n.ty == T_F64 || n.ty == T_V2F32;
+	for (u32 k = 0; k < o.na; k++)
+		f |= o.at[k] == T_F32 || o.at[k] == T_F64 || o.at[k] == T_V2F32;
+	return f;
+}
 static bool cs_barrier(u32 op)
 {
 	return (kOps[op].fl & (OF_CALL | OF_SYNC | OF_EXIT | OF_TRAP | OF_TERM)) != 0 && op != OP_gp_w8 && op != OP_gp_w16 && op != OP_gp_w32;
@@ -204,7 +213,7 @@ static void cse_run(nfn& f, const jit_profile& p)
 			u32 v, bytes;
 			s32 d;
 			bool st;
-			if ((o.fl & OF_PURE) && n.op != OP_const && !(n.op == OP_add && (cs_k(f, n.a[1], &v) || cs_k(f, n.a[0], &v))))
+			if ((o.fl & OF_PURE) && n.op != OP_const && (jit_fp_fast || !cs_fp(n)) && !(n.op == OP_add && (cs_k(f, n.a[1], &v) || cs_k(f, n.a[0], &v))))
 			{
 				u32 hit = NIR_NOBLK;
 				for (u32 q = np; q-- > 0 && np - q <= CS_WIN && hit == NIR_NOBLK;)

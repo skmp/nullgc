@@ -72,6 +72,18 @@ static u64 gd_step(u32 gop, u32 w, u64 live, u64* dead)
 	return live;
 }
 
+//flag slots (OS_NFL order) live into the block whose first insn is g : what runs on from an event there may read them
+//(it needn't be this region)
+static u32 gd_head[NIR_MAXG];
+static u32 gd_slots(u64 live)
+{
+	u32 m = 0;
+	for (u32 c = 0; c < 8; c++)
+		m |= (u32)(((live >> (28 - 4 * c)) & 15) != 0) << c;
+	u32 xs = (u32)(live >> 32);
+	return m | (u32)((xs & gisa::XS_CA) != 0) << (S_CA - S_CR) | (u32)((xs & gisa::XS_OV) != 0) << (S_OV - S_CR) | (u32)((xs & gisa::XS_SO) != 0) << (S_SO - S_CR);
+}
+
 static void gdead_run(nfn& f, const jit_profile& p)
 {
 	pass_env();
@@ -135,6 +147,8 @@ static void gdead_run(nfn& f, const jit_profile& p)
 				pass_st.gdead_ov++;
 			}
 		}
+		if (f.b[b].seq_len && f.gidx[f.seq[blk_beg(f, b)]] < NIR_MAXG)
+			gd_head[f.gidx[f.seq[blk_beg(f, b)]]] = gd_slots(live);
 	}
 }
 
@@ -822,7 +836,10 @@ static u32 os_live(const nfn& f, u32 id, u32 l)
 	u32 fl = os_fl(n.op), s = n.op == OP_st_slot || n.op == OP_ld_slot ? slot_of(n.a[0]) - S_CR : OS_NFL;
 	if (n.op == OP_st_slot)
 		return s < OS_NFL ? l & ~(1u << s) : l;
-	if (n.op == OP_gblk ? gdead_strict : (fl & (OF_EXIT | OF_SYNC | OF_TRAP | OF_SLOTW | OF_CALL)) != 0)
+	//(a value of a slot used past here reads it when an event leaves here , no ld_slot says so)
+	if (n.op == OP_gblk && !gdead_strict && f.gidx[id] < NIR_MAXG)
+		return l | gd_head[f.gidx[id]];
+	if (n.op == OP_gblk || (fl & (OF_EXIT | OF_SYNC | OF_TRAP | OF_SLOTW | OF_CALL)) != 0)
 		return ~0u;
 	//(a phi homed in a slot is a load of it)
 	if (n.op == OP_phi && (f.aux[id] & SSA_PHI_HOME))
