@@ -187,7 +187,7 @@ struct su_tri
 {
 	s32 x0, y0;//v0 , su
 	s32 ex;
-	s64 w[4];//w(y2 - y0) w(y0 - y1) w(x0 - x2) w(x1 - x0)
+	s32 w[4];//w(y2 - y0) w(y0 - y1) w(x0 - x2) w(x1 - x0) : 15 bits of su by the 25 bit 1/area , >> 15
 	s32 qx, qy;//the first quad , su pixels
 };
 
@@ -201,6 +201,14 @@ static INLINE void pl_put(u32 o[2], u64 v)
 static void plane(const su_tri* t, const s32 q[3], bool tc, gx_pl* o)
 {
 	s64 d1 = q[1] - q[0], d2 = q[2] - q[0];
+	//flat : no slopes , the constant is the value
+	if (!(d1 | d2))
+	{
+		pl_put(o->k, (u64)(s64)q[0] << 15);
+		pl_put(o->sx, 0);
+		pl_put(o->sy, 0);
+		return;
+	}
 	u64 sx = (u64)shr(d1 * t->w[0] + d2 * t->w[1], t->ex - 5), sy = (u64)shr(d1 * t->w[2] + d2 * t->w[3], t->ex - 5);
 	u64 b = ((u64)(s64)q[0] << 15) + ((0 - (sx * (u64)(s64)t->x0 + sy * (u64)(s64)t->y0)) & ~(u64)0x3FFF);
 	u32 cx = (u32)(tc ? 12 * (t->qx & ~1) + 6 : 12 * (t->qx | 1)), cy = (u32)(tc ? 12 * (t->qy & ~1) + 6 : 12 * (t->qy | 1));
@@ -212,8 +220,15 @@ static void plane(const su_tri* t, const s32 q[3], bool tc, gx_pl* o)
 //a color's , the constant from 2^-31 slopes : 2^16 times the 2^-15 one + the rest
 static void plane_c(const su_tri* t, const s32 q[3], gx_plc* o)
 {
-	s64 d1 = q[1] - q[0], d2 = q[2] - q[0];
-	s64 fx = shr(d1 * t->w[0] + d2 * t->w[1], t->ex - 21), fy = shr(d1 * t->w[2] + d2 * t->w[3], t->ex - 21);
+	s32 d1 = q[1] - q[0], d2 = q[2] - q[0];
+	//flat (an alpha of 255 , mostly) : the same as below w/ no slopes
+	if (!(d1 | d2))
+	{
+		o->k = (s32)((u32)q[0] << 15);
+		o->sx = o->sy = 0;
+		return;
+	}
+	s64 fx = shr((s64)d1 * t->w[0] + (s64)d2 * t->w[1], t->ex - 21), fy = shr((s64)d1 * t->w[2] + (s64)d2 * t->w[3], t->ex - 21);
 	u32 sx = (u32)(fx >> 16), sy = (u32)(fy >> 16);
 	s64 r = ((fx & 0xFFFF) * t->x0 + (fy & 0xFFFF) * t->y0 + 0xFFFF) >> 16;
 	u32 b = ((u32)q[0] << 15) + ((0 - (sx * (u32)t->x0 + sy * (u32)t->y0 + (u32)r)) & ~0x3FFFu);
@@ -347,10 +362,10 @@ bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	su.ex = 31 - __builtin_clz(a);
 	s64 m = gx_rcp_su(su.ex > 24 ? a >> (su.ex - 24) : a << (24 - su.ex));
 	m = area < 0 ? -m : m;
-	su.w[0] = ((y[2] - y[0]) * m) >> 15;
-	su.w[1] = ((y[0] - y[1]) * m) >> 15;
-	su.w[2] = ((x[0] - x[2]) * m) >> 15;
-	su.w[3] = ((x[1] - x[0]) * m) >> 15;
+	su.w[0] = (s32)(((y[2] - y[0]) * m) >> 15);
+	su.w[1] = (s32)(((y[0] - y[1]) * m) >> 15);
+	su.w[2] = (s32)(((x[0] - x[2]) * m) >> 15);
+	su.w[3] = (s32)(((x[1] - x[0]) * m) >> 15);
 	su.qx = (p->x0 & ~1) + rs->ofs_x;
 	su.qy = (p->y0 & ~1) + rs->ofs_y;
 	//edges : clockwise (y down)

@@ -75,6 +75,8 @@ static void usage()
 	printf("  --ipl-font-off      no ipl rom fonts (the whole rom reads 0)\n");
 	printf("  --wii-fifo          pi/cp fifo regs w/ the wii's widths (29 bit , wrap flag bit 29) , default 26 / bit 26\n");
 	printf("  --gx-inline         run the gx fifo consumer on the cpu thread (deterministic)\n");
+	printf("  --gx-sync m         threaded gx : relaxed (interrupt checks don't wait for the gx thread ; the default on 32 bit\n");
+	printf("                      arm , not w/ --frame-crc) or strict (deterministic , the default elsewhere)\n");
 	printf("  --gx-spin US        threaded gx : spin up to US us (<= 10000) before sleeping on a handoff (default : auto)\n");
 	printf("  --pe-finish-delay N cycles from a draw done the cpu syncs w/ to the pe finish (default %u , 0 none)\n", PE_FINISH_DELAY);
 	printf("  --gx-backend name   gx backend : sw (default) , null , clipper , webgpu , sw+webgpu (compare , webgpu builds)\n");
@@ -202,6 +204,7 @@ int main(int argc, char* argv[])
 	s32 smc = -1;
 	//--fp , -1 : not given
 	s32 fpf = -1;
+	s32 gxs = -1;
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -273,6 +276,8 @@ int main(int argc, char* argv[])
 			cfg->wii_fifo = true;
 		else if (strcmp(a, "--gx-inline") == 0)
 			cfg->gx_inline = true;
+		else if (strcmp(a, "--gx-sync") == 0 && more && (strcmp(argv[i + 1], "strict") == 0 || strcmp(argv[i + 1], "relaxed") == 0))
+			gxs = strcmp(argv[++i], "relaxed") == 0;
 		else if (strcmp(a, "--gx-spin") == 0 && more && num_arg(argv[i + 1], &n) && n <= 10000)
 		{
 			cfg->gx_spin = (s32)n;
@@ -409,8 +414,10 @@ int main(int argc, char* argv[])
 	                                     : SMC_FLUSH;
 #if defined(__arm__)
 	cfg->xf_fast = xf < 0 ? !test : xf != 0;
+	cfg->gx_relaxed = gxs < 0 ? !test && !jit_lockstep && !cfg->frame_crc : gxs != 0;
 #else
 	cfg->xf_fast = xf > 0;
+	cfg->gx_relaxed = gxs > 0;
 #endif
 
 	//sw raster threads : the cpus the cpu thread (and the gx consumer) leave , 1 (serial) w/ 1-2 cpus inline ,

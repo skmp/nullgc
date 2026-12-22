@@ -725,6 +725,14 @@ void gx_poll()
 	pe_sync();
 }
 
+void gx_poll_irq()
+{
+	if (gc_cfg.gx_relaxed && gx_running)
+		pe_sync();
+	else
+		gx_poll();
+}
+
 //+ the queued triangles to the backend : the efb has everything sent so far
 //(threaded : under the lock w/ the consumer idle , it can't start before the unlock)
 void gx_sync()

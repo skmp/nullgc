@@ -58,6 +58,10 @@ void gx_cp_clear(u16 bits);
 //inline : drains , threaded : waits until the consumer did all it can (fifo drained , parked on a
 //breakpoint , or out of data) , two atomic loads when it's idle
 void gx_poll();
+//the interrupt checks' (every timeslice , ee on) : gx_poll , or (threaded , --gx-sync relaxed) no wait : the thread's
+//raises are seen when it gets there , as from a gp that takes time . the rest still waits : register reads , the idle
+//skip , every vi field , so the gx is a field behind at most . when is the host's timing : not deterministic
+void gx_poll_irq();
 //poll + the triangles still batched go to the backend , before efb peek/poke and in tests
 void gx_sync();
 //pi fifo reset (PI 0x18 bit 0) : the consumer drops a draw waiting for vertices
