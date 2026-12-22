@@ -8,17 +8,20 @@
 #include "gc/pe/pe.h"
 #include "prof/prf.h"
 #include "gx_bbox.h"
+#include <stdint.h>
 
 gx_cp_regs gx_cpr;
 gx_xf_regs gx_xf;
 gx_snap gx_bp;
+u32 gx_bp_chg[8];
 gx_stats_t gx_stats;
 
 static u32 bp_mask;
 
 //the draw in progress , vertices decoded so far go to vbuf
 #define GX_MAX_VTX 65536
-static gx_vtx* vbuf;
+static gx_vtx* vbuf;//32 byte aligned , in vmem
+static void* vmem;
 static struct
 {
 	bool on;
@@ -142,6 +145,17 @@ void gx_tri_flush()
 	tcount = 0;
 }
 
+//gx_src_get , in place inline
+static INLINE bool src_get(gx_src* s, u32 off, u32 n, gx_stream* out)
+{
+	if (off + n <= s->avail && s->pos + off + n <= s->top)
+	{
+		out->init_ram(s->pos + off, n);
+		return true;
+	}
+	return gx_src_get(s, off, n, out);
+}
+
 static void cp_reg(u32 reg, u32 v)
 {
 	switch (reg & 0xF0)
@@ -186,19 +200,25 @@ static void cp_reg(u32 reg, u32 v)
 	vtx_cp_changed(reg);
 }
 
-static void xf_store(u32 a, u32 w)
+//nz if it changed
+static INLINE u32 xf_store(u32 a, u32 w)
 {
 	a &= 0xFFFF;
+	u32* p;
 	if (a < XF_MEM_SIZE)
-		gx_xf.mem[a] = w;
+		p = &gx_xf.mem[a];
 	else if (a >= XF_REG_BASE && a < XF_REG_BASE + XF_REG_SIZE)
-		gx_xf.reg[a - XF_REG_BASE] = w;
+		p = &gx_xf.reg[a - XF_REG_BASE];
 	else
 	{
 		if (!warn_xf)
 			printf("gx: xf write to 0x%04X , nothing there\n", a);
 		warn_xf = true;
+		return 0;
 	}
+	u32 o = *p ^ w;
+	*p = w;
+	return o;
 }
 
 //LOAD_INDX_A-D : n words from array 12-15 [index] into xf memory
@@ -210,10 +230,12 @@ static void xf_indexed(u32 op, u32 v)
 	u32 addr = v & 0xFFF;
 	u32 pa = (gx_cpr.array_base[arr] + idx * gx_cpr.array_stride[arr]) & GX_PA_MASK;
 	bool ok = gx_ram_ok(pa, n * 4);
+	u32 ch = 0;
 	for (u32 i = 0; i < n; i++)
-		xf_store(addr + i, ok ? g_r32(pa + i * 4) : 0);
+		ch |= xf_store(addr + i, ok ? g_r32(pa + i * 4) : 0);
 	gx_stats.xf_words += n;
-	xf_changed(addr, n);
+	if (ch)
+		xf_changed(addr, n);
 }
 
 static void bp_write(u32 v)
@@ -236,7 +258,10 @@ static void bp_write(u32 v)
 		gx_tri_flush();
 	gx_bp.bp[reg] = nv;
 	if (nv != old)
+	{
 		gx_bp.seq++;
+		gx_bp_chg[reg >> 5] |= 1u << (reg & 31);
+	}
 	//color/konst regs share these addresses , the snapshot keeps both
 	if ((reg & 0xF8) == BP_TEV_REG_LO)
 		gx_bp.tevreg[(nv >> 23) & 1][reg & 7] = nv;
@@ -286,6 +311,11 @@ static void draw_end()
 	gx_stats.vertices += dr.count;
 	dr.on = false;
 	lag_end();
+}
+
+//all of the draw's vertices are in vbuf
+static void draw_xf()
+{
 	//vertices w/ an all ones position index are skipped (measured on points : not drawn) , the rest close up
 	u32 n = dr.count;
 	if (vtx_stats.skipped != dr.skips)
@@ -307,7 +337,24 @@ static void draw_end()
 static u32 draw_more(gx_src* s)
 {
 	u32 vsz = dr.vsz;
-	u32 k = dr.count - dr.done;
+	u32 k = dr.count - dr.done, nb = k * vsz;
+	gx_stream st;
+	//all of them in one piece , mostly
+	if (nb <= s->lim && nb <= s->avail && s->pos + nb <= s->top)
+	{
+		st.init_ram(s->pos, nb);
+		//(it reads up to 4 bytes before the vertices)
+		if (!dr.done && s->pos >= 4 && xf_draw_raw(dr.prim, vtx_plan_of(dr.vat), &st, k))
+			vtx_stats.raw++;
+		else
+		{
+			vtx_load(dr.vat, &st, k, vbuf + dr.done);
+			dr.done += k;
+			draw_xf();
+		}
+		draw_end();
+		return nb;
+	}
 	u32 a = s->avail / vsz;
 	if (a < k)
 		k = a;
@@ -321,12 +368,14 @@ static u32 draw_more(gx_src* s)
 		k = 1;
 	else if (c < k)
 		k = c;
-	gx_stream st;
 	verify(gx_src_get(s, 0, k * vsz, &st));
 	vtx_load(dr.vat, &st, k, vbuf + dr.done);
 	dr.done += k;
 	if (dr.done == dr.count)
+	{
+		draw_xf();
 		draw_end();
+	}
 	return k * vsz;
 }
 
@@ -346,7 +395,7 @@ static void draw_begin(u32 op, u32 count, bool lag)
 		dr.lag = true;
 		vtx_cp_changed(CPR_VAT_A + dr.vat);
 	}
-	dr.vsz = gx_vtx_size(dr.vat);
+	dr.vsz = vtx_plan_of(dr.vat)->size;
 	if (!count)
 	{
 		lag_end();
@@ -361,6 +410,7 @@ static void draw_begin(u32 op, u32 count, bool lag)
 		st.init_host((u8*)vbuf, 0);
 		vtx_load(dr.vat, &st, count, vbuf);
 		dr.done = count;
+		draw_xf();
 		draw_end();
 	}
 }
@@ -374,7 +424,7 @@ u32 gx_cp_exec(gx_src* s)
 	if (!s->lim)
 		return 0;
 	gx_stream st;
-	if (!gx_src_get(s, 0, 1, &st))
+	if (!src_get(s, 0, 1, &st))
 		return 0;
 	u32 op = st.r8();
 	u32 n = 1;
@@ -386,7 +436,7 @@ u32 gx_cp_exec(gx_src* s)
 		break;
 	case GXC_LOAD_CP: {
 		n = 6;
-		if (!gx_src_get(s, 1, 5, &st))
+		if (!src_get(s, 1, 5, &st))
 			return 0;
 		u32 reg = st.r8();
 		u32 v = st.r32();
@@ -400,21 +450,23 @@ u32 gx_cp_exec(gx_src* s)
 		break;
 	}
 	case GXC_LOAD_XF: {
-		if (!gx_src_get(s, 1, 4, &st))
+		if (!src_get(s, 1, 4, &st))
 			return 0;
 		u32 h = st.r32();
 		u32 cnt = ((h >> 16) & 15) + 1;
 		n = 5 + cnt * 4;
-		if (!gx_src_get(s, 5, cnt * 4, &st))
+		if (!src_get(s, 5, cnt * 4, &st))
 			return 0;
+		u32 ch = 0;
 		for (u32 i = 0; i < cnt; i++)
 		{
 			u32 w = st.r32(), a = xf_load_addr(h & 0xFFFF, cnt, i);
 			if (a != ~0u)
-				xf_store(a, w);
+				ch |= xf_store(a, w);
 		}
 		gx_stats.xf_words += cnt;
-		xf_changed(h & 0xFFFF, cnt);
+		if (ch)
+			xf_changed(h & 0xFFFF, cnt);
 		break;
 	}
 	case GXC_LOAD_INDX_A:
@@ -422,13 +474,13 @@ u32 gx_cp_exec(gx_src* s)
 	case GXC_LOAD_INDX_C:
 	case GXC_LOAD_INDX_D:
 		n = 5;
-		if (!gx_src_get(s, 1, 4, &st))
+		if (!src_get(s, 1, 4, &st))
 			return 0;
 		xf_indexed(op, st.r32());
 		break;
 	case GXC_CALL_DL: {
 		n = 9;
-		if (!gx_src_get(s, 1, 8, &st))
+		if (!src_get(s, 1, 8, &st))
 			return 0;
 		u32 addr = st.r32();
 		u32 size = st.r32();
@@ -452,7 +504,7 @@ u32 gx_cp_exec(gx_src* s)
 		break;
 	case GXC_LOAD_BP:
 		n = 5;
-		if (!gx_src_get(s, 1, 4, &st))
+		if (!src_get(s, 1, 4, &st))
 			return 0;
 		bp_write(st.r32());
 		break;
@@ -460,7 +512,7 @@ u32 gx_cp_exec(gx_src* s)
 		if (op >= GXC_DRAW && op < GXC_DRAW + 0x40)
 		{
 			n = 3;
-			if (!gx_src_get(s, 1, 2, &st))
+			if (!src_get(s, 1, 2, &st))
 				return 0;
 			draw_begin(op, st.r16(), lag);
 			break;
@@ -529,9 +581,11 @@ static void run_dl(u32 addr, u32 size)
 
 void gx_cp_init()
 {
-	vbuf = (gx_vtx*)calloc(GX_MAX_VTX, sizeof(gx_vtx));
-	verify(vbuf != 0);
+	vmem = calloc(GX_MAX_VTX * sizeof(gx_vtx) + 32, 1);
+	verify(vmem != 0);
+	vbuf = (gx_vtx*)(((uintptr_t)vmem + 31) & ~(uintptr_t)31);
 	vtx_init();
+	vtx_buf(vbuf, GX_MAX_VTX);
 	xf_init();
 }
 
@@ -540,6 +594,7 @@ void gx_cp_reset()
 	memset(&gx_cpr, 0, sizeof(gx_cpr));
 	memset(&gx_xf, 0, sizeof(gx_xf));
 	memset(&gx_bp, 0, sizeof(gx_bp));
+	memset(gx_bp_chg, 0xFF, sizeof(gx_bp_chg));
 	memset(&gx_stats, 0, sizeof(gx_stats));
 	memset(&dr, 0, sizeof(dr));
 	memset(&vl, 0, sizeof(vl));
@@ -554,6 +609,8 @@ void gx_cp_term()
 {
 	xf_term();
 	vtx_term();
-	free(vbuf);
+	vtx_buf(0, 0);
+	free(vmem);
+	vmem = 0;
 	vbuf = 0;
 }

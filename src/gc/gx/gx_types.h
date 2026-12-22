@@ -14,17 +14,19 @@
 //attributes the vcd doesn't have are left as documented in vtx/vtx.h (the xf reads XF_INVTXSPEC for what's there)
 struct gx_vtx
 {
+	//what most vertices have is in the first 64 bytes
 	f32 pos[3];//object space , z = 0 for 2 component positions
+	u8 clr[2][4];//r , g , b , a , 0-255 (rgb formats : a = 255)
 	f32 nrm[3];//normal
+	f32 tex[8][2];//s , t (t = 0 for 1 component texcoords)
 	f32 bin[3];//binormal (nbt)
 	f32 tan[3];//tangent (nbt)
-	f32 tex[8][2];//s , t (t = 0 for 1 component texcoords)
-	u8 clr[2][4];//r , g , b , a , 0-255 (rgb formats : a = 255)
 	u8 pnmtx;//pos/nrm matrix index (0-63 , in rows of XF_POS_MTX)
 	u8 texmtx[8];//texcoord matrix index (0-63)
 	u8 skip;//position index all ones : the vertex is skipped (the cp drops it before the xf)
-	u8 pad[2];
+	u8 pad[2 + 28];//to 160 , whole 32 byte lines
 };
+#define GX_VTX_USED 132//bytes w/o the end
 
 //screen space vertex , what the xf hands to the rasterizer
 //su space : the setup unit's coordinates , 1/12 px , the +342 bias of the viewport/scissor regs included , pixel px
