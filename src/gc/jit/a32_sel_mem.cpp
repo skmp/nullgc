@@ -1,0 +1,57 @@
+//A32 select , memory rows (a32_sel.h) . owner : sel module
+//fastmem : ld8 / ld16 / ld16s / ld32 / st8 / st16 / st32 -> the fm rows when a32_fm_ok , else the evcall (its inline
+//ram check , rt_call.cpp's evm_t for the rest) . byte reversed , lwarx / stwcx , dcbz , al4 stay evcalls
+#include "a32_sel.h"
+#include "jit_hint.h"
+#include "rt.h"
+
+//the one predicate (rt.h rt_fm_on : window + handler , !NGC_JIT_FORCECHECK ; the insn hasn't faulted before)
+bool a32_fm_ok(const nfn& f, u32 gi)
+{
+	if (!rt_fm_on)
+		return false;
+	return gi >= f.ng || !hint_has(f.g[gi].gpc, HINT_SLOWMEM);
+}
+
+static u16 fm_row(u32 op)
+{
+	switch (op)
+	{
+	case OP_ld8:
+		return OP_a32_fld8;
+	case OP_ld16:
+		return OP_a32_fld16;
+	case OP_ld16s:
+		return OP_a32_fld16s;
+	case OP_ld32:
+		return OP_a32_fld32;
+	case OP_st8:
+		return OP_a32_fst8;
+	case OP_st16:
+		return OP_a32_fst16;
+	case OP_st32:
+		return OP_a32_fst32;
+	}
+	return 0;
+}
+
+static bool sel_fm(sctx& S, u32 id, const irn& n)
+{
+	nfn& f = *S.f;
+	if (!a32_fm_ok(f, S.gi))
+		return false;
+	u16 h = fm_row(n.op);
+	opnd ea = s_reg(S, n.a[0], T_I32);
+	if (kOps[n.op].nr)
+		s_def(S, id, 0, vo(s_add(S, h, n.ty, ea, 0, 0, f.aux[id])));
+	else
+		s_add(S, h, T_NONE, ea, s_reg(S, n.a[1], T_I32), 0, f.aux[id]);
+	return true;
+}
+
+void a32_sel_mem_reg()
+{
+	static const u16 ops[] = { OP_ld8, OP_ld16, OP_ld16s, OP_ld32, OP_st8, OP_st16, OP_st32 };
+	for (u32 i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
+		sel_reg(ops[i], sel_fm);
+}

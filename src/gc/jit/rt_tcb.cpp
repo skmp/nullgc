@@ -138,7 +138,10 @@ bool rt_init()
 	rt.wd = (u64*)map_rw((u64)sizeof(u64) * RT_MAXWD);
 	rt.site = (u32*)map_rw((u64)sizeof(u32) * RT_MAXSITE);
 	rt.sm = (u64*)map_rw((u64)sizeof(u64) * RT_MAXSM);
-	if (!rt.tab || !rt.blk || !rt.rec || !rt.lnk || !rt.wd || !rt.site || !rt.sm)
+	//---- fastmem ----
+	rt.fm = (rt_fm*)map_rw((u64)sizeof(rt_fm) * RT_MAXFM);
+	rt.nfm = 0;
+	if (!rt.tab || !rt.blk || !rt.rec || !rt.lnk || !rt.wd || !rt.site || !rt.sm || !rt.fm)
 	{
 		ngc_log("rt: no memory for the tables");
 		rt.ready = 1;
@@ -157,6 +160,8 @@ bool rt_init()
 	rt.refs = 1;
 	rt.ready = 1;
 	rt_st.tcb_used = rt.used;
+	//---- fastmem ----
+	rt_fm_install();
 	return true;
 }
 
@@ -166,6 +171,10 @@ void rt_term()
 		return;
 	if (rt_st.blocks)
 		ngc_log("rt : %llu blocks , %llu KB tcb , %llu flushes , %llu links , %llu unlinks , %llu retired (%llu stale , %llu smc) , %llu runs , %llu timeouts , %llu misses , %llu calls , %llu invals , %llu icfi , %llu iflush", (unsigned long long)rt_st.blocks, (unsigned long long)(rt_st.tcb_used >> 10), (unsigned long long)rt_st.flushes, (unsigned long long)rt_st.links, (unsigned long long)rt_st.unlinks, (unsigned long long)rt_st.retired, (unsigned long long)rt_st.stale, (unsigned long long)rt_st.smc, (unsigned long long)rt_st.runs, (unsigned long long)rt_st.timeouts, (unsigned long long)rt_st.misses, (unsigned long long)rt_st.calls, (unsigned long long)rt_st.invals, (unsigned long long)rt_st.icfi, (unsigned long long)rt_st.iflush);
+	//---- fastmem ----
+	if (rt_st.fm_emitted)
+		ngc_log("rt : fastmem %llu sites , %llu faults , %llu sites hinted , %llu refaults", (unsigned long long)rt_st.fm_emitted, (unsigned long long)rt_st.fm_faults, (unsigned long long)rt_st.fm_sites, (unsigned long long)rt_st.fm_refaults);
+	rt_fm_remove();
 	gmem_code_clear();
 	gmem_dirty_drain(0);
 #define UNMAP(n, cnt)                                \
@@ -179,6 +188,7 @@ void rt_term()
 	UNMAP(wd, RT_MAXWD)
 	UNMAP(site, RT_MAXSITE)
 	UNMAP(sm, RT_MAXSM)
+	UNMAP(fm, RT_MAXFM)
 #undef UNMAP
 	if (tcb_map)
 		munmap(tcb_map, RT_TCB_SIZE);
@@ -213,6 +223,7 @@ void rt_flush()
 	for (u32 i = 0; i < rt.nblk; i++)
 		rt.tab[rt.blk[i].pa >> 2] = 0;
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;
+	rt.nfm = 0;
 	rt.maxng = 1;
 	//the old code back to the trap
 	rt_tcb_trap(rt.stub_end, dirty);

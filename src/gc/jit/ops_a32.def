@@ -74,6 +74,9 @@ HA(stm,     "* >",              OF_SIDE,                    "r >",              
 HA(bcc,     "#i8 blk blk >",    OF_TERM,                    "- - -",                    HF_RF,  8)
 //the eval of an M op (op rows' ev_<name>) as a call : aux = pool index of { op << 32 | the M node's aux } ,
 //operands as the M node's (constants too : mov / movw / movt into r0-r2) , rt_a32_evcall (rt.h) . time / pc /
-//exc_taken per the op's flags . 136 : + the inline ram path of the loads / stores (a32_emit ram_fast , 15 insns + the skip)
+//exc_taken per the op's flags . 136 : + the inline ram path of the loads / stores (a32_emit ram_fast , 15 insns + the skip : 3 constants 24 , the path 64 , the site 48)
 HA(evcall,  "unk? unk? unk? > *", OF_CALL | OF_SIDE,        "r0 r1 r2 > r0 ! call",     HF_WF,  136)
 HA(evcallv, "unk? unk? unk? >",   OF_CALL | OF_SIDE,        "r0 r1 r2 > ! call",        HF_WF,  136)
+//the row files' rows (a32_sel_mem.cpp / a32_emit_mem.cpp , a32_sel_fp.cpp / a32_emit_fp.cpp)
+#include "ops_a32_mem.def"
+#include "ops_a32_fp.def"

@@ -12,8 +12,15 @@
 #define RAM_SIZE (24*1024*1024)
 #define RAM_MASK ((32*1024*1024)-1)
 
-//gc physical space , reserved as one window when the host can (fastmem)
-#define GMEM_WINDOW_SIZE (512*1024*1024)
+//gc physical space , reserved as one window when the host can (fastmem) . A32 jit hosts : 1 gb (the jit folds an ea
+//w/ bic #0xC0000000 , design sec. 15.1) , w/ a guard below it (an access at pa 0x3FFFFFFF of up to 8 bytes reaches
+//under the window) . the window maps ram only , the rest is PROT_NONE
+#if defined(__arm__) && !defined(__aarch64__) && NGC_FASTMEM_WINDOW
+#define GMEM_WINDOW_SIZE (1024u*1024*1024)
+#else
+#define GMEM_WINDOW_SIZE (512u*1024*1024)
+#endif
+#define GMEM_GUARD (64*1024)
 
 //bytes reserved for gc_context (gc/gc_context.h , gc_ctx())
 #define GC_CTX_SIZE 0x8000
@@ -225,5 +232,6 @@ static INLINE u32 g_fetch32(u32 ea)
 //alloc/free the window (or ram+context) , sets mem_base
 bool gmem_init();
 void gmem_term();
-//true if the 512mb window got reserved (else just ram + context)
+//true if the window got reserved (else just ram + context) , its size (0 : none)
 bool gmem_has_window();
+u32 gmem_window_size();

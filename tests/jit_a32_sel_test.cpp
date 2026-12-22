@@ -302,7 +302,8 @@ static bool xrun(const u32* w, u32 n, const char* what, bool fwd = false)
 		rskips++;
 		return true;
 	}
-	bool call = has_op(*f, OP_a32_evcall) || has_op(*f, OP_a32_evcallv) || has_op(*f, OP_h_interp);
+	//(fastmem rows write guest memory too : the window compared)
+	bool call = has_op(*f, OP_a32_evcall) || has_op(*f, OP_a32_evcallv) || has_op(*f, OP_h_interp) || has_op(*f, OP_a32_fst32) || has_op(*f, OP_a32_fst16) || has_op(*f, OP_a32_fst8);
 	xn++;
 	xfill += has_op(*f, OP_h_fill);
 	xbcc += has_op(*f, OP_a32_bcc);
@@ -1425,6 +1426,63 @@ static const rcase rcases[] = {
 	  "  %5 = h_exit #0\n",
 	  "E59B1210 E59B2214 E1A03112 E0820003 E58B0218",
 	  "ldr r1, [r11, #528] ; ldr r2, [r11, #532] ; lsl r3, r2, r1 ; add r0, r2, r3 ; str r0, [r11, #536]" },
+	//fastmem (ops_a32_mem.def)
+	{ "fld32", 0,
+	  "  %0:i32 = h_ldctx r3 hr=r1\n"
+	  "  %1:i32 = a32_fld32 %0^ hr=r0\n"
+	  "  %2:i32 = h_stctx r5, %1^\n"
+	  "  %3 = h_exit #0\n",
+	  "E59B1210 E3C1C103 E71B000C E58B0218",
+	  "ldr r1, [r11, #528] ; bic r12, r1, #0xC0000000 ; ldr r0, [r11, -r12] ; str r0, [r11, #536]" },
+	{ "fld32 rd = ea", 0,
+	  "  %0:i32 = h_ldctx r3 hr=r1\n"
+	  "  %1:i32 = a32_fld32 %0^ hr=r1\n"
+	  "  %2:i32 = h_stctx r5, %1^\n"
+	  "  %3 = h_exit #0\n",
+	  "E59B1210 E3C1C103 E71B100C E58B1218",
+	  "ldr r1, [r11, #528] ; bic r12, r1, #0xC0000000 ; ldr r1, [r11, -r12] ; str r1, [r11, #536]" },
+	{ "fld16", 0,
+	  "  %0:i32 = h_ldctx r3 hr=r1\n"
+	  "  %1:i32 = a32_fld16 %0^ hr=r0\n"
+	  "  %2:i32 = h_stctx r5, %1^\n"
+	  "  %3 = h_exit #0\n",
+	  "E59B1210 E3C1C103 E04BC00C E1DC00B2 E58B0218",
+	  "ldr r1, [r11, #528] ; bic r12, r1, #0xC0000000 ; sub r12, r11, r12 ; ldrh r0, [r12, #2] ; str r0, [r11, #536]" },
+	{ "fld16s", 0,
+	  "  %0:i32 = h_ldctx r3 hr=r1\n"
+	  "  %1:i32 = a32_fld16s %0^ hr=r0\n"
+	  "  %2:i32 = h_stctx r5, %1^\n"
+	  "  %3 = h_exit #0\n",
+	  "E59B1210 E3C1C103 E04BC00C E1DC00F2 E58B0218",
+	  "ldr r1, [r11, #528] ; bic r12, r1, #0xC0000000 ; sub r12, r11, r12 ; ldrsh r0, [r12, #2] ; str r0, [r11, #536]" },
+	{ "fld8", 0,
+	  "  %0:i32 = h_ldctx r3 hr=r1\n"
+	  "  %1:i32 = a32_fld8 %0^ hr=r0\n"
+	  "  %2:i32 = h_stctx r5, %1^\n"
+	  "  %3 = h_exit #0\n",
+	  "E59B1210 E3C1C103 E04BC00C E5DC0003 E58B0218",
+	  "ldr r1, [r11, #528] ; bic r12, r1, #0xC0000000 ; sub r12, r11, r12 ; ldrb r0, [r12, #3] ; str r0, [r11, #536]" },
+	{ "fst32", 0,
+	  "  %0:i32 = h_ldctx r3 hr=r1\n"
+	  "  %1:i32 = h_ldctx r4 hr=r2\n"
+	  "  %2 = a32_fst32 %0^, %1^\n"
+	  "  %3 = h_exit #0\n",
+	  "E59B1210 E59B2214 E3C1C103 E70B200C",
+	  "ldr r1, [r11, #528] ; ldr r2, [r11, #532] ; bic r12, r1, #0xC0000000 ; str r2, [r11, -r12]" },
+	{ "fst16", 0,
+	  "  %0:i32 = h_ldctx r3 hr=r1\n"
+	  "  %1:i32 = h_ldctx r4 hr=r2\n"
+	  "  %2 = a32_fst16 %0^, %1^\n"
+	  "  %3 = h_exit #0\n",
+	  "E59B1210 E59B2214 E3C1C103 E04BC00C E1CC20B2",
+	  "ldr r1, [r11, #528] ; ldr r2, [r11, #532] ; bic r12, r1, #0xC0000000 ; sub r12, r11, r12 ; strh r2, [r12, #2]" },
+	{ "fst8", 0,
+	  "  %0:i32 = h_ldctx r3 hr=r1\n"
+	  "  %1:i32 = h_ldctx r4 hr=r2\n"
+	  "  %2 = a32_fst8 %0^, %1^\n"
+	  "  %3 = h_exit #0\n",
+	  "E59B1210 E59B2214 E3C1C103 E04BC00C E5CC2003",
+	  "ldr r1, [r11, #528] ; ldr r2, [r11, #532] ; bic r12, r1, #0xC0000000 ; sub r12, r11, r12 ; strb r2, [r12, #3]" },
 };
 #define NRCASES (sizeof(rcases) / sizeof(rcases[0]))
 
@@ -1695,7 +1753,39 @@ static void t_sweep()
 				runok[g] = 1;
 		}
 	}
-	printf("  sweep : %u words , %u failed\n", nk, nfail);
+	//the memory ops again w/ fastmem (rt.h rt_fm_on : the fm rows , mem_steer keeps the eas in ram)
+	u8 fm0 = rt_fm_on;
+	u32 nfm = 0;
+	rt_fm_on = 1;
+	for (u32 g = 0; g < gisa::GOP_COUNT; g++)
+		for (u32 it = 0; it < 32 && fz_safe(g) && oc_of(g) == OC_MEM; it++)
+		{
+			u32 w = mem_steer(g, fz_word(g));
+			if (!w)
+				continue;
+			fz_state();
+			st_mem();
+			nfn* f = 0;
+			bool ok = lower(kJitA32, &w, 1, &f) && nir_validate(*f, err, sizeof(err)) && ra_validate(*f, kA32, err, sizeof(err)) && emit(*f);
+			nk++;
+			if (!ok)
+			{
+				if (nfail++ < 8)
+					printf("  sweep fm %08X (%s) : %s\n", w, gisa::desc(g).name, err);
+				continue;
+			}
+			for (u32 op = OP_a32_fld8; op <= OP_a32_fst32; op++)
+				if (has_op(*f, op))
+				{
+					nfm++;
+					break;
+				}
+			if (!run_one(&w, 1, "sweep fm"))
+				nfail++;
+		}
+	rt_fm_on = fm0;
+	printf("  sweep : %u words , %u failed , %u w/ fastmem rows\n", nk, nfail, nfm);
+	CHECK(nfm > 0);
 	if (show)
 		for (u32 k = 0; k < OC_N; k++)
 			if (oc_n[k])
@@ -2120,6 +2210,9 @@ static int t_sel()
 	trace = e && *e && *e != '0';
 	t_rows();
 	t_legal();
+	//the goldens / runs are the check form (--cpu jit has rt up , rt_fm_on set) , the fuzz runs real blocks
+	u8 fm0 = rt_fm_on;
+	rt_fm_on = 0;
 	ctrack_seed = false;
 	t_golden();
 	t_sweep();
@@ -2131,6 +2224,7 @@ static int t_sel()
 	t_adv();
 	t_adv2();
 #endif
+	rt_fm_on = fm0;
 	ctrack_seed = true;
 	t_fuzz();
 #if SELT_RUN

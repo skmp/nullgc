@@ -3,9 +3,7 @@
 //the cold part . every insn is 4 bytes and b / b<cc> reach +-32 MB (the whole tcb) , so one pass : a forward branch
 //is patched when its block is bound , a branch to the next block is dropped , b<cc> t , f w/ f next is one b<cc>
 #include "gc/mem/gmem.h"
-#include "a32.h"
-#include "a32_enc.h"
-#include "rt.h"
+#include "a32_emit.h"
 #include "gc/gc_context.h"
 
 //the frame (rt.h) : spill slots in vldr / vstr reach of sp , synthetic names in ldr / str reach
@@ -101,62 +99,14 @@ static void peep_run(nfn& f, const jit_profile& p)
 const jit_pass P_a32_peep = { "a32_peep", peep_run, P_HIR | P_RA, 0, 0 };
 
 //---- emit ----
-#define EMAXFIX 1024
-struct ectx
-{
-	nfn* f;
-	rt_bld* b;
-	cbuf* c;
-	u16 order[NIR_MAXB], pos[NIR_MAXB];//layout , block -> its index in it
-	u32 boff[NIR_MAXB];//block offsets in c (bound ones)
-	u8 bound[NIR_MAXB];
-	struct
-	{
-		u32 at;//the b / b<cc> word
-		u16 blk;
-	} fix[EMAXFIX];
-	u32 nfix;
-	u32 cur;//current block
-	bool bad;
-	u8 tmode;//a32_emit_t's mode (0 : the rt_a32_* sites)
-	apool pool;
-};
-
-static INLINE u32 hreg_of(const nfn& f, opnd o)
-{
-	return hr_reg(f.hreg[val_id(o)][val_res(o)]);
-}
-static INLINE u32 hcls_of(const nfn& f, opnd o)
-{
-	return hr_cls(f.hreg[val_id(o)][val_res(o)]);
-}
-static INLINE u32 dreg(const nfn& f, u32 id, u32 r = 0)
-{
-	return hr_reg(f.hreg[id][r]);
-}
-static INLINE bool is_kop(opnd o)
-{
-	return okind(o) == K_IMM || okind(o) == K_POOL;
-}
-static INLINE u32 kv(const nfn& f, opnd o)
-{
-	return okind(o) == K_POOL ? (u32)f.pool[pool_idx(o)] : (u32)imm_val(o);
-}
-
-static void e_fail(ectx& E, const char* what, u32 id)
+void e_fail(ectx& E, const char* what, u32 id)
 {
 	if (!E.bad)
 		nir_fail(*E.f, "a32_emit: %s (%s)", what, op_name(E.f->n[id].op));
 	E.bad = true;
 }
-static INLINE void e_chk(ectx& E, bool ok, const char* what, u32 id)
-{
-	if (!ok)
-		e_fail(E, what, id);
-}
 
-//a branch to block t (b<cc> , AC_AL : b)
-static void e_branch(ectx& E, u32 cc, u32 t)
+void e_branch(ectx& E, u32 cc, u32 t)
 {
 	cbuf& c = *E.c;
 	if (E.bound[t])
@@ -172,6 +122,21 @@ static void e_branch(ectx& E, u32 cc, u32 t)
 	E.fix[E.nfix].at = a_b_fwd(c, cc);
 	E.fix[E.nfix].blk = (u16)t;
 	E.nfix++;
+}
+
+bool a32_cold_add(ectx& E, u32 cc, u32 kind, u32 id, u32 back)
+{
+	if (E.ncold >= EMAXCOLD)
+	{
+		e_fail(E, "too many cold tails", id);
+		return false;
+	}
+	ecold& k = E.cold[E.ncold++];
+	k.at = a_b_fwd(*E.c, cc);
+	k.back = back == ~0u ? E.c->len : back;
+	k.kind = (u16)kind;
+	k.id = (u16)id;
+	return true;
 }
 
 //operand 1 of a dp row as a register (+ shifter) : the row's aux , or a fused shift's (the peephole) source
@@ -700,6 +665,8 @@ static void e_node(ectx& E, u32 id)
 		return;
 	}
 	}
+	if (a32_emit_mem(E, id) || a32_emit_fp(E, id))
+		return;
 	e_fail(E, "no emitter", id);
 }
 
@@ -738,6 +705,7 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 	cbuf& c = b.cb;
 	u32 base = c.len;
 	E.nfix = 0;
+	E.ncold = 0;
 	E.bad = false;
 	memset(E.bound, 0, sizeof(E.bound));
 	ap_init(E.pool);
@@ -759,6 +727,22 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 	}
 	if (!E.bad && E.nfix)
 		e_fail(E, "a branch to a block outside the layout", f.seq[0]);
+	if (E.bad)
+	{
+		if (!f.fail)
+			nir_fail(f, "a32_emit: failed");
+		return false;
+	}
+	//the cold tails rows queued , after the cold blocks
+	for (u32 i = 0; i < E.ncold && !E.bad; i++)
+	{
+		const ecold& k = E.cold[i];
+		if (E.pool.nu && ap_due(c, E.pool, 256))
+			ap_flush(c, E.pool, true);
+		a_bind(c, k.at);
+		if (!a32_emit_cold_mem(E, k) && !a32_emit_cold_fp(E, k))
+			e_fail(E, "no cold tail emitter", k.id);
+	}
 	if (E.bad)
 	{
 		if (!f.fail)
