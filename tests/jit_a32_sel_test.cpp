@@ -1438,56 +1438,56 @@ static const rcase rcases[] = {
 	  "  %1:i32 = a32_fld32 %0^ hr=r0\n"
 	  "  %2:i32 = h_stctx r5, %1^\n"
 	  "  %3 = h_exit #0\n",
-	  "E59B1210 E3C1C103 E71B000C E58B0218",
+	  "E59B1210 E3C1C102 E71B000C E58B0218",
 	  "ldr r1, [r11, #528] ; bic r12, r1, #0x80000000 ; ldr r0, [r11, -r12] ; str r0, [r11, #536]" },
 	{ "fld32 rd = ea", 0,
 	  "  %0:i32 = h_ldctx r3 hr=r1\n"
 	  "  %1:i32 = a32_fld32 %0^ hr=r1\n"
 	  "  %2:i32 = h_stctx r5, %1^\n"
 	  "  %3 = h_exit #0\n",
-	  "E59B1210 E3C1C103 E71B100C E58B1218",
+	  "E59B1210 E3C1C102 E71B100C E58B1218",
 	  "ldr r1, [r11, #528] ; bic r12, r1, #0x80000000 ; ldr r1, [r11, -r12] ; str r1, [r11, #536]" },
 	{ "fld16", 0,
 	  "  %0:i32 = h_ldctx r3 hr=r1\n"
 	  "  %1:i32 = a32_fld16 %0^ hr=r0\n"
 	  "  %2:i32 = h_stctx r5, %1^\n"
 	  "  %3 = h_exit #0\n",
-	  "E59B1210 E3C1C103 E04BC00C E1DC00B2 E58B0218",
+	  "E59B1210 E3C1C102 E04BC00C E1DC00B2 E58B0218",
 	  "ldr r1, [r11, #528] ; bic r12, r1, #0x80000000 ; sub r12, r11, r12 ; ldrh r0, [r12, #2] ; str r0, [r11, #536]" },
 	{ "fld16s", 0,
 	  "  %0:i32 = h_ldctx r3 hr=r1\n"
 	  "  %1:i32 = a32_fld16s %0^ hr=r0\n"
 	  "  %2:i32 = h_stctx r5, %1^\n"
 	  "  %3 = h_exit #0\n",
-	  "E59B1210 E3C1C103 E04BC00C E1DC00F2 E58B0218",
+	  "E59B1210 E3C1C102 E04BC00C E1DC00F2 E58B0218",
 	  "ldr r1, [r11, #528] ; bic r12, r1, #0x80000000 ; sub r12, r11, r12 ; ldrsh r0, [r12, #2] ; str r0, [r11, #536]" },
 	{ "fld8", 0,
 	  "  %0:i32 = h_ldctx r3 hr=r1\n"
 	  "  %1:i32 = a32_fld8 %0^ hr=r0\n"
 	  "  %2:i32 = h_stctx r5, %1^\n"
 	  "  %3 = h_exit #0\n",
-	  "E59B1210 E3C1C103 E04BC00C E5DC0003 E58B0218",
+	  "E59B1210 E3C1C102 E04BC00C E5DC0003 E58B0218",
 	  "ldr r1, [r11, #528] ; bic r12, r1, #0x80000000 ; sub r12, r11, r12 ; ldrb r0, [r12, #3] ; str r0, [r11, #536]" },
 	{ "fst32", 0,
 	  "  %0:i32 = h_ldctx r3 hr=r1\n"
 	  "  %1:i32 = h_ldctx r4 hr=r2\n"
 	  "  %2 = a32_fst32 %0^, %1^\n"
 	  "  %3 = h_exit #0\n",
-	  "E59B1210 E59B2214 E3C1C103 E70B200C",
+	  "E59B1210 E59B2214 E3C1C102 E70B200C",
 	  "ldr r1, [r11, #528] ; ldr r2, [r11, #532] ; bic r12, r1, #0x80000000 ; str r2, [r11, -r12]" },
 	{ "fst16", 0,
 	  "  %0:i32 = h_ldctx r3 hr=r1\n"
 	  "  %1:i32 = h_ldctx r4 hr=r2\n"
 	  "  %2 = a32_fst16 %0^, %1^\n"
 	  "  %3 = h_exit #0\n",
-	  "E59B1210 E59B2214 E3C1C103 E04BC00C E1CC20B2",
+	  "E59B1210 E59B2214 E3C1C102 E04BC00C E1CC20B2",
 	  "ldr r1, [r11, #528] ; ldr r2, [r11, #532] ; bic r12, r1, #0x80000000 ; sub r12, r11, r12 ; strh r2, [r12, #2]" },
 	{ "fst8", 0,
 	  "  %0:i32 = h_ldctx r3 hr=r1\n"
 	  "  %1:i32 = h_ldctx r4 hr=r2\n"
 	  "  %2 = a32_fst8 %0^, %1^\n"
 	  "  %3 = h_exit #0\n",
-	  "E59B1210 E59B2214 E3C1C103 E04BC00C E5CC2003",
+	  "E59B1210 E59B2214 E3C1C102 E04BC00C E5CC2003",
 	  "ldr r1, [r11, #528] ; ldr r2, [r11, #532] ; bic r12, r1, #0x80000000 ; sub r12, r11, r12 ; strb r2, [r12, #3]" },
 };
 #define NRCASES (sizeof(rcases) / sizeof(rcases[0]))
