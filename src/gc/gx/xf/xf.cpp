@@ -471,12 +471,22 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 		c[3] = -pe[2];
 	}
 	c[2] = xf_add(xf_mul(pj[4], pe[2]), pj[5]);
+	o->src = v;
+	xf_codes(o);
+}
+
+void xf_attr(xf_vert* o)
+{
+	const gx_vtx* v = o->src;
+	o->src = 0;
+	u32 pn = VCD_PNMTXIDX(d.vcd_lo) ? v->pnmtx & 63 : d.midx_a & 63;
 	//normal (+ binormal/tangent) to eye space , normal matrix (pn & 31)
 	u32 nm = XF_NRM_MTX + (pn & 31) * 3;
 	f32 bt[3], tt[3];
 	xf_eye e;
-	for (u32 i = 0; i < 3; i++)
-		e.pos[i] = xl_cut(pe[i]);
+	if (d.lit || d.emb)
+		for (u32 i = 0; i < 3; i++)
+			e.pos[i] = xl_cut(row4(XF_POS_MTX + (pn + i) * 4, v->pos));
 	if (d.lit)
 	{
 		nrm_xf(nm, v->nrm, e.n);
@@ -505,7 +515,6 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 			oc[k] = xf_mul((f32)lc[ch][k], 1.0f / 255.0f) * 256;
 	}
 	texgen(v, &e, bt, tt, lc, o);
-	xf_codes(o);
 }
 
 bool XFN(init)()
@@ -541,6 +550,12 @@ void XFN(draw)(u32 prim, const gx_vtx* v, u32 n)
 	decode();
 	gx_vtx t;
 	for (u32 i = 0; i < n; i++)
-		xf_vertex(stale(&v[i], &t), &xbuf[i]);
+	{
+		const gx_vtx* s = stale(&v[i], &t);
+		xf_vertex(s, &xbuf[i]);
+		//its attributes filled in t , gone at the next one
+		if (s == &t)
+			xf_attr(&xbuf[i]);
+	}
 	xf_assemble(prim, xbuf, n);
 }

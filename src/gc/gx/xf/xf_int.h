@@ -11,6 +11,7 @@
 #define xf_st XFN(st)
 #define xf_assemble XFN(assemble)
 #define xf_codes XFN(codes)
+#define xf_attr XFN(attr)
 
 //xf module internals , shared by xf.cpp (transform , lighting , texgen) and xf_prim.cpp (primitive assembly ,
 //clipping , culling , setup)
@@ -28,6 +29,7 @@ struct xf_vert
 	u8 rj;//view volume sides it's beyond : x > w , x < -w , y > w , y < -w , z >= 0 , z < -w
 	s32 x, y;//su position , window z (oc 0 only)
 	f32 z;
+	const gx_vtx* src;//XV_C and XV_T aren't there yet , from this one (xf_attr) ; 0 : they are
 };
 
 //per draw state , decoded from the xf/bp regs at the start of a draw
@@ -46,3 +48,11 @@ extern xf_state xf_st;
 void xf_assemble(u32 prim, const xf_vert* v, u32 n);
 //oc , rj , and x y z when oc is 0 , from a (xf_prim.cpp)
 void xf_codes(xf_vert* v);
+//the colors and texcoords of a vertex (xf.cpp) , done when the first triangle that is drawn w/ it needs them : the
+//rejected and culled ones (2 of 3 , often) never do
+void xf_attr(xf_vert* v);
+static INLINE void xf_need(const xf_vert* v)
+{
+	if (v->src)
+		xf_attr((xf_vert*)v);
+}
