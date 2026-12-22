@@ -88,6 +88,7 @@ static void t_rows()
 {
 	u8 fm0 = rt_fm_on, hp0 = a32_mem_hp;
 	bool rx = gc_cfg.gx_relaxed, vd = jit_debug.validate;
+	gc_reset(P0);//the tests before leave their msr / hid2
 	rt_fm_on = 1;
 	jit_debug.validate = true;
 	gc_cfg.gx_relaxed = true;
@@ -176,7 +177,7 @@ static void prog(cpu_if* core, const u32* w, u32 n, const u32* tab, u32 nt, u32 
 	c->gpr[3] = DATA + 0x100;
 	c->gpr[29] = TAB - 4;
 	c->gpr[31] = 0x2000;
-	gc_set_test_mode(true, 2000000);
+	gc_set_test_mode(true, 100000);
 	cpu->run();
 	gc_set_test_mode(false, 0);
 	gp_settle();

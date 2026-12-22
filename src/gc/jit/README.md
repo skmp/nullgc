@@ -39,6 +39,7 @@ Debug: `NGC_JIT_VALIDATE=1` validates after every pass, `NGC_JIT_DUMP=form,lift,
 | `x64.h`, `x64_sel.cpp`, `x64_emit.cpp`, `ops_x64.def` | x64 | `P_x64_legal`, `P_x64_sel` (M -> H), `P_x64_peep`, `x64_emit` (H -> bytes) |
 | `a32.h`, `a32_sel.cpp`, `a32_emit.cpp`, `ops_a32.def` | sel (P4; enc wrote the rows) | `P_a32_legal`, `P_a32_sel`, `P_a32_peep`, `a32_emit` (`a32_emit_t`: the tests' run modes) |
 | `a32_sel.h`, `a32_emit.h`, `a32_sel_mem.cpp`, `a32_emit_mem.cpp`, `ops_a32_mem.def` (+ `_fp` files) | sel (P3) | the select / emit internals the row files share; fastmem rows (`a32_fld*` / `a32_fst*`, `a32_fm_ok`) |
+| `a32_opt_mem.cpp` | gp | `P_a32_mem` (after a32_sel): gather pipe runs, a host pointer for accesses off one base (`--fp fast`), alignment checks once; `NGC_JIT_NOGPB=1` turns the runs off |
 | `jit_hint.h`, `jit_hint.cpp` | core (P3) | per guest pc hints (`HINT_SLOWMEM`, `HINT_FPX`), kept over flushes |
 | `ra.h`, `ra.cpp`, `ra_valid.cpp` | ra | `P_ra` (H-IR -> registers, spills, remat), `ra_validate` |
 | `rt.h`, `rt_tcb.cpp`, `rt_blk.cpp`, `rt_call.cpp`, `rt_x64.cpp`, `rt_a32.cpp` | rt | TCB, block table, dispatcher, exits + linking, invalidation (host independent, the host parts behind `rt_host_*` hooks); the call records' C side (`rt_call.cpp`); per host the stubs, entry check, site emitters and link patches |
@@ -66,7 +67,7 @@ G-IR --gdead lift ctrack dce ossa--> M-IR --x64_legal x64_sel--> H-IR --ra--> H-
 ## P4: the A32 back end (landed , `docs/dynarec/A32.md` A.16)
 
 ```
-G-IR --gdead lift ctrack dce ossa--> M-IR --a32_legal a32_sel--> H-IR --ra (kA32)--> --a32_peep--> a32_emit --> rt (TCB)
+G-IR --gdead lift ctrack dce ossa--> M-IR --a32_legal a32_sel a32_mem--> H-IR --ra (kA32)--> --a32_peep--> a32_emit --> rt (TCB)
                                      jit.cpp kJitA32Prof                  ra.h               a32.h       rt.h
 ```
 
