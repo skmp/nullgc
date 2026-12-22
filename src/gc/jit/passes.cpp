@@ -422,6 +422,57 @@ static void ct_guards(ct_st& c, nfn& f, u16 term)
 	nb_at(f, cur);
 }
 
+//phis of loops in loops that only see one value and each other (nothing writes the slot in there) are that value .
+//lat : 0 nothing seen , the one value , the phi itself (several)
+static void ct_phis(ct_st& c, nfn& f)
+{
+	static opnd lat[NIR_MAXN];
+	memset(lat, 0, f.nn * sizeof(lat[0]));
+	for (bool chg = true; chg;)
+	{
+		chg = false;
+		for (u32 r = 0; r < f.nrpo; r++)
+		{
+			u32 b = f.rpo[r];
+			for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			{
+				u32 id = f.seq[i];
+				const irn& n = f.n[id];
+				if (n.op != OP_phi)
+					break;
+				opnd self = mk_val(id, 0), m = lat[id];
+				if (okind(n.a[0]) != K_POOL || m == self)
+					continue;
+				u32 l = pool_idx(n.a[0]);
+				for (u32 j = 0; j < list_len(f, l) && m != self; j++)
+				{
+					opnd a = list_at(f, l, j);
+					if (okind(a) == K_VAL && f.n[val_id(a)].op == OP_phi)
+						a = lat[val_id(a)];
+					if (okind(a) == K_SLOT)
+						a = self;
+					if (a && a != m)
+						m = m ? self : a;
+				}
+				if (m != lat[id])
+				{
+					lat[id] = m;
+					chg = true;
+				}
+			}
+		}
+	}
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		u32 id = f.seq[i];
+		if (f.n[id].op == OP_phi && lat[id] && lat[id] != mk_val(id, 0))
+		{
+			c.rp[id] = lat[id];
+			pass_st.copies++;
+		}
+	}
+}
+
 static void ctrack_run(nfn& f, const jit_profile& p)
 {
 	pass_env();
@@ -439,6 +490,7 @@ static void ctrack_run(nfn& f, const jit_profile& p)
 		c.oofs[b] = f.b[b].pred_ofs;
 		c.onp[b] = f.b[b].npred;
 	}
+	ct_phis(c, f);
 	//seeds , the live in loads of r2 , r13 , so (so only when 0)
 	if (ctrack_seed && is_pre(f) && !noseed(f.pc0))
 		for (u32 i = blk_beg(f, 0); i < blk_lim(f, 0) && c.nsd < CT_SEEDS; i++)
@@ -487,9 +539,11 @@ static void ctrack_run(nfn& f, const jit_profile& p)
 			for (u32 k = 0; k < cnt; k++)
 			{
 				opnd a = lst ? list_at(f, l, k) : n.a[j];
-				for (u32 s = 0; s < c.nsd && okind(a) == K_VAL; s++)
-					if (c.sd[s].ld == val_id(a))
-						c.sd[s].hits++;
+				//(through phis and copies that turned out to be the load)
+				for (; okind(a) == K_VAL && !val_res(a); a = c.rp[val_id(a)])
+					for (u32 s = 0; s < c.nsd; s++)
+						if (c.sd[s].ld == val_id(a))
+							c.sd[s].hits++;
 			}
 		}
 	}
@@ -663,9 +717,9 @@ static void os_step(const nfn& f, u32 id, opnd* c)
 }
 static void os_slots(nfn& f, os_st& o)
 {
-	memset(o.in, 0, sizeof(o.in));
 	if (f.nb > OS_VB)
 		return;
+	memset(o.in, 0, sizeof(o.in[0]) * f.nb);
 	for (u32 s = 0; s < S_GUEST_END; s++)
 		o.in[0][s] = OS_NONE;
 	static opnd c[S_GUEST_END];
@@ -753,10 +807,156 @@ static opnd os_get(const os_st& o, opnd v, u32 b)
 	return v;
 }
 
+//a compare whose field only one way out of the block reads (a loop's : the exit) is made and stored there . only w/
+//operands that are there anyway (constants , a slot holds them) . as gdead , events don't count (d15) unless strict
+static void os_sink(nfn& f, os_st& o)
+{
+	static u8 lin[NIR_MAXB];
+	static struct
+	{
+		u16 blk, slot, v, nv;
+	} sk[64];
+	static u8 kill[NIR_MAXN];
+	if (f.nb > OS_VB)
+		return;
+	memset(lin, 0, f.nb);
+	for (u32 k = 0, chg = 1; chg || k == 0; k++)
+	{
+		chg = 0;
+		for (u32 r = f.nrpo; r-- > 0;)
+		{
+			u32 b = f.rpo[r];
+			u32 l = 0;
+			for (u32 s = 0; s < 2; s++)
+				if (f.b[b].succ[s] != NIR_NOBLK)
+					l |= lin[f.b[b].succ[s]];
+			for (u32 i = blk_lim(f, b); i-- > blk_beg(f, b);)
+			{
+				const irn& n = f.n[f.seq[i]];
+				u32 fl = kOps[n.op].fl, s = n.op == OP_st_slot || n.op == OP_ld_slot ? slot_of(n.a[0]) - S_CR : 8u;
+				if (n.op == OP_gblk ? gdead_strict : (fl & (OF_EXIT | OF_SYNC | OF_TRAP | OF_SLOTW | OF_CALL)) != 0)
+					l = 0xFF;
+				else if (n.op == OP_st_slot && s < 8)
+					l &= ~(1u << s);
+				else if (n.op == OP_ld_slot && s < 8)
+					l |= 1u << s;
+			}
+			if (l != lin[b])
+			{
+				lin[b] = (u8)l;
+				chg = 1;
+			}
+		}
+	}
+	u32 ns = 0;
+	memset(kill, 0, f.nn);
+	for (u32 r = 0; r < f.nrpo; r++)
+	{
+		u32 b = f.rpo[r];
+		if (f.b[b].succ[0] == NIR_NOBLK || f.b[b].succ[1] == NIR_NOBLK || f.b[b].succ[0] == f.b[b].succ[1])
+			continue;
+		//the stores right before the terminator
+		for (u32 i = blk_lim(f, b) - 1; i-- > blk_beg(f, b) && f.n[f.seq[i]].op == OP_st_slot;)
+		{
+			const irn& n = f.n[f.seq[i]];
+			u32 s = slot_of(n.a[0]);
+			if (s < S_CR || s >= S_CR + 8 || okind(n.a[1]) != K_VAL)
+				continue;
+			const irn& d = f.n[val_id(n.a[1])];
+			if (d.op != OP_cmp4s && d.op != OP_cmp4u)
+				continue;
+			u32 bit = 1u << (s - S_CR), nl = 0;
+			bool ok = true;
+			for (u32 k = 0; k < 2 && ok; k++)
+			{
+				u32 t = f.b[b].succ[k];
+				if (!(lin[t] & bit))
+					continue;
+				nl++;
+				ok = f.b[t].npred == 1 && ns + nl <= 64 && f.n[f.seq[blk_beg(f, t)]].op != OP_phi;
+				for (u32 a = 0; a < 3 && ok; a++)
+				{
+					opnd v = d.a[a];
+					if (okind(v) != K_VAL || f.n[val_id(v)].op == OP_const)
+						continue;
+					v = mk_val(val_id(v), val_res(v));
+					bool in = false;
+					for (u32 q = 0; q < S_GUEST_END && !in; q++)
+						in = q != s && o.in[t][q] == v && slot_inf(q).ty == res_ty(f.n[val_id(v)], val_res(v));
+					ok = in;
+				}
+			}
+			if (!ok || nl == 2)
+				continue;
+			kill[f.seq[i]] = 1;
+			for (u32 k = 0; k < 2; k++)
+				if (lin[f.b[b].succ[k]] & bit)
+				{
+					sk[ns].blk = f.b[b].succ[k];
+					sk[ns].slot = (u16)s;
+					sk[ns++].v = (u16)val_id(n.a[1]);
+				}
+			pass_st.sunk++;
+		}
+	}
+	bool any = false;
+	for (u32 i = 0; i < f.nseq; i++)
+		any |= kill[f.seq[i]] != 0;
+	if (!any)
+		return;
+	nb_begin(f);
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		nb_at(f, (u16)b);
+		for (u32 k = 0; k < ns; k++)
+			if (sk[k].blk == b)
+			{
+				const irn d = f.n[sk[k].v];
+				u16 v = nb_add(f, d.op, d.ty, d.a[0], d.a[1], d.a[2], f.aux[sk[k].v], NIR_NOGI);
+				nb_add(f, OP_st_slot, d.ty, mk_slot(sk[k].slot), mk_val(v, 0), 0, 0, NIR_NOGI);
+				sk[k].nv = v;
+			}
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			if (!kill[f.seq[i]])
+				nb_keep(f, f.seq[i]);
+	}
+	nb_end(f);
+	cfg_build(f);
+	if (f.oflow)
+		return;
+	//its other readers past there take the new one
+	for (u32 k = 0; k < ns; k++)
+		for (u32 r = 0; r < f.nrpo; r++)
+		{
+			u32 b = f.rpo[r];
+			bool in = cfg_dom(f, sk[k].blk, b);
+			for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			{
+				irn& n = f.n[f.seq[i]];
+				if (n.op == OP_phi)
+				{
+					for (u32 l = pool_idx(n.a[0]), j = 0; okind(n.a[0]) == K_POOL && j < list_len(f, l); j++)
+						if (list_at(f, l, j) == mk_val(sk[k].v, 0) && cfg_dom(f, sk[k].blk, f.pred[f.b[b].pred_ofs + j]))
+							f.pool[l + 1 + j] = mk_val(sk[k].nv, 0);
+					continue;
+				}
+				for (u32 j = 0; j < 3 && in; j++)
+					if (okind(n.a[j]) == K_VAL && val_id(n.a[j]) == sk[k].v)
+						n.a[j] = mk_val(sk[k].nv, 0);
+			}
+		}
+	os_slots(f, o);
+}
+
 static void ossa_run(nfn& f, const jit_profile& p)
 {
 	os_st& o = *(os_st*)nir_scratch(f);
 	cfg_build(f);
+	if (p.pins)
+	{
+		os_slots(f, o);
+		os_sink(f, o);
+	}
 	nir_node_blocks(f, o.blk);
 	memset(o.nm, 0, f.nn * sizeof(o.nm[0]));
 	memset(o.phinm, 0, f.nn * sizeof(u16));

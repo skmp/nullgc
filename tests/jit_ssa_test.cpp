@@ -870,6 +870,50 @@ static void rg_smc()
 }
 #endif
 
+//a loop in a loop (r8 , ctr) w/ an if in it . r10 and r11 are constants all along
+static u32 gen_nest(u32* w)
+{
+	u32 n = 0, mix = 1 << (fz_rnd() % 5);//(an op the interpreter runs has everything loaded again)
+#define OPS(k) for (u32 i = fz_rnd() % (k); i--;) w[n++] = (fz_rnd() % mix) == 0 ? gen_op() : 0x7C000214 | ((fz_rnd() % 8) << 21) | ((10 + (fz_rnd() & 1)) << 16) | ((fz_rnd() % 8) << 11)
+	w[n++] = ADDI(10, 0, fz_rnd());
+	w[n++] = 0x3C000000 | (11 << 21) | (fz_rnd() & 0xFFFF);
+	OPS(5);
+	w[n++] = ADDI(8, 0, 1 + fz_rnd() % 3);
+	//(a block that runs into a loop's head has the head's code : the back edge would leave the region)
+	if (fz_rnd() & 3)
+		w[n++] = 0x48000004;//b +4
+	u32 outer = n;
+	OPS(3);
+	w[n++] = ADDI(9, 0, 1 + fz_rnd() % 3);
+	w[n++] = 0x7D2903A6;//mtctr r9
+	//entered past its first insn : two heads , phis that only see each other and the value from outside
+	u32 in2 = fz_rnd() & 3;
+	if (in2)
+		w[n++] = in2 == 1 ? 0x48000004 : 0x48000008;
+	u32 inner = n;
+	if (in2 > 1)
+		w[n++] = gen_op();
+	OPS(4);
+	u32 br = n++;
+	OPS(3);
+	w[br] = bc_w((fz_rnd() & 1) ? 12 : 4, fz_rnd() % 32, (s32)(n - br) * 4, 0);
+	OPS(3);
+	//bdnz , now and then two of them to different places in the first block (the loop has two heads : its blocks twice)
+	for (u32 k = 1 + (fz_rnd() & 1); k--;)
+	{
+		w[n] = bc_w(16, 0, ((s32)(inner + fz_rnd() % (br - inner + 1)) - (s32)n) * 4, 0);
+		n++;
+	}
+	OPS(3);
+	w[n++] = 0x3508FFFF;//addic. r8,r8,-1
+	w[n] = bc_w(4, 2, ((s32)outer - (s32)n) * 4, 0);//bne
+	n++;
+	OPS(4);
+#undef OPS
+	w[n++] = I_B_SELF;
+	return n;
+}
+
 //leaf functions behind the program , bl to them in place of some of its ops
 static u32 rg_calls(u32* w, u32 n)
 {
@@ -914,7 +958,12 @@ static u32 rg_fuzz(u32 iters, bool fast)
 			C()->gpr[28 + fz_rnd() % 4] += 0x40000000;
 		if (it & 1)
 			C()->snext = C()->scyc + 1 + fz_rnd() % 48;
-		u32 n = rg_calls(w, gen_prog(w));
+		u32 n = fz_rnd() % 3 ? gen_prog(w) : gen_nest(w);
+		//constants that live through the loops
+		for (u32 k = fz_rnd() % 4, x = 0; k; k--, x++)
+			if (x < n && !gisa::ends_block(gisa::decode(w[x]), w[x]))
+				w[x] = ((fz_rnd() & 1) ? 0x3C000000 : 0x38000000) | ((fz_rnd() % 8) << 21) | (fz_rnd() & 0xFFFF);
+		n = rg_calls(w, n);
 		put_code(PC0, w, n);
 		take(s0);
 		//(the hints of the program before : the pcs are the same)

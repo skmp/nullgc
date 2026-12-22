@@ -727,6 +727,47 @@ static void e_node(ectx& E, u32 id)
 
 static ectx ex;
 
+//layout : from the entry on a block's successor behind it , the one deeper in loops first (the fall through of two) ;
+//where a trace ends the next one starts at the deepest successor left over . the exit blocks , and what nothing leads to ,
+//behind all of it
+static void layout(ectx& E, const nfn& f)
+{
+	static u8 st[NIR_MAXB];//0 unseen , 1 a successor of a placed one , 2 placed
+	memset(st, 0, f.nb);
+	u32 k = 0, cur = 0;
+	while (cur != NIR_NOBLK)
+	{
+		st[cur] = 2;
+		E.pos[cur] = (u16)k;
+		E.order[k++] = (u16)cur;
+		u32 nx = NIR_NOBLK;
+		for (u32 s = 2; s-- > 0;)
+		{
+			u32 t = f.b[cur].succ[s];
+			if (t == NIR_NOBLK || st[t] == 2)
+				continue;
+			st[t] = 1;
+			if (!(f.b[t].fl & BF_EXIT) && (nx == NIR_NOBLK || f.b[t].depth > f.b[nx].depth))
+				nx = t;
+		}
+		for (u32 i = 0; i < f.nb && nx == NIR_NOBLK; i++)
+			if (st[i] == 1 && !(f.b[i].fl & BF_EXIT))
+			{
+				nx = i;
+				for (u32 j = i + 1; j < f.nb; j++)
+					if (st[j] == 1 && !(f.b[j].fl & BF_EXIT) && f.b[j].depth > f.b[nx].depth)
+						nx = j;
+			}
+		cur = nx;
+	}
+	for (u32 i = 0; i < f.nb; i++)
+		if (st[i] != 2)
+		{
+			E.pos[i] = (u16)k;
+			E.order[k++] = (u16)i;
+		}
+}
+
 bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode);
 bool a32_emit(nfn& f, rt_bld& b)
 {
@@ -745,18 +786,7 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 		nir_fail(f, "a32_emit: needs ra");
 		return false;
 	}
-	//layout : the entry , the body , then the exit blocks
-	u32 k = 0;
-	for (u32 pass = 0; pass < 2; pass++)
-		for (u32 i = 0; i < f.nb; i++)
-		{
-			bool cold = i != 0 && (f.b[i].fl & BF_EXIT);
-			if (cold == (pass == 1))
-			{
-				E.pos[i] = (u16)k;
-				E.order[k++] = (u16)i;
-			}
-		}
+	layout(E, f);
 	cbuf& c = b.cb;
 	u32 base = c.len;
 	E.nfix = 0;

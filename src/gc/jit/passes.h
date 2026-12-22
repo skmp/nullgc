@@ -39,5 +39,6 @@ struct pass_stats
 	u32 folded, copies, cbr, seeds, guards;//ctrack
 	u32 dce;//nodes dropped
 	u32 names;//ossa synthetic names
+	u32 sunk;//compares moved to the way out that reads them
 };
 extern pass_stats pass_st;
