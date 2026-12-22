@@ -1,6 +1,7 @@
 //vertex loader : (vcd , vat) -> a decoded plan (cached) , the generic loader runs it , see vtx.h
 #include "vtx.h"
 #include "gc/gx/gx_cp.h"
+#include <stddef.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #endif
@@ -13,6 +14,12 @@ static vtx_plan* cache;
 static vtx_plan* cur[8];
 //absent matrix indices , from the cp matidx regs at vtx_begin
 static gx_vtx dflt;
+static u32 dflt_a, dflt_b;//the regs it was made from
+//the caller's vertex buffer (vtx_buf) : what b_plan leaves at its default is there already in [0 , b_n)
+static gx_vtx* b_buf;
+static u32 b_cap, b_n;
+static const vtx_plan* b_plan;
+static bool dfl = true;//the loader writes the defaults
 //out of ram array reads come from here
 static u8 zeros[64];
 
@@ -65,6 +72,8 @@ static u32 op_size(const vtx_op* o)
 
 void vtx_plan_build(vtx_plan* p, const u32* key)
 {
+	if (b_plan == p)
+		b_plan = 0;
 	memcpy(p->key, key, sizeof(p->key));
 	p->valid = true;
 	p->nops = 0;
@@ -127,6 +136,21 @@ void vtx_plan_build(vtx_plan* p, const u32* key)
 	for (u32 i = 0; i < p->nops; i++)
 		p->size += op_size(&p->op[i]);
 	p->load = vtx_load_pick(p);
+	p->w_nrm = p->w_clr = p->w_tex = p->ntex = 0;
+	if (p->load == vtx_load_generic)
+		return;
+	u32 w = 0;
+	for (u32 i = 0; i < p->nops; i++)
+	{
+		const vtx_op* o = &p->op[i];
+		if (o->kind == VOP_NRM)
+			p->w_nrm = (u8)w;
+		else if (o->kind == VOP_CLR)
+			p->w_clr = (u8)w;
+		else if (o->kind == VOP_TEX && !p->ntex++)
+			p->w_tex = (u8)w;
+		w += op_size(o) / 4;
+	}
 }
 
 //cnt components of fmt
@@ -241,10 +265,10 @@ static INLINE u32 rd_idx(gx_stream* s, u32 mode)
 static INLINE void vtx_dflt(gx_vtx* v)
 {
 #ifdef __ARM_NEON
-	static_assert(sizeof(gx_vtx) % 16 == 4, "the last word");
+	static_assert(GX_VTX_USED % 16 == 4 && offsetof(gx_vtx, pad) + 2 == GX_VTX_USED, "the last word");
 	const u32* s = (const u32*)&dflt;
 	u32* o = (u32*)v;
-	for (u32 i = 0; i < sizeof(gx_vtx) / 16; i++, s += 4, o += 4)
+	for (u32 i = 0; i < GX_VTX_USED / 16; i++, s += 4, o += 4)
 		vst1q_u32(o, vld1q_u32(s));
 	*o = *s;
 #else
@@ -257,7 +281,8 @@ void vtx_load_generic(const vtx_plan* p, gx_stream* s, u32 n, gx_vtx* out)
 	for (u32 k = 0; k < n; k++)
 	{
 		gx_vtx* v = &out[k];
-		vtx_dflt(v);
+		if (dfl)
+			vtx_dflt(v);
 		for (u32 i = 0; i < p->nops; i++)
 		{
 			const vtx_op* o = &p->op[i];
@@ -292,6 +317,8 @@ void vtx_load_generic(const vtx_plan* p, gx_stream* s, u32 n, gx_vtx* out)
 			{
 				u32 ix = rd_idx(s, o->mode);
 				//a position index of all ones (0xFF , 0xFFFF) skips the vertex (measured)
+				if (o->kind == VOP_POS)
+					v->skip = 0;
 				if (o->kind == VOP_POS && ix == (o->mode == GX_VA_INDEX8 ? 0xFFu : 0xFFFFu))
 				{
 					v->skip = 1;
@@ -348,12 +375,14 @@ static void vtx_load_fused(const vtx_plan* p, gx_stream* s, u32 n, gx_vtx* out)
 	for (u32 k = 0; k < n; k++)
 	{
 		gx_vtx* v = &out[k];
-		vtx_dflt(v);
-		//position and normal are next to each other
+		if (dfl)
+			vtx_dflt(v);
 		u32 t[6];
 		for (u32 i = 0; i < 3 + NRM * 3; i++)
 			t[i] = fw(q, i);
-		memcpy(v->pos, t, (3 + NRM * 3) * 4);
+		memcpy(v->pos, t, 12);
+		if (NRM)
+			memcpy(v->nrm, t + 3, 12);
 		if (CLR)
 		{
 			u32 c = fw(q, 3 + NRM * 3);
@@ -411,10 +440,11 @@ static u32 key_hash(const u32* k)
 
 static vtx_plan* plan_get(u32 vat)
 {
-	u32 key[5] = { gx_cpr.vcd[0], gx_cpr.vcd[1], gx_cpr.vat[vat][0], gx_cpr.vat[vat][1], gx_cpr.vat[vat][2] };
+	const u32* va = gx_cpr.vat[vat];
 	vtx_plan* p = cur[vat];
-	if (p && p->valid && !memcmp(p->key, key, sizeof(key)))
+	if (p && p->valid && !((p->key[0] ^ gx_cpr.vcd[0]) | (p->key[1] ^ gx_cpr.vcd[1]) | (p->key[2] ^ va[0]) | (p->key[3] ^ va[1]) | (p->key[4] ^ va[2])))
 		return p;
+	u32 key[5] = { gx_cpr.vcd[0], gx_cpr.vcd[1], va[0], va[1], va[2] };
 	p = &cache[key_hash(key)];
 	if (!p->valid || memcmp(p->key, key, sizeof(key)))
 	{
@@ -436,6 +466,8 @@ void vtx_reset()
 	memset(cache, 0, VTX_CACHE * sizeof(vtx_plan));
 	memset(cur, 0, sizeof(cur));
 	memset(&dflt, 0, sizeof(dflt));
+	dflt_a = dflt_b = 0;
+	b_plan = 0;
 	memset(&vtx_stats, 0, sizeof(vtx_stats));
 }
 
@@ -443,6 +475,18 @@ void vtx_term()
 {
 	free(cache);
 	cache = 0;
+}
+
+const vtx_plan* vtx_plan_of(u32 vat)
+{
+	return plan_get(vat & 7);
+}
+
+void vtx_buf(gx_vtx* b, u32 n)
+{
+	b_buf = b;
+	b_cap = b ? n : 0;
+	b_plan = 0;
 }
 
 void vtx_cp_changed(u32 reg)
@@ -471,6 +515,11 @@ void vtx_begin(u32 vat)
 {
 	plan_get(vat & 7);
 	u32 a = gx_cpr.matidx[0], b = gx_cpr.matidx[1];
+	if (a == dflt_a && b == dflt_b)
+		return;
+	dflt_a = a;
+	dflt_b = b;
+	b_plan = 0;
 	dflt.pnmtx = a & 63;
 	for (u32 i = 0; i < 4; i++)
 		dflt.texmtx[i] = (a >> (6 + 6 * i)) & 63;
@@ -481,5 +530,28 @@ void vtx_begin(u32 vat)
 void vtx_load(u32 vat, gx_stream* s, u32 n, gx_vtx* out)
 {
 	vtx_plan* p = plan_get(vat & 7);
-	p->load(p, s, n, out);
+	u32 o = (u32)(out - b_buf);
+	if (out < b_buf || o + n > b_cap)
+	{
+		p->load(p, s, n, out);
+		return;
+	}
+	if (b_plan != p)
+	{
+		b_plan = p;
+		b_n = 0;
+	}
+	//the ones w/ the defaults , then the new ones
+	u32 k = o >= b_n ? 0 : o + n <= b_n ? n
+	                                    : b_n - o;
+	if (k)
+	{
+		dfl = false;
+		p->load(p, s, k, out);
+		dfl = true;
+	}
+	if (k == n)
+		return;
+	p->load(p, s, n - k, out + k);
+	b_n = o <= b_n ? o + n : b_n;
 }

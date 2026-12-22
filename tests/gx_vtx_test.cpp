@@ -653,7 +653,8 @@ static void t_fused()
 			p.load(&p, &s, 5, a);
 			vtx_load_generic(&p, &t, 5, b);
 			CHECK(s.p == t.p);
-			CHECK(!memcmp(a, b, sizeof(a)));
+			for (u32 i = 0; i < 5; i++)
+				CHECK(!memcmp(&a[i], &b[i], GX_VTX_USED));
 		}
 	CHECK_EQ(fused, 48);
 }

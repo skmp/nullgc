@@ -49,6 +49,12 @@ void vtx_inval();
 //a draw w/ vat starts (gx_cpr won't change until its last vtx_load)
 void vtx_begin(u32 vat);
 //n vertices of vat from s (n * gx_vtx_size(vat) bytes) into out[0..n)
+//a buffer only vtx_load writes (and the xf , attributes the vertices don't have) : there a vertex's defaults are written once
+//for the vertices of one format after another
+void vtx_buf(gx_vtx* b, u32 n);
+//the plan of a draw w/ vat (vtx_begin)
+struct vtx_plan;
+const vtx_plan* vtx_plan_of(u32 vat);
 void vtx_load(u32 vat, gx_stream* s, u32 n, gx_vtx* out);
 
 //the decoded plan , one op per attribute present , in stream order
@@ -83,6 +89,9 @@ struct vtx_plan
 	u32 nops;
 	vtx_op op[VTX_MAX_OPS];
 	vtx_load_fn* load;
+	//the fused loaders' formats (load isn't the generic one) : words from the vertex's start of the normal , color 0 , texcoord
+	//0 (1 comes next) , 0 : not there
+	u8 w_nrm, w_clr, w_tex, ntex;
 };
 
 void vtx_plan_build(vtx_plan* p, const u32* key);
@@ -97,5 +106,6 @@ struct vtx_stats_t
 	u32 builds;//plans built (cache misses)
 	u32 invals;//INVAL_VTX_CACHE commands
 	u32 skipped;//vertices w/ an all ones position index
+	u32 raw;//draws done from the stream , not loaded (xf_draw_raw)
 };
 extern vtx_stats_t vtx_stats;

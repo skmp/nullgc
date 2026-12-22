@@ -27,6 +27,8 @@ struct gx_xf_regs
 extern gx_cp_regs gx_cpr;
 extern gx_xf_regs gx_xf;
 extern gx_snap gx_bp;
+//bp regs whose value changed since the clipper encoder looked , a bit each (gx/clipper/crl_enc.cpp clears them)
+extern u32 gx_bp_chg[8];
 
 static INLINE f32 gx_xf_f32(u32 addr)
 {

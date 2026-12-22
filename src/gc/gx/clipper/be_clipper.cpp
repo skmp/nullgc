@@ -44,6 +44,14 @@ struct cb_io
 	}
 	virtual void ddr(u32 phys, const u32* w, u32 n) = 0;
 	virtual void cmd(const u32* w, u32 n) = 0;
+	//crl_sink's map , mapped
+	virtual u32* map(u32, u32)
+	{
+		return 0;
+	}
+	virtual void mapped(u32, u32)
+	{
+	}
 	//commands queued since the last idle
 	virtual bool busy() = 0;
 	//every command retired
@@ -96,6 +104,40 @@ struct tape_io : cb_io
 		b[n + 3] = (u8)(v >> 24);
 		n += 4;
 	}
+	//n words as they are in memory (le) , big runs past the buffer
+	void puts(const void* w, u32 nw)
+	{
+#if HOST_BIG_ENDIAN
+		for (u32 i = 0; i < nw; i++)
+			put(((const u32*)w)[i]);
+#else
+		u32 nb = nw * 4;
+		if (n + nb > sizeof(b))
+			flush();
+		if (nb > sizeof(b) / 4)
+		{
+			flush();
+			if (fwrite(w, 1, nb, f) != nb)
+				EMUWARN("gx clipper: tape write failed");
+			return;
+		}
+		memcpy(b + n, w, nb);
+		n += nb;
+#endif
+	}
+	//the prim arenas (mapped) : host memory , like the window's
+	u32* arena[2] = { 0, 0 };
+	u32* map(u32 phys, u32 nb) override
+	{
+		u32*& a = arena[phys != GV_PRIM_BASE(0)];
+		if (!a)
+			a = (u32*)plat_page_alloc(nb);
+		return a;
+	}
+	void mapped(u32 phys, u32 nw) override
+	{
+		ddr(phys, arena[phys != GV_PRIM_BASE(0)], nw);
+	}
 	void rec(u32 type, u32 nw)
 	{
 		put(type << 24);
@@ -116,22 +158,19 @@ struct tape_io : cb_io
 	void seginfo(const u32* w) override
 	{
 		rec(GV_SEGINFO, 6);
-		for (u32 i = 0; i < 6; i++)
-			put(w[i]);
+		puts(w, 6);
 	}
 	void ddr(u32 phys, const u32* w, u32 nw) override
 	{
 		rec(GV_DDR, 2 + nw);
 		put(phys);
 		put(nw * 4);
-		for (u32 i = 0; i < nw; i++)
-			put(w[i]);
+		puts(w, nw);
 	}
 	void cmd(const u32* w, u32 nw) override
 	{
 		rec(GV_CMD, nw);
-		for (u32 i = 0; i < nw; i++)
-			put(w[i]);
+		puts(w, nw);
 		nfr += w[0] >> 24 == GV_OP_MARK && (w[0] >> 16 & GV_MARK_EOF);
 	}
 	bool busy() override
@@ -150,6 +189,9 @@ struct tape_io : cb_io
 			put(e[i]);
 		flush();
 		fclose(f);
+		for (u32* a : arena)
+			if (a)
+				plat_page_free(a, GV_PRIM_SIZE);
 	}
 };
 
@@ -243,6 +285,12 @@ struct drv_io : cb_io
 	{
 		if (!dead)
 			c()->mwr(phys, w, n * 4);
+	}
+	//the prims go into the window as they come : the set they're written to is the one of the segment before the last ,
+	//which has retired (k_ddr waits for idle at every close , before the last one was queued)
+	u32* map(u32 phys, u32 n) override
+	{
+		return (u32*)c()->map(phys, n);
 	}
 	void cmd(const u32* w, u32 n) override
 	{
@@ -554,7 +602,17 @@ static void k_cmd(const u32* w, u32 n)
 	io->cmd(w, n);
 }
 
-static const crl_sink cb_sink = { k_seginfo, k_ddr, k_cmd, 0, 0, 0 };
+static u32* k_map(u32 phys, u32 n)
+{
+	return io->map(phys, n);
+}
+
+static void k_mapped(u32 phys, u32 n)
+{
+	io->mapped(phys, n);
+}
+
+static const crl_sink cb_sink = { k_seginfo, k_ddr, k_cmd, 0, 0, 0, k_map, k_mapped };
 
 //the board's VI : the field's xfb (a cpu drawn one uploaded , a gx copy is in the window already)
 static void cb_vi(const vo_field* f)
@@ -703,9 +761,9 @@ static void cb_term()
 	ep_n = ep_cap = ow_n = ow_cap = 0;
 }
 
-static void cb_draw(const gx_snap* st, const gx_tri* t, u32 n)
+//the texture state of a draw , its ram maps in the window
+static void draw_tex(const gx_snap* st)
 {
-	plat_mutex_lock(mx);
 	if (!st_ok || st->seq != st_seq)
 	{
 		tex_setup(tx, st);
@@ -715,31 +773,53 @@ static void cb_draw(const gx_snap* st, const gx_tri* t, u32 n)
 		st_ok = true;
 		st_ep = ep - 1;
 	}
-	if (st_ep != ep)
+	if (st_ep == ep)
+		return;
+	//the ram maps not sent in this epoch
+	for (u32 i = 0; i < st_nr; i++)
 	{
-		//the ram maps not sent in this epoch
-		for (u32 i = 0; i < st_nr; i++)
+		bool had = false;
+		for (u32 k = 0; k < ep_n && !had; k++)
+			had = ep_r[k].lo == st_lo[i] && ep_r[k].hi == st_hi[i];
+		if (had)
+			continue;
+		sync_range(st_lo[i], st_hi[i]);
+		if (ep_n == ep_cap)
 		{
-			bool had = false;
-			for (u32 k = 0; k < ep_n && !had; k++)
-				had = ep_r[k].lo == st_lo[i] && ep_r[k].hi == st_hi[i];
-			if (had)
+			u32 c = ep_cap * 2 + 64;
+			cb_range* m = (cb_range*)realloc(ep_r, c * sizeof(cb_range));
+			if (!m)
 				continue;
-			sync_range(st_lo[i], st_hi[i]);
-			if (ep_n == ep_cap)
-			{
-				u32 c = ep_cap * 2 + 64;
-				cb_range* m = (cb_range*)realloc(ep_r, c * sizeof(cb_range));
-				if (!m)
-					continue;
-				ep_r = m;
-				ep_cap = c;
-			}
-			ep_r[ep_n++] = { st_lo[i], st_hi[i] };
+			ep_r = m;
+			ep_cap = c;
 		}
-		st_ep = ep;
+		ep_r[ep_n++] = { st_lo[i], st_hi[i] };
 	}
+	st_ep = ep;
+}
+
+static void cb_draw(const gx_snap* st, const gx_tri* t, u32 n)
+{
+	plat_mutex_lock(mx);
+	draw_tex(st);
 	crl_enc_draw(st, t, n, st_tu);
+	plat_mutex_unlock(mx);
+}
+
+//the lock is held to pend
+static gx_psink* cb_pbegin(const gx_snap* st)
+{
+	plat_mutex_lock(mx);
+	draw_tex(st);
+	gx_psink* s = crl_enc_pbegin(st, st_tu);
+	if (!s)
+		plat_mutex_unlock(mx);
+	return s;
+}
+
+static void cb_pend()
+{
+	crl_enc_pend();
 	plat_mutex_unlock(mx);
 }
 
@@ -866,4 +946,6 @@ gx_backend gx_be_clipper = {
 	cb_poke,
 	cb_bbox_set,
 	cb_bbox_get,
+	cb_pbegin,
+	cb_pend,
 };

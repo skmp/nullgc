@@ -5,6 +5,7 @@
 //  divide : flat triangles of any s , w , q , size against the measured rule written out plainly
 //  accuracy : random triangles vs an f64 evaluation of the exact planes , within the bound the weights' cut gives
 //    (setup.h : 2^-(ex + 10) units each) , texcoords w/ a divide alike
+//  neon (arm) : --xf-fast's records , the edges the same bits , the planes within the same bound
 //  projective : s/q w/ non dyadic q (q keeps its own exponent) vs a long double model
 //  wrap : a coordinate past +-131072 texels is the one 262144 nearer to 0 , from 65536 up the pixels get its half
 //  limits : the su extremes don't overflow (edges , z , colors , texcoords)
@@ -12,10 +13,12 @@
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/setup/setup_neon.h"
 #include "gc/gx/setup/fog.h"
 #include "gx_fog_vec.h"
 #include "gc/gx/xf/xf_fp.h"
 #include <math.h>
+#include <stddef.h>
 
 static int fails;
 #define CHECK GXT_CHECK
@@ -193,7 +196,107 @@ static f64 plane(const gx_tri* t, const f64 q[3], s32 x, s32 y, f64* err)
 	return q[0] + ((d1 * y2 - d2 * y1) * dx + (d2 * x1 - d1 * x2) * dy) / a;
 }
 
-static void t_accuracy()
+#ifdef __ARM_NEON
+//the clipper record of --xf-fast (setup_neon.h) , as a gx_prim . false : nothing to draw
+static bool su_setup(const gx_tri* t, gx_prim* p)
+{
+	su_draw d = { &R, R.ncol, R.ntex, R.ntex | R.ncol << GX_PF_NCOL_SH, false, 0 };
+	alignas(32) su_fv v[3];
+	alignas(16) f32 at[3][SU_ATTR_MAX];
+	d.aff = true;
+	d.q1 = 0xFF;
+	for (u32 k = 0; k < 3; k++)
+	{
+		const gx_svtx* s = &t->v[k];
+		v[k].code = 0;
+		v[k].xy = (u32)s->x | (u32)s->y << 16;
+		v[k].z = (s32)s->z;
+		v[k].iw = 1 / s->w;
+		d.aff = d.aff && s->w == 1;
+		f32* o = at[k];
+		for (u32 c = 0; c < R.ncol; c++, o += 4)
+			for (u32 j = 0; j < 4; j++)
+				o[j] = floorf(s->clr[c][j]);
+		for (u32 i = 0; i < R.ntex; i++, o += 4)
+		{
+			//(an xf_vert's s t have the q in them)
+			o[0] = s->tex[i][0] * s->tex[i][2] * (f32)R.tcs[i][0];
+			o[1] = s->tex[i][1] * s->tex[i][2] * (f32)R.tcs[i][1];
+			o[2] = s->tex[i][2];
+			if (s->tex[i][2] != 1)
+				d.q1 &= ~(1u << i);
+		}
+	}
+	s32 xa = t->v[0].x, ya = t->v[0].y, area = (t->v[1].x - xa) * (t->v[2].y - ya) - (t->v[2].x - xa) * (t->v[1].y - ya);
+	su_box bx;
+	su_ent e;
+	if (!area || !su_bbox(&R, v[0].xy, v[1].xy, v[2].xy, &bx) || !su_edges(&d, &v[0], &v[1], &v[2], area, &bx, &e))
+		return false;
+	u32 w[21 + 24 + 8 * 18];
+	su_planes(&d, d.ncol, d.ntex, &e, at[0], at[1], at[2], 0x1234, w);
+	CHECK_EQ(w[13], 0x1234);
+	memset(p, 0, sizeof(*p));
+	p->x0 = w[0] & 0xFFFF;
+	p->y0 = w[0] >> 16;
+	p->x1 = w[1] & 0xFFFF;
+	p->y1 = w[1] >> 16;
+	memcpy(p->e, w + 2, 9 * 4);
+	p->bias = w[11] >> 24;
+	p->flags = w[11] & 0xFFFFFF;
+	p->tk[0] = w[12];
+	p->tk[1] = w[14];
+	memcpy(&p->z, w + 15, 6 * 4);
+	memcpy(p->c, w + 21, d.ncol * 48);
+	memcpy(p->t, w + 21 + d.ncol * 12, d.ntex * 72);
+	return true;
+}
+
+//edges , bbox and fill rule : gx_prim_setup's bits , what's dropped covers no pixel
+static void t_neon_edges()
+{
+	st(1, 1, 64);
+	u32 n = 0, drop = 0, bad = 0;
+	for (u32 i = 0; i < 60000; i++)
+	{
+		static const f64 sz[4] = { 0.7, 2, 20, 700 };
+		f64 cx = frnd(-20, 660), cy = frnd(-20, 550), r = sz[i & 3];
+		gx_tri t;
+		for (u32 k = 0; k < 3; k++)
+			t.v[k] = V(cx + frnd(-r, r), cy + frnd(-r, r), 0, 1, 0);
+		if (i & 4)
+			t.v[1].y = t.v[0].y;
+		if (i & 8)
+			t.v[2].x = t.v[1].x;
+		for (u32 k = 0; k < 3; k++)
+		{
+			t.v[k].x = t.v[k].x < 0 ? 0 : t.v[k].x > GX_SU_MAX ? GX_SU_MAX
+			                                                   : t.v[k].x;
+			t.v[k].y = t.v[k].y < 0 ? 0 : t.v[k].y > GX_SU_MAX ? GX_SU_MAX
+			                                                   : t.v[k].y;
+		}
+		gx_prim a, b;
+		bool da = gx_prim_setup(&R, &t, &a), db = su_setup(&t, &b);
+		n += db;
+		if (db)
+		{
+			bad += !da || memcmp(&a, &b, offsetof(gx_prim, st));
+			continue;
+		}
+		if (!da)
+			continue;
+		drop++;
+		for (s32 y = a.y0; y <= a.y1; y++)
+			for (s32 x = a.x0; x <= a.x1; x++)
+				bad += eval(&a, x, y).in;
+	}
+	CHECK(n > 20000);
+	CHECK(drop > 1000);
+	CHECK_EQ(bad, 0);
+}
+#endif
+
+//su : setup_neon.h's
+static void t_accuracy(bool su)
 {
 	st(2, 1, 256);
 	u32 n = 0, bad = 0;
@@ -217,8 +320,13 @@ static void t_accuracy()
 			s1[k] = v->tex[1][0] * q1[k];
 		}
 		gx_prim p;
+#ifdef __ARM_NEON
+		if (su ? !su_setup(&t, &p) : !gx_prim_setup(&R, &t, &p))
+			continue;
+#else
 		if (!gx_prim_setup(&R, &t, &p))
 			continue;
+#endif
 		for (u32 i = 0; i < 20; i++)
 		{
 			s32 x = p.x0 + (s32)(rnd() % (u32)(p.x1 - p.x0 + 1)), y = p.y0 + (s32)(rnd() % (u32)(p.y1 - p.y0 + 1));
@@ -243,7 +351,7 @@ static void t_accuracy()
 			if (fabs((f64)o0.z - z) > ez + 3 || fabs((f64)o0.c - c) > ec + 3 || fabs((f64)o0.tc[0] - s) > es || fabs((f64)o1.tc[0] - sb) > es1)
 			{
 				if (bad++ < 3)
-					printf("FAIL gx_setup accuracy : z %u/%f (%f) c %d/%f (%f) s %d/%f (%f) %d/%f (%f)\n", o0.z, z, ez, o0.c, c, ec,
+					printf("FAIL gx_setup accuracy %d : z %u/%f (%f) c %d/%f (%f) s %d/%f (%f) %d/%f (%f)\n", su, o0.z, z, ez, o0.c, c, ec,
 					       o0.tc[0], s, es, o1.tc[0], sb, es1);
 			}
 		}
@@ -685,7 +793,11 @@ static int gx_setup_tests()
 	fails = 0;
 	t_bins();
 	t_exact();
-	t_accuracy();
+	t_accuracy(false);
+#ifdef __ARM_NEON
+	t_neon_edges();
+	t_accuracy(true);
+#endif
 	t_projective();
 	t_wrap();
 	t_divide();

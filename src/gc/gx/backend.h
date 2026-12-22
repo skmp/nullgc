@@ -14,6 +14,18 @@
 //
 //state : st is the live bp register file (gx_bp) , only valid during the call , st->seq changes when
 //any register changed , a backend that defers work copies it
+struct gx_rs;
+//--xf-fast on neon : records of triangles straight from the xf (xf/xf_dir.h) , w/o gx_tri , for a backend that takes the
+//clipper's prim records (docs/fpga/COMMANDS.md 5.4)
+struct gx_psink
+{
+	const gx_rs* rs;//the draw's
+	u32* w;//the next record goes here , in order , room for one of any size
+	u32 hdr;//its state header's offset
+	//the record at w (nw words , its first two : the pixels x0 | y0 << 16 , x1 | y1 << 16) is there ; w and hdr of the next one
+	void (*put)(gx_psink* s, u32 nw, u32 p0, u32 p1);
+};
+
 struct gx_backend
 {
 	const char* name;
@@ -42,6 +54,11 @@ struct gx_backend
 	//get : left right top bottom , cpu thread after gx_sync , as peek
 	void (*bbox_set)(u32 i, u32 lo, u32 hi);
 	void (*bbox_get)(u16 v[4]);
+
+	//triangles as records (0 : only draw()) , the ones queued for draw() are there already (gx_tri_flush) . pbegin : before a
+	//draw's first one , 0 : nothing is drawn w/ this state (then no pend) ; pend : after its last
+	gx_psink* (*pbegin)(const gx_snap* st);
+	void (*pend)();
 };
 
 //the backends , gc_cfg.gx_backend picks one (--gx-backend name) , default sw

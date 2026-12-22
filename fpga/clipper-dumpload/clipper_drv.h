@@ -18,6 +18,12 @@ struct clipper_io
 	virtual void wr(u32 r, u32 v) = 0;
 	virtual void mwr(u32 pa, const void* s, u32 n) = 0;
 	virtual void mrd(u32 pa, void* d, u32 n) = 0;
+	//ddr3 [pa , pa + n) to write directly (aligned words or more at a time , in order : it's write combining at best) , 0 :
+	//only mwr . posted : a register write (wr) after them is the barrier
+	virtual void* map(u32, u32)
+	{
+		return 0;
+	}
 	virtual void wait(u32 n) = 0;
 	virtual u64 clk() = 0;
 	//the core's irq (f2h_irq[1]) up , within n clocks

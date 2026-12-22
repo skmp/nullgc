@@ -18,13 +18,78 @@ static INLINE void tr4(vf4& a, vf4& b, vf4& c, vf4& d)
 	d = vcombine_f32(vget_high_f32(p.val[1]), vget_high_f32(q.val[1]));
 }
 
-//the 3 floats at byte ofs of 4 vertices (the 4th one read is the next field)
+//where vertices come from : the loader's gx_vtx , or right from the stream (vtx_plan raw : all f32 and rgba8) , a pointer at
+//the end of the vertex's first word (le : the stream goes down , word i is at -4 i - 4)
+struct rvtx
+{
+	u8 b;
+};
+static struct
+{
+	u32 sz;//bytes a vertex
+	u32 nrm, clr, tex;//words from its start
+} rv;
+static INLINE const gx_vtx* v_at(const gx_vtx* v, u32 i)
+{
+	return &v[i];
+}
+static INLINE const rvtx* v_at(const rvtx* v, u32 i)
+{
+	return v - i * rv.sz;
+}
+
+//3 floats at byte ofs of 4 vertices (the 4th one read is the next field)
 static INLINE v43 get3(const gx_vtx* const* s, u32 ofs)
 {
 	vf4 a = vld1q_f32((const f32*)((const u8*)s[0] + ofs)), b = vld1q_f32((const f32*)((const u8*)s[1] + ofs));
 	vf4 c = vld1q_f32((const f32*)((const u8*)s[2] + ofs)), e = vld1q_f32((const f32*)((const u8*)s[3] + ofs));
 	tr4(a, b, c, e);
 	return { a, b, c };
+}
+//words w .. w + 2 (they're there z y x , then what was before them in the stream)
+static INLINE v43 get3w(const rvtx* const* s, u32 w)
+{
+	w = w * 4 + 12;
+	vf4 a = vld1q_f32((const f32*)(s[0] - w)), b = vld1q_f32((const f32*)(s[1] - w));
+	vf4 c = vld1q_f32((const f32*)(s[2] - w)), e = vld1q_f32((const f32*)(s[3] - w));
+	tr4(a, b, c, e);
+	return { c, b, a };
+}
+static INLINE v43 get_pos(const gx_vtx* const* s)
+{
+	return get3(s, offsetof(gx_vtx, pos));
+}
+static INLINE v43 get_pos(const rvtx* const* s)
+{
+	return get3w(s, 0);
+}
+static INLINE v43 get_nrm(const gx_vtx* const* s)
+{
+	return get3(s, offsetof(gx_vtx, nrm));
+}
+static INLINE v43 get_nrm(const rvtx* const* s)
+{
+	return get3w(s, rv.nrm);
+}
+//binormal (3) , tangent (4) , not in the stream's
+static INLINE v43 get_bt(const gx_vtx* const* s, u32 row)
+{
+	return get3(s, row == 3 ? offsetof(gx_vtx, bin) : offsetof(gx_vtx, tan));
+}
+static INLINE v43 get_bt(const rvtx* const*, u32)
+{
+	vf4 z = vdupq_n_f32(0);
+	return { z, z, z };
+}
+static INLINE float32x4x2_t get_tex(const gx_vtx* const* s, u32 k)
+{
+	return vuzpq_f32(vcombine_f32(vld1_f32(s[0]->tex[k]), vld1_f32(s[1]->tex[k])), vcombine_f32(vld1_f32(s[2]->tex[k]), vld1_f32(s[3]->tex[k])));
+}
+static INLINE float32x4x2_t get_tex(const rvtx* const* s, u32 k)
+{
+	u32 w = (rv.tex + k * 2) * 4 + 8;
+	float32x4x2_t q = vuzpq_f32(vcombine_f32(vld1_f32((const f32*)(s[0] - w)), vld1_f32((const f32*)(s[1] - w))), vcombine_f32(vld1_f32((const f32*)(s[2] - w)), vld1_f32((const f32*)(s[3] - w))));
+	return { { q.val[1], q.val[0] } };
 }
 
 static INLINE vf4 v_rcp(vf4 x)
@@ -69,10 +134,26 @@ static INLINE vu4 v_bit(vu4 m, u32 b)
 	return vandq_u32(m, vdupq_n_u32(1u << b));
 }
 
-//xf_vertex , ORTHO : the projection's kind
-template<bool ORTHO>
-static void xf_vertex4(const gx_vtx* v, u32 n, xf_vert* o)
+//a vertex of xf_vertex4
+static INLINE void v4_put(xf_vert* q, vf4 cp, vf4 wn, const gx_vtx* s)
 {
+	static_assert(offsetof(xf_vert, x) == offsetof(xf_vert, oc) + 4 && offsetof(xf_vert, z) == offsetof(xf_vert, oc) + 12, "oc rj x y z are stored at once");
+	vst1q_f32(q->a, cp);
+	vst1q_f32((f32*)&q->oc, wn);
+	q->src = s;
+}
+static INLINE void v4_put(su_fv* q, vf4 cp, vf4 wn, const void*)
+{
+	vst1q_f32(q->p, cp);
+	vst1q_f32((f32*)&q->code, wn);
+}
+
+//xf_vertex , ORTHO : the projection's kind . V : xf_vert , or su_fv (xf_dir.h) : the codes , su x | y , z in integers
+//and 1 / w in its second half
+template<bool ORTHO, class S, class V>
+static void xf_vertex4(const S* v, u32 n, V* o)
+{
+	const bool DIR = sizeof(V) == sizeof(su_fv);
 	u32 pm = XF_POS_MTX + (d.midx_a & 63) * 4;
 	const f32 *pj = d.proj, *vp = xf_st.vp;
 	vf4 k12 = vdupq_n_f32(12);
@@ -81,13 +162,16 @@ static void xf_vertex4(const gx_vtx* v, u32 n, xf_vert* o)
 	{
 		//past the end : the last one again
 		u32 ix[4];
-		const gx_vtx* s[4];
+		const S* s[4];
 		for (u32 k = 0; k < 4; k++)
 		{
 			ix[k] = i + k < n ? i + k : n - 1;
-			s[k] = &v[ix[k]];
+			s[k] = v_at(v, ix[k]);
 		}
-		v43 p = get3(s, offsetof(gx_vtx, pos));
+		//the stream comes from the other core
+		__builtin_prefetch((const u8*)v_at(v, i + 8));
+		__builtin_prefetch((const u8*)v_at(v, i + 9));
+		v43 p = get_pos(s);
 		vf4 ex = v_row4(pm, p), ey = v_row4(pm + 4, p), ez = v_row4(pm + 8, p);
 		vf4 x, y, w, z = vaddq_f32(vmulq_n_f32(ez, pj[4]), vdupq_n_f32(pj[5]));
 		if (ORTHO)
@@ -118,10 +202,10 @@ static void xf_vertex4(const gx_vtx* v, u32 n, xf_vert* o)
 		rj = vorrq_u32(rj, v_bit(vcltq_f32(z, nw), 5));
 		vu4 code = vorrq_u32(veorq_u32(in, vdupq_n_u32(63)), vshlq_n_u32(rj, 8));
 		//window
-		vf4 wx = x, wy = y, wz = z;
+		vf4 wx = x, wy = y, wz = z, iw = vdupq_n_f32(1);
 		if (!ORTHO)
 		{
-			vf4 iw = v_rcp(w);
+			iw = v_rcp(w);
 			wx = vmulq_f32(x, iw);
 			wy = vmulq_f32(y, iw);
 			wz = vmulq_f32(z, iw);
@@ -131,18 +215,26 @@ static void xf_vertex4(const gx_vtx* v, u32 n, xf_vert* o)
 		wz = vaddq_f32(vmulq_n_f32(wz, vp[2]), vdupq_n_f32(vp[5]));
 		vs4 sx = vmaxq_s32(vminq_s32(vcvtq_s32_f32(vmulq_f32(wx, k12)), lim), zero);
 		vs4 sy = vmaxq_s32(vminq_s32(vcvtq_s32_f32(vmulq_f32(wy, k12)), lim), zero);
-		vf4 a = vreinterpretq_f32_u32(code), b = vreinterpretq_f32_s32(sx), c = vreinterpretq_f32_s32(sy);
+		vf4 a, b, c;
+		if (DIR)
+		{
+			vs4 zi = vmaxq_s32(vminq_s32(vcvtq_s32_f32(wz), vdupq_n_s32(0xFFFFFF)), zero);
+			a = vreinterpretq_f32_u32(vorrq_u32(code, vdupq_n_u32(SU_PEND)));
+			b = vreinterpretq_f32_s32(vorrq_s32(sx, vshlq_n_s32(sy, 16)));
+			c = vreinterpretq_f32_s32(zi);
+			wz = iw;
+		}
+		else
+		{
+			a = vreinterpretq_f32_u32(code);
+			b = vreinterpretq_f32_s32(sx);
+			c = vreinterpretq_f32_s32(sy);
+		}
 		tr4(x, y, z, w);
 		tr4(a, b, c, wz);
 		const vf4 cp[4] = { x, y, z, w }, wn[4] = { a, b, c, wz };
-		static_assert(offsetof(xf_vert, x) == offsetof(xf_vert, oc) + 4 && offsetof(xf_vert, z) == offsetof(xf_vert, oc) + 12, "oc rj x y z are stored at once");
 		for (u32 k = 0; k < 4; k++)
-		{
-			xf_vert* q = &o[ix[k]];
-			vst1q_f32(q->a, cp[k]);
-			vst1q_f32((f32*)&q->oc, wn[k]);
-			q->src = s[k];
-		}
+			v4_put(&o[ix[k]], cp[k], wn[k], s[k]);
 	}
 }
 
@@ -194,16 +286,29 @@ static vf4 lfactor4(u32 ctl, const xf_light* lt, const xf_eye4* e)
 }
 
 //the components of 4 vertices' color ch
+static INLINE vu4 get_u32(const u32* a, const u32* b, const u32* c, const u32* e)
+{
+	vu4 v = vld1q_dup_u32(a);
+	v = vld1q_lane_u32(b, v, 1);
+	v = vld1q_lane_u32(c, v, 2);
+	return vld1q_lane_u32(e, v, 3);
+}
 static INLINE void get_clr(const gx_vtx* const* s, u32 ch, vs4* o)
 {
-	u32 w[4];
-	for (u32 k = 0; k < 4; k++)
-		memcpy(&w[k], s[k]->clr[ch], 4);
-	vu4 v = vld1q_u32(w), m = vdupq_n_u32(255);
+	vu4 v = get_u32((const u32*)s[0]->clr[ch], (const u32*)s[1]->clr[ch], (const u32*)s[2]->clr[ch], (const u32*)s[3]->clr[ch]), m = vdupq_n_u32(255);
 	o[0] = vreinterpretq_s32_u32(vandq_u32(v, m));
 	o[1] = vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(v, 8), m));
 	o[2] = vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(v, 16), m));
 	o[3] = vreinterpretq_s32_u32(vshrq_n_u32(v, 24));
+}
+static INLINE void get_clr(const rvtx* const* s, u32, vs4* o)
+{
+	u32 w = rv.clr * 4 + 4;
+	vu4 v = get_u32((const u32*)(s[0] - w), (const u32*)(s[1] - w), (const u32*)(s[2] - w), (const u32*)(s[3] - w)), m = vdupq_n_u32(255);
+	o[3] = vreinterpretq_s32_u32(vandq_u32(v, m));
+	o[2] = vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(v, 8), m));
+	o[1] = vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(v, 16), m));
+	o[0] = vreinterpretq_s32_u32(vshrq_n_u32(v, 24));
 }
 
 //light()
@@ -245,67 +350,85 @@ static void light4(u32 ctl, u32 ch, const vs4* vc, xf_eye4* e, u32 c0, u32 c1, v
 	}
 }
 
-//texgen() , no emboss , matrix indices from the regs
-static void texgen4(const gx_vtx* const* s, const vs4 clr[2][4], xf_vert* const* o)
+//texgen() of coord i , no emboss , matrix indices from the regs
+template<class S>
+static INLINE v43 texgen4(const S* const* s, const vs4 clr[2][4], u32 i)
 {
 	vf4 one = vdupq_n_f32(1);
-	for (u32 i = 0; i < xf_st.ntex; i++)
+	u32 tg = d.tg[i], ty = TG_TYPE(tg), row = TG_ROW(tg);
+	v43 t;
+	if (ty == 2 || ty == 3)
 	{
-		u32 tg = d.tg[i], ty = TG_TYPE(tg), row = TG_ROW(tg);
-		v43 t;
-		if (ty == 2 || ty == 3)
+		t.x = t.y = vdupq_n_f32(0);
+		if (ty - 2 < xf_st.ncol)
 		{
 			t.x = vmulq_n_f32(vcvtq_f32_s32(clr[ty - 2][0]), 1.0f / 255.0f);
 			t.y = vmulq_n_f32(vcvtq_f32_s32(clr[ty - 2][1]), 1.0f / 255.0f);
-			t.z = one;
+		}
+		t.z = one;
+	}
+	else
+	{
+		v43 in;
+		if (row >= 5)
+		{
+			float32x4x2_t q = get_tex(s, row - 5);
+			in = { q.val[0], q.val[1], one };
+		}
+		else if (row == 2)
+		{
+			vs4 c[4];
+			get_clr(s, 0, c);
+			in = { vmulq_n_f32(vcvtq_f32_s32(c[0]), 1.0f / 255.0f), vmulq_n_f32(vcvtq_f32_s32(c[1]), 1.0f / 255.0f), vmulq_n_f32(vcvtq_f32_s32(c[2]), 1.0f / 255.0f) };
 		}
 		else
+			in = row == 0 ? get_pos(s) : row == 1 ? get_nrm(s)
+			                                      : get_bt(s, row);
+		if (!(tg & TG_ABC1))
+			in.z = one;
+		u32 m = (i < 4 ? (d.midx_a >> (6 + i * 6)) & 63 : (d.midx_b >> ((i - 4) * 6)) & 63) * 4;
+		t.x = v_row4(m, in);
+		t.y = v_row4(m + 4, in);
+		t.z = tg & TG_STQ ? v_row4(m + 8, in) : one;
+		if (d.dual && !(d.post_id >> i & 1))
 		{
-			v43 in;
-			if (row >= 5)
+			u32 p = d.post[i], pm = XF_POST_MTX + PT_MTX(p) * 4;
+			v43 q = t;
+			if (p & PT_NORM)
 			{
-				u32 k = row - 5;
-				float32x4x2_t q = vuzpq_f32(vcombine_f32(vld1_f32(s[0]->tex[k]), vld1_f32(s[1]->tex[k])), vcombine_f32(vld1_f32(s[2]->tex[k]), vld1_f32(s[3]->tex[k])));
-				in = { q.val[0], q.val[1], one };
+				vf4 r = v_rsq(v_dot(q, q));
+				q = { vmulq_f32(q.x, r), vmulq_f32(q.y, r), vmulq_f32(q.z, r) };
 			}
-			else if (row == 2)
-			{
-				vs4 c[4];
-				get_clr(s, 0, c);
-				in = { vmulq_n_f32(vcvtq_f32_s32(c[0]), 1.0f / 255.0f), vmulq_n_f32(vcvtq_f32_s32(c[1]), 1.0f / 255.0f), vmulq_n_f32(vcvtq_f32_s32(c[2]), 1.0f / 255.0f) };
-			}
-			else
-				in = get3(s, row == 0 ? offsetof(gx_vtx, pos) : row == 1   ? offsetof(gx_vtx, nrm)
-				                                                : row == 3 ? offsetof(gx_vtx, bin)
-				                                                           : offsetof(gx_vtx, tan));
-			if (!(tg & TG_ABC1))
-				in.z = one;
-			u32 m = (i < 4 ? (d.midx_a >> (6 + i * 6)) & 63 : (d.midx_b >> ((i - 4) * 6)) & 63) * 4;
-			t.x = v_row4(m, in);
-			t.y = v_row4(m + 4, in);
-			t.z = tg & TG_STQ ? v_row4(m + 8, in) : one;
-			if (d.dual && !(d.post_id >> i & 1))
-			{
-				u32 p = d.post[i], pm = XF_POST_MTX + PT_MTX(p) * 4;
-				v43 q = t;
-				if (p & PT_NORM)
-				{
-					vf4 r = v_rsq(v_dot(q, q));
-					q = { vmulq_f32(q.x, r), vmulq_f32(q.y, r), vmulq_f32(q.z, r) };
-				}
-				t = { v_row4(pm, q), v_row4(pm + 4, q), v_row4(pm + 8, q) };
-			}
+			t = { v_row4(pm, q), v_row4(pm + 4, q), v_row4(pm + 8, q) };
 		}
-		float32x4x2_t st = vzipq_f32(t.x, t.y);
-		f32 *o0 = &o[0]->a[XV_T + i * 3], *o1 = &o[1]->a[XV_T + i * 3], *o2 = &o[2]->a[XV_T + i * 3], *o3 = &o[3]->a[XV_T + i * 3];
-		vst1_f32(o0, vget_low_f32(st.val[0]));
-		vst1_f32(o1, vget_high_f32(st.val[0]));
-		vst1_f32(o2, vget_low_f32(st.val[1]));
-		vst1_f32(o3, vget_high_f32(st.val[1]));
-		vst1q_lane_f32(o0 + 2, t.z, 0);
-		vst1q_lane_f32(o1 + 2, t.z, 1);
-		vst1q_lane_f32(o2 + 2, t.z, 2);
-		vst1q_lane_f32(o3 + 2, t.z, 3);
+	}
+	return t;
+}
+
+//the colors of 4 vertices
+template<class S>
+static void colors4(const S* const* s, vs4 lc[2][4])
+{
+	xf_eye4 y;
+	if (d.lit)
+	{
+		u32 pn = d.midx_a & 63;
+		v43 p = get_pos(s), nr = get_nrm(s);
+		u32 pm = XF_POS_MTX + pn * 4;
+		y.pos = { v_row4(pm, p), v_row4(pm + 4, p), v_row4(pm + 8, p) };
+		const f32* m = (const f32*)&gx_xf.mem[XF_NRM_MTX + (pn & 31) * 3];
+		y.n = { v_dotn(nr, m), v_dotn(nr, m + 3), v_dotn(nr, m + 6) };
+		y.n2 = v_dot(y.n, y.n);
+		y.rn = v_rsq(y.n2);
+		memset(y.fk, 0, sizeof(y.fk));
+	}
+	for (u32 ch = 0; ch < xf_st.ncol; ch++)
+	{
+		vs4 vc[4];
+		if (d.vclr >> ch & 1)
+			get_clr(s, ch, vc);
+		light4(d.cctl[ch][0], ch, vc, &y, 0, 3, lc[ch]);
+		light4(d.cctl[ch][1], ch, vc, &y, 3, 4, lc[ch]);
 	}
 }
 
@@ -323,20 +446,8 @@ static void xf_attr4(xf_vert* v)
 		s[k] = o[k]->src;
 	for (u32 k = 0; k < 4; k++)
 		o[k]->src = 0;
-	xf_eye4 y;
-	if (d.lit)
-	{
-		u32 pn = d.midx_a & 63;
-		v43 p = get3(s, offsetof(gx_vtx, pos)), nr = get3(s, offsetof(gx_vtx, nrm));
-		u32 pm = XF_POS_MTX + pn * 4;
-		y.pos = { v_row4(pm, p), v_row4(pm + 4, p), v_row4(pm + 8, p) };
-		const f32* m = (const f32*)&gx_xf.mem[XF_NRM_MTX + (pn & 31) * 3];
-		y.n = { v_dotn(nr, m), v_dotn(nr, m + 3), v_dotn(nr, m + 6) };
-		y.n2 = v_dot(y.n, y.n);
-		y.rn = v_rsq(y.n2);
-		memset(y.fk, 0, sizeof(y.fk));
-	}
 	vs4 lc[2][4];
+	colors4(s, lc);
 	for (u32 ch = 0; ch < 2; ch++)
 	{
 		if (ch >= xf_st.ncol)
@@ -348,10 +459,6 @@ static void xf_attr4(xf_vert* v)
 			}
 			continue;
 		}
-		vs4 vc[4];
-		get_clr(s, ch, vc);
-		light4(d.cctl[ch][0], ch, vc, &y, 0, 3, lc[ch]);
-		light4(d.cctl[ch][1], ch, vc, &y, 3, 4, lc[ch]);
 		vf4 c[4];
 		for (u32 k = 0; k < 4; k++)
 			c[k] = vmulq_n_f32(vcvtq_f32_s32(lc[ch][k]), 1.0f / 255.0f * 256);
@@ -359,5 +466,18 @@ static void xf_attr4(xf_vert* v)
 		for (u32 k = 0; k < 4; k++)
 			vst1q_f32(&o[k]->a[XV_C + ch * 4], c[k]);
 	}
-	texgen4(s, lc, o);
+	for (u32 i = 0; i < xf_st.ntex; i++)
+	{
+		v43 t = texgen4(s, lc, i);
+		float32x4x2_t st = vzipq_f32(t.x, t.y);
+		f32 *o0 = &o[0]->a[XV_T + i * 3], *o1 = &o[1]->a[XV_T + i * 3], *o2 = &o[2]->a[XV_T + i * 3], *o3 = &o[3]->a[XV_T + i * 3];
+		vst1_f32(o0, vget_low_f32(st.val[0]));
+		vst1_f32(o1, vget_high_f32(st.val[0]));
+		vst1_f32(o2, vget_low_f32(st.val[1]));
+		vst1_f32(o3, vget_high_f32(st.val[1]));
+		vst1q_lane_f32(o0 + 2, t.z, 0);
+		vst1q_lane_f32(o1 + 2, t.z, 1);
+		vst1q_lane_f32(o2 + 2, t.z, 2);
+		vst1q_lane_f32(o3 + 2, t.z, 3);
+	}
 }

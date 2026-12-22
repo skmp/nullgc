@@ -15,6 +15,9 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 const char* clipper_hw_who = "clipper-dumpload";
 
@@ -65,6 +68,21 @@ struct clipper_hw : clipper_io
 		u32 i = 0;
 		for (; i < n && ((pa + i) & 3); i++)
 			d[i] = b[i];
+#ifdef __ARM_NEON
+		//whole lines , 16 aligned bytes a store
+		for (; i < n && n - i >= 32 && ((pa + i) & 31); i += 4)
+		{
+			u32 v;
+			memcpy(&v, b + i, 4);
+			*(volatile u32*)(d + i) = v;
+		}
+		for (; i + 32 <= n; i += 32)
+		{
+			uint8x16_t v0 = vld1q_u8(b + i), v1 = vld1q_u8(b + i + 16);
+			vst1q_u32((u32*)__builtin_assume_aligned((u8*)d + i, 16), vreinterpretq_u32_u8(v0));
+			vst1q_u32((u32*)__builtin_assume_aligned((u8*)d + i + 16, 16), vreinterpretq_u32_u8(v1));
+		}
+#endif
 		for (; i + 4 <= n; i += 4)
 		{
 			u32 v;
@@ -73,6 +91,10 @@ struct clipper_hw : clipper_io
 		}
 		for (; i < n; i++)
 			d[i] = b[i];
+	}
+	void* map(u32 pa, u32 n) override
+	{
+		return (void*)at(pa, n);
 	}
 	void mrd(u32 pa, void* s, u32 n) override
 	{
