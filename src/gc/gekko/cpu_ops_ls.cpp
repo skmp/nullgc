@@ -657,7 +657,7 @@ cpu_op(dcbt)
 //rX , 32 ; bdnz) does all its lines at the first , the others are done then (dcbi_run : the next one)
 static struct
 {
-	u32 pc, ea, n;
+	u32 at, ea, n;
 } dcbi_run;
 
 static u32 dcbi_lines(u32 op, u32 pa)
@@ -681,7 +681,7 @@ cpu_op(dcbi)
 	u32 ea = ea_x & ~31, pa = mem_ram_pa(ea, 32);
 	if (pa == 0xFFFFFFFF)
 		return;
-	if (dcbi_run.n && dcbi_run.pc == pc && dcbi_run.ea == ea && dcbi_run.n == ctr)
+	if (dcbi_run.n && dcbi_run.at == pc && dcbi_run.ea == ea && dcbi_run.n == ctr)
 	{
 		dcbi_run.ea += 32;
 		dcbi_run.n--;
