@@ -101,6 +101,7 @@ bool rt_fm_install()
 	const char* e = getenv("NGC_JIT_FORCECHECK");
 	bool force = e && *e && *e != '0';
 	rt_fm_on = !force;
+	ngc_log("rt : fastmem %s", force ? "off (NGC_JIT_FORCECHECK)" : "on");
 	return true;
 }
 
