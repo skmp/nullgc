@@ -1,5 +1,6 @@
 #include "gmem.h"
 #include "gc/gc_context.h"
+#include <errno.h>
 
 u8* mem_base;
 
@@ -15,6 +16,39 @@ static size_t ctx_span()
 	return (GC_CTX_SIZE + ps - 1) & ~(ps - 1);
 }
 
+#if NGC_FASTMEM_WINDOW
+//the biggest window that's free , PROT_NONE . on 32 bit hosts first thing in the process (a constructor before the c++
+//ones , main , the heap's and the threads' maps : 2 gb in one piece is most of the address space) , gmem_init takes it
+struct gmem_rsv
+{
+	u8* p;
+	u32 win;
+	//GMEM_WINDOW_SIZE's errno , 0 : it was free
+	int err;
+};
+static gmem_rsv rsv;
+
+static gmem_rsv window_reserve()
+{
+	gmem_rsv v = {};
+	for (u32 win = GMEM_WINDOW_SIZE; win >= GMEM_WINDOW_MIN && !v.p; win >>= 1)
+	{
+		v.p = (u8*)plat_vmem_reserve(GMEM_GUARD + (size_t)win + ctx_span());
+		v.win = v.p ? win : 0;
+		if (!v.p && !v.err)
+			v.err = errno ? errno : ENOMEM;
+	}
+	return v;
+}
+
+#if defined(__arm__) && !defined(__aarch64__)
+__attribute__((constructor(101))) static void window_first()
+{
+	rsv = window_reserve();
+}
+#endif
+#endif
+
 //le : [guard][window/ram ... ram_top) [context) , base=ram_top-4
 //be : [context) [base=ram ... window)
 bool gmem_init()
@@ -25,28 +59,34 @@ bool gmem_init()
 #if NGC_FASTMEM_WINDOW
 	//whole physical space (GMEM_WINDOW_SIZE , down to GMEM_WINDOW_MIN) + a guard below it , only ram + context are
 	//committed , the rest stays PROT_NONE
-	for (u32 win = GMEM_WINDOW_SIZE; win >= GMEM_WINDOW_MIN; win >>= 1)
+	bool first = rsv.p != 0;
+	gmem_rsv v = first ? rsv : window_reserve();
+	rsv = {};
+	if (v.err)
+		printf("gmem : fastmem : can't reserve %u MB (%s)\n", GMEM_WINDOW_SIZE >> 20, strerror(v.err));
+	if (v.p)
 	{
-		gmem_block_size = GMEM_GUARD + (size_t)win + ctx;
-		gmem_block = (u8*)plat_vmem_reserve(gmem_block_size);
-		if (!gmem_block)
-			continue;
+		gmem_block = v.p;
+		gmem_block_size = GMEM_GUARD + (size_t)v.win + ctx;
 #if HOST_BIG_ENDIAN
 		u8* commit = gmem_block;
 		mem_base = gmem_block + ctx;
 #else
-		u8* ram_top = gmem_block + GMEM_GUARD + win;
+		u8* ram_top = gmem_block + GMEM_GUARD + v.win;
 		u8* commit = ram_top - RAM_SIZE;
 		mem_base = ram_top - 4;
 #endif
 		if (plat_vmem_commit(commit, RAM_SIZE + ctx))
 		{
-			gmem_window = win;
+			gmem_window = v.win;
+			printf("gmem : fastmem : %u MB reserved at %p%s%s\n", v.win >> 20, gmem_block, first ? " , at startup" : "",
+			       v.win < GMEM_WINDOW_SIZE ? " (the smaller window : no fastmem w/ --clipper-mem window)" : "");
 			return true;
 		}
+		printf("gmem : fastmem : can't commit ram in the %u MB window (%s)\n", v.win >> 20, strerror(errno));
 		plat_vmem_release(gmem_block, gmem_block_size);
 	}
-	EMUWARN("gmem: can't reserve the fastmem window");
+	printf("gmem : fastmem : no window , every access checked\n");
 #endif
 
 	//just ram + context , same base arithmetic
