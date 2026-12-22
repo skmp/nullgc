@@ -83,7 +83,7 @@ HA(fpstq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",   
 //fastmem (ops_a32_mem.def's rules : the access a site , ip scratch) or a constant ram ea (an imm operand : vldr / vstr
 //below r11 , no site) . fmld : bic ; ldr ip , [r11 , -ip] ; vmov . fmst : vst1.32 {d[x]} , fmld2 / fmst2 : vld1 / vst1 of
 //the 8 bytes at the second word (a0 its ea) , a double or a pair
-HA(fmld,    "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR | HF_MEM, 12)
+HA(fmld,    "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR | HF_MEM, 16)
 HA(fmst,    "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR | HF_MEM, 12)
 HA(fmld2,   "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR | HF_MEM, 12)
 HA(fmst2,   "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR | HF_MEM, 12)

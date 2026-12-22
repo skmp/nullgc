@@ -688,6 +688,14 @@ static bool sel_mul(sctx& S, u32 id, const irn& n)
 		r = s_op2(S, OP_a32_add, T_I32, ha, ha, shf(AS_LSL, ctz(k - 1)));
 	else if (pow2(k + 1))
 		r = s_op2(S, OP_a32_rsb, T_I32, ha, ha, shf(AS_LSL, ctz(k + 1)));
+	else if (pow2((k >> ctz(k)) - 1) || pow2((k >> ctz(k)) + 1))
+	{
+		//(2^n +- 1) << z : two insns , no constant
+		u32 z = ctz(k), m = k >> z;
+		bool up = pow2(m - 1);
+		r = s_op2(S, up ? OP_a32_add : OP_a32_rsb, T_I32, ha, ha, shf(AS_LSL, ctz(up ? m - 1 : m + 1)));
+		r = s_shi(S, OP_a32_lsl, T_I32, r, z);
+	}
 	else
 		r = s_op2(S, OP_a32_mul, T_I32, ha, s_const(S, k, T_I32));
 	s_def(S, id, 0, r);
