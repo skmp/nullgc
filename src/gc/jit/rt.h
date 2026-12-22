@@ -95,7 +95,7 @@ struct jblock
 {
 	u32 gpc;
 	u16 mtag;
-	u8 rfl, rsvd;
+	u8 rfl, rgn;//rgn : a region of several guest blocks (tier 2)
 	u8* code;//entry (rx address)
 	u32 len;//host bytes (main + cold + records)
 	u16 ng;//guest insns
@@ -110,6 +110,7 @@ struct jblock
 	u16 pre;//host bytes before code (the stale record , A32 : the check table) , rt_find_host
 	//---- fastmem ----
 	u32 fm0, nfm;//fastmem sites rt_glob.fm[fm0 ..] (tcb offset order)
+	u32 lo, hi;//its guest words lie in [lo , hi) (pa)
 };
 jblock* rt_lookup(u32 pc, u32 mtag);
 //the block whose code holds host address p (fault / profiler reverse lookup) , 0 if none
@@ -127,10 +128,11 @@ struct rt_bld
 	struct
 	{
 		u32 at;//the jcc's rel32 field
-		u32 kind, a0, a1;
+		u32 kind, a0, a1, a2;
 	} tail[RT_MAXTAIL];
 	u32 nexit;
 	u8 bad;//a site emitter failed (records full , ..) : rt_end refuses
+	u8 rgn;//set after rt_begin : a tier 2 region
 	//rt internal : the block's index , rt_glob counts at rt_begin (rt_abort rolls back) , the entry's offset in cb
 	u32 blk, rec0, wd0, site0, sm0, pre;
 	//---- fastmem ----
@@ -165,7 +167,7 @@ void rt_x64_interp(rt_bld& b, u32 gi, u32 rem);
 #define RT_A32_SITE_MAX 48
 //rt_a32_interp : + mtmsr's inline path
 #define RT_A32_INTERP_MAX 96
-//h_gblk : cmp r10 , #0 ; ble <tail> ; sub r10 , r10 , #blen (the flags)
+//h_gblk : subs r10 , r10 , #blen ; ble <tail> (the flags) , the tail tests the old dc
 void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm);
 //h_exit : [add r10 , r10 , #rem] ; bl s_link ; .word gpc ; .word kind | blk << 8
 void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem);
@@ -216,6 +218,7 @@ struct rt_stats
 	//---- fp ----
 	//s_evall calls : fp commits that ran the interpreter (fpx) , conversion evals of edge values (evall)
 	u64 fpx, evall;
+	u64 regions;//tier 2 blocks
 };
 extern rt_stats rt_st;
 
@@ -286,6 +289,11 @@ struct rt_glob
 	u64* sm;
 	u32 nsm;
 	u32 rfl, maxng;
+	//regions : their words may be anywhere (rt_inval looks at every one) ; the last timeout was in one
+#define RT_MAXRGN 8192
+	u32 nrgn;
+	u32 rgn[RT_MAXRGN];
+	u8 tm_rgn;
 	//the last RT_NFL icache flushes (tcb offsets [lo , hi)) , tests check that every written word lies in one
 	u32 fl_lo[RT_NFL], fl_hi[RT_NFL];
 	//---- fastmem ----

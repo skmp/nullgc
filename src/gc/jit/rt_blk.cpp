@@ -163,6 +163,13 @@ void rt_inval(u32 pa, u32 len)
 				rt_retire(i - 1);
 			i = nx;
 		}
+	//regions : their other blocks may be anywhere
+	for (u32 i = 0; i < rt.nrgn; i++)
+	{
+		jblock& b = rt.blk[rt.rgn[i]];
+		if (!b.dead && b.lo < e && b.hi > pa && !rt_words_same(b, 0, b.ng))
+			rt_retire(rt.rgn[i]);
+	}
 }
 
 void rt_icfi()
@@ -242,6 +249,8 @@ uintptr_t rt_c_time(const u8* rec, u8* frame)
 	gc_context* c = gc_ctx();
 	u32 gpc = rd32(rec), sm = rd32(rec + 4);
 	rt_st.timeouts++;
+	const jblock* tb = rt_find_host(rec);
+	rt.tm_rgn = tb && tb->rgn;
 	//the dirty guest slots the smap lists (P2 : none , the context is canonical at block heads)
 	if (sm != 0xFFFFFFFF)
 	{
@@ -256,6 +265,11 @@ uintptr_t rt_c_time(const u8* rec, u8* frame)
 			case SMK_REG:
 				slot_st(sm_slot(e[i]), rt_host_saved(frame, loc));
 				break;
+			case SMK_WORD: {
+				u32 w = (u32)rt_host_saved(frame, loc);
+				memcpy((u8*)mem_base + slot_inf(sm_slot(e[i])).ofs, &w, 4);
+				break;
+			}
 			case SMK_SPILL:
 				memcpy(&v, frame + RT_SPILL_OFS + 8 * loc, 8);
 				slot_st(sm_slot(e[i]), v);
@@ -286,6 +300,7 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 	b.ntail = 0;
 	b.nexit = 0;
 	b.bad = 1;
+	b.rgn = 0;
 	b.blk = 0xFFFFFFFF;
 	if (!rt.ready || !f.ng)
 		return false;
@@ -338,7 +353,7 @@ static void perfmap(const jblock& j)
 	}
 	if (!on)
 		return;
-	fprintf(pm, "%llx %x g_%08X_%u\n", (unsigned long long)(uintptr_t)j.code, j.len, j.gpc, j.ng);
+	fprintf(pm, "%llx %x %c_%08X_%u\n", (unsigned long long)(uintptr_t)j.code, j.len, j.rgn ? 'r' : 'g', j.gpc, j.ng);
 	fflush(pm);
 }
 
@@ -350,7 +365,15 @@ jblock* rt_end(rt_bld& b)
 		return 0;
 	}
 	rt_host_tails(b);
-	if (b.cb.oflow)
+	if (b.rgn && rt.nrgn == RT_MAXRGN)
+	{
+		u32 k = 0;
+		for (u32 i = 0; i < rt.nrgn; i++)
+			if (!rt.blk[rt.rgn[i]].dead)
+				rt.rgn[k++] = rt.rgn[i];
+		rt.nrgn = k;
+	}
+	if (b.cb.oflow || (b.rgn && rt.nrgn == RT_MAXRGN))
 	{
 		rt_abort(b);
 		return 0;
@@ -372,6 +395,19 @@ jblock* rt_end(rt_bld& b)
 	j.s0 = b.site0;
 	j.fm0 = b.fm0;
 	j.nfm = rt.nfm - b.fm0;
+	j.rgn = b.rgn;
+	j.lo = 0xFFFFFFFF;
+	for (u32 i = 0; i < f.ng; i++)
+	{
+		u32 a = (u32)(rt.wd[j.w0 + i] >> 32);
+		j.lo = a < j.lo ? a : j.lo;
+		j.hi = a + 4 > j.hi ? a + 4 : j.hi;
+	}
+	if (j.rgn)
+	{
+		rt.rgn[rt.nrgn++] = b.blk;
+		rt_st.regions++;
+	}
 	rt.nblk = b.blk + 1;
 	perfmap(j);
 	//the alignment pad traps too (past the mmap's filled steps it would be zero)
@@ -387,7 +423,7 @@ jblock* rt_end(rt_bld& b)
 		rt_retire((u32)(old - rt.blk));
 	j.next = rt.tab[j.pa >> 2];
 	rt.tab[j.pa >> 2] = b.blk + 1;
-	if (f.ng > rt.maxng)
+	if (!j.rgn && f.ng > rt.maxng)
 		rt.maxng = f.ng;
 	for (u32 i = 0; i < f.ng; i++)
 		gmem_code_mark((u32)(rt.wd[j.w0 + i] >> 32), 4);

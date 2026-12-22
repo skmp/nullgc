@@ -604,19 +604,27 @@ static void dce_run(nfn& f, const jit_profile& p)
 }
 
 //---- P_ossa ----
+//slots holding a value at a block head : tracked for the guest slots of the first OS_VB blocks
+#define OS_VB 64
+#define OS_NONE 0x1FFF//(an opnd that is none : K_NONE w/ a payload) a value w/o a name
 struct os_ld
 {
 	u16 blk, v, res, ld;
+	u16 src;//the slot it is loaded from , OS_SRC_NAME its synthetic name , OS_SRC_CONST made again (an M const)
 };
+#define OS_MAXHL 6000
+#define OS_SRC_NAME 0xFFFF
+#define OS_SRC_CONST 0xFFFE
 struct os_st
 {
 	u16 blk[NIR_MAXN];//node -> block
 	u16 nm[NIR_MAXN][2];//synthetic name per value (0 : none)
 	u16 phinm[NIR_MAXN];//phi -> its name (synthetic phis)
 	u16 phil[NIR_MAXN];//phi -> its list (pool) , 0xFFFF not a phi
-	os_ld hl[NIR_MAXN];//head loads (block , value)
+	os_ld hl[OS_MAXHL];//head loads (block , value)
 	u32 nhl;
 	u32 nnames;
+	opnd in[OS_VB][S_GUEST_END];//per block head : the value each guest slot holds , 0 not reached yet , OS_NONE
 };
 static_assert(sizeof(os_st) <= NIR_SCRATCH, "ossa state fits the scratch");
 
@@ -631,6 +639,77 @@ static u16 os_name(nfn& f, os_st& o)
 	return (u16)(S_SYN0 + o.nnames++);
 }
 
+//---- what the slots hold (forward over the cfg) ---- the ssa module keeps the context canonical at block boundaries ,
+//so a value that is some guest slot's at a block's head needs no name of its own there : it is that slot
+static void os_step(const nfn& f, u32 id, opnd* c)
+{
+	const irn& n = f.n[id];
+	const op_info& o = kOps[n.op];
+	if (n.op == OP_ld_slot)
+	{
+		u32 s = slot_of(n.a[0]);
+		if (s < S_GUEST_END && (c[s] == OS_NONE || !c[s]))
+			c[s] = mk_val(id, 0);
+	}
+	else if (n.op == OP_st_slot)
+	{
+		u32 s = slot_of(n.a[0]);
+		if (s < S_GUEST_END)
+			c[s] = okind(n.a[1]) == K_VAL ? mk_val(val_id(n.a[1]), val_res(n.a[1])) : (opnd)OS_NONE;
+	}
+	else if ((o.fl & (OF_CALL | OF_SLOTW)) && n.op != OP_al4)
+		for (u32 s = 0; s < S_GUEST_END; s++)
+			c[s] = OS_NONE;
+}
+static void os_slots(nfn& f, os_st& o)
+{
+	memset(o.in, 0, sizeof(o.in));
+	if (f.nb > OS_VB)
+		return;
+	for (u32 s = 0; s < S_GUEST_END; s++)
+		o.in[0][s] = OS_NONE;
+	static opnd c[S_GUEST_END];
+	for (bool chg = true; chg;)
+	{
+		chg = false;
+		for (u32 r = 0; r < f.nrpo; r++)
+		{
+			u32 b = f.rpo[r];
+			//the phis are their home slots here
+			for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && f.n[f.seq[i]].op == OP_phi; i++)
+			{
+				u32 h = f.aux[f.seq[i]];
+				if ((h & SSA_PHI_HOME) && (h & ~SSA_PHI_HOME) < S_GUEST_END)
+					o.in[b][h & ~SSA_PHI_HOME] = mk_val(f.seq[i], 0);
+			}
+			memcpy(c, o.in[b], sizeof(c));
+			for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+				os_step(f, f.seq[i], c);
+			for (u32 k = 0; k < 2; k++)
+			{
+				u32 t = f.b[b].succ[k];
+				if (t == NIR_NOBLK)
+					continue;
+				u64 ph[2] = { 0, 0 };
+				for (u32 i = blk_beg(f, t); i < blk_lim(f, t) && f.n[f.seq[i]].op == OP_phi; i++)
+				{
+					u32 h = f.aux[f.seq[i]] & ~SSA_PHI_HOME;
+					if (h < S_GUEST_END)
+						ph[h >> 6] |= 1ull << (h & 63);
+				}
+				for (u32 s = 0; s < S_GUEST_END; s++)
+				{
+					opnd& x = o.in[t][s];
+					if (((ph[s >> 6] >> (s & 63)) & 1) || x == OS_NONE || x == c[s])
+						continue;
+					x = x ? (opnd)OS_NONE : c[s];
+					chg = true;
+				}
+			}
+		}
+	}
+}
+
 //value v used in block b : named if it crosses
 static void os_use(nfn& f, os_st& o, opnd v, u32 b)
 {
@@ -639,21 +718,29 @@ static void os_use(nfn& f, os_st& o, opnd v, u32 b)
 	u32 d = val_id(v), r = val_res(v);
 	if (o.blk[d] == b || o.blk[d] == NIR_NOBLK)
 		return;
-	if (!o.nm[d][r])
-		o.nm[d][r] = os_name(f, o);
 	for (u32 i = 0; i < o.nhl; i++)
 		if (o.hl[i].blk == b && o.hl[i].v == d && o.hl[i].res == r)
 			return;
-	if (o.nhl >= NIR_MAXN)
+	if (o.nhl >= OS_MAXHL)
 	{
 		f.oflow = 1;
 		return;
 	}
+	u32 src = OS_SRC_NAME;
+	if (f.n[d].op == OP_const)
+		src = OS_SRC_CONST;
+	else if (b < OS_VB && f.nb <= OS_VB)
+		for (u32 s = 0; s < S_GUEST_END && src == OS_SRC_NAME; s++)
+			if (o.in[b][s] == mk_val(d, r) && slot_inf(s).ty == res_ty(f.n[d], r))
+				src = s;
+	if (src == OS_SRC_NAME && !o.nm[d][r])
+		o.nm[d][r] = os_name(f, o);
 	os_ld& x = o.hl[o.nhl++];
 	x.blk = (u16)b;
 	x.v = (u16)d;
 	x.res = (u16)r;
 	x.ld = 0xFFFF;
+	x.src = (u16)src;
 }
 
 static opnd os_get(const os_st& o, opnd v, u32 b)
@@ -676,6 +763,7 @@ static void ossa_run(nfn& f, const jit_profile& p)
 	memset(o.phil, 0xFF, f.nn * sizeof(u16));
 	o.nhl = 0;
 	o.nnames = 0;
+	os_slots(f, o);
 	//phis : names , the pred stores are uses at the pred's end
 	for (u32 b = 0; b < f.nb; b++)
 		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
@@ -731,7 +819,12 @@ static void ossa_run(nfn& f, const jit_profile& p)
 			if (x.blk != b)
 				continue;
 			const irn& d = f.n[x.v];
-			x.ld = nb_add(f, OP_ld_slot, (u8)res_ty(d, x.res), mk_slot(o.nm[x.v][x.res]), 0, 0, 0, NIR_NOGI);
+			if (x.src == OS_SRC_CONST)
+				x.ld = nb_add(f, OP_const, d.ty, d.a[0], 0, 0, f.aux[x.v], NIR_NOGI);
+			else if (x.src != OS_SRC_NAME)
+				x.ld = nb_add(f, OP_ld_slot, (u8)res_ty(d, x.res), mk_slot(x.src), 0, 0, 0, NIR_NOGI);
+			else
+				x.ld = nb_add(f, OP_ld_slot, (u8)res_ty(d, x.res), mk_slot(o.nm[x.v][x.res]), 0, 0, 0, NIR_NOGI);
 		}
 		for (; i < e; i++)
 		{
@@ -767,6 +860,29 @@ static void ossa_run(nfn& f, const jit_profile& p)
 				for (u32 r = 0; r < 2; r++)
 					if (o.nm[id][r])
 						nb_add(f, OP_st_slot, (u8)res_ty(n, r), mk_slot(o.nm[id][r]), mk_val(id, r), 0, 0, f.gidx[id]);
+		}
+	}
+	nb_end(f);
+	//loads and constants that only crossed . blocks nothing leads to any more (a branch ctrack decided) : a branch to
+	//itself
+	cfg_build(f);
+	nir_count_uses(f);
+	nb_begin(f);
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		nb_at(f, (u16)b);
+		if (f.rpoi[b] == NIR_NOBLK)
+		{
+			f.b[b].succ[0] = (u16)b;
+			f.b[b].succ[1] = NIR_NOBLK;
+			nb_add(f, OP_br, T_NONE, mk_blk(b), 0, 0, 0, NIR_NOGI);
+			continue;
+		}
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+		{
+			u16 id = f.seq[i];
+			if (f.nuses[id] || (f.n[id].op != OP_ld_slot && f.n[id].op != OP_const))
+				nb_keep(f, id);
 		}
 	}
 	nb_end(f);

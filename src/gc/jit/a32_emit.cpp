@@ -243,6 +243,23 @@ static void slot_at(u32 s, u32* base, s32* ofs, bool* byte)
 	*ofs = a32_cofs(si.ofs);
 	*byte = si.ty == T_I1 || si.ty == T_I8;
 }
+//the dirty pins of node id's state map into the context (a cold tail that calls C before it leaves)
+void e_smap_st(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	if (f.smap[id] == NIR_NOSMAP)
+		return;
+	u32 p = f.smap[id];
+	for (u32 i = 0; i < f.pool[p]; i++)
+	{
+		u64 e = f.pool[p + 1 + i];
+		u32 base;
+		s32 ofs;
+		bool byte;
+		slot_at(sm_slot(e), &base, &ofs, &byte);
+		e_chk(E, e_ldst(*E.c, true, hr_cls(sm_loc(e)), hr_reg(sm_loc(e)), base, ofs, byte), "a slot out of reach", id);
+	}
+}
 //a site w/o a runtime (a32_emit_t , tests) . mode 1 : udf #0xA5n , n the kind . 2 : the test's trampoline frame :
 //[sp , #RT_FRAME] the return , +4 an evcall thunk , +8 an interp thunk . gblk nothing , an exit stores its pc (r = the
 //register , else ip = pc_k (kind 2) or npc (3)) and returns through the return word ; an evcall (5) / interp (1)
@@ -307,6 +324,8 @@ static u32 node_max(u32 op)
 	switch (op)
 	{
 	case OP_h_copy:
+	case OP_h_pinrd:
+	case OP_h_pinwr:
 	case OP_h_fill:
 	case OP_h_spill:
 	case OP_h_ldctx:
@@ -465,6 +484,18 @@ static void e_node(ectx& E, u32 id)
 		}
 		u64 v = okind(n.a[0]) == K_POOL ? f.pool[pool_idx(n.a[0])] : f.aux[id];
 		a_movk(c, dreg(f, id), (u32)v);
+		return;
+	}
+	case OP_h_pinrd:
+		return;
+	case OP_h_pinwr: {
+		u32 h = f.aux[id], s = hreg_of(f, n.a[1]);
+		if (hr_reg(h) == s)
+			return;
+		if (hr_cls(h) == A32C_G)
+			a_mov(c, hr_reg(h), a_reg(s));
+		else
+			a_vmov_dd(c, hr_reg(h), s);
 		return;
 	}
 	case OP_h_fill:

@@ -139,7 +139,10 @@ enum : u8
 	NF_NORC = 1 << 4,//G : the Rc cr update is dead (g dead flag elim)
 	NF_NOCA = 1 << 5,//G : the ca write is dead
 	NF_NOOV = 1 << 6,//G : the ov/so writes are dead
-	NF_FUSED = 1 << 7
+	NF_FUSED = 1 << 7,
+	//H : result 0 / 1 was given its register before ra (a pin's , pins.h ; ra keeps it) . the G only bits again
+	NF_PIN0 = NF_NOCA,
+	NF_PIN1 = NF_NOOV
 };
 
 //---- op rows ----
@@ -363,6 +366,20 @@ enum : u32
 };
 
 struct nir_arena;
+//a pinned slot (pins.h) : it lives in host register hr for the whole region , the context is stale while it is dirty
+#define NIR_MAXPIN 48
+enum : u8
+{
+	PF_WORD,//gprs , lr , ctr , flags , names : the value ; cr fields : the context's word (a byte per bit)
+	PF_F64//an fpr lane as f64
+	//(a lane kept as f32 : its own form , pinrd / pinwr / the flushes convert)
+};
+struct nir_pin
+{
+	u16 slot;
+	u8 hr, form;
+	u8 ty;//of its h_ldctx / h_stctx (a cr field : i32 , the word)
+};
 struct nfn
 {
 	u32 props;
@@ -395,6 +412,8 @@ struct nfn
 	u16* smap;
 	const struct hdesc* hd;
 	u16 nspill;
+	nir_pin pin[NIR_MAXPIN];
+	u16 npin;
 	//cfg (P_CFG) : reverse post order from block 0 , idom (NIR_NOBLK unreachable / entry) , rpo index per block
 	u16* rpo;
 	u16* idom;

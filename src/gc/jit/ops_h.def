@@ -11,6 +11,10 @@ HG(h_spill,    "#i16 * >",      OF_SIDE,                                        
 //guest slot <-> context (S_SYN names : the frame , rt.h RT_SYN_OFS) , ld_slot / st_slot (the value may be an imm)
 HG(h_ldctx,    "slot > *",      OF_SLOTR,                                               "- > r",    0)
 HG(h_stctx,    "slot * >",      OF_SLOTW | OF_SIDE,                                     "- r >",    0)
+//pinned slots (pins.h) , aux = the slot's register : pinrd , the value it holds now (no code : the result is in it) ,
+//pinwr , the slot is a1 from here (a move , nothing when a1 was computed there) . the context isn't touched
+HG(h_pinrd,    "slot > *",      0,                                                      "- > r",    0)
+HG(h_pinwr,    "slot * >",      OF_SIDE,                                                "- r >",    0)
 //guest block head , aux = its pc , gi its first insn : downcount test (timeout tail) , then the block's charge
 HG(h_gblk,     ">",             OF_SYNC | OF_TIME | OF_EXIT | OF_SIDE,                  "",         HF_WF)
 //one guest insn by the interpreter , aux = the word , gi = the insn (state flushed before , OF_SYNC)

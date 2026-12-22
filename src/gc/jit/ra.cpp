@@ -198,7 +198,7 @@ bool ra_gwrite(u32 op)
 	u32 fl = kOps[op].fl;
 	if (fl & OF_CALL)
 		return true;
-	return (fl & OF_SIDE) && op != OP_h_gblk && op != OP_h_spill && op != OP_h_stctx;
+	return (fl & OF_SIDE) && op != OP_h_gblk && op != OP_h_spill && op != OP_h_stctx && op != OP_h_pinwr;
 }
 
 //rows w/o side effects that can go when their value has no use left
@@ -686,13 +686,17 @@ static void ra_node(rstate& S, u32 id)
 			}
 		}
 	//kills (the values first seen here) , the use chains , Belady's previous reference
+	//(a pin's value has its register all along : no use after the node chained yet)
+	bool nouse[3] = { false, false, false };
+	for (u32 i = 0; i < o.na; i++)
+		nouse[i] = okind(n.a[i]) == K_VAL && S.head[vx_of(n.a[i])] == RA_NO;
 	for (u32 i = 0; i < o.na; i++)
 	{
 		opnd a = n.a[i];
 		if (okind(a) != K_VAL)
 			continue;
 		u32 vx = vx_of(a);
-		bool kill = false;
+		bool kill = nouse[i];
 		for (u32 j = 0; j < nfresh; j++)
 			kill |= fresh[j] == vx;
 		n.a[i] = kill ? a | OV_KILL : a & ~OV_KILL;
@@ -845,7 +849,11 @@ bool ra_run(nfn& f, const hdesc& d)
 	for (u32 i = 0; i < f.nseq; i++)
 	{
 		u32 id = f.seq[i];
-		f.hreg[id][0] = f.hreg[id][1] = HR_NONE;
+		//(a pin's register stays , pins.h)
+		if (!(f.n[id].fl & NF_PIN0))
+			f.hreg[id][0] = HR_NONE;
+		if (!(f.n[id].fl & NF_PIN1))
+			f.hreg[id][1] = HR_NONE;
 		for (u32 k = 0; k < 3; k++)
 			if (okind(f.n[id].a[k]) == K_VAL)
 				f.n[id].a[k] &= ~OV_KILL;

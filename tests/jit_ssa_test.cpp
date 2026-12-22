@@ -19,6 +19,10 @@
 #include "gc/jit/passes.h"
 #include "gc/jit/irint.h"
 #include "gc/jit/cpu_irint.h"
+#include "gc/jit/jit.h"
+#include "gc/jit/rt.h"
+#include "gc/jit/pins.h"
+#include "gc/jit/jit_hint.h"
 #include <cfenv>
 
 static int fails;
@@ -756,3 +760,195 @@ static int t_jit_ssa()
 	return fails;
 }
 UNIT_TEST(jit_ssa, t_jit_ssa);
+
+//---- jit_region : tier 2 (kJitA32Rgn , pins.h) ----
+//the same random programs as regions of the a32 back end . every host : lowered w/ the validators after every pass (pins
+//and ra_validate's pin checks) and emitted . where translated code runs (A32) : one region (its loops , side exits ,
+//events at any of its block heads) from the state against the interpreter up to the same cycle (--fp exact) , against
+//tier 1's blocks w/ --fp fast (the fpr lanes are pinned then , and the interpreter isn't bit exact to it)
+bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode);
+
+static bool rg_lower(bool print)
+{
+	static rt_bld B;
+	static u8 code[512 * 1024];
+	nfn* f = 0;
+	bool ok = jit_lower(kJitA32Rgn, C()->pc, 0, &f, err, sizeof(err));
+	if (ok)
+	{
+		memset(&B, 0, sizeof(B));
+		cb_init(B.cb, code, sizeof(code), 0x10000000);
+		B.f = f;
+		ok = a32_emit_t(*f, B, 1) && !B.cb.oflow;
+		if (!ok)
+			snprintf(err, sizeof(err), "emit : %s", f->fail ? nir_fail_msg(*f) : "?");
+	}
+	if (!ok && print)
+		printf("  jit_region : %s\n", err);
+	return ok;
+}
+
+#if NGC_JIT_A32
+static u32 rg_ev, rg_done;
+//tier 1 blocks while scyc < lim
+static bool tier1_to(u64 lim)
+{
+	gc_context* c = C();
+	while (c->scyc < lim)
+	{
+		if (g_fetch32(c->pc) == I_B_SELF)
+		{
+			c->npc = c->pc;
+			c->scyc += 1;
+			continue;
+		}
+		if (!jit_compile(kJitA32, c->pc, 0, err, sizeof(err)))
+			return false;
+		u32 ek = 0, why = rt_step(&ek);
+		if (why == RT_TIME)
+			break;
+		if (why != RT_DONE && why != RT_EXIT)
+			return false;
+	}
+	return true;
+}
+static bool rg_run(bool fast, bool print)
+{
+	put(s0);
+	rt_flush();
+	if (!jit_compile(kJitA32Rgn, C()->pc, 0, err, sizeof(err)))
+	{
+		if (print)
+			printf("  jit_region : %s\n", err);
+		return false;
+	}
+	u32 ek = 0, why = rt_step(&ek);
+	if (why == RT_TIME)
+		rg_ev++;
+	else if (why == RT_DONE || why == RT_EXIT)
+		rg_done++;
+	else
+	{
+		if (print)
+			printf("  jit_region : rt_step %u\n", why);
+		return false;
+	}
+	u64 end = C()->scyc;
+	take(s2);
+	put(s0);
+	rt_flush();
+	if (!fast)
+		interp_to(end);
+	else if (!tier1_to(end))
+	{
+		if (print)
+			printf("  jit_region : tier 1 : %s\n", err);
+		return false;
+	}
+	take(s1);
+	u32 d = diff(s1, s2, print, !gdead_strict && why == RT_TIME);
+	put(s0);
+	return d == 0;
+}
+//a region's code changed past its entry's block : rt_inval drops it
+static void rg_smc()
+{
+	//loop: addi r3,r3,1 ; bt 2 , +16 ; addi r4,r4,1 ; bdnz loop ; b . ; nop ; nop ; addi r5,r5,1 ; b loop
+	static const u32 code[] = { 0x38630001, 0x41820020, 0x38840001, 0x4200FFF4, I_B_SELF, 0x60000000, 0x60000000, 0x60000000, 0x60000000, 0x38A50001, 0x4BFFFFD8 };
+	fz_prog_state();
+	put_code(PC0, code, 11);
+	rt_flush();
+	CHECK(jit_compile(kJitA32Rgn, PC0, 0, err, sizeof(err)));
+	jblock* b = rt_lookup(PC0, C()->mtag);
+	CHECK(b && b->rgn && b->ng >= 6);
+	rt_inval(PC0 & 0x01FFFFFF, 44);
+	CHECK(rt_lookup(PC0, C()->mtag) == b);
+	g_w32((PC0 & 0x01FFFFFF) + 9 * 4, 0x38A50002);
+	rt_inval((PC0 & 0x01FFFFFF) + 9 * 4, 4);
+	CHECK(rt_lookup(PC0, C()->mtag) == 0 && b && b->dead);
+	rt_flush();
+}
+#endif
+
+static u32 rg_fuzz(u32 iters, bool fast)
+{
+	static u32 w[256];
+	u32 bad = 0, rep = 0;
+	jit_fp_fast = fast;
+	for (u32 it = 0; it < iters; it++)
+	{
+		fz_prog_state();
+		//(0xC : ram outside the fastmem window , the slow path in the middle of a region)
+		if (fz_rnd() % 4 == 0)
+			C()->gpr[28 + fz_rnd() % 4] += 0x40000000;
+		if (it & 1)
+			C()->snext = C()->scyc + 1 + fz_rnd() % 48;
+		u32 n = gen_prog(w);
+		put_code(PC0, w, n);
+		take(s0);
+		//(the hints of the program before : the pcs are the same)
+		if (it % 3)
+			hint_clear();
+		bool ok = rg_lower(rep < 3);
+#if NGC_JIT_A32
+		if (ok && rt_ready())
+			ok = rg_run(fast, rep < 3);
+#endif
+		if (ok)
+			continue;
+		bad++;
+		if (rep++ >= 3)
+			continue;
+		printf("  jit_region %s (it %u , snext +%llu) :", fast ? "fast" : "exact", it, (unsigned long long)(C()->snext - C()->scyc));
+		for (u32 k = 0; k < n; k++)
+			printf(" %08X", w[k]);
+		printf("\n");
+		if (rep == 1)
+		{
+			jit_dbg o = jit_debug;
+			snprintf(jit_debug.dump, sizeof(jit_debug.dump), "ossa,pins,ra");
+			rg_lower(false);
+			jit_debug = o;
+		}
+		put(s0);
+	}
+	return bad;
+}
+
+static int t_jit_region()
+{
+	fails = 0;
+	lift_init();
+	build_pool();
+	bool of = jit_fp_fast;
+	jit_dbg o = jit_debug;
+	jit_debug.validate = true;
+	bool mine = !rt_ready() && rt_init();
+	memset(&pin_st, 0, sizeof(pin_st));
+	const char* e = getenv("NGC_FUZZ_ITERS");
+	u32 it = e ? (u32)atoi(e) : 1500;
+#if NGC_JIT_A32
+	if (rt_ready())
+		rg_smc();
+#endif
+	gdead_strict = true;
+	u32 bad = rg_fuzz(it, false);
+	bad += rg_fuzz(it, true);
+	gdead_strict = false;
+	bad += rg_fuzz(it / 3, false);
+	bad += rg_fuzz(it / 3, true);
+	jit_debug = o;
+	jit_fp_fast = of;
+	printf("jit_region : %llu regions , %llu pins , %llu loads , %llu stores , %llu moves , %llu joined , %llu copies", (unsigned long long)pin_st.regions, (unsigned long long)pin_st.pins, (unsigned long long)pin_st.loads, (unsigned long long)pin_st.flushes, (unsigned long long)pin_st.moves, (unsigned long long)pin_st.joined, (unsigned long long)pin_st.copies);
+#if NGC_JIT_A32
+	printf(" , %u left , %u events , %llu slow accesses", rg_done, rg_ev, (unsigned long long)rt_st.fm_faults);
+#endif
+	printf(" , %u mismatches\n", bad);
+	fails += bad;
+	hint_clear();
+	if (mine)
+		rt_term();
+	gc_reset(0x80003100);
+	return fails;
+}
+UNIT_TEST(jit_region, t_jit_region);

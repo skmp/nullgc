@@ -19,7 +19,8 @@
 //           slot S (aux SSA_PHI_HOME | S) is S : ld_slot S at the block head (the ssa module keeps the context
 //           canonical at block boundaries) ; other phis get a synthetic name (S_SYN0+) , stored in each pred before
 //           its terminator . every other cross block value gets a synthetic name : st_slot right after its def ,
-//           one ld_slot at the head of each block that uses it . no cross block K_VAL afterwards (the validator
+//           one ld_slot at the head of each block that uses it (not when a guest slot holds that value at that head :
+//           the slot is loaded ; an M const is made again) . no cross block K_VAL afterwards (the validator
 //           checks) . not in the irint profiles (the jit pipelines take it) , tests run it
 #include "pass.h"
 

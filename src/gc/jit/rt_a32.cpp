@@ -2,7 +2,8 @@
 //module . r11 = mem_base , r10 = dc (ctx.dc is only right around C calls : the stubs and the timed sites store it
 //first and reload it after , C may move it) , sp = the frame (8 aligned , nothing below it is used)
 //
-//h_gblk     cmp r10,#0 ; ble tail ; sub r10,r10,#blen      tail : str lr,[sp,#SAVE_LR] ; bl s_time ; .word gpc , smap
+//h_gblk     subs r10,r10,#blen ; ble tail      tail : adds r10,r10,#blen ; subgt r10,r10,#blen ; bgt back ;
+//           str lr,[sp,#SAVE_LR] ; bl s_time ; .word gpc , smap
 //h_exit     [add r10,r10,#rem] ; bl s_link ; .word gpc , kind | blk << 8          (linked : b <block>)
 //h_exit_npc ldr ip,[r11,#npc] ; str ip,[r11,#pc] ; [add r10] ; mov r0,#kind ; b s_disp
 //h_exit_ind str r,[r11,#pc] ; [add r10] ; mov r0,#kind ; b s_disp
@@ -59,9 +60,22 @@ void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm)
 		for (u32 i = 0; i <= n; i++)
 			rt.sm[rt.nsm++] = f.pool[sm + i];
 	}
-	a_cmp(b.cb, A32_DC, a_imm(0));
-	u32 at = a_b_fwd(b.cb, AC_LE);
-	dc_add(b.cb, AD_SUB, blen);
+	//new = old - blen > 0 : there was time (old > blen) . else the tail looks (rt_host_tails) : old > 0 goes on after
+	//the branch
+	u32 at;
+	if (a32_modimm(blen) >= 0)
+	{
+		a_dp_i(b.cb, AD_SUB, 1, A32_DC, A32_DC, blen);
+		at = a_b_fwd(b.cb, AC_LE);
+	}
+	else
+	{
+		a_cmp(b.cb, A32_DC, a_imm(0));
+		at = a_b_fwd(b.cb, AC_LE);
+		dc_add(b.cb, AD_SUB, blen);
+		blen = 0;
+	}
+	b.tail[b.ntail].a2 = blen;
 	b.tail[b.ntail].at = at;
 	b.tail[b.ntail].kind = RT_TK_TIME;
 	b.tail[b.ntail].a0 = gpc;
@@ -482,6 +496,13 @@ void rt_host_tails(rt_bld& b)
 		a_bind(b.cb, b.tail[i].at);
 		if (b.tail[i].kind == RT_TK_TIME)
 		{
+			//the charge back , time left after all : on (ip isn't live at a block head)
+			if (b.tail[i].a2)
+			{
+				a_dp_i(b.cb, AD_ADD, 1, A32_DC, A32_DC, b.tail[i].a2);
+				a_dp_i(b.cb, AD_SUB, 0, A32_DC, A32_DC, b.tail[i].a2, AC_GT);
+				a_b(b.cb, b.cb.at + b.tail[i].at + 4, AC_GT);
+			}
 			a_str(b.cb, A_LR, A_SP, RT_A32_SAVE_LR);
 			a_bl(b.cb, (u64)(uintptr_t)rt.s_time);
 			cb_u32(b.cb, b.tail[i].a0);

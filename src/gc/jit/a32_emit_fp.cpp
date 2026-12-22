@@ -836,6 +836,7 @@ void a32_emit_fp_tail(ectx& E, u32 i)
 	{
 		//al4 : the evcall site (raises , leaves)
 		u32 ea = ro(f, f.n[id].a[0]);
+		e_smap_st(E, id);
 		if (ea != A_R0)
 			a_mov(c, A_R0, a_reg(ea));
 		if (E.tmode)

@@ -154,6 +154,7 @@ enum : u32
 {
 	SMK_REG,//loc = hreg
 	SMK_SPILL,//loc = spill slot
+	SMK_WORD,//loc = hreg , it holds the context's 32 bit word (a pinned cr field)
 	SMK_HOME//in the context (written back) , listed for the validator only
 };
 static INLINE u64 sm_ent(u32 slot, u32 kind, u32 loc)

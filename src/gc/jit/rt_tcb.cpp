@@ -146,6 +146,7 @@ bool rt_init()
 	//---- fastmem ----
 	rt.fm = (rt_fm*)map_rw((u64)sizeof(rt_fm) * RT_MAXFM);
 	rt.nfm = 0;
+	rt.nrgn = 0;
 	if (!rt.tab || !rt.blk || !rt.rec || !rt.lnk || !rt.wd || !rt.site || !rt.sm || !rt.fm)
 	{
 		ngc_log("rt: no memory for the tables");

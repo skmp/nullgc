@@ -314,6 +314,17 @@ static u32 s_cmpcc(sctx& S, opnd a, opnd b, u32 cc, u32 ty)
 	return cc;
 }
 
+static INLINE bool cr_slot(u32 s)
+{
+	return s >= S_CR && s < S_CR + 8;
+}
+//cr4 M operand c is a field as loaded : the context's word (a byte per bit) , else 0
+static opnd cr_word(sctx& S, opnd c)
+{
+	const irn* x = m_def(S, c);
+	return x && x->op == OP_ld_slot && cr_slot(slot_of(x->a[0])) ? S.map[val_id(c)][1] : (opnd)0;
+}
+
 //the condition (flags + cc) under which i1 M operand c is 1 , CC_K | value for constants
 static u32 s_cond(sctx& S, opnd c);
 static u32 s_cond_val(sctx& S, opnd c)
@@ -344,6 +355,11 @@ static u32 s_cond(sctx& S, opnd c)
 		}
 		if (isk(S, d->a[0]))
 			return CC_K | ((kval(S, d->a[0], T_CR4) >> (3 - k)) & 1);
+		if (opnd w = cr_word(S, d->a[0]))
+		{
+			s_cmp(S, OP_a32_tst, T_I32, w, mk_imm(1 << (8 * k)));
+			return AC_NE;
+		}
 		//a bit test : eq / ne only (tst's V / C aren't a compare's)
 		opnd h = s_op(S, d->a[0]);
 		s_cmp(S, OP_a32_tst, T_CR4, h, mk_imm(8 >> k));
@@ -384,18 +400,14 @@ static bool sel_copy(sctx& S, u32 id, const irn& n)
 	s_def(S, id, 0, s_reg(S, n.a[0], n.ty));
 	return true;
 }
-static INLINE bool cr_slot(u32 s)
-{
-	return s >= S_CR && s < S_CR + 8;
-}
 static bool sel_ld_slot(sctx& S, u32 id, const irn& n)
 {
 	u32 s = slot_of(n.a[0]);
 	if (cr_slot(s))
 	{
-		//the field's word , packed
-		opnd w = vo(s_add(S, OP_h_ldctx, T_I32, n.a[0], 0, 0, 0));
-		s_def(S, id, 0, s_op1(S, OP_a32_crpack, T_CR4, w));
+		//the field's word , packed when a use wants the nibble (its bits are tested in the word)
+		S.map[id][1] = vo(s_add(S, OP_h_ldctx, T_I32, n.a[0], 0, 0, 0));
+		S.dfr[id] = 1;
 		return true;
 	}
 	s_def(S, id, 0, vo(s_add(S, OP_h_ldctx, n.ty, n.a[0], 0, 0, 0)));
@@ -449,6 +461,8 @@ static bool sel_st_slot(sctx& S, u32 id, const irn& n)
 	}
 	else if (d && (d->op == OP_cmp4s || d->op == OP_cmp4u))
 		w = s_crcmp(S, *d, true);
+	else if (cr_word(S, n.a[1]))
+		w = cr_word(S, n.a[1]);
 	else
 		w = s_op1(S, OP_a32_crunpk, T_I32, s_op(S, n.a[1]));
 	s_add(S, OP_h_stctx, T_I32, n.a[0], w, 0, 0);
@@ -916,6 +930,9 @@ static void s_mat(sctx& S, u32 id)
 	S.dfr[id] = 0;
 	switch (d.op)
 	{
+	case OP_ld_slot:
+		s_def(S, id, 0, s_op1(S, OP_a32_crpack, T_CR4, S.map[id][1]));
+		return;
 	case OP_cmp4s:
 	case OP_cmp4u:
 		s_def(S, id, 0, s_crcmp(S, d, false));
@@ -970,6 +987,11 @@ static void s_mat(sctx& S, u32 id)
 				return;
 			}
 			//a bit of a cr4 register : ubfx (no flags)
+			if (!cmp && cr_word(S, d.a[0]))
+			{
+				s_def(S, id, 0, s_ubfx(S, T_I1, cr_word(S, d.a[0]), 8 * k, 1));
+				return;
+			}
 			if (!cmp && !isk(S, d.a[0]))
 			{
 				s_def(S, id, 0, s_ubfx(S, T_I1, s_op(S, d.a[0]), 3 - k, 1));

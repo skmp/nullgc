@@ -3,6 +3,7 @@
 #include "passes.h"
 #include "region.h"
 #include "ra.h"
+#include "pins.h"
 #include "x64.h"
 #include "a32.h"
 #include "rt.h"
@@ -29,6 +30,10 @@ static void a32_stats_print()
 	ngc_log_f("jit_cpu_term", "jit : a32 %llu M nodes , %llu evcalls , %llu fused compares , %llu shift pairs , %llu blocks , %llu body insns , %llu pool words", (unsigned long long)a32_st.sel_nodes, (unsigned long long)a32_st.evcalls, (unsigned long long)a32_st.fused, (unsigned long long)a32_st.peep, (unsigned long long)a32_st.blocks, (unsigned long long)a32_st.insns, (unsigned long long)a32_st.pool);
 }
 const jit_target kJitA32 = { "a32", &kA32, &kJitA32Prof, a32_emit, a32_stats_print };
+//tier 2 : regions (irint_full's shape) w/ registers across the blocks (pins.h)
+static const jit_pass* const pipe_a32r[] = { &P_gdead, &P_lift, &P_ctrack, &P_dce, &P_ossa, &P_a32_legal, &P_a32_sel, &P_pins, &P_ra, &P_a32_peep };
+const jit_profile kJitA32RgnProf = { "jit_a32_rgn", 255, 16, true, true, false, false, 2, pipe_a32r, (u8)(sizeof(pipe_a32r) / sizeof(pipe_a32r[0])), true };
+const jit_target kJitA32Rgn = { "a32", &kA32, &kJitA32RgnProf, a32_emit, a32_stats_print };
 
 const jit_target& jit_host()
 {
@@ -36,6 +41,15 @@ const jit_target& jit_host()
 	return kJitA32;
 #else
 	return kJitX64;
+#endif
+}
+
+const jit_target* jit_host_rgn()
+{
+#if NGC_JIT_A32
+	return &kJitA32Rgn;
+#else
+	return 0;
 #endif
 }
 
@@ -87,7 +101,7 @@ jblock* jit_compile(const jit_target& t, u32 pc, u32 rfl, char* err, u32 errcap)
 		snprintf(err, errcap, "rt: not ready");
 	else if (!rt_begin(b, *f, rfl))
 		snprintf(err, errcap, "rt: no room in the tcb");
-	else if (!t.emit(*f, b))
+	else if (b.rgn = t.prof->max_blocks > 1, !t.emit(*f, b))
 	{
 		snprintf(err, errcap, "emit: %s", f->fail ? nir_fail_msg(*f) : "failed");
 		rt_abort(b);
