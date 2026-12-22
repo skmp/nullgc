@@ -134,8 +134,9 @@ uintptr_t rt_c_fmslow(u8* frame)
 	if (s.kind & FM_LD)
 		R[s.val] = (u32)(v[0] & r.rm);
 	R[A32_DC] = (u32)c->dc;
-	//only accesses outside ram hint (a ram fault would be a mode that protects ram , design sec. 15.3)
-	if (mem_ram_pa(ea, s.kind & 15) == 0xFFFFFFFF)
+	//accesses outside ram , and 0xC / 0x4 (the 2 gb window's unmapped half) , hint (a fault in 0x0 / 0x8 ram would be a
+	//mode that protects ram , design sec. 15.3)
+	if (mem_ram_pa(ea, s.kind & 15) == 0xFFFFFFFF || (ea & 0x40000000))
 	{
 		jblock& b = rt.blk[r.blk];
 		if (b.dead)

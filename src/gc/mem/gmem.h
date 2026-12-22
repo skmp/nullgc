@@ -12,13 +12,17 @@
 #define RAM_SIZE (24*1024*1024)
 #define RAM_MASK ((32*1024*1024)-1)
 
-//gc physical space , reserved as one window when the host can (fastmem) . A32 jit hosts : 1 gb (the jit folds an ea
-//w/ bic #0xC0000000 , design sec. 15.1) , w/ a guard below it (an access at pa 0x3FFFFFFF of up to 8 bytes reaches
-//under the window) . the window maps ram only , the rest is PROT_NONE
+//gc physical space , reserved as one window when the host can (fastmem) . A32 jit hosts : 2 gb , ea
+//w/o its top bit (gmem_ea_mask , a bic in the jit , design sec. 15.1) : 0x0 / 0x8 in the low gb , 0x4 / 0xC in the high
+//one (unmapped : the slow path knows the uncached segment) ; 1 gb when 2 aren't free in one piece , ea w/o its top two
+//bits , 0xC is 0x8 then . a guard below it (an access at its last pa of up to 8 bytes reaches under the window) . the
+//window maps ram only , the rest is PROT_NONE
 #if defined(__arm__) && !defined(__aarch64__) && NGC_FASTMEM_WINDOW
-#define GMEM_WINDOW_SIZE (1024u*1024*1024)
+#define GMEM_WINDOW_SIZE (2048u*1024*1024)
+#define GMEM_WINDOW_MIN (1024u*1024*1024)
 #else
 #define GMEM_WINDOW_SIZE (512u*1024*1024)
+#define GMEM_WINDOW_MIN GMEM_WINDOW_SIZE
 #endif
 #define GMEM_GUARD (64*1024)
 
@@ -235,3 +239,5 @@ void gmem_term();
 //true if the window got reserved (else just ram + context) , its size (0 : none)
 bool gmem_has_window();
 u32 gmem_window_size();
+//the ea bits fastmem drops (A32) : ea & ~mask = the window offset
+u32 gmem_ea_mask();

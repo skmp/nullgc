@@ -171,7 +171,7 @@ static void t_window()
 	CHECK(map_perms(win_byte(RAM_SIZE - 1), pr) && pr[0] == 'r' && pr[1] == 'w');
 	CHECK(map_perms(gc_ctx(), pr) && pr[0] == 'r' && pr[1] == 'w');
 	//efb , mmio , the end of the window : reserved , PROT_NONE
-	static const u32 none_pa[] = { RAM_SIZE, 0x08000000, 0x0C008000, GMEM_WINDOW_SIZE - 1 };
+	const u32 none_pa[] = { RAM_SIZE, 0x08000000, 0x0C008000, gmem_window_size() - 1 };
 	for (u32 i = 0; i < sizeof(none_pa) / sizeof(none_pa[0]); i++)
 	{
 		bool ok = map_perms(win_byte(none_pa[i]), pr);
@@ -179,12 +179,14 @@ static void t_window()
 		if (!ok || strncmp(pr, "---", 3) != 0)
 			printf("  window pa %08X : %s\n", none_pa[i], ok ? pr : "unmapped");
 	}
-	CHECK(gmem_window_size() == GMEM_WINDOW_SIZE);
+	//2 gb of a 3 gb address space may not be free in one piece : half
+	u32 win = gmem_window_size();
+	CHECK(win == GMEM_WINDOW_SIZE || win == GMEM_WINDOW_MIN);
 #if !HOST_BIG_ENDIAN
 	//the guard under the window (an 8 byte access at its last pa reaches 7 bytes past it) , and no pa of the window
-	//reaches the context (fastmem's ea fold : any pa < GMEM_WINDOW_SIZE)
-	CHECK(map_perms(win_byte(GMEM_WINDOW_SIZE - 1) - 8, pr) && strncmp(pr, "---", 3) == 0);
-	CHECK(map_perms(win_byte(GMEM_WINDOW_SIZE - 1) - GMEM_GUARD + 8, pr) && strncmp(pr, "---", 3) == 0);
+	//reaches the context (fastmem's ea fold : any pa < its size)
+	CHECK(map_perms(win_byte(win - 1) - 8, pr) && strncmp(pr, "---", 3) == 0);
+	CHECK(map_perms(win_byte(win - 1) - GMEM_GUARD + 8, pr) && strncmp(pr, "---", 3) == 0);
 	CHECK(win_byte(0) < (u8*)gc_ctx());
 #endif
 #endif

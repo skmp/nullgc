@@ -60,6 +60,19 @@ static u32 count_ops(const nfn& f, u32 op)
 		n += f.n[f.seq[i]].op == op;
 	return n;
 }
+//a full hint table : a bump still sticks (rt_c_fmslow retires on it)
+static void t_hint_full()
+{
+	u32 bad = 0;
+	hint_clear();
+	for (u32 i = 0; i < 20000; i++)
+	{
+		u32 pc = P0 + 0x100000 + 4 * i, k = i % 3 ? HINT_FPX : HINT_SLOWMEM;
+		bad += hint_bump(pc, k) != 1 || !hint_has(pc, k);
+	}
+	CHECK(bad == 0);
+	hint_clear();
+}
 static void t_sel()
 {
 	static const u32 w[] = { LWZ(3, 4, 0), STW(3, 4, 4), LHZ(5, 4, 8), LHA(6, 4, 10), LBZ(7, 4, 12), STH(5, 4, 14), STB(7, 4, 16), I_B_SELF };
@@ -321,6 +334,8 @@ static void t_run()
 		static runst a, b;
 		memset(&a, 0, sizeof(a));
 		memset(&b, 0, sizeof(b));
+		//0xC ram : the 2 gb window's unmapped half
+		bool xf = x.faults || ((x.base & 0x40000000) && gmem_window_size() >= 0x80000000u);
 		prog(GetInterpreter(), x.w, x.n, x.base, x.r6, x.r7, a);
 		u64 f0 = rt_st.fm_faults, e0 = rt_st.fm_emitted;
 		prog(jt, x.w, x.n, x.base, x.r6, x.r7, b);
@@ -329,11 +344,11 @@ static void t_run()
 		if (rt_fm_on)
 		{
 			CHECK(rt_st.fm_emitted > e0);
-			CHECK((d1 != 0) == (x.faults != 0));
+			CHECK((d1 != 0) == xf);
 		}
 		//twice w/o a reset in between : the faulting sites got hinted , their blocks retired , the second run is the
 		//check form there (no new faults)
-		if (x.faults && rt_fm_on)
+		if (xf && rt_fm_on)
 		{
 			static runst a2, b2;
 			memset(&a2, 0, sizeof(a2));
@@ -390,7 +405,7 @@ static void t_resume()
 		a_vmov_drr(c, 20, A_R2, A_R3);
 		a_cmp(c, A_R5, a_reg(eq ? A_R5 : A_R8));
 		//the fm row : bic ip , r4 ; sub ip , r11 , ip ; ldrh r6 , [ip , #2]
-		a_bic(c, A32_IP, A_R4, a_imm(0xC0000000));
+		a_bic(c, A32_IP, A_R4, a_imm(gmem_ea_mask()));
 		a_sub(c, A32_IP, A32_BASE, a_reg(A32_IP));
 		rt_a32_fmsite(bld, OP_ld16, 0, T_I32, 0, 2, A_R4, A_R6, 2, true);
 		a_ldrh(c, A_R6, A32_IP, 2);
@@ -463,6 +478,7 @@ static int t_fm()
 	fails = 0;
 	if (!ar)
 		ar = nir_arena_new();
+	t_hint_full();
 	t_sel();
 	t_ra();
 #if NGC_JIT_HOST && NGC_JIT_A32
