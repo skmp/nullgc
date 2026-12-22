@@ -31,7 +31,8 @@ class CommandLineTests(Sandbox):
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
-            "--cpu", "jit", "--idle-skip", "normal", "--speed-log", "5",
+            "--cpu", "jit", "--idle-skip", "normal", "--smc", "flush",
+            "--disc-speed", "16", "--speed-log", "5",
             "--disc", GAME])
 
     def test_idle_skip(self):
@@ -39,6 +40,14 @@ class CommandLineTests(Sandbox):
         self.assertEqual(cmd[cmd.index("--idle-skip") + 1], "aggressive")
         cmd = L.nullgc_command(self.view(CPU_OPT="interp"), GAME, "75", 1)
         self.assertNotIn("--idle-skip", cmd)
+
+    def test_smc_and_disc_speed(self):
+        cmd = L.nullgc_command(self.view(SMC_OPT="none", DISC_OPT="1"), GAME,
+                               "75", 1)
+        self.assertEqual(cmd[cmd.index("--smc") + 1], "none")
+        self.assertEqual(cmd[cmd.index("--disc-speed") + 1], "1")
+        cmd = L.nullgc_command(self.view(CPU_OPT="irint"), GAME, "75", 1)
+        self.assertNotIn("--smc", cmd)
 
     def test_inline_and_irint(self):
         cmd = L.nullgc_command(self.view(GX_OPT="inline", CPU_OPT="irint"),

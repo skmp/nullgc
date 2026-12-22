@@ -206,6 +206,13 @@ CPU_OPT = Option("CPU Core", "Cpu",
 IDLE_OPT = Option("Idle Skip", "IdleSkip",
                   [("normal", "Normal"), ("aggressive", "Aggressive"),
                    ("off", "Off")], "normal")
+# when the jit looks for changed guest code (nullGC --smc)
+SMC_OPT = Option("Code Checks", "Smc",
+                 [("flush", "On Flush"), ("full", "Full"), ("none", "None")],
+                 "flush")
+# times the real drive's speed (nullGC --disc-speed)
+DISC_OPT = Option("Disc Speed", "DiscSpeed",
+                  [("16", "Fast"), ("1", "Real")], "16")
 GX_OPT = Option("GX Thread", "GxThread",
                 [("threaded", "Threaded"), ("inline", "Inline")], "threaded")
 PADS_OPT = Option("Controllers", "Pads",
@@ -220,7 +227,8 @@ CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
                            [("base", "Normal"), ("oc", "Overclock")], "base")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
-ALL_OPTIONS = [CPU_OPT, IDLE_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT, GRAM_OPT,
+ALL_OPTIONS = [CPU_OPT, IDLE_OPT, SMC_OPT, DISC_OPT, GX_OPT, PADS_OPT,
+               OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, STATS_OPT]
 
 
@@ -1858,7 +1866,8 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     game_scope = cfg._game is not None
     rows = [("launch",)] if launch else []
     rows += [("back",), ("header", "nullGC"), ("opt", CPU_OPT),
-             ("opt", IDLE_OPT), ("opt", GX_OPT), ("header", "Controllers"), ("opt", PADS_OPT)]
+             ("opt", IDLE_OPT), ("opt", SMC_OPT),
+             ("opt", DISC_OPT), ("opt", GX_OPT), ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
@@ -2271,6 +2280,9 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if CPU_OPT.current(view) != "interp":
         cmd += ["--cpu", CPU_OPT.current(view),
                 "--idle-skip", IDLE_OPT.current(view)]
+    if CPU_OPT.current(view) == "jit":
+        cmd += ["--smc", SMC_OPT.current(view)]
+    cmd += ["--disc-speed", DISC_OPT.current(view)]
     # window is nullGC's default on the board when mem_wc.ko can (else it
     # says why and mirrors)
     if GRAM_OPT.current(view) == "mirror":
