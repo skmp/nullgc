@@ -592,11 +592,150 @@ static void e_fpx1i(ectx& E, u32 id)
 	E.cold[ci].back = c.len;
 }
 
+//---- --fp fast ----
+static void to_single(cbuf& c, u32 d)
+{
+	a_vcvt_sd(c, S14, DX);
+	a_vcvt_ds(c, d, S14);
+}
+static u64 pow2_bits(s32 e)
+{
+	return (u64)(u32)(1023 + e) << 52;
+}
+static void e_ff(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	const u32 x = f.aux[id];
+	const u32 A = ro(f, n.a[0]), B = n.a[1] ? ro(f, n.a[1]) : 0, C = n.a[2] ? ro(f, n.a[2]) : 0;
+	const u32 R = hr_reg(rres(f, id, 0));
+	switch (n.op)
+	{
+	case OP_a32_ff2: {
+		static void (*const op[4])(cbuf&, u32, u32, u32, u32) = { a_vadd, a_vsub, a_vmul, a_vdiv };
+		op[x & 3](c, (x & 4) ? R : DX, A, B, AC_AL);
+		if (!(x & 4))
+			to_single(c, R);
+		return;
+	}
+	case OP_a32_ff3:
+		a_vmul(c, DX, A, B);
+		if (x & 1)
+			a_vsub(c, DX, DX, C);
+		else
+			a_vadd(c, DX, DX, C);
+		if (x & 2)
+			a_vneg(c, DX, DX);
+		if (x & 4)
+			a_vmov_dd(c, R, DX);
+		else
+			to_single(c, R);
+		return;
+	case OP_a32_ff1:
+		if (!x)
+			a_vmov_dd(c, DX, A);
+		else
+		{
+			e_chk(E, ap_vldr(c, E.pool, DX, pow2_bits(0)), "an fp constant", id);
+			if (x == 1)
+				a_vdiv(c, DX, DX, A);
+			else
+			{
+				a_vsqrt(c, D7, A);
+				a_vdiv(c, DX, DX, D7);
+			}
+		}
+		if (x == 2)
+			a_vmov_dd(c, R, DX);
+		else
+			to_single(c, R);
+		return;
+	case OP_a32_ffsel:
+		a_vcmpz(c, A);
+		fl_flags(c);
+		if (R == B)
+			a_vmov_dd(c, R, C, AC_LT);
+		else
+		{
+			if (R != C)
+				a_vmov_dd(c, R, C);
+			a_vmov_dd(c, R, B, AC_GE);
+		}
+		return;
+	case OP_a32_ffcmp:
+		a_vcmp(c, A, B);
+		fl_flags(c);
+		a_mov(c, R, a_imm(2));
+		a_mov(c, R, a_imm(8), AC_MI);
+		a_mov(c, R, a_imm(4), AC_GT);
+		a_mov(c, R, a_imm(1), AC_VS);
+		return;
+	case OP_a32_ffctiw:
+		a_vcvt_id(c, S14, A, true, x & 1);
+		a_movk(c, IP, 0xFFF80000);
+		a_vmov_dr(c, D7, 1, IP);
+		a_vmov_dd(c, R, D7);
+		return;
+	case OP_a32_fflds:
+		a_vmov_sr(c, S14, A);
+		a_vcvt_ds(c, R, S14);
+		return;
+	case OP_a32_ffsts:
+		a_vcvt_sd(c, S14, A);
+		a_vmov_rs(c, R, S14);
+		return;
+	case OP_a32_ffldd:
+		a_vmov_drr(c, R, B, A);
+		return;
+	case OP_a32_ffldq: {
+		s32 s = (s32)((x >> 3) << 26) >> 26;
+		a_vmov_sr(c, S14, A);
+		a_vcvt_di(c, s ? DX : R, S14, true);
+		if (s)
+		{
+			e_chk(E, ap_vldr(c, E.pool, D7, pow2_bits(-s)), "an fp constant", id);
+			a_vmul(c, R, DX, D7);
+		}
+		return;
+	}
+	case OP_a32_ffstq: {
+		s32 s = (s32)((x >> 3) << 26) >> 26;
+		u32 v = A;
+		if (s)
+		{
+			e_chk(E, ap_vldr(c, E.pool, DX, pow2_bits(s)), "an fp constant", id);
+			a_vmul(c, DX, DX, A);
+			v = DX;
+		}
+		a_vcvt_id(c, S14, v, true, true);
+		a_vmov_rs(c, R, S14);
+		u32 bits = (x & 1) ? 16 : 8;
+		if ((x & 7) >= 6)
+		{
+			a_ssat(c, R, bits, R);
+			if (x & 1)
+				a_uxth(c, R, R);
+			else
+				a_uxtb(c, R, R);
+		}
+		else
+			a_usat(c, R, bits, R);
+		return;
+	}
+	}
+}
+
 bool a32_emit_fp(ectx& E, u32 id)
 {
 	const nfn& f = *E.f;
 	const irn& n = f.n[id];
 	cbuf& c = *E.c;
+	if (n.op >= OP_a32_ff2 && n.op <= OP_a32_ffstq)
+	{
+		e_ff(E, id);
+		return true;
+	}
 	switch (n.op)
 	{
 	case OP_h_const: {

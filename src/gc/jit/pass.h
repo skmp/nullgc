@@ -24,6 +24,11 @@ struct jit_profile
 	u8 npipe;
 };
 
+//--fp fast|exact : fast (the default on 32 bit arm) : the fp code is the host's plain ops (ff_* , ops_fp.def) , results
+//may be a bit off , fpscr's result bits (fprf fi fr xx) stay as they were , no denormal marks . exact : the
+//interpreter's results to the bit (acc 2) . set before the core starts
+extern bool jit_fp_fast;
+
 //debug switches , from the environment (jit_debug_env) or set by tests
 //NGC_JIT_VALIDATE=1 : validate after every pass ; NGC_JIT_DUMP=form,lift,.. or all : print the region after those
 struct jit_dbg

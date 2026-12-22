@@ -303,3 +303,78 @@ void ev_ld_q(u64* r, const u64* a, u32 aux)
 {
 	r[0] = psq_dequant((u32)a[0], aux & 7, (aux >> 3) & 0x3F);
 }
+
+//---- fast ----
+static INLINE void fret(u64* r, f64 v, bool dbl)
+{
+	r[0] = f64_bits(dbl ? v : (f64)(f32)v);
+}
+void ev_ff2(u64* r, const u64* a, u32 aux)
+{
+	f64 x = bits_f64(a[0]), y = bits_f64(a[1]);
+	fret(r, (aux & 3) == 0 ? x + y : (aux & 3) == 1   ? x - y
+	                                 : (aux & 3) == 2 ? x * y
+	                                                  : x / y,
+	     (aux & 4) != 0);
+}
+void ev_ff3(u64* r, const u64* a, u32 aux)
+{
+	f64 p = bits_f64(a[0]) * bits_f64(a[1]), y = bits_f64(a[2]);
+	f64 v = (aux & 1) ? p - y : p + y;
+	fret(r, (aux & 2) ? fp_neg(v) : v, (aux & 4) != 0);
+}
+void ev_ff1(u64* r, const u64* a, u32 aux)
+{
+	f64 x = bits_f64(a[0]);
+	fret(r, aux == 0 ? x : aux == 1 ? 1.0 / x
+	                                : 1.0 / sqrt(x),
+	     aux == 2);
+}
+void ev_ffsel(u64* r, const u64* a, u32 aux)
+{
+	r[0] = bits_f64(a[0]) >= 0 ? a[1] : a[2];
+}
+void ev_ffcmp(u64* r, const u64* a, u32 aux)
+{
+	r[0] = fp_cmp_cc(bits_f64(a[0]), bits_f64(a[1]));
+}
+void ev_ffctiw(u64* r, const u64* a, u32 aux)
+{
+	f64 b = bits_f64(a[0]), i = (aux & 1) ? trunc(b) : nearbyint(b);
+	s32 v = i >= 2147483647.0 ? 0x7FFFFFFF : i <= -2147483648.0 ? (s32)0x80000000
+	                                         : i == i           ? (s32)i
+	                                                            : 0;
+	r[0] = 0xFFF8000000000000ull | (u32)v;
+}
+void ev_fflds(u64* r, const u64* a, u32 aux)
+{
+	r[0] = f32_to_f64_bits((u32)a[0]);
+}
+void ev_ffsts(u64* r, const u64* a, u32 aux)
+{
+	f32 v = (f32)bits_f64(a[0]);
+	u32 w;
+	memcpy(&w, &v, 4);
+	r[0] = w;
+}
+void ev_ffldd(u64* r, const u64* a, u32 aux)
+{
+	r[0] = (a[0] << 32) | (u32)a[1];
+}
+void ev_ffldq(u64* r, const u64* a, u32 aux)
+{
+	r[0] = f64_bits((f64)(s32)a[0] * ps_pow2(-gqr_scale(aux >> 3)));
+}
+void ev_ffstq(u64* r, const u64* a, u32 aux)
+{
+	f64 v = trunc(bits_f64(a[0]) * ps_pow2(gqr_scale(aux >> 3)));
+	u32 t = aux & 7;
+	f64 lo = t == GQR_T_S8 ? -128 : t == GQR_T_S16 ? -32768
+	                                               : 0;
+	f64 hi = t == GQR_T_S8 ? 127 : t == GQR_T_S16  ? 32767
+	                               : t == GQR_T_U8 ? 255
+	                                               : 65535;
+	s32 i = v != v ? 0 : (s32)(v < lo ? lo : v > hi ? hi
+	                                                : v);
+	r[0] = (u32)i & ((t & 1) ? 0xFFFF : 0xFF);
+}

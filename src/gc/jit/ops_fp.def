@@ -55,3 +55,19 @@ OP(ld_d,     L_M, "i32 i32 > f64",         OF_SIDE,                             
 OP(st_s,     L_M, "f64 > i32",             OF_PURE,                                              ev_st_s)
 OP(qst,      L_M, "f64 > i32",             0,                                                    ev_qst)
 OP(ld_q,     L_M, "i32 > f64",             OF_PURE,                                              ev_ld_q)
+//---- fast (--fp fast , jit_fp_fast) : the host's op , no status , no commit . singles : the double op , rounded once more
+//ff2 : aux 0 a + b , 1 a - b , 2 a * b , 3 a / b , | 4 : double . ff3 : a * b +- c , aux 1 : - c , 2 : negated , 4 : double
+//(two roundings) . ff1 : aux 0 round to single , 1 1 / x (single) , 2 1 / sqrt x (3 : single)
+OP(ff2,      L_M, "f64 f64 > f64",         OF_PURE,                                              ev_ff2)
+OP(ff3,      L_M, "f64 f64 f64 > f64",     OF_PURE,                                              ev_ff3)
+OP(ff1,      L_M, "f64 > f64",             OF_PURE,                                              ev_ff1)
+//a >= 0 ? b : c (a nan : c) ; compare -> cr4 ; to s32 (aux 1 : toward zero) , saturated , nan 0 , 0xFFF80000 above it
+OP(ffsel,    L_M, "f64 f64 f64 > f64",     OF_PURE,                                              ev_ffsel)
+OP(ffcmp,    L_M, "f64 f64 > cr4",         OF_PURE,                                              ev_ffcmp)
+OP(ffctiw,   L_M, "f64 > f64",             OF_PURE,                                              ev_ffctiw)
+//f32 bits <-> value , a double's words , psq ints (aux : gqr type | scale << 3)
+OP(fflds,    L_M, "i32 > f64",             OF_PURE,                                              ev_fflds)
+OP(ffsts,    L_M, "f64 > i32",             OF_PURE,                                              ev_ffsts)
+OP(ffldd,    L_M, "i32 i32 > f64",         OF_PURE,                                              ev_ffldd)
+OP(ffldq,    L_M, "i32 > f64",             OF_PURE,                                              ev_ffldq)
+OP(ffstq,    L_M, "f64 > i32",             OF_PURE,                                              ev_ffstq)

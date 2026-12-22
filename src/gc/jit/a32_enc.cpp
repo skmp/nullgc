@@ -714,6 +714,10 @@ void a_vneg(cbuf& c, u32 dd, u32 dm, u32 cc)
 {
 	v2(c, E(vneg_d), dd, dm, cc);
 }
+void a_vsqrt(cbuf& c, u32 dd, u32 dm, u32 cc)
+{
+	v2(c, E(vsqrt_d), dd, dm, cc);
+}
 void a_vcmp(cbuf& c, u32 dd, u32 dm, u32 cc)
 {
 	v2(c, E(vcmp_d), dd, dm, cc);
