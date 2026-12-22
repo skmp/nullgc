@@ -1,21 +1,15 @@
 #pragma once
-//a32_emit internals (a32_emit.cpp and its row files a32_emit_mem.cpp , a32_emit_fp.cpp) . owner : sel module
-//e_node's fallthrough : a32_emit_mem (E , id) || a32_emit_fp (E , id) , true when the row was theirs . cold tails :
-//a row queues one (a32_cold_add : a b<cc> / b fixup word , a kind , the node) , emitted after the exit blocks and
-//before the literal pool by a32_emit_cold_mem || a32_emit_cold_fp (the fixup bound there , the tail ends w/ its own
-//b back)
+//A32 emit's state and helpers (a32_emit.cpp) for the row modules (a32_emit_fp.cpp) , sel module
 #include "a32.h"
 #include "a32_enc.h"
-#include "rt.h"
+#include "hreg.h"
+struct rt_bld;
 
 #define EMAXFIX 1024
-#define EMAXCOLD 512
-struct ecold
-{
-	u32 at;//the b / b<cc> word aimed at the tail
-	u32 back;//cb offset the tail returns to
-	u16 kind, id;
-};
+#define ECOLD_MAX 512
+#define ECOLD_BR 8
+//cold tail kinds : fp 0..63 (a32_emit_fp.cpp) , mem from 64
+#define ECK_MEM 64
 struct ectx
 {
 	nfn* f;
@@ -34,7 +28,16 @@ struct ectx
 	bool bad;
 	u8 tmode;//a32_emit_t's mode (0 : the rt_a32_* sites)
 	apool pool;
-	ecold cold[EMAXCOLD];
+	//---- step 0 : cold tails ----
+	//a b<cc> at `at` (a_b_fwd) to a tail the row module emits after the body (and the literal pool) , kind its own
+	//(ECK_*) , id the node . the tail ends w/ a b back
+	struct
+	{
+		u32 at[ECOLD_BR];//its b<cc> words
+		u32 back;//where the tail goes back to (an offset in c)
+		u16 kind, id;
+		u8 nat;
+	} cold[ECOLD_MAX];
 	u32 ncold;
 };
 
@@ -60,19 +63,21 @@ static INLINE u32 kv(const nfn& f, opnd o)
 }
 
 void e_fail(ectx& E, const char* what, u32 id);
-static INLINE void e_chk(ectx& E, bool ok, const char* what, u32 id)
-{
-	if (!ok)
-		e_fail(E, what, id);
-}
+void e_chk(ectx& E, bool ok, const char* what, u32 id);
 //a branch to block t (b<cc> , AC_AL : b)
 void e_branch(ectx& E, u32 cc, u32 t);
-//a cold tail for node id : b<cc> to it here (false : the queue is full , E.bad) , it returns to back (the cb offset
-//after the branch unless given)
-bool a32_cold_add(ectx& E, u32 cc, u32 kind, u32 id, u32 back = ~0u);
+//a new cold tail of kind k for node id , its index (ECOLD_MAX : the queue is full , E.bad) . e_cold_br : a b<cc> to it
+//(ECOLD_BR of them) , the caller sets .back
+u32 e_cold(ectx& E, u32 kind, u32 id);
+void e_cold_br(ectx& E, u32 ci, u32 cc);
 
-//the row files' hooks
+//a site w/o a runtime (tmode , a32_emit.cpp)
+void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0, u32 d0 = 0, u32 d1 = 0);
+
+//---- step 0 hooks ----
+//the fastmem rows (a32_emit_mem.cpp) : true if the node was one
 bool a32_emit_mem(ectx& E, u32 id);
+//a node the core emitter has no case for (and h_const of an fp class) : true if the module emitted it
 bool a32_emit_fp(ectx& E, u32 id);
-bool a32_emit_cold_mem(ectx& E, const ecold& k);
-bool a32_emit_cold_fp(ectx& E, const ecold& k);
+//cold tail i (E.cold[i] , its kind < ECK_MEM) , bound by the caller
+void a32_emit_fp_tail(ectx& E, u32 i);

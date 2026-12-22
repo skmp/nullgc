@@ -1,1 +1,39 @@
-//A32 fp / paired single rows (ops_a32.def's format) , sel module : a32_sel_fp.cpp , a32_emit_fp.cpp
+//A32 fp rows (a32_sel_fp.cpp selects them , a32_emit_fp.cpp emits them) , included from ops_a32.def
+//native rows : the fast path inline , anything else (an operand that isn't a single , a result at the edges , a
+//failed commit) a cold tail after the body : str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec ; b back (the M op's
+//eval on the saved registers , its results into theirs) . HF_ECLOB : no operand in a scratch unit , the tail reads
+//them . aux of the rows w/ a tail : pool index of { op << 32 | the M node's aux }
+//a lane of a single op (fl_add sub mul div : a b / a c , fl_madd msub : a c b , fl_rsp : b) , v , st
+HA(fla,     "unk unk > * i32",       OF_PURE,                "r r > r r ! r12 d6 d7",    HF_WF | HF_ECLOB, 176)
+HA(fla3,    "unk unk unk > * i32",   OF_PURE,                "r r r > r r ! r12 d6 d7",  HF_WF | HF_ECLOB, 216)
+HA(fla1,    "unk > * i32",           OF_PURE,                "r > r r ! r12 d6 d7",      HF_WF | HF_ECLOB, 112)
+//commits : fpx2 fpx2r fpx2s fpx2n (st v0 [v1] > d0 d1) , fpx1 fpx1n (st v > d) : FAIL -> the tail , else fpscr + moves
+HA(fpx,     "unk unk unk? > * *",    OF_SIDE,                "r r r > r r ! r12 lr",     HF_WF | HF_ECLOB, 96)
+HA(fpx1,    "unk unk > *",           OF_SIDE,                "r r > r ! r12 lr",         HF_WF | HF_ECLOB, 88)
+//fpxc : st cc > cc , fpcc <- cc
+HA(fpxc,    "unk unk > *",           OF_SIDE,                "r r > r ! r12",            HF_WF | HF_ECLOB, 40)
+//fl_plain (aux 1) / fl_den (aux 0) : FAIL or 0 , no tail
+HA(flchk,   "unk > *",               OF_PURE,                "r > r ! r12",              HF_WF,  52)
+//fneg_b (aux 0) fabs_b (1) fnabs_b (2) , fcut , f64lo (aux 0) / f64hi (1)
+HA(fsign,   "unk > *",               OF_PURE,                "r > r",                    0,      8)
+HA(fcut,    "unk > *",               OF_PURE,                "r > r ! r12",              0,      16)
+HA(fword,   "unk > *",               OF_PURE,                "r > r",                    0,      4)
+//st_s : the slice , ld_s : vcvt of a normal / zero single , ld_d : a normal / zero double (else the tail)
+HA(fsts,    "unk > *",               OF_PURE,                "r > r ! r12",              HF_WF | HF_ECLOB, 80)
+HA(flds,    "unk > *",               OF_SIDE,                "r > r ! r12 d7",           HF_WF | HF_ECLOB, 48)
+HA(fldd,    "unk unk > *",           OF_SIDE,                "r r > r ! r12",            HF_WF | HF_ECLOB, 48)
+//fl_cmp : cc , st (unordered , a ps class bit : the tail)
+HA(fcmp,    "unk unk > * i32",       OF_PURE,                "r r > r r ! r12",          HF_WF | HF_ECLOB, 64)
+//fl_dadd / fl_dsub (twosum for the error) , fl_ctiw (|b| < 2^30) , fpx1i (fi fr , xx fx , the summary bits)
+HA(fld,     "unk unk > * i32",       OF_PURE,                "r r > r r ! r12 d6 d7",    HF_WF | HF_ECLOB, 128)
+HA(fctiw,   "unk > * i32",           OF_PURE,                "r > r r ! r12 lr d6 d7",   HF_WF | HF_ECLOB, 136)
+HA(fpx1i,   "unk unk > *",           OF_SIDE,                "r r > r ! r12 lr",         HF_WF | HF_ECLOB, 88)
+//al4 (lfs .. stfd , lmw stmw) : tst ea , #3 ; bne tail . the tail : mov r0 , ea ; the evcall site of OP_al4 (it raises
+//the alignment exception and leaves , the state was synced before)
+HA(al4,     "unk >",                 OF_SIDE,                "r >",                      HF_WF,  8)
+//fpev* : any fp M op as a call of its eval on the saved registers (str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec ,
+//rt_c_evall , rt.h) : operands and results in any registers , nothing clobbered (save_all / restore_all keep the
+//flags and the host fpscr too) . aux = pool index of { op << 32 | the M node's aux } . the fallback of the native rows
+HA(fpev2,   "unk? unk? unk? > * i32", OF_SIDE,              "r r r > r r",              0,      12)
+HA(fpevp,   "unk? unk? unk? > * *",   OF_SIDE,              "r r r > r r",              0,      12)
+HA(fpev1,   "unk? unk? unk? > *",     OF_SIDE,              "r r r > r",                0,      12)

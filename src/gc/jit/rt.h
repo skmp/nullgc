@@ -57,10 +57,12 @@
 //(push {r4-r12 , lr} + vpush {d8-d15} keep sp 8 aligned)
 #define RT_A32_SAVE_LR (RT_SAVE_OFS + 4 * 14)
 #define RT_A32_SAVE_D (RT_SAVE_OFS + 4 * 16)
+//then the apsr , the host fpscr , a stub's return address , a pad word (rt_a32_save_all)
 #define RT_A32_SAVE_PSR (RT_A32_SAVE_D + 8 * 32)
 #define RT_A32_SAVE_FPSCR (RT_A32_SAVE_PSR + 4)
 #define RT_A32_SAVE_RET (RT_A32_SAVE_PSR + 8)
-#define RT_A32_ALLOC ((RT_A32_SAVE_PSR + 16 + 7) & ~7)
+//32 aligned : a modimm (sub sp , sp , #ALLOC)
+#define RT_A32_ALLOC ((RT_A32_SAVE_PSR + 16 + 31) & ~31)
 
 //---- life ----
 //tcb , table , stubs . false : translated code can't run here (no rwx , not an x86-64 host) , cpu_jit then runs
@@ -172,6 +174,11 @@ void rt_a32_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem);
 //a32_evcall / evcallv : args in r0-r2 (a32_emit loaded them) , the result in r0 masked to ty (T_NONE : evcallv)
 void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem);
 void rt_a32_interp(rt_bld& b, u32 gi, u32 rem);
+//---- fp ----
+//an fp cold tail's call (s_evall , rt_c_evall below) : str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec (12 bytes) .
+//op the M op , aux its aux , gi the insn , ha / hr the operands' / results' hregs (HR_NONE none) , fpx an fp commit
+#define RT_A32_EVALL_SZ 12
+void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx);
 
 //---- fastmem (A32 , design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.17) ----
 //rt_fm_on : the window is there (gmem_window_size 1 gb) , the fault handler is installed , NGC_JIT_FORCECHECK isn't
@@ -200,6 +207,9 @@ struct rt_stats
 	//faults at fm sites (the slow access ran , the code went on) , sites that faulted first (hinted , their block
 	//retired) , faults in a block retired already (a loop in it before it left) , fm sites emitted
 	u64 fm_faults, fm_sites, fm_refaults, fm_emitted;
+	//---- fp ----
+	//s_evall calls : fp commits that ran the interpreter (fpx) , conversion evals of edge values (evall)
+	u64 fpx, evall;
 };
 extern rt_stats rt_st;
 
@@ -214,7 +224,10 @@ enum : u8
 	RR_TRAP = 1 << 1,//exc_taken : refund , exit at ctx.npc
 	RR_MEMW = 1 << 2,//may store into the running block (smc) , RR_EA : a[0] is the ea (ea_n bytes)
 	RR_EA = 1 << 3,
-	RR_INTERP = 1 << 4//cpu_op_table[gop](word)
+	RR_INTERP = 1 << 4,//cpu_op_table[gop](word)
+	//---- fp ----
+	RR_EVALL = 1 << 5,//s_evall's : operands / results in the save area (xa , xr)
+	RR_FPX = 1 << 6//an fp commit's fallback (hint_bump HINT_FPX , FPX_MAXFAIL of them retire the block)
 };
 struct rt_rec
 {
@@ -223,6 +236,11 @@ struct rt_rec
 	u32 aux, gpc, blk, word;
 	u16 gop, gi, rem;//rem : jit_rem_at
 	u8 fl, ofs, ea_n;
+	//---- fp ----
+	//an evall record (RR_EVALL) : the M op , its operands' / results' host registers (HR_NONE : none) , read from /
+	//written to the save area
+	u16 xop;
+	u8 xa[3], xr[2];
 };
 //rt_bld.tail kinds
 #define RT_TK_TIME 0
@@ -271,6 +289,8 @@ struct rt_glob
 	const struct rt_fm* fm_cur;
 	u32 fm_ret;
 	u8* s_fmslow;
+	//---- fp ----
+	u8* s_evall;
 };
 extern rt_glob rt;
 #define RT_MAXBLK (1u << 17)
@@ -374,4 +394,13 @@ void rt_a32_ld_dc(cbuf& c);
 //the saved register loc (hreg) of a timeout's save area (rt_c_time , smaps) . the low 8 bytes : a slot is one lane ,
 //a q / xmm reg holding ps1 too needs a lane in the smap entry first (P3 , P2 emits no smaps)
 u64 rt_host_saved(const u8* frame, u32 loc);
+
+//---- fp ----
+//s_evall (rt_a32.cpp) : a cold tail's `str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec` , save_all , rt_c_evall ,
+//restore_all , on past the record word . the op's eval on the saved registers (rec.xa , results into rec.xr) , ctx.pc
+//and npc its insn's : an fp commit (RR_FPX) runs the interpreter on its st's FAIL , a conversion eval its edge values .
+//never leaves the block (MT_FP and MT_FPX0 hold where they are compiled : no fp unavailable , no enabled exception)
+void rt_c_evall(const u8* rec, u8* frame);
+//the record (0 + b.bad if full) , ha / hr : the operands' / results' hregs (HR_NONE none) , fpx : an fp commit
+rt_rec* rt_rec_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx);
 #endif

@@ -404,3 +404,31 @@ bool ap_vldr(cbuf& c, apool& p, u32 dd, u64 v, u32 cc = AC_AL);
 bool ap_due(const cbuf& c, const apool& p, u32 next);
 //writes the pending words here (jump : behind a b over them) and patches the uses ; a use out of reach : oflow
 void ap_flush(cbuf& c, apool& p, bool jump);
+
+//---- fp ----
+//vfp .f64 : dd = dn op dm , dd = op dm , compares (vcmpz : against 0 ; the flags reach the apsr through a_vmrs(c , 15))
+void a_vadd(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
+void a_vsub(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
+void a_vmul(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
+void a_vdiv(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
+void a_vabs(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
+void a_vneg(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
+void a_vcmp(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
+void a_vcmpz(cbuf& c, u32 dd, u32 cc = AC_AL);
+//conversions : sd = f32(dm) , dd = f64(sm) (exact) , dd = f64(int sm) , sd = int(dm) (sgn : s32 , rz : toward zero ,
+//else fpscr's mode) , saturating
+void a_vcvt_sd(cbuf& c, u32 sd, u32 dm, u32 cc = AC_AL);
+void a_vcvt_ds(cbuf& c, u32 dd, u32 sm, u32 cc = AC_AL);
+void a_vcvt_di(cbuf& c, u32 dd, u32 sm, bool sgn, u32 cc = AC_AL);
+void a_vcvt_id(cbuf& c, u32 sd, u32 dm, bool sgn, bool rz, u32 cc = AC_AL);
+//rt = dn[x] , dd[x] = rt (x 0 the low word)
+void a_vmov_rd(cbuf& c, u32 rt, u32 dn, u32 x, u32 cc = AC_AL);
+void a_vmov_dr(cbuf& c, u32 dd, u32 x, u32 rt, u32 cc = AC_AL);
+//rt = fpscr (rt 15 : the apsr's nzcv) , fpscr = rt ; rd = apsr , apsr_nzcvq = rn
+void a_vmrs(cbuf& c, u32 rt, u32 cc = AC_AL);
+void a_vmsr(cbuf& c, u32 rt, u32 cc = AC_AL);
+void a_mrs(cbuf& c, u32 rd, u32 cc = AC_AL);
+void a_msr(cbuf& c, u32 rn, u32 cc = AC_AL);
+//rd = rn saturated to n bits , signed (n 1..32) / unsigned (n 0..31)
+bool a_ssat(cbuf& c, u32 rd, u32 n, u32 rn, u32 cc = AC_AL);
+bool a_usat(cbuf& c, u32 rd, u32 n, u32 rn, u32 cc = AC_AL);

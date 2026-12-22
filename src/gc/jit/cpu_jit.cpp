@@ -246,6 +246,7 @@ static void jit_cpu_term()
 static void jit_cpu_reset(u32 reset_vector)
 {
 	int_cpu_reset(reset_vector);
+	hint_clear();
 	jit_flush_all_blocks();
 	hint_clear();
 	irint_cache_drop();

@@ -8,6 +8,7 @@
 //between a cmp c , #1 and its adcs writes the flags
 #include "a32_sel.h"
 #include "a32_enc.h"
+#include "a32_sel.h"
 #include "gc/gc_context.h"
 #include "gc/gekko/spr.h"
 
@@ -52,8 +53,37 @@ static void legal_run(nfn& f, const jit_profile& p)
 const jit_pass P_a32_legal = { "a32_legal", legal_run, P_MIR, 0, 0 };
 
 //---- select ----
-//(the select state , sctx : a32_sel.h)
+//sctx : a32_sel.h
 
+static INLINE u32 ty_mask(u32 ty)
+{
+	switch (ty)
+	{
+	case T_I1:
+		return 1;
+	case T_I8:
+		return 0xFF;
+	case T_I16:
+		return 0xFFFF;
+	case T_CR4:
+		return 0xF;
+	}
+	return 0xFFFFFFFF;
+}
+//a constant operand : an imm , a pool word , or the value of an M const (the lifters make one for a constant that
+//isn't a K_IMM) , so the rows see its value (imm forms , folding)
+static INLINE bool is_kop(opnd o)
+{
+	return okind(o) == K_IMM || okind(o) == K_POOL;
+}
+static INLINE bool kdef(const nfn& f, opnd o)
+{
+	return okind(o) == K_VAL && f.n[val_id(o)].op == OP_const && !f.n[val_id(o)].a[0] && !val_res(o);
+}
+bool isk(const sctx& S, opnd o)
+{
+	return is_kop(o) || kdef(*S.f, o);
+}
 //a constant operand's value masked to ty
 u32 kval(const sctx& S, opnd o, u32 ty)
 {
@@ -143,7 +173,7 @@ opnd s_reg(sctx& S, opnd o, u32 ty)
 	return s_op(S, o);
 }
 //the M node that defines o , 0 if o isn't a value
-static const irn* m_def(sctx& S, opnd o)
+const irn* m_def(sctx& S, opnd o)
 {
 	if (okind(o) != K_VAL)
 		return 0;
@@ -336,7 +366,9 @@ static opnd s_cond_reg(sctx& S, u32 cc)
 }
 
 //---- rows ----
-//(rows : sel_fn , a32_sel.h)
+//a row : true when it lowered node id (false : the next row for the op is tried , none left -> the evcall fallback ,
+//then nir_fail)
+
 static bool sel_nop(sctx& S, u32 id, const irn& n)
 {
 	return true;
@@ -1280,8 +1312,9 @@ static void sel_init()
 	sel_reg(OP_xer_bcw, sel_xer_bcw);
 	sel_reg(OP_ldspr, sel_ldspr);
 	sel_reg(OP_stspr, sel_stspr);
-	a32_sel_mem_reg();
-	a32_sel_fp_reg();
+	//---- step 0 : the memory rows (a32_sel_mem.cpp) , the fp rows (a32_sel_fp.cpp) ----
+	a32_sel_mem_reg(sel_reg);
+	a32_sel_fp_reg(sel_reg);
 	st_done = true;
 }
 

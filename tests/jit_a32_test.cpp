@@ -245,6 +245,45 @@ static const ecase ecases[] = {
 	{ "vldmia r0, {d0-d15}", [](cbuf& c) { a_vldm(c, A_R0, AM_IA, false, 0, 16); }, "20 0b 90 ec" },
 	{ "vldmdb r1!, {d17}", [](cbuf& c) { a_vldm(c, A_R1, AM_DB, true, 17, 1); }, "02 1b 71 ed" },
 	{ "vstmdb sp!, {d31}", [](cbuf& c) { a_vstm(c, A_SP, AM_DB, true, 31, 1); }, "02 fb 6d ed" },
+	//---- fp ----
+	{ "vadd.f64 d0, d1, d2", [](cbuf& c) { a_vadd(c, 0, 1, 2); }, "02 0b 31 ee" },
+	{ "vadd.f64 d16, d31, d17", [](cbuf& c) { a_vadd(c, 16, 31, 17); }, "a1 0b 7f ee" },
+	{ "vsub.f64 d5, d6, d7", [](cbuf& c) { a_vsub(c, 5, 6, 7); }, "47 5b 36 ee" },
+	{ "vsubeq.f64 d20, d3, d30", [](cbuf& c) { a_vsub(c, 20, 3, 30, AC_EQ); }, "6e 4b 73 0e" },
+	{ "vmul.f64 d1, d2, d3", [](cbuf& c) { a_vmul(c, 1, 2, 3); }, "03 1b 22 ee" },
+	{ "vmul.f64 d18, d19, d20", [](cbuf& c) { a_vmul(c, 18, 19, 20); }, "a4 2b 63 ee" },
+	{ "vdiv.f64 d0, d1, d2", [](cbuf& c) { a_vdiv(c, 0, 1, 2); }, "02 0b 81 ee" },
+	{ "vdiv.f64 d17, d2, d29", [](cbuf& c) { a_vdiv(c, 17, 2, 29); }, "2d 1b c2 ee" },
+	{ "vabs.f64 d3, d4", [](cbuf& c) { a_vabs(c, 3, 4); }, "c4 3b b0 ee" },
+	{ "vabs.f64 d19, d20", [](cbuf& c) { a_vabs(c, 19, 20); }, "e4 3b f0 ee" },
+	{ "vneg.f64 d2, d30", [](cbuf& c) { a_vneg(c, 2, 30); }, "6e 2b b1 ee" },
+	{ "vcmp.f64 d1, d2", [](cbuf& c) { a_vcmp(c, 1, 2); }, "42 1b b4 ee" },
+	{ "vcmpeq.f64 d17, d18", [](cbuf& c) { a_vcmp(c, 17, 18, AC_EQ); }, "62 1b f4 0e" },
+	{ "vcmp.f64 d1, #0", [](cbuf& c) { a_vcmpz(c, 1); }, "40 1b b5 ee" },
+	{ "vcmp.f64 d31, #0", [](cbuf& c) { a_vcmpz(c, 31); }, "40 fb f5 ee" },
+	{ "vcvt.f32.f64 s0, d1", [](cbuf& c) { a_vcvt_sd(c, 0, 1); }, "c1 0b b7 ee" },
+	{ "vcvt.f32.f64 s31, d17", [](cbuf& c) { a_vcvt_sd(c, 31, 17); }, "e1 fb f7 ee" },
+	{ "vcvt.f64.f32 d0, s1", [](cbuf& c) { a_vcvt_ds(c, 0, 1); }, "e0 0a b7 ee" },
+	{ "vcvt.f64.f32 d17, s30", [](cbuf& c) { a_vcvt_ds(c, 17, 30); }, "cf 1a f7 ee" },
+	{ "vcvt.f64.s32 d0, s1", [](cbuf& c) { a_vcvt_di(c, 0, 1, true); }, "e0 0b b8 ee" },
+	{ "vcvt.f64.u32 d18, s14", [](cbuf& c) { a_vcvt_di(c, 18, 14, false); }, "47 2b f8 ee" },
+	{ "vcvt.s32.f64 s0, d1", [](cbuf& c) { a_vcvt_id(c, 0, 1, true, true); }, "c1 0b bd ee" },
+	{ "vcvt.u32.f64 s15, d20", [](cbuf& c) { a_vcvt_id(c, 15, 20, false, true); }, "e4 7b fc ee" },
+	{ "vcvtr.s32.f64 s3, d2", [](cbuf& c) { a_vcvt_id(c, 3, 2, true, false); }, "42 1b fd ee" },
+	{ "vmov.32 r0, d1[1]", [](cbuf& c) { a_vmov_rd(c, A_R0, 1, 1); }, "10 0b 31 ee" },
+	{ "vmov.32 r12, d17[0]", [](cbuf& c) { a_vmov_rd(c, A_R12, 17, 0); }, "90 cb 11 ee" },
+	{ "vmov.32 d1[0], r0", [](cbuf& c) { a_vmov_dr(c, 1, 0, A_R0); }, "10 0b 01 ee" },
+	{ "vmov.32 d31[1], lr", [](cbuf& c) { a_vmov_dr(c, 31, 1, A_LR); }, "90 eb 2f ee" },
+	{ "vmrs APSR_nzcv, fpscr", [](cbuf& c) { a_vmrs(c, 15); }, "10 fa f1 ee" },
+	{ "vmrseq APSR_nzcv, fpscr", [](cbuf& c) { a_vmrs(c, 15, AC_EQ); }, "10 fa f1 0e" },
+	{ "vmrs r0, fpscr", [](cbuf& c) { a_vmrs(c, A_R0); }, "10 0a f1 ee" },
+	{ "vmsr fpscr, r1", [](cbuf& c) { a_vmsr(c, A_R1); }, "10 1a e1 ee" },
+	{ "mrs r0, apsr", [](cbuf& c) { a_mrs(c, A_R0); }, "00 00 0f e1" },
+	{ "msr APSR_nzcvq, r2", [](cbuf& c) { a_msr(c, A_R2); }, "02 f0 28 e1" },
+	{ "ssat r0, #8, r1", [](cbuf& c) { a_ssat(c, A_R0, 8, A_R1); }, "11 00 a7 e6" },
+	{ "ssat r12, #16, r3", [](cbuf& c) { a_ssat(c, A_R12, 16, A_R3); }, "13 c0 af e6" },
+	{ "usat r0, #8, r1", [](cbuf& c) { a_usat(c, A_R0, 8, A_R1); }, "11 00 e8 e6" },
+	{ "usat r2, #16, lr", [](cbuf& c) { a_usat(c, A_R2, 16, A_LR); }, "1e 20 f0 e6" },
 	//---- hints , udf ----
 	{ "nop", [](cbuf& c) { a_nop(c); }, "00 f0 20 e3" },
 	{ "nopeq", [](cbuf& c) { a_nop(c, AC_EQ); }, "00 f0 20 03" },
@@ -852,8 +891,8 @@ static void t_desc()
 //---- the A32 rows (ops_a32.def) ----
 static void t_rows()
 {
-	//after every x64 row (their ids don't move) , the last rows of the table (ops_a32.def , then its row files')
-	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_evcallv < OP_COUNT && hopi(OP_COUNT - 1).tgt == HT_A32);
+	//after every x64 row (their ids don't move) , the last rows of the table (the fp rows last)
+	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_fpev1 == OP_COUNT - 1);
 	u32 n = 0;
 	for (u32 op = OP_H_FIRST; op < OP_COUNT; op++)
 	{
@@ -875,7 +914,7 @@ static void t_rows()
 	CHECK(n == OP_COUNT - OP_a32_add);
 	const hop_info& e = hopi(OP_a32_evcall);
 	CHECK((e.hf & HF_CALL) && (e.hf & HF_WF) && e.r[0].k == HK_FIX && e.r[0].reg == A_R0);
-	CHECK(e.a[0].k == HK_FIX && e.a[0].reg == A_R0 && e.a[1].reg == A_R1 && e.a[2].reg == A_R2 && e.maxsz == 136);
+	CHECK(e.a[0].k == HK_FIX && e.a[0].reg == A_R0 && e.a[1].reg == A_R1 && e.a[2].reg == A_R2 && e.maxsz == 152);
 	CHECK(hopi(OP_a32_evcallv).r[0].k == HK_NONE && (hopi(OP_a32_evcallv).hf & HF_CALL));
 	//a call clobbers r0-r3 r12 lr , d0-d7 d16-d30
 	u64 vc = 0;

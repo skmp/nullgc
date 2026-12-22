@@ -50,6 +50,11 @@ static void prof_init()
 	for (u32 i = 0; i < pm.npipe; i++)
 		if (pm.pipe[i] == &P_a32_legal)
 			pm.npipe = (u8)i;
+#if SELT_RUN
+	//the runs' thunks are the evcall / interp protocol only : fp rows' tails (s_evall , the save area) need the
+	//runtime , jit_fp runs them there . emit only hosts keep acc 2 (the fp rows selected and emitted in the sweep)
+	psel.acc = pm.acc = 0;
+#endif
 	tsel = kJitA32;
 	tsel.prof = &psel;
 	tm = kJitA32;
@@ -261,6 +266,7 @@ static bool xrun(const u32* w, u32 n, const char* what, bool fwd = false)
 	x->npc = FZ_PC + 4;
 	x->snext = x->scyc + 1000000;
 	jit_profile p = kJitA32Prof;
+	p.acc = psel.acc;//prof_init's
 	p.max_insns = (u8)n;
 	jit_target t = kJitA32;
 	t.prof = &p;

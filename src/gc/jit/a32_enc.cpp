@@ -680,3 +680,97 @@ void ap_flush(cbuf& c, apool& p, bool jump)
 	p.nw = p.nu = 0;
 	p.old_l = p.old_v = ~0u;
 }
+
+//---- fp ----
+static void v3(cbuf& c, const aenc& e, u32 dd, u32 dn, u32 dm, u32 cc)
+{
+	a_enc(c, e, { { 'c', cc }, { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'N', dn >> 4 }, { 'n', dn & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vadd(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc)
+{
+	v3(c, E(vadd_d), dd, dn, dm, cc);
+}
+void a_vsub(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc)
+{
+	v3(c, E(vsub_d), dd, dn, dm, cc);
+}
+void a_vmul(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc)
+{
+	v3(c, E(vmul_d), dd, dn, dm, cc);
+}
+void a_vdiv(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc)
+{
+	v3(c, E(vdiv_d), dd, dn, dm, cc);
+}
+static void v2(cbuf& c, const aenc& e, u32 dd, u32 dm, u32 cc)
+{
+	a_enc(c, e, { { 'c', cc }, { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vabs(cbuf& c, u32 dd, u32 dm, u32 cc)
+{
+	v2(c, E(vabs_d), dd, dm, cc);
+}
+void a_vneg(cbuf& c, u32 dd, u32 dm, u32 cc)
+{
+	v2(c, E(vneg_d), dd, dm, cc);
+}
+void a_vcmp(cbuf& c, u32 dd, u32 dm, u32 cc)
+{
+	v2(c, E(vcmp_d), dd, dm, cc);
+}
+void a_vcmpz(cbuf& c, u32 dd, u32 cc)
+{
+	a_enc(c, E(vcmpz_d), { { 'c', cc }, { 'D', dd >> 4 }, { 'd', dd & 15 } });
+}
+void a_vcvt_sd(cbuf& c, u32 sd, u32 dm, u32 cc)
+{
+	a_enc(c, E(vcvt_sd), { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vcvt_ds(cbuf& c, u32 dd, u32 sm, u32 cc)
+{
+	a_enc(c, E(vcvt_ds), { { 'c', cc }, { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'M', sm & 1 }, { 'm', sm >> 1 } });
+}
+void a_vcvt_di(cbuf& c, u32 dd, u32 sm, bool sgn, u32 cc)
+{
+	a_enc(c, E(vcvt_di), { { 'c', cc }, { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'o', sgn }, { 'M', sm & 1 }, { 'm', sm >> 1 } });
+}
+void a_vcvt_id(cbuf& c, u32 sd, u32 dm, bool sgn, bool rz, u32 cc)
+{
+	a_enc(c, E(vcvt_id), { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 }, { 'o', sgn }, { 'y', rz }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vmov_rd(cbuf& c, u32 rt, u32 dn, u32 x, u32 cc)
+{
+	a_enc(c, E(vmov_rd), { { 'c', cc }, { 'i', x }, { 'N', dn >> 4 }, { 'n', dn & 15 }, { 't', rt } });
+}
+void a_vmov_dr(cbuf& c, u32 dd, u32 x, u32 rt, u32 cc)
+{
+	a_enc(c, E(vmov_dr), { { 'c', cc }, { 'i', x }, { 'D', dd >> 4 }, { 'd', dd & 15 }, { 't', rt } });
+}
+void a_vmrs(cbuf& c, u32 rt, u32 cc)
+{
+	a_enc(c, E(vmrs), { { 'c', cc }, { 't', rt } });
+}
+void a_vmsr(cbuf& c, u32 rt, u32 cc)
+{
+	a_enc(c, E(vmsr), { { 'c', cc }, { 't', rt } });
+}
+void a_mrs(cbuf& c, u32 rd, u32 cc)
+{
+	a_enc(c, E(mrs), { { 'c', cc }, { 'd', rd } });
+}
+void a_msr(cbuf& c, u32 rn, u32 cc)
+{
+	a_enc(c, E(msr_r), { { 'c', cc }, { 'n', rn } });
+}
+bool a_ssat(cbuf& c, u32 rd, u32 n, u32 rn, u32 cc)
+{
+	if (n < 1 || n > 32)
+		return fail(c);
+	return a_enc(c, E(ssat), { { 'c', cc }, { 'i', n - 1 }, { 'd', rd }, { 'n', rn } });
+}
+bool a_usat(cbuf& c, u32 rd, u32 n, u32 rn, u32 cc)
+{
+	if (n > 31)
+		return fail(c);
+	return a_enc(c, E(usat), { { 'c', cc }, { 'i', n }, { 'd', rd }, { 'n', rn } });
+}

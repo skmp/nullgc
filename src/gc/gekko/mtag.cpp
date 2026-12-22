@@ -39,7 +39,9 @@ u32 mtag_calc()
 		t |= MT_LSQE;
 	if (h & HID2_LCE)
 		t |= MT_LCE;
-	if (!(fpscr & (FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE | FPSCR_NI)))
+	//---- fp ----
+	//and rn = nearest : the native fp code (jit lift_fp) is the interpreter's fast path w/ rn = 0
+	if (!(fpscr & (FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE | FPSCR_NI | FPSCR_RN)))
 		t |= MT_FPX0;
 	return t;
 }

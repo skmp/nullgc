@@ -1,20 +1,22 @@
 #pragma once
-//per guest pc hints for the compile (core , cpu thread) : what a translated insn ran into at run time , the next
-//compile of the region picks another form for it . kinds : HINT_SLOWMEM (a fastmem access that faulted , A32 :
-//the check form) , HINT_FPX (an fp fast path that fell back) . hints survive rt_flush , hint_clear drops them (cpu
-//init / reset)
+//per guest pc hints (the compile side's memory of what a site did at run time) , core . they survive rt_flush and the
+//irint cache drop , cpu reset / init clears them (hint_clear) . cpu thread only . an open addressed table of
+//(pc , kind) -> count , full : bumps are dropped (a hint is a speed choice , never a correctness one)
+//HINT_SLOWMEM : a fastmem site that took the slow path (fastmem) . HINT_FPX : an fp commit that fell back to the
+//interpreter (lift_fp.cpp , FPX_MAXFAIL of them and the insn is lifted as interp)
 #include "types.h"
 
 enum : u32
 {
-	HINT_SLOWMEM,
-	HINT_FPX,
-	HINT_KINDS
+	HINT_SLOWMEM = 1,
+	HINT_FPX = 2
 };
-//the count of (pc , kind) + 1 , saturating , the new count
+//an fp commit's fallbacks at one pc before that insn is lifted as interp
+#define FPX_MAXFAIL 16
+//the new count (saturates at 0xFFFF)
 u32 hint_bump(u32 pc, u32 kind);
+//count >= min
 bool hint_has(u32 pc, u32 kind, u32 min = 1);
-u32 hint_count(u32 pc, u32 kind);
 void hint_clear();
-//pcs w/ any hint (stats , tests)
-u32 hint_used();
+//distinct (pc , kind) entries
+u32 hint_count(u32 kind);

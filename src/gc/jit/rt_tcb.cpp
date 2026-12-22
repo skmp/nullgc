@@ -2,6 +2,8 @@
 //the stubs (rt_host_stubs : rt_x64.cpp , rt_a32.cpp) are emitted at tcb offset 0 by the host's encoder (no asm file)
 //and survive flushes . translated code runs on the frame the enter stub builds
 #include "rt.h"
+#include "a32_enc.h"
+#include "jit_hint.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
 
@@ -30,6 +32,7 @@ asm(".pushsection .text.ngc_rt_tcb,\"ax\",%progbits\n"
     ".fill 6291456,4,0xE7F000F0\n"
     ".popsection\n");
 static_assert((RT_A32_ALLOC & 7) == 0, "sp stays 8 aligned");
+static_assert(a32_modimm(RT_A32_ALLOC) >= 0, "the frame size a modimm");
 //b / bl between any two tcb addresses reach (+-32 MB)
 static_assert(RT_TCB_SIZE <= (32u << 20) - 8, "the tcb in b / bl reach");
 #endif
@@ -175,6 +178,9 @@ void rt_term()
 	if (rt_st.fm_emitted)
 		ngc_log("rt : fastmem %llu sites , %llu faults , %llu sites hinted , %llu refaults", (unsigned long long)rt_st.fm_emitted, (unsigned long long)rt_st.fm_faults, (unsigned long long)rt_st.fm_sites, (unsigned long long)rt_st.fm_refaults);
 	rt_fm_remove();
+	//---- fp ----
+	if (rt_st.fpx || rt_st.evall)
+		ngc_log("rt : fp %llu commit fallbacks (the interpreter) , %llu other evals (fpev rows , tails) , %u pcs hinted (HINT_FPX)", (unsigned long long)rt_st.fpx, (unsigned long long)rt_st.evall, hint_count(HINT_FPX));
 	gmem_code_clear();
 	gmem_dirty_drain(0);
 #define UNMAP(n, cnt)                                \

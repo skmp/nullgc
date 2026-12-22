@@ -1,12 +1,712 @@
-//A32 emit , fp / paired single rows and their cold tails (a32_emit.h) . owner : sel module
+//A32 emit of the fp rows (ops_a32_fp.def) and their cold tails , sel module (a32_emit.h)
 #include "a32_emit.h"
+#include "rt.h"
+#include "gc/gekko/bits.h"
+#include "jit.h"
+
+static INLINE u32 hreg_at(const nfn& f, opnd o)
+{
+	return f.hreg[val_id(o)][val_res(o)];
+}
+
+//an M op's eval on the saved registers (rt_c_evall) , tests w/o a runtime : udf #0xA5F
+static void e_fpev(ectx& E, u32 id, u32 mop, u32 aux)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	const op_info& o = kOps[mop];
+	u8 ha[3] = { HR_NONE, HR_NONE, HR_NONE }, hr[2] = { HR_NONE, HR_NONE };
+	for (u32 k = 0; k < 3; k++)
+		if (k < o.na && n.a[k])
+			ha[k] = (u8)hreg_at(f, n.a[k]);
+	for (u32 k = 0; k < o.nr; k++)
+		hr[k] = f.hreg[id][k];
+	if (E.tmode)
+	{
+		a_udf(*E.c, 0xA5F);
+		return;
+	}
+	bool fpx = mop >= OP_fpx2 && mop <= OP_fpxc;
+	rt_a32_evall(*E.b, mop, aux, f.gidx[id], ha, hr, fpx);
+}
+
+//---- native rows ----
+#define FL_FAIL 0x80000000u
+#define IP A32_IP
+#define LR A_LR
+#define DX 31//the emitter's scratch
+#define D6 6
+#define D7 7//s14 its low half
+#define S14 14
+//fpscr's place
+static s32 fpscr_ofs()
+{
+	return a32_cofs(slot_inf(S_FPSCR).ofs);
+}
+static INLINE u32 rres(const nfn& f, u32 id, u32 r)
+{
+	return f.hreg[id][r];
+}
+static INLINE u32 ro(const nfn& f, opnd o)
+{
+	return hreg_of(f, o);
+}
+//vmrs apsr_nzcv , fpscr
+static void fl_flags(cbuf& c)
+{
+	a_vmrs(c, 15);
+}
+static void imm(ectx& E, bool ok, u32 id)
+{
+	e_chk(E, ok, "an fp row's constant", id);
+}
+
+//a lane : v (d) , st (r) . the operands by the M op : add sub div a b , mul a c , madd msub a c b , rsp b
+static void e_fla(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 mop = (u32)(f.pool[f.aux[id]] >> 32);
+	u32 A = 0, B = 0, C = 0;
+	switch (mop)
+	{
+	case OP_fl_mul:
+		A = ro(f, n.a[0]), C = ro(f, n.a[1]);
+		break;
+	case OP_fl_madd:
+	case OP_fl_msub:
+		A = ro(f, n.a[0]), C = ro(f, n.a[1]), B = ro(f, n.a[2]);
+		break;
+	case OP_fl_rsp:
+		B = ro(f, n.a[0]);
+		break;
+	default:
+		A = ro(f, n.a[0]), B = ro(f, n.a[1]);
+		break;
+	}
+	u32 V = hr_reg(rres(f, id, 0)), ST = hr_reg(rres(f, id, 1));
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	//single valued operands
+	if (mop != OP_fl_rsp)
+	{
+		u32 ops[3] = { A, mop == OP_fl_mul ? C : B, C };
+		u32 no = mop == OP_fl_madd || mop == OP_fl_msub ? 3 : 2;
+		for (u32 i = 0; i < no; i++)
+		{
+			a_vmov_rd(c, IP, ops[i], 0);
+			a_movs(c, IP, a_reg(IP, AS_LSL, 3));
+			e_cold_br(E, ci, AC_NE);
+		}
+	}
+	//r , the double
+	switch (mop)
+	{
+	case OP_fl_add:
+		a_vadd(c, DX, A, B);
+		break;
+	case OP_fl_sub:
+		a_vsub(c, DX, A, B);
+		break;
+	case OP_fl_mul:
+		a_vmul(c, DX, A, C);
+		break;
+	case OP_fl_div:
+		a_vdiv(c, DX, A, B);
+		break;
+	case OP_fl_madd:
+	case OP_fl_msub:
+		//the product exact (no underflow) : its exponent 64 .. 1983
+		a_vmul(c, DX, A, C);
+		a_vmov_rd(c, IP, DX, 1);
+		a_mov(c, IP, a_reg(IP, AS_LSL, 1));
+		a_mov(c, IP, a_reg(IP, AS_LSR, 21));
+		imm(E, a_dp_i(c, AD_SUB, 0, IP, IP, 64), id);
+		imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 0x780), id);
+		e_cold_br(E, ci, AC_HS);
+		if (mop == OP_fl_madd)
+			a_vadd(c, DX, DX, B);
+		else
+			a_vsub(c, DX, DX, B);
+		break;
+	default:
+		a_vmov_dd(c, DX, B);
+		break;
+	}
+	//s = single(r) , a normal single above the denormal range (exponent 2 .. 253)
+	a_vcvt_sd(c, S14, DX);
+	a_vmov_rd(c, IP, D7, 0);
+	a_mov(c, IP, a_reg(IP, AS_LSL, 1));
+	a_mov(c, IP, a_reg(IP, AS_LSR, 24));
+	imm(E, a_dp_i(c, AD_SUB, 0, IP, IP, 2), id);
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 252), id);
+	e_cold_br(E, ci, AC_HS);
+	a_vcvt_ds(c, D6, S14);
+	a_vcmp(c, D6, DX);
+	fl_flags(c);
+	u32 jin = a_b_fwd(c, AC_NE);
+	//s == r : r exact (fp_dexact_s)
+	switch (mop)
+	{
+	case OP_fl_add:
+		a_vsub(c, D7, DX, A);
+		a_vcmp(c, D7, B);
+		fl_flags(c);
+		e_cold_br(E, ci, AC_NE);
+		a_vsub(c, D7, DX, B);
+		a_vcmp(c, D7, A);
+		fl_flags(c);
+		e_cold_br(E, ci, AC_NE);
+		break;
+	case OP_fl_sub:
+		//(r - a) + b == 0 , r + b == a
+		a_vsub(c, D7, DX, A);
+		a_vadd(c, D7, D7, B);
+		a_vcmpz(c, D7);
+		fl_flags(c);
+		e_cold_br(E, ci, AC_NE);
+		a_vadd(c, D7, DX, B);
+		a_vcmp(c, D7, A);
+		fl_flags(c);
+		e_cold_br(E, ci, AC_NE);
+		break;
+	case OP_fl_div:
+		a_vmul(c, D7, DX, B);
+		a_vcmp(c, D7, A);
+		fl_flags(c);
+		e_cold_br(E, ci, AC_NE);
+		break;
+	case OP_fl_madd:
+	case OP_fl_msub:
+		//p = a * c (exact) , r - p == +-b , r -+ b == p
+		a_vmul(c, D7, A, C);
+		a_vsub(c, D6, DX, D7);
+		if (mop == OP_fl_madd)
+			a_vcmp(c, D6, B);
+		else
+		{
+			a_vadd(c, D6, D6, B);
+			a_vcmpz(c, D6);
+		}
+		fl_flags(c);
+		e_cold_br(E, ci, AC_NE);
+		if (mop == OP_fl_madd)
+			a_vsub(c, D6, DX, B);
+		else
+			a_vadd(c, D6, DX, B);
+		a_vcmp(c, D6, D7);
+		fl_flags(c);
+		e_cold_br(E, ci, AC_NE);
+		break;
+	}
+	a_mov(c, ST, a_imm(0));
+	a_vmov_dd(c, V, DX);
+	u32 jd = a_b_fwd(c);
+	//s != r : fi xx , fr when |s| > |r| ; a halfway tail of r rounds twice (the tail)
+	a_bind(c, jin);
+	a_vmov_rd(c, IP, DX, 0);
+	a_mov(c, IP, a_reg(IP, AS_LSL, 3));
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 0x80000000), id);
+	e_cold_br(E, ci, AC_EQ);
+	a_mov(c, ST, a_imm(FPSCR_XX));
+	imm(E, a_dp_i(c, AD_ORR, 0, ST, ST, FPSCR_FI), id);
+	a_vabs(c, D7, D6);
+	a_vabs(c, DX, DX);
+	a_vcmp(c, D7, DX);
+	fl_flags(c);
+	imm(E, a_dp_i(c, AD_ORR, 0, ST, ST, FPSCR_FR, AC_GT), id);
+	a_vmov_dd(c, V, D6);
+	a_bind(c, jd);
+	E.cold[ci].back = c.len;
+}
+
+//d0 <- x , d1 <- y as one parallel move (HR_NONE : none)
+static void pmove(cbuf& c, u32 d0, u32 x, u32 d1, u32 y)
+{
+	if (d0 != HR_NONE && d1 != HR_NONE && d0 == y && d1 == x && x != y)
+	{
+		//a swap
+		a_vmov_dd(c, DX, x);
+		a_vmov_dd(c, d1, y);
+		a_vmov_dd(c, d0, DX);
+		return;
+	}
+	if (d0 != HR_NONE && d0 == y)
+	{
+		if (d1 != HR_NONE && d1 != y)
+			a_vmov_dd(c, d1, y);
+		if (d0 != x)
+			a_vmov_dd(c, d0, x);
+		return;
+	}
+	if (d0 != HR_NONE && d0 != x)
+		a_vmov_dd(c, d0, x);
+	if (d1 != HR_NONE && d1 != y)
+		a_vmov_dd(c, d1, y);
+}
+
+//commits : tst st , #FAIL ; bne tail , the fpscr (fi fr , xx fx , fprf of fv) , the moves
+static void e_fpx(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 mop = (u32)(f.pool[f.aux[id]] >> 32);
+	u32 ST = ro(f, n.a[0]), V0 = ro(f, n.a[1]);
+	u32 V1 = n.a[2] && mop != OP_fpx2s ? ro(f, n.a[2]) : V0;
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	imm(E, a_dp_i(c, AD_TST, 1, 0, ST, FL_FAIL), id);
+	e_cold_br(E, ci, AC_NE);
+	if (mop != OP_fpx2n && mop != OP_fpx1n)
+	{
+		s32 fo = fpscr_ofs();
+		u32 fv = mop == OP_fpx2r ? V1 : V0;
+		e_chk(E, a_ldr(c, IP, A32_BASE, fo), "fpscr out of reach", id);
+		a_vmov_rd(c, LR, fv, 1);
+		imm(E, a_dp_i(c, AD_BIC, 0, IP, IP, FPSCR_FPRF | FPSCR_FI | FPSCR_FR), id);
+		//fprf : + norm 4 , - norm 8 , + 0 2 , - 0 0x12
+		a_movs(c, LR, a_reg(LR, AS_LSL, 1));
+		imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, 0x4000, AC_NE), id);
+		imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, 0x2000, AC_EQ), id);
+		imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, 0x10000, AC_CS), id);
+		imm(E, a_dp_i(c, AD_EOR, 0, IP, IP, 0x1C000, AC_HI), id);
+		imm(E, a_dp_i(c, AD_AND, 0, LR, ST, FPSCR_FI | FPSCR_FR), id);
+		a_dp(c, AD_ORR, 0, IP, IP, a_reg(LR));
+		//xx (= fi) , fx when it goes 0 -> 1
+		imm(E, a_dp_i(c, AD_AND, 0, LR, ST, FPSCR_FI), id);
+		a_mov(c, LR, a_reg(LR, AS_LSL, 8));
+		a_dp(c, AD_BIC, 1, LR, LR, a_reg(IP));
+		imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, FPSCR_FX | FPSCR_XX, AC_NE), id);
+		e_chk(E, a_str(c, IP, A32_BASE, fo), "fpscr out of reach", id);
+	}
+	u32 R0 = rres(f, id, 0), R1 = kOps[mop].nr == 2 ? rres(f, id, 1) : HR_NONE;
+	pmove(c, R0 == HR_NONE ? HR_NONE : hr_reg(R0), V0, R1 == HR_NONE ? HR_NONE : hr_reg(R1), V1);
+	E.cold[ci].back = c.len;
+}
+
+//fpxc : fpcc <- cc
+static void e_fpxc(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 ST = ro(f, n.a[0]), CC = ro(f, n.a[1]);
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	imm(E, a_dp_i(c, AD_TST, 1, 0, ST, FL_FAIL), id);
+	e_cold_br(E, ci, AC_NE);
+	s32 fo = fpscr_ofs();
+	e_chk(E, a_ldr(c, IP, A32_BASE, fo), "fpscr out of reach", id);
+	imm(E, a_dp_i(c, AD_BIC, 0, IP, IP, FPSCR_FPCC), id);
+	a_dp(c, AD_ORR, 0, IP, IP, a_reg(CC, AS_LSL, 12));
+	e_chk(E, a_str(c, IP, A32_BASE, fo), "fpscr out of reach", id);
+	if (rres(f, id, 0) != HR_NONE && hr_reg(rres(f, id, 0)) != CC)
+		a_mov(c, hr_reg(rres(f, id, 0)), a_reg(CC));
+	E.cold[ci].back = c.len;
+}
+
+//fl_plain / fl_den
+static void e_flchk(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 V = ro(f, n.a[0]), R = hr_reg(rres(f, id, 0));
+	if (f.aux[id])
+	{
+		a_vmov_rd(c, IP, V, 0);
+		a_movs(c, IP, a_reg(IP, AS_LSL, 3));
+		a_mov(c, R, a_imm(0));
+		imm(E, a_dp_i(c, AD_MOV, 0, R, 0, FL_FAIL, AC_NE), id);
+	}
+	else
+		a_mov(c, R, a_imm(0));
+	//exponent <= 896 and not a zero
+	a_vmov_rd(c, IP, V, 1);
+	a_mov(c, IP, a_reg(IP, AS_LSL, 1));
+	a_mov(c, IP, a_reg(IP, AS_LSR, 21));
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 0x380), id);
+	imm(E, a_dp_i(c, AD_ORR, 0, R, R, FL_FAIL, AC_LS), id);
+	a_vcmpz(c, V);
+	fl_flags(c);
+	imm(E, a_dp_i(c, AD_BIC, 0, R, R, FL_FAIL, AC_EQ), id);
+}
+
+//st_s : the slice (f64_bits_to_f32) , exponent 874 .. 896 and double denormals : the tail
+static void e_fsts(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 V = ro(f, n.a[0]), R = hr_reg(rres(f, id, 0));
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	a_vmov_rd(c, IP, V, 1);
+	a_mov(c, R, a_reg(IP, AS_LSL, 1));
+	a_movs(c, R, a_reg(R, AS_LSR, 21));
+	u32 j = a_b_fwd(c, AC_NE);
+	a_vcmpz(c, V);
+	fl_flags(c);
+	e_cold_br(E, ci, AC_NE);
+	a_bind(c, j);
+	imm(E, a_dp_i(c, AD_SUB, 0, R, R, 0x300), id);
+	imm(E, a_dp_i(c, AD_SUB, 0, R, R, 0x6A), id);
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, R, 23), id);
+	e_cold_br(E, ci, AC_LO);
+	a_vmov_rd(c, R, V, 0);
+	a_mov(c, R, a_reg(R, AS_LSR, 29));
+	a_dp(c, AD_ORR, 0, R, R, a_reg(IP, AS_LSL, 3));
+	imm(E, a_dp_i(c, AD_BIC, 0, R, R, 0xC0000000), id);
+	imm(E, a_dp_i(c, AD_AND, 0, IP, IP, 0xC0000000), id);
+	a_dp(c, AD_ORR, 0, R, R, a_reg(IP));
+	E.cold[ci].back = c.len;
+}
+
+//ld_s : a normal single or a zero , vcvt (exact) ; nan inf denormals (the marks) : the tail
+static void e_flds(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 W = ro(f, n.a[0]), R = hr_reg(rres(f, id, 0));
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	a_movs(c, IP, a_reg(W, AS_LSL, 1));
+	u32 j = a_b_fwd(c, AC_EQ);
+	a_mov(c, IP, a_reg(IP, AS_LSR, 24));
+	imm(E, a_dp_i(c, AD_SUB, 0, IP, IP, 1), id);
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 254), id);
+	e_cold_br(E, ci, AC_HS);
+	a_bind(c, j);
+	a_vmov_dr(c, D7, 0, W);
+	a_vcvt_ds(c, R, S14);
+	E.cold[ci].back = c.len;
+}
+
+//ld_d : hi lo , a double the marks don't care about (not a denormal of fpu_isden) ; else the tail (fpu_unmark)
+static void e_fldd(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 H = ro(f, n.a[0]), L = ro(f, n.a[1]), R = hr_reg(rres(f, id, 0));
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	a_mov(c, IP, a_reg(H, AS_LSL, 1));
+	a_mov(c, IP, a_reg(IP, AS_LSR, 21));
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 0x380), id);
+	u32 j = a_b_fwd(c, AC_HI);
+	a_dp(c, AD_ORR, 1, IP, L, a_reg(H, AS_LSL, 1));
+	e_cold_br(E, ci, AC_NE);
+	a_bind(c, j);
+	a_vmov_dr(c, R, 0, L);
+	a_vmov_dr(c, R, 1, H);
+	E.cold[ci].back = c.len;
+}
+
+//fl_cmp : cc (lt 8 gt 4 eq 2) , st 0 ; unordered , a ps class bit : the tail
+static void e_fcmp(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u64 pw = f.pool[f.aux[id]];
+	u32 A = ro(f, n.a[0]), B = ro(f, n.a[1]);
+	u32 R0 = rres(f, id, 0), R1 = rres(f, id, 1);
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	if ((u32)pw & 1)
+	{
+		a_vmov_rd(c, IP, A, 0);
+		imm(E, a_dp_i(c, AD_TST, 1, 0, IP, 1), id);
+		e_cold_br(E, ci, AC_NE);
+		a_vmov_rd(c, IP, B, 0);
+		imm(E, a_dp_i(c, AD_TST, 1, 0, IP, 1), id);
+		e_cold_br(E, ci, AC_NE);
+	}
+	a_vcmp(c, A, B);
+	fl_flags(c);
+	e_cold_br(E, ci, AC_VS);
+	if (R0 != HR_NONE)
+	{
+		a_mov(c, hr_reg(R0), a_imm(2));
+		a_mov(c, hr_reg(R0), a_imm(8), AC_MI);
+		a_mov(c, hr_reg(R0), a_imm(4), AC_GT);
+	}
+	if (R1 != HR_NONE)
+		a_mov(c, hr_reg(R1), a_imm(0));
+	E.cold[ci].back = c.len;
+}
+
+//fl_dadd / fl_dsub : r , a normal above the single range or a zero ; t by twosum , fi xx (fr : t's sign isn't r's)
+static void e_fld(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 mop = (u32)(f.pool[f.aux[id]] >> 32);
+	bool sub = mop == OP_fl_dsub;
+	u32 A = ro(f, n.a[0]), B = ro(f, n.a[1]);
+	u32 V = hr_reg(rres(f, id, 0)), ST = hr_reg(rres(f, id, 1));
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	if (sub)
+		a_vsub(c, DX, A, B);
+	else
+		a_vadd(c, DX, A, B);
+	a_vmov_rd(c, IP, DX, 1);
+	a_mov(c, IP, a_reg(IP, AS_LSL, 1));
+	a_mov(c, IP, a_reg(IP, AS_LSR, 21));
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 0x380), id);
+	u32 jl = a_b_fwd(c, AC_LS);
+	imm(E, a_dp_i(c, AD_ADD, 0, IP, IP, 2), id);
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 0x800), id);
+	e_cold_br(E, ci, AC_HS);
+	u32 jo = a_b_fwd(c);
+	//e <= 896 : a zero only
+	a_bind(c, jl);
+	a_vcmpz(c, DX);
+	fl_flags(c);
+	e_cold_br(E, ci, AC_NE);
+	a_bind(c, jo);
+	//twosum : bb = s - a , t = (a - (s - bb)) + (y - bb) , y = +-b
+	a_vsub(c, D6, DX, A);
+	a_vsub(c, D7, DX, D6);
+	a_vsub(c, D7, A, D7);
+	if (sub)
+	{
+		a_vadd(c, D6, B, D6);
+		a_vsub(c, D6, D7, D6);
+	}
+	else
+	{
+		a_vsub(c, D6, B, D6);
+		a_vadd(c, D6, D7, D6);
+	}
+	a_mov(c, ST, a_imm(0));
+	a_vcmpz(c, D6);
+	fl_flags(c);
+	u32 jx = a_b_fwd(c, AC_EQ);
+	a_vmov_rd(c, IP, D6, 1);
+	a_vmov_rd(c, ST, DX, 1);
+	a_dp(c, AD_EOR, 0, IP, IP, a_reg(ST));
+	a_mov(c, ST, a_imm(FPSCR_XX));
+	imm(E, a_dp_i(c, AD_ORR, 0, ST, ST, FPSCR_FI), id);
+	imm(E, a_dp_i(c, AD_TST, 1, 0, IP, 0x80000000), id);
+	imm(E, a_dp_i(c, AD_ORR, 0, ST, ST, FPSCR_FR, AC_NE), id);
+	a_bind(c, jx);
+	a_vmov_dd(c, V, DX);
+	E.cold[ci].back = c.len;
+}
+
+//fl_ctiw : |b| < 2^30 (no saturation) , not a nan ; 0xFFF80000 (| 1 : a zero from a negative) : the s32
+static void e_fctiw(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u64 pw = f.pool[f.aux[id]];
+	bool z = (u32)pw & 1;
+	u32 B = ro(f, n.a[0]);
+	u32 V = hr_reg(rres(f, id, 0)), ST = hr_reg(rres(f, id, 1));
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	a_vmov_rd(c, IP, B, 1);
+	a_mov(c, IP, a_reg(IP, AS_LSL, 1));
+	a_mov(c, IP, a_reg(IP, AS_LSR, 21));
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 0x400), id);
+	u32 jk = a_b_fwd(c, AC_LS);
+	imm(E, a_dp_i(c, AD_SUB, 0, IP, IP, 0x400), id);
+	imm(E, a_dp_i(c, AD_CMP, 1, 0, IP, 28), id);
+	e_cold_br(E, ci, AC_HI);
+	a_bind(c, jk);
+	a_vcvt_id(c, S14, B, true, z);
+	a_vmov_rd(c, LR, D7, 0);
+	a_vcvt_di(c, D6, S14, true);
+	a_vcmp(c, D6, B);
+	fl_flags(c);
+	a_mov(c, ST, a_imm(0));
+	a_mov(c, ST, a_imm(FPSCR_XX), AC_NE);
+	imm(E, a_dp_i(c, AD_ORR, 0, ST, ST, FPSCR_FI, AC_NE), id);
+	a_vabs(c, D7, D6);
+	a_vabs(c, DX, B);
+	a_vcmp(c, D7, DX);
+	fl_flags(c);
+	imm(E, a_dp_i(c, AD_ORR, 0, ST, ST, FPSCR_FR, AC_GT), id);
+	//the high word
+	a_vmov_rd(c, IP, B, 1);
+	a_cmp(c, LR, a_imm(0));
+	a_mov(c, IP, a_imm(0), AC_NE);
+	a_mov(c, IP, a_reg(IP, AS_LSR, 31));
+	imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, 0xFF000000), id);
+	imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, 0x00F80000), id);
+	a_vmov_dr(c, V, 0, LR);
+	a_vmov_dr(c, V, 1, IP);
+	E.cold[ci].back = c.len;
+}
+
+//fpx1i : fi fr from st , xx (= fi) w/ fx , vx / fex recomputed (fpscr_raise : fex 0 , the enables are) , fprf kept
+static void e_fpx1i(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	u32 ST = ro(f, n.a[0]), V = ro(f, n.a[1]);
+	u32 ci = e_cold(E, 1, id);
+	if (ci >= ECOLD_MAX)
+		return;
+	imm(E, a_dp_i(c, AD_TST, 1, 0, ST, FL_FAIL), id);
+	e_cold_br(E, ci, AC_NE);
+	s32 fo = fpscr_ofs();
+	e_chk(E, a_ldr(c, IP, A32_BASE, fo), "fpscr out of reach", id);
+	imm(E, a_dp_i(c, AD_BIC, 0, IP, IP, FPSCR_FI | FPSCR_FR), id);
+	imm(E, a_dp_i(c, AD_AND, 0, LR, ST, FPSCR_FI | FPSCR_FR), id);
+	a_dp(c, AD_ORR, 0, IP, IP, a_reg(LR));
+	imm(E, a_dp_i(c, AD_AND, 0, LR, ST, FPSCR_FI), id);
+	a_mov(c, LR, a_reg(LR, AS_LSL, 8));
+	a_dp(c, AD_BIC, 1, LR, LR, a_reg(IP));
+	imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, FPSCR_FX, AC_NE), id);
+	imm(E, a_dp_i(c, AD_AND, 0, LR, ST, FPSCR_FI), id);
+	a_dp(c, AD_ORR, 0, IP, IP, a_reg(LR, AS_LSL, 8));
+	//the summary : vx = any vx* , fex 0
+	imm(E, a_dp_i(c, AD_BIC, 0, IP, IP, FPSCR_VX | FPSCR_FEX), id);
+	imm(E, a_dp_i(c, AD_TST, 1, 0, IP, 0x01F80000), id);
+	imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, FPSCR_VX, AC_NE), id);
+	imm(E, a_dp_i(c, AD_TST, 1, 0, IP, 0x700), id);
+	imm(E, a_dp_i(c, AD_ORR, 0, IP, IP, FPSCR_VX, AC_NE), id);
+	e_chk(E, a_str(c, IP, A32_BASE, fo), "fpscr out of reach", id);
+	u32 R = rres(f, id, 0);
+	if (R != HR_NONE && hr_reg(R) != V)
+		a_vmov_dd(c, hr_reg(R), V);
+	E.cold[ci].back = c.len;
+}
 
 bool a32_emit_fp(ectx& E, u32 id)
 {
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	switch (n.op)
+	{
+	case OP_h_const: {
+		//an f64 : a pool word pair
+		u64 v = f.aux[id] | (okind(n.a[0]) == K_POOL ? f.pool[pool_idx(n.a[0])] : 0);
+		u32 cls = hr_cls(f.hreg[id][0]);
+		if (cls != A32C_D)
+			return false;
+		e_chk(E, ap_vldr(c, E.pool, hr_reg(f.hreg[id][0]), v), "an fp constant", id);
+		return true;
+	}
+	case OP_a32_fpev2:
+	case OP_a32_fpevp:
+	case OP_a32_fpev1: {
+		u64 pw = f.pool[f.aux[id]];
+		e_fpev(E, id, (u32)(pw >> 32), (u32)pw);
+		return true;
+	}
+	case OP_a32_fla:
+	case OP_a32_fla3:
+	case OP_a32_fla1:
+		e_fla(E, id);
+		return true;
+	case OP_a32_fpx:
+	case OP_a32_fpx1:
+		e_fpx(E, id);
+		return true;
+	case OP_a32_fpxc:
+		e_fpxc(E, id);
+		return true;
+	case OP_a32_flchk:
+		e_flchk(E, id);
+		return true;
+	case OP_a32_fsign: {
+		u32 R = hr_reg(rres(f, id, 0)), A = ro(f, n.a[0]);
+		if (f.aux[id] == 0)
+			a_vneg(c, R, A);
+		else
+		{
+			a_vabs(c, R, A);
+			if (f.aux[id] == 2)
+				a_vneg(c, R, R);
+		}
+		return true;
+	}
+	case OP_a32_fcut: {
+		u32 R = hr_reg(rres(f, id, 0)), A = ro(f, n.a[0]);
+		a_vmov_rd(c, IP, A, 0);
+		imm(E, a_dp_i(c, AD_AND, 0, IP, IP, 0xE0000000), id);
+		if (R != A)
+			a_vmov_dd(c, R, A);
+		a_vmov_dr(c, R, 0, IP);
+		return true;
+	}
+	case OP_a32_fword:
+		a_vmov_rd(c, hr_reg(rres(f, id, 0)), ro(f, n.a[0]), f.aux[id] ? 1 : 0);
+		return true;
+	case OP_a32_fsts:
+		e_fsts(E, id);
+		return true;
+	case OP_a32_flds:
+		e_flds(E, id);
+		return true;
+	case OP_a32_fldd:
+		e_fldd(E, id);
+		return true;
+	case OP_a32_fcmp:
+		e_fcmp(E, id);
+		return true;
+	case OP_a32_fld:
+		e_fld(E, id);
+		return true;
+	case OP_a32_fctiw:
+		e_fctiw(E, id);
+		return true;
+	case OP_a32_fpx1i:
+		e_fpx1i(E, id);
+		return true;
+	case OP_a32_al4: {
+		u32 ci = e_cold(E, 2, id);
+		if (ci >= ECOLD_MAX)
+			return true;
+		imm(E, a_dp_i(c, AD_TST, 1, 0, ro(f, n.a[0]), 3), id);
+		e_cold_br(E, ci, AC_NE);
+		E.cold[ci].back = c.len;
+		return true;
+	}
+	}
 	return false;
 }
-
-bool a32_emit_cold_fp(ectx& E, const ecold& k)
+//a native row's tail : the M op's eval on the saved registers , back
+void a32_emit_fp_tail(ectx& E, u32 i)
 {
-	return false;
+	const nfn& f = *E.f;
+	cbuf& c = *E.c;
+	u32 id = E.cold[i].id;
+	if (E.cold[i].kind == 2)
+	{
+		//al4 : the evcall site (raises , leaves)
+		u32 ea = ro(f, f.n[id].a[0]);
+		if (ea != A_R0)
+			a_mov(c, A_R0, a_reg(ea));
+		if (E.tmode)
+			e_site(E, id, 5, 0, 0, OP_al4 | (u32)T_NONE << 16, f.aux[id]);
+		else
+			rt_a32_evcall(*E.b, OP_al4, f.aux[id], T_NONE, f.gidx[id], jit_rem_at(f, id));
+		e_chk(E, a_b(c, c.at + E.cold[i].back), "a cold tail out of reach", id);
+		return;
+	}
+	u64 pw = f.pool[f.aux[id]];
+	e_fpev(E, id, (u32)(pw >> 32), (u32)pw);
+	e_chk(E, a_b(*E.c, E.c->at + E.cold[i].back), "a cold tail out of reach", id);
 }

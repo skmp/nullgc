@@ -19,7 +19,7 @@ struct jit_profile
 	bool merges;//blocks w/ several preds
 	bool interp_only;//lift every insn through interp (the fallback baseline)
 	bool slotmode;//slot mode lift (PS3 V_LOWER shape) , no ssa values across insns
-	u8 acc;//fp accuracy level (later)
+	u8 acc;//fp accuracy level (design 10.5) : 0 fp / ps through interp , 2 level B (lift_fp , landing 1 : "B exact")
 	const jit_pass* const* pipe;
 	u8 npipe;
 };

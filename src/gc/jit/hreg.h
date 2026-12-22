@@ -112,7 +112,9 @@ enum : u8
 	HF_REMAT = 1 << 2,//no register operands , no side effects : ra may clone it instead of spilling (h_const)
 	HF_CALL = 1 << 3,//clobbers every caller saved unit (`call` clobber)
 	HF_RA = 1 << 4,//ra's own rows (fill / spill / copy) , flag neutral moves
-	HF_SCR = 1 << 5//the named clobbers are scratch written before every operand is read : no operand gets one
+	HF_SCR = 1 << 5,//the named clobbers are scratch written before every operand is read : no operand gets one
+	//---- fp ----
+	HF_ECLOB = 1 << 6//no operand in a clobbered unit either (the row's cold path reads its operands after scratch use)
 };
 struct hop_info
 {

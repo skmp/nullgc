@@ -49,9 +49,9 @@ static bool sel_fm(sctx& S, u32 id, const irn& n)
 	return true;
 }
 
-void a32_sel_mem_reg()
+void a32_sel_mem_reg(sel_reg_fn* reg)
 {
 	static const u16 ops[] = { OP_ld8, OP_ld16, OP_ld16s, OP_ld32, OP_st8, OP_st16, OP_st32 };
 	for (u32 i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
-		sel_reg(ops[i], sel_fm);
+		reg(ops[i], sel_fm);
 }
