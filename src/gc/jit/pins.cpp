@@ -31,7 +31,15 @@ struct pn_st
 		u16 at, vx;
 	} cp[PN_MAXCP];
 	u32 ncp;
+	//f32 lanes (forms) : candidates , those w/ ps1 along , read before the region writes them , maybe stored back before
+	//it does
+	u64 f32, tw, lvin, part;
+	u16 rep[NIR_MAXN];//a value -> what takes its place (id + 1) , f32
+	u16 cvt[NIR_MAXN];//an f32 pin's value -> its f64
+	u8 frd[NIR_MAXN];//1 a pin's f32 , 2 read as a double too
 };
+//written on every way there , per place in seq
+static u64 s_mat[NIR_MAXSEQ];
 //per place in seq : dirty before the node , live after it (calls and interps : what to load again)
 static u64 s_dat[NIR_MAXSEQ], s_lat[NIR_MAXSEQ];
 static_assert(sizeof(pn_st) <= NIR_SCRATCH, "pins state fits the scratch");
@@ -39,7 +47,7 @@ static_assert(sizeof(pn_st) <= NIR_SCRATCH, "pins state fits the scratch");
 u32 pin_of(const nfn& f, u32 s)
 {
 	for (u32 i = 0; i < f.npin; i++)
-		if (f.pin[i].slot == s)
+		if (f.pin[i].slot == s || (f.pin[i].tw && f.pin[i].slot + 32u == s))
 			return i;
 	return PN_NONE;
 }
@@ -290,9 +298,145 @@ static void flow(pn_st& P, nfn& f, u64 all, u64 cs)
 	}
 }
 
+//---- lanes as f32 ----
+//forward , every way : the candidates the region has written
+static void must(pn_st& P, nfn& f, u64 all)
+{
+	static u64 in[PN_MAXB];
+	for (u32 b = 0; b < f.nb; b++)
+		in[b] = all;
+	in[f.rpo[0]] = 0;
+	memset(s_mat, 0, sizeof(s_mat[0]) * f.nseq);
+	for (bool chg = true; chg;)
+	{
+		chg = false;
+		for (u32 r = 0; r < f.nrpo; r++)
+		{
+			u32 b = f.rpo[r];
+			u64 m = in[b];
+			for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			{
+				s_mat[i] = m;
+				if (f.n[f.seq[i]].op == OP_h_stctx)
+					m |= c_bit(P, slot_of(f.n[f.seq[i]].a[0]));
+			}
+			for (u32 s = 0; s < 2; s++)
+				if (f.b[b].succ[s] != NIR_NOBLK && (in[f.b[b].succ[s]] & ~m))
+				{
+					in[f.b[b].succ[s]] &= m;
+					chg = true;
+				}
+		}
+	}
+}
+static bool f32_use(u32 op)
+{
+	return op == OP_a32_ffcvd || op == OP_a32_fppkd;
+}
+//which candidates may live as f32 : every write in the region is an f32 made a double (or another one of these , known
+//to be one there) , and what is read before a write is only read rounded . a double the region finds in the context and
+//doesn't write is never stored back (fpst) . twins : ps1 gets ps0's value w/ every write , nothing reads it before
+static void forms(pn_st& P, nfn& f, u64 all)
+{
+	P.f32 = P.tw = P.lvin = P.part = 0;
+	if (!jit_fp_fast)
+		return;
+	u64 m = 0;
+	for (u32 c = 0; c < P.nc; c++)
+		if (P.cs[c] >= S_PS0 && P.cs[c] < S_PS0 + 64 && P.cty[c] == T_F64)
+			m |= 1ull << c;
+	if (!m)
+		return;
+	must(P, f, all);
+	memset(P.frd, 0, f.nn);
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		const irn& n = f.n[f.seq[i]];
+		for (u32 a = 0; a < 3; a++)
+			if (okind(n.a[a]) == K_VAL && !f32_use(n.op) && n.op != OP_h_stctx)
+				P.frd[val_id(n.a[a])] = 2;
+	}
+	for (u64 was = 0; was != m;)
+	{
+		was = m;
+		for (u32 b = 0; b < f.nb; b++)
+			for (u32 i = blk_beg(f, b); f.rpoi[b] != NIR_NOBLK && i < blk_lim(f, b); i++)
+			{
+				u32 id = f.seq[i], k = pk_of(f, id);
+				const irn& n = f.n[id];
+				if (k == PK_INTERP)
+					m &= ~c_defs(P, f, f.gidx[id]);
+				if (k != PK_LD && k != PK_ST)
+					continue;
+				u64 c = c_bit(P, slot_of(n.a[0]));
+				if (k == PK_LD)
+				{
+					if (!(s_mat[i] & c) && P.frd[id] == 2)
+						m &= ~c;
+					continue;
+				}
+				if (okind(n.a[1]) != K_VAL)
+				{
+					m &= ~c;
+					continue;
+				}
+				u32 v = val_id(n.a[1]);
+				if (f.n[v].op == OP_a32_ffcvs)
+					continue;
+				u64 o = f.n[v].op == OP_h_ldctx ? c_bit(P, slot_of(f.n[v].a[0])) & m : 0;
+				u32 q = i;
+				while (o && f.seq[q] != v)
+					q--;
+				if (!o)
+					m &= ~c;
+				//(a double as it is : neither of them)
+				else if (!(s_mat[q] & o))
+					m &= ~(c | o);
+			}
+	}
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 i = blk_beg(f, b); f.rpoi[b] != NIR_NOBLK && i < blk_lim(f, b); i++)
+		{
+			u32 id = f.seq[i], k = pk_of(f, id);
+			if (k == PK_LD)
+				P.lvin |= c_bit(P, slot_of(f.n[id].a[0])) & m & ~s_mat[i];
+			else if (k == PK_HEAD || k == PK_SYNC || k == PK_CSYNC || k == PK_INTERP || k == PK_EXIT)
+				P.part |= s_dat[i] & ~s_mat[i] & m;
+		}
+	P.f32 = m;
+	for (u32 c = 0; c < P.nc; c++)
+	{
+		u32 s = P.cs[c], c1 = s >= S_PS0 && s < S_PS1 ? P.cix[s + 32] : (u32)PN_NONE;
+		if (c1 == PN_NONE || !((m >> c) & (m >> c1) & 1) || ((P.lvin >> c1) & 1) || ((P.lvin & P.part) >> c & 1))
+			continue;
+		bool ok = true;
+		for (u32 b = 0; b < f.nb && ok; b++)
+		{
+			opnd v0 = 0, v1 = 0;
+			for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && ok; i++)
+			{
+				u32 id = f.seq[i], k = pk_of(f, id);
+				const irn& n = f.n[id];
+				u32 x = k == PK_LD || k == PK_ST ? slot_of(n.a[0]) : 0;
+				if (k == PK_ST && x == s)
+					v0 = n.a[1];
+				else if (k == PK_ST && x == s + 32)
+					v1 = n.a[1];
+				else if ((x == s || x == s + 32 || (k != PK_NONE && k != PK_LD && k != PK_ST)) && v0 != v1)
+					ok = false;
+			}
+			ok = ok && v0 == v1;
+		}
+		if (ok)
+			P.tw |= 1ull << c;
+	}
+}
+
 //---- the choice ----
 //the registers for pins per class , callee saved first (units 16-31 of the vfp bank are d8-d15)
 static const u8 kPinG[] = { 4, 5, 6, 7, 8, 9 };
+//s31 - s20 for the f32 lanes , ps0 the high half
+#define PN_FD 6
 static const u8 kPinD[] = { 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 };
 
 static u64 choose(pn_st& P, nfn& f, u64* cs)
@@ -348,6 +492,7 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 		return 0;
 	u64 all = P.nc == 64 ? ~0ull : (1ull << P.nc) - 1;
 	flow(P, f, all, 0);
+	forms(P, f, all);
 	//what a pin saves : its accesses , less the load in the preheader and the stores at exits and sync ops
 	s64 gain[PN_NC];
 	for (u32 c = 0; c < P.nc; c++)
@@ -377,9 +522,19 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 				gain[c] -= (s64)P.w[b] * (s64)(((m >> c) & 1) + ((l >> c) & 1));
 		}
 	}
+	for (u32 c = 0; c < P.nc; c++)
+		if ((P.tw >> c) & 1)
+		{
+			u32 c1 = P.cix[P.cs[c] + 32];
+			gain[c] += gain[c1];
+			gain[c1] = 0;
+		}
 	//best first
+	u32 nfd = 0, dused = 0;
+	u16 half[PN_NC];//a half of a d register kept for the other lane
+	memset(half, 0, sizeof(half));
 	const hdesc& d = *f.hd;
-	u32 ng = 0, nd = 0;
+	u32 ng = 0;
 	u64 take = 0;
 	*cs = 0;
 	for (;;)
@@ -394,19 +549,47 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 		gain[bc] = 0;
 		u32 cl = hd_cls(d, P.cty[bc]);
 		u32 h = HR_NONE;
+		if ((P.f32 >> bc) & 1)
+		{
+			u32 s = P.cs[bc], o = P.cix[s < S_PS1 ? s + 32 : s - 32];
+			u32 r = half[bc];
+			if (!r && nfd < PN_FD && !((dused >> (15 - nfd)) & 1))
+			{
+				dused |= 1u << (15 - nfd);
+				r = 2 * (15 - nfd++) + (s < S_PS1);
+				if (o != PN_NONE && ((P.f32 >> o) & 1) && gain[o] > 0)
+					half[o] = (u16)(r ^ 1);
+			}
+			if (!r)
+				continue;
+			P.creg[bc] = (u8)mk_hr(A32C_S, r);
+			take |= 1ull << bc;
+			nir_pin& p = f.pin[f.npin++];
+			p.slot = (u16)s;
+			p.hr = P.creg[bc];
+			p.ty = T_F32;
+			p.form = PF_F32;
+			p.tw = (P.tw >> bc) & 1;
+			continue;
+		}
 		if (cl == A32C_G && ng < sizeof(kPinG))
 			h = mk_hr(cl, kPinG[ng++]);
-		else if (cl == A32C_D && nd < sizeof(kPinD))
+		else if (cl == A32C_D)
 		{
-			h = mk_hr(cl, kPinD[nd]);
-			//caller saved : a store and a load around every call
-			if (!(hr_units(d, h) & d.bank[hr_bank(d, h)].callee))
+			//caller saved : a store and a load around every call . w/ f32 lanes around the low ones are theirs first
+			u32 r = 0;
+			for (u32 k = 0; k < sizeof(kPinD) && !r; k++)
 			{
-				if (g <= (s64)(2 * callw))
-					continue;
-				*cs |= 1ull << bc;
+				u32 x = P.f32 ? kPinD[(k + 8) % sizeof(kPinD)] : kPinD[k];
+				if (!((dused >> x) & 1) && (x < 16 || g > (s64)(2 * callw)))
+					r = x;
 			}
-			nd++;
+			if (!r)
+				continue;
+			dused |= 1u << r;
+			h = mk_hr(cl, r);
+			if (r >= 16)
+				*cs |= 1ull << bc;
 		}
 		if (h == HR_NONE)
 			continue;
@@ -417,7 +600,14 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 		p.hr = (u8)h;
 		p.ty = P.cty[bc];
 		p.form = p.ty == T_F64 ? PF_F64 : PF_WORD;
+		p.tw = 0;
 	}
+	P.f32 &= take;
+	P.tw &= take;
+	//(ps1's loads and stores are ps0's)
+	for (u32 c = 0; c < P.nc; c++)
+		if ((P.tw >> c) & 1)
+			P.cix[P.cs[c] + 32] = (u8)c;
 	return take;
 }
 
@@ -429,17 +619,33 @@ static void set_pin(nfn& f, u32 id, u32 r, u32 h)
 }
 static u16 rd(pn_st& P, nfn& f, u32 c, u32 gi)
 {
-	u16 t = nb_add(f, OP_h_pinrd, P.cty[c], mk_slot(P.cs[c]), 0, 0, P.creg[c], (u16)gi);
+	u16 t = nb_add(f, OP_h_pinrd, (P.f32 >> c) & 1 ? (u8)T_F32 : P.cty[c], mk_slot(P.cs[c]), 0, 0, P.creg[c], (u16)gi);
 	if (!f.oflow)
 		set_pin(f, t, 0, P.creg[c]);
 	return t;
 }
-static void flush(pn_st& P, nfn& f, u64 m, u32 gi)
+//wr : the ones written on every way here
+static void flush(pn_st& P, nfn& f, u64 m, u64 wr, u32 gi)
 {
 	for (u32 c = 0; c < P.nc; c++)
 		if ((m >> c) & 1)
 		{
 			u16 t = rd(P, f, c, gi);
+			if ((P.f32 >> c) & 1)
+			{
+				bool w = (wr >> c) & 1;
+				if (w)
+					t = nb_add(f, OP_a32_ffcvs, T_F64, mk_val(t, 0), 0, 0, 0, (u16)gi);
+				for (u32 l = 0; l <= ((P.tw >> c) & 1); l++)
+				{
+					if (w)
+						nb_add(f, OP_h_stctx, T_F64, mk_slot(P.cs[c] + 32 * l), mk_val(t, 0), 0, 0, (u16)gi);
+					else
+						nb_add(f, OP_a32_fpst, T_NONE, mk_slot(P.cs[c] + 32 * l), mk_val(t, 0), 0, (P.lvin >> c) & 1, (u16)gi);
+					pin_st.flushes++;
+				}
+				continue;
+			}
 			nb_add(f, OP_h_stctx, P.cty[c], mk_slot(P.cs[c]), mk_val(t, 0), 0, 0, (u16)gi);
 			pin_st.flushes++;
 		}
@@ -450,8 +656,15 @@ static void load(pn_st& P, nfn& f, u64 m, u32 gi)
 	for (u32 c = 0; c < P.nc; c++)
 		if ((m >> c) & 1)
 		{
-			u16 t = nb_add(f, OP_h_ldctx, P.cty[c], mk_slot(P.cs[c]), 0, 0, 0, (u16)gi);
-			u16 w = nb_add(f, OP_h_pinwr, P.cty[c], mk_slot(P.cs[c]), mk_val(t, 0), 0, P.creg[c], (u16)gi);
+			bool s = (P.f32 >> c) & 1;
+			u16 t;
+			if (s && !((P.lvin >> c) & 1))
+				t = nb_add(f, OP_a32_fclean, T_F32, 0, 0, 0, P.cs[c], (u16)gi);
+			else
+				t = nb_add(f, OP_h_ldctx, P.cty[c], mk_slot(P.cs[c]), 0, 0, 0, (u16)gi);
+			if (s && ((P.lvin >> c) & 1))
+				t = nb_add(f, OP_a32_ffcvd, T_F32, mk_val(t, 0), 0, 0, 0, (u16)gi);
+			u16 w = nb_add(f, OP_h_pinwr, s ? (u8)T_F32 : P.cty[c], mk_slot(P.cs[c]), mk_val(t, 0), 0, P.creg[c], (u16)gi);
 			if (!f.oflow)
 				f.n[w].fl |= NF_SITE;
 			pin_st.loads++;
@@ -461,10 +674,16 @@ static u16 state_map(pn_st& P, nfn& f, u64 m)
 {
 	u32 n = 0;
 	for (u32 c = 0; c < P.nc; c++)
-		n += (m >> c) & 1;
+		n += ((m >> c) & 1) + ((m & P.tw) >> c & 1);
 	u16 p = nir_pool(f, n);
 	for (u32 c = 0; c < P.nc; c++)
-		if ((m >> c) & 1)
+		if ((m & P.f32) >> c & 1)
+		{
+			nir_pool(f, sm_ent(P.cs[c], SMK_F32, P.creg[c]));
+			if ((P.tw >> c) & 1)
+				nir_pool(f, sm_ent(P.cs[c] + 32, SMK_F32, P.creg[c]));
+		}
+		else if ((m >> c) & 1)
 			nir_pool(f, sm_ent(P.cs[c], P.cs[c] >= S_CR && P.cs[c] < S_CR + 8 ? SMK_WORD : SMK_REG, P.creg[c]));
 	return p;
 }
@@ -478,6 +697,11 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			gs |= 1ull << c;
 	u32 b0 = f.rpo[0];
 	u64 lent = P.lin[b0];
+	memset(P.rep, 0, sizeof(P.rep[0]) * f.nn);
+	memset(P.cvt, 0, sizeof(P.cvt[0]) * f.nn);
+	for (u32 i = 0; i < f.nn; i++)
+		P.frd[i] &= 2;
+	const u32 nn = f.nn;
 	nb_begin(f);
 	for (u32 b = 0; b < f.nb && !f.oflow; b++)
 	{
@@ -501,12 +725,59 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			u32 c = k == PK_LD || k == PK_ST ? P.cix[slot_of(n.a[0])] : (u32)PN_NONE;
 			if (c != PN_NONE && !((all >> c) & 1))
 				c = PN_NONE;
+			bool s = c != PN_NONE && ((P.f32 >> c) & 1);
+			if (P.f32)
+			{
+				//(ps1 along w/ ps0)
+				if (s && k == PK_ST && slot_of(n.a[0]) != P.cs[c])
+					continue;
+				u32 v0 = okind(n.a[0]) == K_VAL ? val_id(n.a[0]) : nn, v1 = okind(n.a[1]) == K_VAL ? val_id(n.a[1]) : nn;
+				if (n.op == OP_a32_ffcvd && v0 < nn && (P.frd[v0] & 1))
+				{
+					P.rep[id] = (u16)(v0 + 1);
+					continue;
+				}
+				if (n.op == OP_a32_fppkd && v0 < nn && v1 < nn && (P.frd[v0] & P.frd[v1] & 1))
+					n.op = OP_a32_fppk;
+				else if (s && k == PK_ST && v1 < nn && f.n[v1].op == OP_a32_ffcvs)
+				{
+					opnd x = f.n[v1].a[0];
+					if (okind(x) != K_VAL || res_ty(f.n[val_id(x)], val_res(x)) != T_F32)
+						x = mk_val(nb_add(f, OP_a32_fs1, T_F32, x, 0, 0, 3 | (f.aux[v1] & 0x100), (u16)gi), 0);
+					n.a[1] = x;
+				}
+				else if (s && k == PK_ST && v1 < nn && !(P.frd[v1] & 1))
+					n.a[1] = mk_val(nb_add(f, OP_a32_ffcvd, T_F32, n.a[1], 0, 0, 0, (u16)gi), 0);
+				else if (n.op == OP_a32_fcc && v0 < nn && v1 < nn && (P.frd[v0] & P.frd[v1] & 1))
+					f.aux[id] &= ~0x300u;
+				else if (!(s && k == PK_ST))
+					for (u32 a = 0; a < 3; a++)
+					{
+						if (okind(n.a[a]) != K_VAL || val_id(n.a[a]) >= nn)
+							continue;
+						u32 v = val_id(n.a[a]);
+						if (P.rep[v])
+							n.a[a] = mk_val(P.rep[v] - 1, 0);
+						else if (P.frd[v] & 1)
+						{
+							if (!P.cvt[v])
+								P.cvt[v] = nb_add(f, OP_a32_ffcvs, T_F64, mk_val(v, 0), 0, 0, 0, (u16)gi);
+							n.a[a] = mk_val(P.cvt[v], 0);
+						}
+					}
+			}
 			switch (k)
 			{
 			case PK_LD:
 				if (c != PN_NONE)
 				{
 					n.op = OP_h_pinrd;
+					if (s)
+					{
+						n.ty = T_F32;
+						n.a[0] = mk_slot(P.cs[c]);
+						P.frd[id] |= 1;
+					}
 					f.aux[id] = P.creg[c];
 					set_pin(f, id, 0, P.creg[c]);
 				}
@@ -515,6 +786,8 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 				if (c != PN_NONE)
 				{
 					n.op = OP_h_pinwr;
+					if (s)
+						n.ty = T_F32;
 					f.aux[id] = P.creg[c];
 				}
 				break;
@@ -526,10 +799,10 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			case PK_INTERP:
 			case PK_EXIT:
 			case PK_CSYNC:
-				flush(P, f, k == PK_CSYNC || k == PK_INTERP ? dm | (s_dat[i] & cs) : dm, gi);
+				flush(P, f, k == PK_CSYNC || k == PK_INTERP ? dm | (s_dat[i] & cs) : dm, s_mat[i], gi);
 				break;
 			case PK_CALL:
-				flush(P, f, s_dat[i] & cs, gi);
+				flush(P, f, s_dat[i] & cs, s_mat[i], gi);
 				break;
 			}
 			nb_keep(f, (u16)id);
@@ -539,6 +812,19 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			else if (k == PK_CALL || k == PK_CSYNC)
 				load(P, f, l & cs, gi);
 		}
+	}
+	nb_end(f);
+	if (!P.f32 || f.oflow)
+		return;
+	//the doubles nothing reads any more
+	nir_count_uses(f);
+	nb_begin(f);
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		nb_at(f, (u16)b);
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			if (f.n[f.seq[i]].op != OP_a32_ffcvs || f.nuses[f.seq[i]])
+				nb_keep(f, f.seq[i]);
 	}
 	nb_end(f);
 }
@@ -686,6 +972,37 @@ static void contents(pn_st& P, nfn& f)
 	nb_end(f);
 }
 
+//stores of what the slot has already (a lane an op leaves alone) go
+static void same_st(nfn& f)
+{
+	static opnd cur[S_SYN_END];
+	nb_begin(f);
+	for (u32 b = 0; b < f.nb && !f.oflow; b++)
+	{
+		nb_at(f, (u16)b);
+		memset(cur, 0, sizeof(cur));
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+		{
+			u32 id = f.seq[i], k = pk_of(f, id);
+			const irn& n = f.n[id];
+			if (k == PK_LD)
+				cur[slot_of(n.a[0])] = mk_val(id, 0);
+			else if (k == PK_ST)
+			{
+				opnd& c = cur[slot_of(n.a[0])];
+				opnd v = okind(n.a[1]) == K_VAL ? mk_val(val_id(n.a[1]), val_res(n.a[1])) : (opnd)0;
+				if (v && c == v)
+					continue;
+				c = v;
+			}
+			else if (k != PK_NONE && k != PK_HEAD)
+				memset(cur, 0, sizeof(cur));
+			nb_keep(f, (u16)id);
+		}
+	}
+	nb_end(f);
+}
+
 static void pins_run(nfn& f, const jit_profile& p)
 {
 	f.npin = 0;
@@ -699,6 +1016,7 @@ static void pins_run(nfn& f, const jit_profile& p)
 		return;
 	}
 	pn_st& P = *(pn_st*)nir_scratch(f);
+	same_st(f);
 	weights(P, f);
 	u64 cs = 0;
 	u64 all = choose(P, f, &cs);

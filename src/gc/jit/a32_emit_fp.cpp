@@ -817,6 +817,12 @@ static void e_fmem(ectx& E, u32 id)
 	{
 		s32 o;
 		u32 b = e_kea(c, kv(f, n.a[0]) + (two ? 4 : 0), &o);
+		if (ld && !two && hr_cls(rres(f, id, 0)) == A32C_P)
+		{
+			e_chk(E, a_ldr(c, IP, b, o), "a constant address", id);
+			a_vdup_r(c, v, IP);
+			return;
+		}
 		bool ok = two ? (ld ? a_vldr(c, v, b, o) : a_vstr(c, v, b, o)) : (ld ? a_vldr_s(c, v, b, o) : a_vstr_s(c, v, b, o));
 		e_chk(E, ok, "a constant address", id);
 		return;
@@ -838,7 +844,10 @@ static void e_fmem(ectx& E, u32 id)
 	{
 		//(the word past the site finds a slow load's value in ip too)
 		a_ldr(c, IP, A32_BASE, a_ixn(IP));
-		a_vmov_sr(c, v, IP);
+		if (hr_cls(rres(f, id, 0)) == A32C_P)
+			a_vdup_r(c, v, IP);
+		else
+			a_vmov_sr(c, v, IP);
 	}
 	else
 		a_vst1x(c, v, IP);
@@ -900,6 +909,29 @@ static void e_pair(cbuf& c, u32 R, u32 h, u32 l)
 		a_vsri32(c, R, D7);
 	}
 }
+//f32 pin v into slot s , unless it is PIN_CLEAN (clean) , or what the context has rounded (cmp) . r12 lr d7
+static void e_f32st(ectx& E, u32 id, u32 s, u32 v, bool clean, bool cmp)
+{
+	cbuf& c = *E.c;
+	s32 o = a32_cofs(slot_inf(s).ofs);
+	a_vmov_rs(c, A_LR, v);
+	if (clean)
+		a_cmn(c, A_LR, a_imm(0u - PIN_CLEAN));
+	if (cmp)
+	{
+		e_chk(E, a_vldr(c, D7, A32_BASE, o), "a slot out of reach", id);
+		a_vcvt_sd(c, S14, D7);
+		a_vmov_rs(c, IP, S14, clean ? AC_NE : AC_AL);
+		a_cmp(c, IP, a_reg(A_LR), clean ? AC_NE : AC_AL);
+	}
+	a_vcvt_ds(c, D7, v, AC_NE);
+	e_chk(E, a_vstr(c, D7, A32_BASE, o, AC_NE), "a slot out of reach", id);
+}
+//a cold tail's (state maps)
+void a32_emit_f32st(ectx& E, u32 id, u32 s, u32 v)
+{
+	e_f32st(E, id, s, v, true, true);
+}
 static void e_fs(ectx& E, u32 id)
 {
 	const nfn& f = *E.f;
@@ -915,6 +947,15 @@ static void e_fs(ectx& E, u32 id)
 	case OP_a32_ffcvd:
 		a_vcvt_sd(c, R, ro(f, n.a[0]));
 		return;
+	case OP_a32_fclean:
+		a_movk(c, IP, PIN_CLEAN);
+		a_vmov_sr(c, R, IP);
+		return;
+	case OP_a32_fpst: {
+		u32 v = ro(f, n.a[1]);
+		e_f32st(E, id, slot_of(n.a[0]), v, x == 0, x == 1);
+		return;
+	}
 	case OP_a32_fs2:
 		a_vs3(c, VS_ADD + (x & 3), R, so(f, id, 0), so(f, id, 1));
 		return;
@@ -968,6 +1009,24 @@ static void e_fs(ectx& E, u32 id)
 		a_mov(c, R, a_imm(x ? 1 : 0x1000000), AC_VS);
 		return;
 	case OP_a32_fsctiw:
+		if (x & 1)
+		{
+			//(whole d registers , the high word a nan's)
+			u32 A = so(f, id, 0);
+			if (A & 1)
+			{
+				a_vncvt(c, D7, A >> 1, true, 0);
+				a_vones(c, R);
+				a_vext1(c, R, D7, R);
+			}
+			else
+			{
+				a_vncvt(c, R, A >> 1, true, 0);
+				a_vones(c, D7);
+				a_vsli32(c, R, D7);
+			}
+			return;
+		}
 		a_vcvt_is(c, S14, so(f, id, 0), x & 1);
 		a_movk(c, IP, 0xFFF80000);
 		a_vmov_sr(c, S15, IP);

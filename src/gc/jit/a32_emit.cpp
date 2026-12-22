@@ -257,6 +257,11 @@ void e_smap_st(ectx& E, u32 id)
 		u32 base;
 		s32 ofs;
 		bool byte;
+		if (sm_kind(e) == SMK_F32)
+		{
+			a32_emit_f32st(E, id, sm_slot(e), hr_reg(sm_loc(e)));
+			continue;
+		}
 		slot_at(sm_slot(e), &base, &ofs, &byte);
 		e_chk(E, e_ldst(*E.c, true, hr_cls(sm_loc(e)), hr_reg(sm_loc(e)), base, ofs, byte), "a slot out of reach", id);
 	}
@@ -495,6 +500,8 @@ static void e_node(ectx& E, u32 id)
 			return;
 		if (hr_cls(h) == A32C_G)
 			a_mov(c, hr_reg(h), a_reg(s));
+		else if (hr_cls(h) == A32C_S)
+			a_vmov_ss(c, hr_reg(h), s);
 		else
 			a_vmov_dd(c, hr_reg(h), s);
 		return;

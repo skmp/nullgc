@@ -53,6 +53,10 @@ HA(ffstq,   "unk > *",               OF_PURE,                "r > r ! d7",      
 //lane , the low half) , doubles in any d . ffcvs : f64 <- f32 , ffcvd : f32 <- f64 . fs1 aux 3 : a move
 HA(ffcvs,   "unk > *",               OF_PURE,                "r > r",                    0,      4)
 HA(ffcvd,   "unk > *",               OF_PURE,                "r > r",                    0,      4)
+//f32 pins (pins.h) : fclean PIN_CLEAN , aux the slot . fpst : the pin into its slot where it was written (aux 0 : it isn't
+//PIN_CLEAN , 1 : it isn't the context's value rounded)
+HA(fclean,  "> *",                   OF_PURE,                "> r ! r12",                0,      8)
+HA(fpst,    "slot unk >",            OF_SLOTW | OF_SIDE,     "- r > ! r12 lr d7",        HF_WF,  32)
 HA(fs2,     "unk unk > *",           OF_PURE,                "r r > r",                  0,      4)
 HA(fs3,     "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      4)
 HA(fs1,     "unk > *",               OF_PURE,                "r > r",                    0,      8)
@@ -79,7 +83,7 @@ HA(fpstq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",   
 //fastmem (ops_a32_mem.def's rules : the access a site , ip scratch) or a constant ram ea (an imm operand : vldr / vstr
 //below r11 , no site) . fmld : bic ; ldr ip , [r11 , -ip] ; vmov . fmst : vst1.32 {d[x]} , fmld2 / fmst2 : vld1 / vst1 of
 //the 8 bytes at the second word (a0 its ea) , a double or a pair
-HA(fmld,    "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR, 12)
-HA(fmst,    "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR, 12)
-HA(fmld2,   "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR, 12)
-HA(fmst2,   "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR, 12)
+HA(fmld,    "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR | HF_MEM, 12)
+HA(fmst,    "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR | HF_MEM, 12)
+HA(fmld2,   "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR | HF_MEM, 12)
+HA(fmst2,   "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR | HF_MEM, 12)

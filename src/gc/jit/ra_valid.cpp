@@ -83,7 +83,7 @@ static u16 c_canon(vstate& V, const nfn& f, u32 id, u16 st)
 //ra_gwrite (a slip there shows here) . calls and every row w/ a side effect but the frame's spill and the block head
 static bool v_gwrite(u32 op)
 {
-	if (op == OP_h_spill || op == OP_h_gblk || op == OP_h_pinwr)
+	if (op == OP_h_spill || op == OP_h_gblk || op == OP_h_pinwr || (hopi(op).hf & HF_MEM))
 		return false;
 	return (kOps[op].fl & (OF_CALL | OF_SIDE)) != 0;
 }
@@ -91,9 +91,17 @@ static bool v_gwrite(u32 op)
 static u32 v_pin(const nfn& f, u32 s)
 {
 	for (u32 p = 0; p < f.npin; p++)
-		if (f.pin[p].slot == s)
+		if (f.pin[p].slot == s || (f.pin[p].tw && f.pin[p].slot + 32u == s))
 			return p;
 	return 0xFF;
+}
+//f32 pins (PF_F32) : the pin of the slot a double is loaded from
+static u32 v_f32ld(const nfn& f, opnd o)
+{
+	if (okind(o) != K_VAL || f.n[val_id(o)].op != OP_h_ldctx)
+		return 0xFF;
+	u32 p = v_pin(f, slot_of(f.n[val_id(o)].a[0]));
+	return p != 0xFF && f.pin[p].form == PF_F32 ? p : 0xFF;
 }
 //the slot of pin p may be written by the interpreter at node id
 static bool v_idef(const nfn& f, u32 id, u32 p)
@@ -145,11 +153,15 @@ static void v_flow(vstate& V, const nfn& f, const hdesc& d)
 						if (v_idef(f, id, p))
 							v &= ~(1ull << p);
 				}
-				u32 p = n.op == OP_h_pinwr || n.op == OP_h_stctx ? v_pin(f, slot_of(n.a[0])) : 0xFF;
+				u32 p = n.op == OP_h_pinwr || n.op == OP_h_stctx || n.op == OP_a32_fpst ? v_pin(f, slot_of(n.a[0])) : 0xFF;
 				if (p == 0xFF)
 					continue;
-				if (n.op == OP_h_stctx)
-					c |= 1ull << p;
+				if (n.op != OP_h_pinwr)
+				{
+					//(ps1 along : the second store)
+					if (slot_of(n.a[0]) == f.pin[p].slot + (f.pin[p].tw ? 32u : 0u))
+						c |= 1ull << p;
+				}
 				else
 				{
 					v |= 1ull << p;
@@ -204,7 +216,12 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 			if ((V.pc[b] >> p) & 1)
 			{
 				V.ctx[x.slot] = V.sem[p];
-				V.ctxty[x.slot] = x.ty;
+				V.ctxty[x.slot] = x.form == PF_F32 ? (u8)T_F64 : x.ty;
+				if (x.tw)
+				{
+					V.ctx[x.slot + 32] = V.sem[p];
+					V.ctxty[x.slot + 32] = T_F64;
+				}
 			}
 			for (u64 m = (V.pv[b] >> p) & 1 ? hr_units(d, x.hr) : 0; m; m &= m - 1)
 				V.reg[hr_bank(d, x.hr)][b_first(m)] = V.sem[p];
@@ -287,16 +304,19 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 			for (u32 p = 0; p < f.npin && (sync || n.op == OP_h_gblk || n.op == OP_a32_al4); p++)
 			{
 				const nir_pin& x = f.pin[p];
-				if (v_syn(f, p) || (V.ctx[x.slot] == V.sem[p] && V.ctxty[x.slot] == x.ty))
+				const bool s = x.form == PF_F32;
+				if (v_syn(f, p) || (V.ctx[x.slot] == V.sem[p] && V.ctxty[x.slot] == (s ? (u8)T_F64 : x.ty) && (!x.tw || V.ctx[x.slot + 32] == V.sem[p])))
 					continue;
-				bool ok = false;
+				u32 ok = 0;
 				if (!sync && f.smap[id] != NIR_NOSMAP)
 					for (u32 j = 0; j < f.pool[f.smap[id]]; j++)
 					{
 						u64 e = f.pool[f.smap[id] + 1 + j];
-						ok |= sm_slot(e) == x.slot && sm_loc(e) == x.hr && sm_kind(e) == (x.slot >= S_CR && x.slot < S_CR + 8 ? (u32)SMK_WORD : (u32)SMK_REG);
+						u32 k = s ? (u32)SMK_F32 : x.slot >= S_CR && x.slot < S_CR + 8 ? (u32)SMK_WORD
+						                                                               : (u32)SMK_REG;
+						ok += v_pin(f, sm_slot(e)) == p && sm_loc(e) == x.hr && sm_kind(e) == k;
 					}
-				if (!ok)
+				if (ok != 1u + x.tw)
 					return verr(err, errcap, "%%%u %s: the context of pin %u (slot %u) is stale", id, op_name(n.op), p, x.slot);
 			}
 			//what the result is
@@ -371,6 +391,22 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 			}
 			else if (n.op == OP_h_const)
 				c0 = c_canon(V, f, id, st);
+			//f32 pins : a loaded double rounded is the slot , PIN_CLEAN stands for what the context has , fpst stores the slot
+			else if (n.op == OP_a32_ffcvd && v_f32ld(f, n.a[0]) != 0xFF)
+				c0 = V.canon[vx_of(n.a[0])];
+			else if (n.op == OP_a32_fclean)
+			{
+				u32 p = v_pin(f, f.aux[id]);
+				if (p == 0xFF || f.pin[p].form != PF_F32 || V.ctx[f.aux[id]] != V.sem[p])
+					return verr(err, errcap, "%%%u a32_fclean: not a clean f32 pin", id);
+				c0 = V.sem[p];
+			}
+			else if (n.op == OP_a32_fpst)
+			{
+				u32 p = v_pin(f, slot_of(n.a[0]));
+				if (p == 0xFF || f.pin[p].form != PF_F32 || V.canon[vx_of(n.a[1])] != V.sem[p])
+					return verr(err, errcap, "%%%u a32_fpst: not the value of slot %u", id, slot_of(n.a[0]));
+			}
 			else if (n.op == OP_h_ldctx)
 			{
 				u32 s = slot_of(n.a[0]);
@@ -442,7 +478,11 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 			//writes : clobbers , the context , the results
 			u16 pctx[NIR_MAXPIN];
 			for (u32 p = 0; p < f.npin; p++)
+			{
 				pctx[p] = V.ctx[f.pin[p].slot];
+				if (f.pin[p].tw && V.ctx[f.pin[p].slot + 32] != pctx[p])
+					pctx[p] = 0;
+			}
 			for (u32 rb = 0; rb < d.nbank; rb++)
 			{
 				u64 m = hop_clob(d, n.op, rb);
@@ -463,6 +503,15 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 				u32 s = slot_of(n.a[0]);
 				V.ctx[s] = okind(n.a[1]) == K_VAL ? V.canon[vx_of(n.a[1])] : 0;
 				V.ctxty[s] = n.ty;
+				//(an f32 pin's : its double)
+				u32 p = v_pin(f, s);
+				if (p != 0xFF && f.pin[p].form == PF_F32 && okind(n.a[1]) == K_VAL && f.n[val_id(n.a[1])].op == OP_a32_ffcvs)
+					V.ctx[s] = V.canon[vx_of(f.n[val_id(n.a[1])].a[0])];
+			}
+			else if (n.op == OP_a32_fpst)
+			{
+				V.ctx[slot_of(n.a[0])] = V.canon[vx_of(n.a[1])];
+				V.ctxty[slot_of(n.a[0])] = T_F64;
 			}
 			else if (o.fl & OF_SLOTW)
 				memset(V.ctx, 0, sizeof(V.ctx));
@@ -479,6 +528,8 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 					if (n.op == OP_h_interp && v_idef(f, id, p))
 						V.sem[p] = (u16)(RV_PIN(NIR_MAXPIN) + (id * NIR_MAXPIN + p) % (0xFFFF - RV_PIN(NIR_MAXPIN)));
 					V.ctx[f.pin[p].slot] = pctx[p] == V.sem[p] || n.op == OP_h_interp ? V.sem[p] : (u16)0;
+					if (f.pin[p].tw)
+						V.ctx[f.pin[p].slot + 32] = V.ctx[f.pin[p].slot];
 				}
 			}
 			for (u32 r = 0; r < o.nr; r++)
@@ -507,7 +558,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 				for (u64 m = (V.pv[t] >> p) & 1 ? hr_units(d, x.hr) : 0; m; m &= m - 1)
 					if (V.reg[hr_bank(d, x.hr)][b_first(m)] != V.sem[p])
 						return verr(err, errcap, "b%u -> b%u: %s doesn't hold slot %u", b, t, hr_name(&d, x.hr, hb), x.slot);
-				if (((V.pc[t] >> p) & 1) && !v_syn(f, p) && V.ctx[x.slot] != V.sem[p])
+				if (((V.pc[t] >> p) & 1) && !v_syn(f, p) && (V.ctx[x.slot] != V.sem[p] || (x.tw && V.ctx[x.slot + 32] != V.sem[p])))
 					return verr(err, errcap, "b%u -> b%u: the context of slot %u is stale", b, t, x.slot);
 			}
 		}

@@ -281,6 +281,22 @@ uintptr_t rt_c_time(const u8* rec, u8* frame)
 				memcpy((u8*)mem_base + slot_inf(sm_slot(e[i])).ofs, &w, 4);
 				break;
 			}
+			case SMK_F32: {
+				//(not written yet , or the same as before)
+				u32 w = (u32)rt_host_saved(frame, loc), o;
+				double d;
+				memcpy(&d, (u8*)mem_base + slot_inf(sm_slot(e[i])).ofs, 8);
+				float s = (float)d;
+				memcpy(&o, &s, 4);
+				//(the region rounded it as the guest's rn says , an ulp off this)
+				if (w == PIN_CLEAN || w - o + 1 <= 2)
+					break;
+				memcpy(&s, &w, 4);
+				d = s;
+				memcpy(&v, &d, 8);
+				slot_st(sm_slot(e[i]), v);
+				break;
+			}
 			case SMK_SPILL:
 				memcpy(&v, frame + RT_SPILL_OFS + 8 * loc, 8);
 				slot_st(sm_slot(e[i]), v);

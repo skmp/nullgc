@@ -166,6 +166,8 @@ static void cse_run(nfn& f, const jit_profile& p)
 	cs_st& C = *(cs_st*)nir_scratch(f);
 	memset(C.rp, 0, sizeof(C.rp));
 	bool any = false, mem = p.pins && jit_fp_fast && rt_fm_on;
+	if (mem)
+		nir_count_uses(f);
 	nb_begin(f);
 	for (u32 b = 0; b < f.nb && !f.oflow; b++)
 	{
@@ -185,6 +187,20 @@ static void cse_run(nfn& f, const jit_profile& p)
 			for (u32 j = 0; j < 3; j++)
 				if ((o.ak[j] & ~AK_OPT) == AK_VAL)
 					n.a[j] = cs_rep(C, n.a[j]);
+			//a single only moved (lfs , stfs) : loaded as a word
+			if (mem && n.op == OP_fsbits && okind(n.a[0]) == K_VAL && val_id(n.a[0]) < f.nn && f.n[val_id(n.a[0])].op == OP_fmld && f.nuses[val_id(n.a[0])] == 1)
+			{
+				irn& x = f.n[val_id(n.a[0])];
+				x.op = OP_ld32;
+				x.ty = T_I32;
+				C.rp[id][0] = n.a[0];
+				for (u32 q = 0; q < C.nm; q++)
+					if (C.m[q].v == n.a[0])
+						C.m[q].ld = OP_ld32;
+				cse_st.mem++;
+				any = true;
+				continue;
+			}
 			u32 v, bytes;
 			s32 d;
 			bool st;
@@ -222,7 +238,11 @@ static void cse_run(nfn& f, const jit_profile& p)
 					opnd x = 0;
 					for (u32 q = 0; q < C.nm && !x; q++)
 						if (C.m[q].root == r && k - C.m[q].k < C.m[q].n && k - C.m[q].k + bytes <= C.m[q].n)
+						{
 							x = cs_conv(f, C.m[q], n.op, k, (u16)gi);
+							if (x && okind(C.m[q].v) == K_VAL)
+								f.nuses[val_id(C.m[q].v)]++;
+						}
 					if (x)
 					{
 						C.rp[id][0] = x;

@@ -115,6 +115,7 @@ enum : u8
 	HF_RA = 1 << 4,//ra's own rows (fill / spill / copy) , flag neutral moves
 	HF_SCR = 1 << 5,//the named clobbers are scratch written before every operand is read : no operand gets one
 	//---- fp ----
+	HF_MEM = 1 << 7,//guest memory , the gather pipe : no guest slot in the context is written
 	HF_ECLOB = 1 << 6//no operand in a clobbered unit either (the row's cold path reads its operands after scratch use)
 };
 struct hop_info
@@ -156,8 +157,11 @@ enum : u32
 	SMK_REG,//loc = hreg
 	SMK_SPILL,//loc = spill slot
 	SMK_WORD,//loc = hreg , it holds the context's 32 bit word (a pinned cr field)
+	SMK_F32,//loc = hreg , an f32 the slot is the f64 of (PIN_CLEAN , or the context's rounded : nothing to store)
 	SMK_HOME//in the context (written back) , listed for the validator only
 };
+//an f32 pin the region didn't write yet (a nan nothing computes) : the context has the slot
+#define PIN_CLEAN 0xFFFFFF00u
 static INLINE u64 sm_ent(u32 slot, u32 kind, u32 loc)
 {
 	return ((u64)slot << 32) | (kind << 16) | (loc & 0xFFFF);

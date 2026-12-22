@@ -303,7 +303,8 @@ static bool hp_join(const nfn& f, mstate& S, u32 gi, u32 id, u32 k)
 
 static void hp_run(nfn& f, mstate& S, u32 b)
 {
-	u32 g0 = S.ng;
+	const u32 gb = S.ng;
+	u32 g0 = gb;
 	for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
 	{
 		u32 id = f.seq[i], k;
@@ -344,7 +345,7 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 		if (hp_join(f, S, S.ng, id, k))
 			S.ng++;
 	}
-	for (u32 j = 0; j < S.ng; j++)
+	for (u32 j = gb; j < S.ng; j++)
 	{
 		hgroup& g = S.g[j];
 		if (g.hp || !g.n)
@@ -383,6 +384,55 @@ static void uses_of(nfn& f, mstate& S)
 		for (u32 k = 0; k < kOps[n.op].na; k++)
 			if (okind(n.a[k]) == K_VAL)
 				S.uses[val_id(n.a[k])][val_res(n.a[k])]++;
+	}
+}
+
+//a loaded single that goes into a pair : a pair of it (the word through a core register , vdup) . an s register written
+//alone holds the pair's read up (a72)
+static bool dup_use(u32 op, u32 k, bool* pk)
+{
+	switch (op)
+	{
+	case OP_a32_fppk:
+	case OP_a32_fp2x:
+	case OP_a32_fp3x:
+		*pk = true;
+		return true;
+	case OP_a32_fs3:
+	case OP_a32_fssel:
+		return k < 2;
+	case OP_a32_fs2:
+	case OP_a32_fs1:
+	case OP_a32_fsrc:
+	case OP_a32_fcc:
+	case OP_a32_fsctiw:
+	case OP_a32_fsbits:
+	case OP_a32_fsstq:
+	case OP_a32_ffcvs:
+		return true;
+	}
+	return false;
+}
+static void dup_run(nfn& f, mstate& S)
+{
+	memset(S.act, 0, f.nn * sizeof(S.act[0]));
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		const irn& n = f.n[f.seq[i]];
+		for (u32 k = 0; k < kOps[n.op].na; k++)
+			if (okind(n.a[k]) == K_VAL)
+			{
+				bool pk = false;
+				bool ok = dup_use(n.op, k, &pk) && res_ty(f.n[val_id(n.a[k])], 0) == T_F32;
+				S.act[val_id(n.a[k])] |= !ok ? 1 : pk ? 2
+				                                      : 0;
+			}
+	}
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		irn& n = f.n[f.seq[i]];
+		if ((n.op == OP_a32_fmld || n.op == OP_a32_hld32) && n.ty == T_F32 && S.act[f.seq[i]] == 2)
+			n.ty = T_V2F32;
 	}
 }
 
@@ -496,6 +546,7 @@ static void mem_run(nfn& f, const jit_profile& p)
 	nb_end(f);
 	if (f.oflow)
 		return;
+	dup_run(f, S);
 	//pure rows w/o a use , backward (a sum's operand after it)
 	uses_of(f, S);
 	bool any = false;

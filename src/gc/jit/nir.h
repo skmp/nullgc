@@ -373,14 +373,15 @@ struct nir_arena;
 enum : u8
 {
 	PF_WORD,//gprs , lr , ctr , flags , names : the value ; cr fields : the context's word (a byte per bit)
-	PF_F64//an fpr lane as f64
-	//(a lane kept as f32 : its own form , pinrd / pinwr / the flushes convert)
+	PF_F64,//an fpr lane as f64
+	PF_F32//an fpr lane as f32 (every write is one) , or both lanes (tw) : the loads and stores convert
 };
 struct nir_pin
 {
 	u16 slot;
 	u8 hr, form;
-	u8 ty;//of its h_ldctx / h_stctx (a cr field : i32 , the word)
+	u8 ty;//of its h_ldctx / h_stctx (a cr field : i32 , the word) , PF_F32 : f32 (the context's is f64)
+	u8 tw;//PF_F32 : ps1 is the same value , it has no pin of its own
 };
 struct nfn
 {
