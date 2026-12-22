@@ -1,0 +1,278 @@
+//P_cse (M , ssa , the A32 pipelines) : what a block computes or loads twice . a block at a time , forward
+//  pure ops : the same row , operands and aux as a node before it in the block -> that one's value . not constants and
+//    sums w/ a constant (an insn at most , address arithmetic the access rows take in)
+//  loads (regions , --fp fast) : of bytes loaded or stored before at the same root + constant w/ nothing in between that may have
+//    written them : the value there , moved between the register files where the types differ (stfd , lwz : the int casts)
+//    . only accesses the fastmem rows do (ram : an insn that ever hit mmio is hinted , a
+//    region's insns ran as tier 1 blocks before) ; a gather pipe store writes no ram .
+//    a store off another root may be to anything . calls , interp , whatever may leave or trap forget everything
+//the uses in other blocks see the first node too (it dominates them , it is in the same block)
+#include "passes.h"
+#include "jit_hint.h"
+#include "rt.h"
+
+#define CS_MEM 48
+#define CS_WIN 96//nodes back a pure op is looked for
+struct cs_mem
+{
+	opnd root;
+	u32 k;
+	u16 ld;//the load op it answers as it is (OP_*)
+	u8 n;//bytes from k on , 0 free
+	opnd v;
+};
+struct cs_st
+{
+	opnd rp[NIR_MAXN][2];
+	u16 pure[NIR_MAXN];
+	cs_mem m[CS_MEM];
+	u32 nm;
+};
+static_assert(sizeof(cs_st) <= NIR_SCRATCH, "cse state fits the scratch");
+cse_stats cse_st;
+
+static opnd cs_rep(const cs_st& C, opnd o)
+{
+	while (okind(o) == K_VAL && C.rp[val_id(o)][val_res(o)])
+		o = C.rp[val_id(o)][val_res(o)];
+	return o;
+}
+static bool cs_k(const nfn& f, opnd o, u32* v)
+{
+	if (okind(o) == K_IMM)
+		*v = (u32)imm_val(o);
+	else if (okind(o) == K_POOL)
+		*v = (u32)f.pool[pool_idx(o)];
+	else if (okind(o) == K_VAL && f.n[val_id(o)].op == OP_const)
+		*v = f.n[val_id(o)].a[0] ? (u32)f.pool[pool_idx(f.n[val_id(o)].a[0])] : f.aux[val_id(o)];
+	else
+		return false;
+	return true;
+}
+static bool cs_eq(const nfn& f, opnd a, opnd b)
+{
+	if (a == b)
+		return true;
+	if (okind(a) == K_POOL && okind(b) == K_POOL)
+		return f.pool[pool_idx(a)] == f.pool[pool_idx(b)];
+	if (okind(a) != K_VAL || okind(b) != K_VAL)
+		return false;
+	const irn& x = f.n[val_id(a)];
+	const irn& y = f.n[val_id(b)];
+	return x.op == OP_const && y.op == OP_const && x.ty == y.ty && !x.a[0] && !y.a[0] && f.aux[val_id(a)] == f.aux[val_id(b)];
+}
+static opnd cs_root(const nfn& f, opnd o, u32* k)
+{
+	*k = 0;
+	u32 v;
+	while (okind(o) == K_VAL && !val_res(o))
+	{
+		const irn& n = f.n[val_id(o)];
+		if (n.op == OP_add && cs_k(f, n.a[1], &v))
+			o = n.a[0];
+		else if (n.op == OP_add && cs_k(f, n.a[0], &v))
+			o = n.a[1];
+		else
+			break;
+		*k += v;
+	}
+	if (cs_k(f, o, &v))
+	{
+		//(one segment : the cached and the uncached view are the same ram)
+		*k = (*k + v) & 0x3FFFFFFF;
+		return 0;
+	}
+	return o;
+}
+//a ram access : its bytes , at ea + d
+static bool cs_acc(u32 op, u32* n, s32* d, bool* st)
+{
+	*d = 0;
+	*st = false;
+	switch (op)
+	{
+	case OP_st8:
+		*st = true;
+		//fall through
+	case OP_ld8:
+		*n = 1;
+		return true;
+	case OP_st16:
+		*st = true;
+		//fall through
+	case OP_ld16:
+	case OP_ld16s:
+		*n = 2;
+		return true;
+	case OP_st32:
+	case OP_fmst:
+		*st = true;
+		//fall through
+	case OP_ld32:
+	case OP_fmld:
+		*n = 4;
+		return true;
+	case OP_fmstp:
+	case OP_fmstd:
+		*st = true;
+		//fall through
+	case OP_fmldp:
+	case OP_fmldd:
+		*n = 8;
+		*d = -4;
+		return true;
+	}
+	return false;
+}
+//the load op a store's value is the answer of
+static u32 cs_ld_of(u32 op)
+{
+	switch (op)
+	{
+	case OP_st32:
+		return OP_ld32;
+	case OP_fmst:
+		return OP_fmld;
+	case OP_fmstp:
+		return OP_fmldp;
+	case OP_fmstd:
+		return OP_fmldd;
+	}
+	return 0;
+}
+static bool cs_barrier(u32 op)
+{
+	return (kOps[op].fl & (OF_CALL | OF_SYNC | OF_EXIT | OF_TRAP | OF_TERM)) != 0 && op != OP_gp_w8 && op != OP_gp_w16 && op != OP_gp_w32;
+}
+//m's value as load op gives it , 0 : not that way
+static opnd cs_conv(nfn& f, const cs_mem& m, u32 op, u32 k, u16 gi)
+{
+	u32 o = k - m.k;
+	if (m.ld == op && !o)
+		return m.v;
+	if (m.ld == OP_ld32 && op == OP_fmld)
+		return mk_val(nb_add(f, OP_fsldq, T_F32, m.v, 0, 0, 0, gi), 0);
+	if (m.ld == OP_fmld && op == OP_ld32)
+		return mk_val(nb_add(f, OP_fsbits, T_I32, m.v, 0, 0, 0, gi), 0);
+	if (m.ld == OP_fmldd && op == OP_ld32 && okind(m.v) == K_VAL)
+		return mk_val(nb_add(f, o ? OP_f64lo : OP_f64hi, T_I32, m.v, 0, 0, 0, gi), 0);
+	return 0;
+}
+
+static void cse_run(nfn& f, const jit_profile& p)
+{
+	if (!(f.props & P_SSA))
+		return;
+	cs_st& C = *(cs_st*)nir_scratch(f);
+	memset(C.rp, 0, sizeof(C.rp));
+	bool any = false, mem = p.pins && jit_fp_fast && rt_fm_on;
+	nb_begin(f);
+	for (u32 b = 0; b < f.nb && !f.oflow; b++)
+	{
+		nb_at(f, (u16)b);
+		u32 np = 0;
+		C.nm = 0;
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && !f.oflow; i++)
+		{
+			u16 id = f.seq[i];
+			irn& n = f.n[id];
+			const op_info& o = kOps[n.op];
+			if (n.op == OP_phi)
+			{
+				nb_keep(f, id);
+				continue;
+			}
+			for (u32 j = 0; j < 3; j++)
+				if ((o.ak[j] & ~AK_OPT) == AK_VAL)
+					n.a[j] = cs_rep(C, n.a[j]);
+			u32 v, bytes;
+			s32 d;
+			bool st;
+			if ((o.fl & OF_PURE) && n.op != OP_const && !(n.op == OP_add && (cs_k(f, n.a[1], &v) || cs_k(f, n.a[0], &v))))
+			{
+				u32 hit = NIR_NOBLK;
+				for (u32 q = np; q-- > 0 && np - q <= CS_WIN && hit == NIR_NOBLK;)
+				{
+					const irn& x = f.n[C.pure[q]];
+					if (x.op != n.op || x.ty != n.ty || f.aux[C.pure[q]] != f.aux[id])
+						continue;
+					if (cs_eq(f, x.a[0], n.a[0]) && cs_eq(f, x.a[1], n.a[1]) && cs_eq(f, x.a[2], n.a[2]))
+						hit = C.pure[q];
+					else if ((o.fl & OF_COMM) && cs_eq(f, x.a[0], n.a[1]) && cs_eq(f, x.a[1], n.a[0]) && !n.a[2])
+						hit = C.pure[q];
+				}
+				if (hit != NIR_NOBLK)
+				{
+					C.rp[id][0] = mk_val(hit, 0);
+					C.rp[id][1] = mk_val(hit, 1);
+					cse_st.pure++;
+					any = true;
+					continue;
+				}
+				C.pure[np++] = id;
+			}
+			else if (mem && cs_acc(n.op, &bytes, &d, &st))
+			{
+				u32 k, gi = f.gidx[id], pc = gi < f.ng ? f.g[gi].gpc : 0;
+				opnd r = cs_root(f, n.a[0], &k);
+				k += (u32)d;
+				bool ok = gi < f.ng && !hint_has(pc, HINT_SLOWMEM);
+				if (!st && ok)
+				{
+					opnd x = 0;
+					for (u32 q = 0; q < C.nm && !x; q++)
+						if (C.m[q].root == r && k - C.m[q].k < C.m[q].n && k - C.m[q].k + bytes <= C.m[q].n)
+							x = cs_conv(f, C.m[q], n.op, k, (u16)gi);
+					if (x)
+					{
+						C.rp[id][0] = x;
+						cse_st.mem++;
+						any = true;
+						continue;
+					}
+				}
+				if (st && !hint_has(pc, HINT_GP))
+				{
+					u32 w = 0;
+					for (u32 q = 0; q < C.nm; q++)
+						if (C.m[q].root == r && k - C.m[q].k >= C.m[q].n && C.m[q].k - k >= bytes)
+							C.m[w++] = C.m[q];
+					C.nm = w;
+				}
+				u32 lop = st ? cs_ld_of(n.op) : n.op;
+				if (ok && lop && !(st && hint_has(pc, HINT_GP)) && (st || res_ty(n, 0) != T_NONE))
+				{
+					if (C.nm == CS_MEM)
+						memmove(C.m, C.m + 1, --C.nm * sizeof(C.m[0]));
+					cs_mem& m = C.m[C.nm++];
+					m.root = r;
+					m.k = k;
+					m.n = (u8)bytes;
+					m.ld = (u16)lop;
+					m.v = st ? n.a[1] : mk_val(id, 0);
+				}
+			}
+			else if (cs_barrier(n.op) || (o.fl & OF_MEMW))
+			{
+				if (n.op != OP_gp_w8 && n.op != OP_gp_w16 && n.op != OP_gp_w32)
+					C.nm = 0;
+			}
+			nb_keep(f, id);
+		}
+	}
+	nb_end(f);
+	if (!any || f.oflow)
+		return;
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		irn& n = f.n[f.seq[i]];
+		const op_info& o = kOps[n.op];
+		for (u32 j = 0; j < o.na; j++)
+			if ((o.ak[j] & ~AK_OPT) == AK_LIST && okind(n.a[j]) == K_POOL)
+				for (u32 l = pool_idx(n.a[j]), q = 0; q < list_len(f, l); q++)
+					f.pool[l + 1 + q] = cs_rep(C, list_at(f, l, q));
+			else if ((o.ak[j] & ~AK_OPT) == AK_VAL)
+				n.a[j] = cs_rep(C, n.a[j]);
+	}
+}
+const jit_pass P_cse = { "cse", cse_run, P_MIR, 0, P_USES };

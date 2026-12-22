@@ -14,6 +14,7 @@
 #include "a32_sel.h"
 #include "a32_enc.h"
 #include "rt.h"
+#include "jit_hint.h"
 #include "gc/gc_config.h"
 
 #define HP_MAX 32//groups / checks followed at once in a block
@@ -32,6 +33,7 @@ struct hgroup
 	u16 first, n;
 	s32 gain;
 	opnd hp;
+	s32 base;//the pointer's distance (lo , or the root's)
 	bool open, sum;//sum : the first ea is a sum only it uses
 };
 struct mstate
@@ -83,13 +85,21 @@ static opnd root_of(const nfn& f, opnd o, u32* k)
 	return o;
 }
 
-static bool is_fm(u32 op)
+//a ram access row through the window (not the ones at a constant address)
+static bool is_fpm(u32 op)
 {
-	return op >= OP_a32_fld8 && op <= OP_a32_fst32;
+	return op == OP_a32_fmld || op == OP_a32_fmst || op == OP_a32_fmld2 || op == OP_a32_fmst2;
 }
+static bool is_fm(const irn& x)
+{
+	return (x.op >= OP_a32_fld8 && x.op <= OP_a32_fst32) || (is_fpm(x.op) && okind(x.a[0]) == K_VAL);
+}
+//its bytes (8 : at the second word's ea)
 static u32 fm_n(u32 op)
 {
 	static const u8 n[7] = { 1, 2, 2, 4, 1, 2, 4 };
+	if (is_fpm(op))
+		return op == OP_a32_fmld || op == OP_a32_fmst ? 4 : 8;
 	return n[op - OP_a32_fld8];
 }
 //a pipe write row : its bytes (0 : not one)
@@ -184,7 +194,7 @@ static void gp_rewrite(nfn& f, mstate& S, u32 i0, u32 i1, bool gst)
 			o += n;
 			a32_mst.gpw++;
 		}
-		else if (is_fm(x.op))
+		else if (is_fm(x))
 			f.aux[id] |= o << FMA_GO_SHIFT;
 		else if (x.op == OP_a32_al4)
 		{
@@ -247,7 +257,9 @@ static bool hp_join(const nfn& f, mstate& S, u32 gi, u32 id, u32 k)
 	s32 d = (s32)(k - g.k0);
 	if (d < -HP_REACH || d > HP_REACH)
 		return false;
-	bool s = n == 4 && (x.op == OP_a32_fld32 ? x.ty == T_F32 : sreg(f, x.a[1]));
+	bool s = is_fpm(x.op) || (n == 4 && (x.op == OP_a32_fld32 ? x.ty == T_F32 : sreg(f, x.a[1])));
+	if (s && hint_has(f.gidx[id] < f.ng ? f.g[f.gidx[id]].gpc : 0, HINT_UNAL))
+		return false;
 	hgroup t = g;
 	if (d < t.lo)
 		t.lo = d;
@@ -306,7 +318,7 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 			g0 = S.ng;
 			continue;
 		}
-		if (!is_fm(x.op))
+		if (!is_fm(x))
 			continue;
 		opnd r = root_of(f, x.a[0], &k);
 		if (okind(r) != K_VAL)
@@ -337,8 +349,14 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 		hgroup& g = S.g[j];
 		if (g.hp || !g.n)
 			continue;
+		//the root itself when it lies below all of them and they stay in reach (no sum)
+		s32 k = (s32)(g.k0 + (u32)g.lo);
+		g.base = g.lo;
+		if (k > 0 && k + g.hi - g.lo <= HP_REACH && (g.hhi < g.hlo || k + g.hhi - g.lo <= HP_HREACH) && (g.shi < g.slo || (k + g.shi - g.lo <= HP_SREACH && !(k & 3))))
+			g.base = g.lo - k;
 		//hptr : two insns , + the lowest ea's sum
-		g.gain -= 2 + (g.lo ? g.k0 + (u32)g.lo != 0 : g.sum);
+		g.gain -= 2 + (g.base != g.lo ? 0 : g.lo ? k != 0
+		                                         : g.sum);
 	}
 }
 
@@ -387,7 +405,7 @@ static void mem_run(nfn& f, const jit_profile& p)
 	{
 		u32 op = f.n[f.seq[i]].op;
 		gp |= gp_n(op) != 0;
-		fm |= is_fm(op);
+		fm |= is_fm(f.n[f.seq[i]]);
 		al |= op == OP_a32_al4;
 	}
 	gp &= gp_on();
@@ -446,13 +464,22 @@ static void mem_run(nfn& f, const jit_profile& p)
 			{
 				if (!g->hp)
 				{
-					g->hp = nn(f, OP_a32_hptr, T_I32, !g->lo ? f.n[g->first].a[0] : sum(f, g->root, g->k0 + (u32)g->lo, id), 0, 0, id);
+					g->hp = nn(f, OP_a32_hptr, T_I32, !g->base ? f.n[g->first].a[0] : sum(f, g->root, g->k0 + (u32)g->base, id), 0, 0, id);
 					a32_mst.hptr++;
 				}
-				u32 a = f.aux[id];
-				x.op = (u16)(OP_a32_hld8 + (x.op - OP_a32_fld8));
+				u32 a = f.aux[id], ln = 0;
+				if (is_fpm(x.op))
+				{
+					ln = x.op == OP_a32_fmst ? (a >> 9) & 1 : 0;
+					a &= ~((1u << FMA_GO_SHIFT) - 1);
+					x.op = x.op == OP_a32_fmld ? OP_a32_hld32 : x.op == OP_a32_fmst    ? OP_a32_hst32
+					                                            : x.op == OP_a32_fmld2 ? OP_a32_hld64
+					                                                                   : OP_a32_hst64;
+				}
+				else
+					x.op = (u16)(OP_a32_hld8 + (x.op - OP_a32_fld8));
 				x.a[0] = g->hp;
-				f.aux[id] = nir_pool(f, hma_mk(a & ((1u << FMA_GO_SHIFT) - 1), S.kd[id] - g->lo, a >> FMA_GO_SHIFT, false));
+				f.aux[id] = nir_pool(f, hma_mk(a & ((1u << FMA_GO_SHIFT) - 1), S.kd[id] - g->base, a >> FMA_GO_SHIFT, false) | (u64)ln << 57);
 				a32_mst.hacc++;
 			}
 			if (x.op == OP_a32_gpp8 || x.op == OP_a32_gpp16 || x.op == OP_a32_gpp32 || x.op == OP_a32_gppf32)

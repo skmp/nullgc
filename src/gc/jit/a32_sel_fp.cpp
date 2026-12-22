@@ -281,8 +281,10 @@ static bool sel_fppk(sctx& S, u32 id, const irn& n)
 		const irn* d = m_def(S, n.a[k]);
 		nd += d && d->op == OP_fcvt_ds && !S.map[val_id(n.a[k])][0] && S.dfr[val_id(n.a[k])];
 	}
+	bool one = nd < 2 && isk(S, n.a[1]) && kval(S, n.a[1], T_I32) == 0x3F800000;
 	for (u32 k = 0; k < 2; k++)
-		a[k] = nd == 2 ? s_reg(S, m_def(S, n.a[k])->a[0], T_F64) : s_lane(S, n.a[k], k, &x);
+		a[k] = k && one ? mk_imm(1) : nd == 2 ? s_reg(S, m_def(S, n.a[k])->a[0], T_F64)
+		                                      : s_lane(S, n.a[k], k, &x);
 	s_def(S, id, 0, vo(s_add(S, nd == 2 ? OP_a32_fppkd : OP_a32_fppk, T_V2F32, a[0], a[1], 0, x)));
 	return true;
 }

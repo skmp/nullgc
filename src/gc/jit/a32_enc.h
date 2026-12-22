@@ -485,6 +485,11 @@ enum : u32
 };
 void a_vn2(cbuf& c, u32 op, u32 dd, u32 dm);
 void a_vdup(cbuf& c, u32 dd, u32 sm);
+//halves (lo , hi) : dd = (dn.hi , dm.lo) ; dd = (dd.lo , dm.lo) ; dd = (dm.hi , dd.hi) ; (1.0 , 1.0)
+void a_vext1(cbuf& c, u32 dd, u32 dn, u32 dm);
+void a_vsli32(cbuf& c, u32 dd, u32 dm);
+void a_vsri32(cbuf& c, u32 dd, u32 dm);
+void a_vone(cbuf& c, u32 dd);
 //s32 pair <-> f32 pair , fbits 0..32 (to int : toward zero)
 bool a_vncvt(cbuf& c, u32 dd, u32 dm, bool to_int, u32 fbits);
 //q = widened d (bits 8 / 16 : the source's) , d = q narrowed to bits (8 / 16) w/ saturation , uns : to unsigned

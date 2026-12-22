@@ -214,6 +214,9 @@ uintptr_t rt_c_fmslow(u8* frame)
 		*(u32*)(frame + RT_A32_SAVE_RET) = rt.fm_ret;
 		return 0;
 	}
+	//vldr / vstr off a host pointer w/ an ea that isn't a multiple of 4 : the any address row there from now on
+	if ((s.fl & FMF_HP) && (ea & 3) && hr_cls(s.val) != A32C_G && hint_bump(r.gpc, HINT_UNAL) == 1 && !rt.blk[r.blk].dead)
+		rt_retire(r.blk);
 	//accesses outside ram , and 0xC / 0x4 (the 2 gb window's unmapped half) , hint (a fault in 0x0 / 0x8 ram would be a
 	//mode that protects ram , design sec. 15.3)
 	if (mem_ram_pa(ea, s.kind & 15) == 0xFFFFFFFF || (ea & 0x40000000))

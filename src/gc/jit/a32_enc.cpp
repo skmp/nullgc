@@ -833,6 +833,22 @@ void a_vdup(cbuf& c, u32 dd, u32 sm)
 {
 	a_enc(c, E(vn_dup), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'h', sm & 1 }, { 'M', 0 }, { 'm', sm >> 1 } });
 }
+void a_vext1(cbuf& c, u32 dd, u32 dn, u32 dm)
+{
+	a_enc(c, E(vn_ext1), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'N', dn >> 4 }, { 'n', dn & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vsli32(cbuf& c, u32 dd, u32 dm)
+{
+	a_enc(c, E(vn_sli32), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vsri32(cbuf& c, u32 dd, u32 dm)
+{
+	a_enc(c, E(vn_sri32), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vone(cbuf& c, u32 dd)
+{
+	a_enc(c, E(vn_one), { { 'D', dd >> 4 }, { 'd', dd & 15 } });
+}
 bool a_vncvt(cbuf& c, u32 dd, u32 dm, bool to_int, u32 fbits)
 {
 	if (fbits > 32)

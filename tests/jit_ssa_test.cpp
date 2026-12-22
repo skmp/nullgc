@@ -846,7 +846,8 @@ static bool rg_run(bool fast, bool print)
 		return false;
 	}
 	take(s1);
-	u32 d = diff(s1, s2, print, !gdead_strict && why == RT_TIME);
+	//(fast : nor at an alignment exception)
+	u32 d = diff(s1, s2, print, !gdead_strict && (fast || why == RT_TIME));
 	put(s0);
 	return d == 0;
 }

@@ -60,6 +60,9 @@ static u64 gd_step(u32 gop, u32 w, u64 live, u64* dead)
 	*dead = def & ~live;
 	live = use | (live & ~def);
 	u8 tr = gisa::desc(gop).trap;
+	//--fp fast : no fp exceptions , no alignment ones but the interpreter's , their handlers may see dead flags (fp unavailable : the block's mode says it is)
+	if (jit_fp_fast && !gdead_strict && (tr & gisa::TR_FPU))
+		tr &= ~(gisa::TR_FPU | gisa::TR_FPE | gisa::TR_ALIGN);
 	//program / sc : the handler is where it goes , all of it is live . the others : the handler sees the saved flags
 	//(exceptions are exact , the interpreter is the oracle , only event heads get d15)
 	if (tr & (gisa::TR_PROG | gisa::TR_SC))
@@ -693,12 +696,16 @@ static u16 os_name(nfn& f, os_st& o)
 	return (u16)(S_SYN0 + o.nnames++);
 }
 
+//a gather pipe write sees no guest slot
+static u32 os_fl(u32 op)
+{
+	return op == OP_gp_w8 || op == OP_gp_w16 || op == OP_gp_w32 ? kOps[op].fl & ~OF_CALL : kOps[op].fl;
+}
 //---- what the slots hold (forward over the cfg) ---- the ssa module keeps the context canonical at block boundaries ,
 //so a value that is some guest slot's at a block's head needs no name of its own there : it is that slot
 static void os_step(const nfn& f, u32 id, opnd* c)
 {
 	const irn& n = f.n[id];
-	const op_info& o = kOps[n.op];
 	if (n.op == OP_ld_slot)
 	{
 		u32 s = slot_of(n.a[0]);
@@ -711,7 +718,7 @@ static void os_step(const nfn& f, u32 id, opnd* c)
 		if (s < S_GUEST_END)
 			c[s] = okind(n.a[1]) == K_VAL ? mk_val(val_id(n.a[1]), val_res(n.a[1])) : (opnd)OS_NONE;
 	}
-	else if ((o.fl & (OF_CALL | OF_SLOTW)) && n.op != OP_al4)
+	else if ((os_fl(n.op) & (OF_CALL | OF_SLOTW)) && n.op != OP_al4)
 		for (u32 s = 0; s < S_GUEST_END; s++)
 			c[s] = OS_NONE;
 }
@@ -807,11 +814,29 @@ static opnd os_get(const os_st& o, opnd v, u32 b)
 	return v;
 }
 
+//the flag slots (cr0-7 ca ov so) live before node id
+#define OS_NFL (S_SO + 1 - S_CR)
+static u32 os_live(const nfn& f, u32 id, u32 l)
+{
+	const irn& n = f.n[id];
+	u32 fl = os_fl(n.op), s = n.op == OP_st_slot || n.op == OP_ld_slot ? slot_of(n.a[0]) - S_CR : OS_NFL;
+	if (n.op == OP_st_slot)
+		return s < OS_NFL ? l & ~(1u << s) : l;
+	if (n.op == OP_gblk ? gdead_strict : (fl & (OF_EXIT | OF_SYNC | OF_TRAP | OF_SLOTW | OF_CALL)) != 0)
+		return ~0u;
+	//(a phi homed in a slot is a load of it)
+	if (n.op == OP_phi && (f.aux[id] & SSA_PHI_HOME))
+		s = (f.aux[id] & ~SSA_PHI_HOME) - S_CR;
+	if ((n.op == OP_ld_slot || n.op == OP_phi) && s < OS_NFL)
+		return l | 1u << s;
+	return l;
+}
 //a compare whose field only one way out of the block reads (a loop's : the exit) is made and stored there . only w/
-//operands that are there anyway (constants , a slot holds them) . as gdead , events don't count (d15) unless strict
+//operands that are there anyway (constants , a slot holds them) . a store of a flag nothing reads goes . as gdead ,
+//events don't count (d15) unless strict
 static void os_sink(nfn& f, os_st& o)
 {
-	static u8 lin[NIR_MAXB];
+	static u32 lin[NIR_MAXB];
 	static struct
 	{
 		u16 blk, slot, v, nv;
@@ -819,7 +844,7 @@ static void os_sink(nfn& f, os_st& o)
 	static u8 kill[NIR_MAXN];
 	if (f.nb > OS_VB)
 		return;
-	memset(lin, 0, f.nb);
+	memset(lin, 0, sizeof(lin[0]) * f.nb);
 	for (u32 k = 0, chg = 1; chg || k == 0; k++)
 	{
 		chg = 0;
@@ -831,19 +856,10 @@ static void os_sink(nfn& f, os_st& o)
 				if (f.b[b].succ[s] != NIR_NOBLK)
 					l |= lin[f.b[b].succ[s]];
 			for (u32 i = blk_lim(f, b); i-- > blk_beg(f, b);)
-			{
-				const irn& n = f.n[f.seq[i]];
-				u32 fl = kOps[n.op].fl, s = n.op == OP_st_slot || n.op == OP_ld_slot ? slot_of(n.a[0]) - S_CR : 8u;
-				if (n.op == OP_gblk ? gdead_strict : (fl & (OF_EXIT | OF_SYNC | OF_TRAP | OF_SLOTW | OF_CALL)) != 0)
-					l = 0xFF;
-				else if (n.op == OP_st_slot && s < 8)
-					l &= ~(1u << s);
-				else if (n.op == OP_ld_slot && s < 8)
-					l |= 1u << s;
-			}
+				l = os_live(f, f.seq[i], l);
 			if (l != lin[b])
 			{
-				lin[b] = (u8)l;
+				lin[b] = l;
 				chg = 1;
 			}
 		}
@@ -853,6 +869,22 @@ static void os_sink(nfn& f, os_st& o)
 	for (u32 r = 0; r < f.nrpo; r++)
 	{
 		u32 b = f.rpo[r];
+		//stores nothing reads (the branch took the compare itself) , the next one on every way comes first
+		u32 l = 0;
+		for (u32 s = 0; s < 2; s++)
+			if (f.b[b].succ[s] != NIR_NOBLK)
+				l |= lin[f.b[b].succ[s]];
+		for (u32 i = blk_lim(f, b); i-- > blk_beg(f, b);)
+		{
+			const irn& n = f.n[f.seq[i]];
+			u32 s = n.op == OP_st_slot ? slot_of(n.a[0]) - S_CR : OS_NFL;
+			if (s < OS_NFL && !((l >> s) & 1))
+			{
+				kill[f.seq[i]] = 1;
+				pass_st.sunk++;
+			}
+			l = os_live(f, f.seq[i], l);
+		}
 		if (f.b[b].succ[0] == NIR_NOBLK || f.b[b].succ[1] == NIR_NOBLK || f.b[b].succ[0] == f.b[b].succ[1])
 			continue;
 		//the stores right before the terminator
@@ -860,7 +892,7 @@ static void os_sink(nfn& f, os_st& o)
 		{
 			const irn& n = f.n[f.seq[i]];
 			u32 s = slot_of(n.a[0]);
-			if (s < S_CR || s >= S_CR + 8 || okind(n.a[1]) != K_VAL)
+			if (s < S_CR || s >= S_CR + 8 || okind(n.a[1]) != K_VAL || kill[f.seq[i]])
 				continue;
 			const irn& d = f.n[val_id(n.a[1])];
 			if (d.op != OP_cmp4s && d.op != OP_cmp4u)

@@ -9,7 +9,8 @@ static u32 hn;
 
 static INLINE u32 hint_key(u32 pc, u32 kind)
 {
-	return (pc & ~3u) | (kind & 3);
+	//(kinds past 3 : a segment w/o code)
+	return ((pc & ~3u) | (kind & 3)) ^ ((kind >> 2) << 29);
 }
 static INLINE u32 hint_h(u32 k)
 {
@@ -67,6 +68,6 @@ u32 hint_count(u32 kind)
 {
 	u32 n = 0;
 	for (u32 i = 0; i < HINT_N; i++)
-		n += hk[i] && (hk[i] & 3) == kind;
+		n += hk[i] && (hk[i] & 3) == (kind & 3) && ((hk[i] >> 29) & 1) == (kind >> 2);
 	return n;
 }

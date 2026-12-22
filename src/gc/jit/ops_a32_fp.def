@@ -65,14 +65,14 @@ HA(fsctiw,  "unk > *",               OF_PURE,                "r > r ! r12 d7",  
 HA(fsbits,  "unk > *",               OF_PURE,                "r > r",                    0,      4)
 HA(fsldq,   "unk > *",               OF_PURE,                "r > r ! r12 d7",           HF_SCR, 20)
 HA(fsstq,   "unk > *",               OF_PURE,                "r > r ! d7",               HF_SCR, 28)
-//pairs , neon . fp2x fp3x : a1 an f32 . fppk : (ps0 , ps1) f32s , fppkd : f64s rounded into the halves
+//pairs , neon . fp2x fp3x : a1 an f32 . fppk : (ps0 , ps1) f32s (ps1 an imm : 1.0) , fppkd : f64s rounded into the halves
 HA(fp2,     "unk unk > *",           OF_PURE,                "r r > r",                  0,      8)
 HA(fp2x,    "unk unk > *",           OF_PURE,                "r r > r",                  0,      4)
 HA(fp3,     "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      8)
 HA(fp3x,    "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      8)
 HA(fp1,     "unk > *",               OF_PURE,                "r > r",                    0,      8)
 HA(fpsel,   "unk unk unk > *",       OF_PURE,                "r r r > r ! d7",           HF_SCR, 12)
-HA(fppk,    "unk unk > *",           OF_PURE,                "r r > r",                  0,      8)
+HA(fppk,    "unk unk > *",           OF_PURE,                "r r > r ! d7",             0,      12)
 HA(fppkd,   "unk unk > *",           OF_PURE,                "r r > r",                  0,      8)
 HA(fpldq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",            HF_SCR, 24)
 HA(fpstq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",            HF_SCR, 28)

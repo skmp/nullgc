@@ -143,12 +143,27 @@ static bool e_opt(ectx& E, u32 id)
 	case OP_a32_hst16:
 	case OP_a32_hst32: {
 		u32 x = n.op - OP_a32_hld8;
-		bool ld = kFm[x].ld != 0, s = (ld ? hr_cls(f.hreg[id][0]) : hcls_of(f, n.a[1])) == A32C_S;
+		bool ld = kFm[x].ld != 0;
+		u32 vc = ld ? hr_cls(f.hreg[id][0]) : hcls_of(f, n.a[1]);
+		bool s = vc == A32C_S || vc == A32C_P;
 		u32 p = hreg_of(f, n.a[0]), v = ld ? dreg(f, id) : hreg_of(f, n.a[1]);
 		u64 w = f.pool[f.aux[id]];
+		//(a pair's lane : ps0 the high half)
+		if (vc == A32C_P)
+			v = 2 * v + (hma_lane(w) ^ 1);
 		if (!E.tmode)
 			rt_a32_fmsite(*E.b, kFm[x].mop, (u32)w, ld ? (u32)T_I32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, s ? mk_hr(A32C_S, v) : v, rn[x], ld, FMF_HP, hma_d(w), hma_go(w));
 		e_access(c, s, v, p, 4 - (s32)rn[x] - hma_d(w), rn[x], ld, kFm[x].sx != 0);
+		return true;
+	}
+	case OP_a32_hld64:
+	case OP_a32_hst64: {
+		bool ld = n.op == OP_a32_hld64;
+		u32 p = hreg_of(f, n.a[0]), v = ld ? dreg(f, id) : hreg_of(f, n.a[1]);
+		u64 w = f.pool[f.aux[id]];
+		if (!E.tmode)
+			rt_a32_fmsite(*E.b, ld ? OP_fmldp : OP_fmstp, 0, ld ? (u32)T_V2F32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, mk_hr(A32C_D, v), 8, ld, FMF_HP, hma_d(w), hma_go(w));
+		verify(ld ? a_vldr(c, v, p, -hma_d(w)) : a_vstr(c, v, p, -hma_d(w)));
 		return true;
 	}
 	case OP_a32_gptst: {

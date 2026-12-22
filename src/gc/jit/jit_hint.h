@@ -7,13 +7,15 @@
 #include "types.h"
 
 //HINT_GP : a store site that hit the gather pipe (inline append , a32_gst*) . HINT_NOGP : such a site w/ another ea ,
-//GP_MAXMISS of them and it is a plain slow store again
+//GP_MAXMISS of them and it is a plain slow store again . HINT_UNAL : an fp access through
+//a host pointer w/ an ea that isn't a multiple of 4
 enum : u32
 {
 	HINT_NOGP = 0,
 	HINT_SLOWMEM = 1,
 	HINT_FPX = 2,
-	HINT_GP = 3
+	HINT_GP = 3,
+	HINT_UNAL = 4
 };
 #define GP_MAXMISS 16
 //an fp commit's fallbacks at one pc before that insn is lifted as interp

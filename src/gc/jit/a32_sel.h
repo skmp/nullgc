@@ -78,5 +78,10 @@ static INLINE bool hma_k(u64 w)
 {
 	return (w >> 56) & 1;
 }
+//hst32 of a pair's lane (the row's lane bit , a32_emit_fp.cpp)
+static INLINE u32 hma_lane(u64 w)
+{
+	return (u32)(w >> 57) & 1;
+}
 //fld* / fst* aux : the M node's (24 bits , the ops take none) | go << 24
 #define FMA_GO_SHIFT 24

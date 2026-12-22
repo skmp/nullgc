@@ -406,7 +406,8 @@ static bool l_ps_sum(lctx& L, bool one)
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
 	if (jit_fp_fast)
 	{
-		opnd x = sd(L, fe(L, OP_fs2, T_F32, sg(L, ps0(L, A)), sg(L, ps1(L, B))));
+		//(a + b swapped , as pairs : ps0 is it . no lane written alone)
+		opnd x = sd(L, lane_of(L, fe(L, OP_fp2, T_V2F32, rdp(L, A), pair(L, ps1(L, B), ps0(L, B)), 0, 0), 0));
 		if (one)
 			wr2(L, D, ps0(L, C), x);
 		else

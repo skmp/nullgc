@@ -25,6 +25,13 @@
 #include "pass.h"
 
 extern const jit_pass P_ossa;
+//cse.cpp : block local , pure ops and ram loads (A32)
+extern const jit_pass P_cse;
+struct cse_stats
+{
+	u64 pure, mem;//nodes that went
+};
+extern cse_stats cse_st;
 //D15 off : event heads read every flag
 extern bool gdead_strict;
 //seed const track w/ runtime values (+ entry guards) , NGC_JIT_NOSEED=1 clears it

@@ -1,5 +1,6 @@
 //A32 emit of the fp rows (ops_a32_fp.def) and their cold tails , sel module (a32_emit.h)
 #include "a32_emit.h"
+#include "a32_sel.h"
 #include "rt.h"
 #include "gc/gekko/bits.h"
 #include "gc/mem/gmem.h"
@@ -830,7 +831,7 @@ static void e_fmem(ectx& E, u32 id)
 	if (!E.tmode)
 		rt_a32_fmsite(*E.b, mop, 0, !ld ? T_NONE : two ? T_V2F32
 		                                               : T_I32,
-		              f.gidx[id], jit_rem_at(f, id), ea, vh, two ? 8 : 4, ld);
+		              f.gidx[id], jit_rem_at(f, id), ea, vh, two ? 8 : 4, ld, 0, 0, f.aux[id] >> FMA_GO_SHIFT);
 	if (two)
 		ld ? a_vld1(c, v, IP) : a_vst1(c, v, IP);
 	else if (ld)
@@ -841,6 +842,63 @@ static void e_fmem(ectx& E, u32 id)
 	}
 	else
 		a_vst1x(c, v, IP);
+}
+//R = (ps0 h , ps1 l) , s registers . whole d registers only : a pair read right after its halves were written alone waits
+//for them (a72) . d7 scratch
+static void e_pair(cbuf& c, u32 R, u32 h, u32 l)
+{
+	const u32 H = h >> 1, L = l >> 1;
+	if (h == l)
+		a_vdup(c, R, h);
+	else if ((l & 1) && !(h & 1))
+	{
+		if (H == L)
+			a_vn2(c, VN_REV, R, H);
+		else
+			a_vext1(c, R, L, H);
+	}
+	else if (l & 1)
+	{
+		//both the high halves
+		if (R == L)
+		{
+			a_vdup(c, D7, h);
+			a_vext1(c, R, L, D7);
+			return;
+		}
+		if (R != H)
+			a_vmov_dd(c, R, H);
+		a_vsri32(c, R, L);
+	}
+	else if (!(h & 1))
+	{
+		if (R == H)
+		{
+			a_vdup(c, D7, l);
+			a_vext1(c, R, D7, H);
+			return;
+		}
+		if (R != L)
+			a_vmov_dd(c, R, L);
+		a_vsli32(c, R, H);
+	}
+	else if (H == L)
+	{
+		if (R != H)
+			a_vmov_dd(c, R, H);
+	}
+	else if (R == L)
+	{
+		a_vdup(c, D7, h);
+		a_vsli32(c, R, D7);
+	}
+	else
+	{
+		if (R != H)
+			a_vmov_dd(c, R, H);
+		a_vdup(c, D7, l);
+		a_vsri32(c, R, D7);
+	}
 }
 static void e_fs(ectx& E, u32 id)
 {
@@ -1007,27 +1065,15 @@ static void e_fs(ectx& E, u32 id)
 		a_vn3(c, VN_BSL, D7, ro(f, n.a[1]), ro(f, n.a[2]));
 		a_vmov_dd(c, R, D7);
 		return;
-	case OP_a32_fppk: {
-		u32 h = so(f, id, 0), l = so(f, id, 1), rh = 2 * R + 1, rl = 2 * R;
-		if (h == l)
-			a_vdup(c, R, h);
-		else if (h == rl && l == rh)
-			a_vn2(c, VN_REV, R, R);
-		else if (h == rl)
+	case OP_a32_fppk:
+		if (is_kop(n.a[1]))
 		{
-			//the low half holds ps0
-			a_vmov_ss(c, rh, h);
-			a_vmov_ss(c, rl, l);
+			a_vone(c, D7);
+			e_pair(c, R, so(f, id, 0), 2 * D7 + 1);
+			return;
 		}
-		else
-		{
-			if (l != rl)
-				a_vmov_ss(c, rl, l);
-			if (h != rh)
-				a_vmov_ss(c, rh, h);
-		}
+		e_pair(c, R, so(f, id, 0), so(f, id, 1));
 		return;
-	}
 	case OP_a32_fppkd: {
 		u32 h = ro(f, n.a[0]), l = ro(f, n.a[1]);
 		if (h == l)
