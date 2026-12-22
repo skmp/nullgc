@@ -150,8 +150,7 @@ static INLINE u8* gptr_uc(u32 pa, u32 n)
 //gmem_ram_lo the cached view's
 u8* gmem_ram_lo();
 void gmem_views(u8* uc_lo);
-//two views set (gmem_ipl_begin's one view for a while doesn't count) : no fastmem , 0xC and queued maintenance need
-//the slow path
+//two views set (gmem_ipl_begin's one view for a while doesn't count) : fastmem only where 0xC faults (gmem_ea_mask)
 bool gmem_two_views();
 //a barrier after write combining stores , before the cached view or another master reads (dsb on arm)
 void gmem_uc_barrier();

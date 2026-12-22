@@ -173,6 +173,54 @@ static u32 D_(u32 op, u32 d, u32 a, u32 imm)
 {
 	return op << 26 | d << 21 | a << 16 | (imm & 0xFFFF);
 }
+//an invalidate loop : one range , at the first dcbi ; the cached store after it isn't dropped by the sync
+static void t_inv(cpu_if* core, const char* name)
+{
+	static const u32 code[] = {
+		D_(15, 4, 0, 0x8010),//lis r4,0x8010
+		D_(15, 5, 0, 0xC010),//lis r5,0xC010
+		D_(14, 6, 0, 0x1234),//li r6,0x1234
+		D_(14, 7, 0, 8),//li r7,8
+		0x7CE903A6,//mtctr r7
+		X_(0, 4, 470),//dcbi 0,r4
+		D_(14, 4, 4, 32),//addi r4,r4,32
+		0x4200FFF8,//bdnz -8
+		D_(32, 8, 4, (u32)-32),//lwz r8,-32(r4)
+		D_(36, 6, 4, (u32)-64),//stw r6,-64(r4)
+		0x7C0004AC,//sync
+		D_(32, 9, 4, (u32)-64),//lwz r9,-64(r4)
+		D_(32, 10, 5, 0xC0),//lwz r10,0xC0(r5)
+		X_(0, 4, 470),//dcbi 0,r4 (alone)
+		0x48000000,//b .
+	};
+	cpu_if* old = cpu;
+	cpu = core;
+	gc_reset(P0);
+	for (u32 i = 0; i < sizeof(code) / 4; i++)
+		g_w32((P0 & 0x01FFFFFF) + i * 4, code[i]);
+	for (u32 i = 0; i < 512; i += 4)
+	{
+		g_w32(0x100000 + i, 0xAAAA0000 + i);
+		u32 v = 0xBBBB0000 + i;
+		memcpy(gptr_uc(0x100000 + i, 4), &v, 4);
+	}
+	got.clear();
+	nc = true;
+	gc_set_test_mode(true, 100000);
+	cpu->run();
+	gc_set_test_mode(false, 0);
+	nc = false;
+	//r8 : what's below the dropped line , r9 : the store kept , r10 : 0xC sees no store of the cached view
+	bool ok = gpr[8] == 0xBBBB00E0 && gpr[9] == 0x1234 && gpr[10] == 0xBBBB00C0;
+	ok = ok && got.size() == 2 && got[0].size() == 1 && got[1].size() == 1;
+	if (ok)
+		ok = is(got[0][0], 0x100000, 256, GMEM_CM_INV) && is(got[1][0], 0x100100, 32, GMEM_CM_INV);
+	if (!ok)
+		printf("  %s : inv : r8 %X r9 %X r10 %X , %u batches\n", name, gpr[8], gpr[9], gpr[10], (u32)got.size());
+	CHECK(ok);
+	cpu = old;
+	got.clear();
+}
 static void t_prog(cpu_if* core, const char* name)
 {
 	static const u32 code[] = {
@@ -272,17 +320,20 @@ static int gmem_views_tests()
 	t_queue();
 	t_views();
 	t_prog(GetInterpreter(), "interp");
+	t_inv(GetInterpreter(), "interp");
 	t_nc(GetInterpreter(), "interp");
 	cpu_if* ir = GetIrint();
 	if (cpu == ir || ir->init())
 	{
 		t_prog(ir, "irint");
+		t_inv(ir, "irint");
 		t_nc(ir, "irint");
 	}
 	cpu_if* jt = GetJit();
 	if (cpu == jt || jt->init())
 	{
 		t_prog(jt, "jit");
+		t_inv(jt, "jit");
 		t_nc(jt, "jit");
 	}
 	gmem_cm_set(0);
