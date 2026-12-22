@@ -10,6 +10,7 @@
 //  wrap : a coordinate past +-131072 texels is the one 262144 nearer to 0 , from 65536 up the pixels get its half
 //  limits : the su extremes don't overflow (edges , z , colors , texcoords)
 //  fog : the factor at powers of 2 , vs values from a wii , and near an f64 model (the unit has 12 bit numbers)
+#include <initializer_list>
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gx/setup/setup.h"
@@ -220,8 +221,9 @@ static bool su_setup(const gx_tri* t, gx_prim* p)
 		for (u32 i = 0; i < R.ntex; i++, o += 4)
 		{
 			//(an xf_vert's s t have the q in them)
-			o[0] = s->tex[i][0] * s->tex[i][2] * (f32)R.tcs[i][0];
-			o[1] = s->tex[i][1] * s->tex[i][2] * (f32)R.tcs[i][1];
+			float32x4_t q = vdupq_n_f32(s->tex[i][2]);
+			o[0] = vgetq_lane_f32(su_tc(vdupq_n_f32(s->tex[i][0] * s->tex[i][2]), q, (f32)R.tcs[i][0]), 0);
+			o[1] = vgetq_lane_f32(su_tc(vdupq_n_f32(s->tex[i][1] * s->tex[i][2]), q, (f32)R.tcs[i][1]), 0);
 			o[2] = s->tex[i][2];
 			if (s->tex[i][2] != 1)
 				d.q1 &= ~(1u << i);
@@ -292,6 +294,54 @@ static void t_neon_edges()
 	CHECK(n > 20000);
 	CHECK(drop > 1000);
 	CHECK_EQ(bad, 0);
+}
+
+//texcoords next to 0 , and w of any sign (clipping off) : near gx_prim_setup's
+static void t_neon_tc()
+{
+	gx_prim a, b;
+	st(1, 0, 64);
+	static const f32 z[] = { 0.0f, -0.0f, -4e-8f, -2e-7f, 2e-7f, -4.7e-7f, -1e-6f, 1e-6f, -0.25f };
+	for (f32 s : z)
+		for (f32 q : { 1.0f, 2.0f, -3.0f })
+		{
+			gx_tri t;
+			for (u32 k = 0; k < 3; k++)
+			{
+				t.v[k] = V(k == 1 ? 200 : 0, k == 2 ? 200 : 0, 0, 1, 0);
+				t.v[k].tex[0][0] = s;
+				t.v[k].tex[0][1] = -s;
+				t.v[k].tex[0][2] = q;
+			}
+			CHECK(gx_prim_setup(&R, &t, &a) && su_setup(&t, &b));
+			px_out o = eval(&a, 20, 20), r = eval(&b, 20, 20);
+			//(the units round apart past that)
+			s32 e = fabsf(s) < 4e-7f ? 0 : 1;
+			CHECK(abs(o.tc[0] - r.tc[0]) <= e && abs(o.tc[1] - r.tc[1]) <= e);
+		}
+	static const f32 w[][3] = { { -1, -2, -3 }, { -0.002f, 1, 2 }, { -0.5f, 1, 1 }, { 1, -0.01f, 1 }, { 3, 2, -0.1f }, { -1, -1, -1 }, { 1, 2, 3 } };
+	for (auto& c : w)
+	{
+		gx_tri t;
+		for (u32 k = 0; k < 3; k++)
+		{
+			t.v[k] = V(k == 1 ? 200 : 0, k == 2 ? 200 : 0, 0, c[k], 0);
+			t.v[k].tex[0][0] = 0.1f + 0.3f * (f32)k;
+			t.v[k].tex[0][1] = 0.9f - 0.2f * (f32)k;
+			t.v[k].tex[0][2] = 1;
+		}
+		CHECK(gx_prim_setup(&R, &t, &a) && su_setup(&t, &b));
+		for (s32 x : { 20, 60, 90 })
+		{
+			px_out o = eval(&a, x, x), r = eval(&b, x, x);
+			for (u32 k = 0; k < 2; k++)
+				if (abs(o.tc[k] - r.tc[k]) > 2 + abs(o.tc[k]) / 512)
+				{
+					printf("w %g %g %g , %d : %d , %d\n", c[0], c[1], c[2], x, o.tc[k], r.tc[k]);
+					fails++;
+				}
+		}
+	}
 }
 #endif
 
@@ -796,6 +846,7 @@ static int gx_setup_tests()
 	t_accuracy(false);
 #ifdef __ARM_NEON
 	t_neon_edges();
+	t_neon_tc();
 	t_accuracy(true);
 #endif
 	t_projective();

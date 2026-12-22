@@ -157,11 +157,9 @@ enum : u32
 	SMK_REG,//loc = hreg
 	SMK_SPILL,//loc = spill slot
 	SMK_WORD,//loc = hreg , it holds the context's 32 bit word (a pinned cr field)
-	SMK_F32,//loc = hreg , an f32 the slot is the f64 of (PIN_CLEAN , or the context's rounded : nothing to store)
+	SMK_F32,//loc = hreg | (1 + n) << 8 , an f32 the slot is the f64 of . n : the frame's flag n is 0 , nothing to store (0 : always)
 	SMK_HOME//in the context (written back) , listed for the validator only
 };
-//an f32 pin the region didn't write yet (a nan nothing computes) : the context has the slot
-#define PIN_CLEAN 0xFFFFFF00u
 static INLINE u64 sm_ent(u32 slot, u32 kind, u32 loc)
 {
 	return ((u64)slot << 32) | (kind << 16) | (loc & 0xFFFF);

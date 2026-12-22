@@ -48,7 +48,10 @@
 #define RT_NSPILL 64
 #define RT_SPILL_OFS 0
 #define RT_SYN_OFS (RT_SPILL_OFS + 8 * RT_NSPILL)
-#define RT_FRAME (RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0))
+//A32 f32 pins : words , not 0 once the region wrote the lanes (pins.h , SMK_F32)
+#define RT_NPFLG 16
+#define RT_PFLG_OFS (RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0))
+#define RT_FRAME (RT_PFLG_OFS + 4 * RT_NPFLG)
 //rt internal : the register save area of stub_timeout (smap flush) , 16 gprs then 16 xmms , and the whole
 //allocation (pushes + it = 8 mod 16 , so rsp is 16 aligned in translated code)
 #define RT_SAVE_OFS RT_FRAME
@@ -114,6 +117,8 @@ struct jblock
 	u32 lo, hi;//its guest words lie in [lo , hi) (pa)
 };
 jblock* rt_lookup(u32 pc, u32 mtag);
+//there is one and its words are ram's
+bool rt_ran(u32 pc, u32 mtag);
 //the block whose code holds host address p (fault / profiler reverse lookup) , 0 if none
 jblock* rt_find_host(const void* p);
 

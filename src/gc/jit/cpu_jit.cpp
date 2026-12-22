@@ -227,7 +227,7 @@ static bool tr_compile(u32 i, u32 rfl)
 	gc_context* c = gc_ctx();
 	char err[192];
 	u64 t = plat_time_us();
-	bool ok = tr[i].nc < TR_MAXC && jit_compile(*jit_host_rgn(), c->pc, rfl, err, sizeof(err)) != 0;
+	bool ok = tr[i].nc < TR_MAXC && jit_compile(*jit_host_rgn(), c->pc, rfl | RF_RAN, err, sizeof(err)) != 0;
 	tr_us += plat_time_us() - t;
 	if (ok)
 	{

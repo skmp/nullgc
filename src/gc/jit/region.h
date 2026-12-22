@@ -13,6 +13,7 @@ enum : u32
 {
 	RF_STOPB = 1 << 0,//test mode (gc_set_test_mode) : stop before a 'b .' that isn't the region entry (EK_STOPB exit)
 	RF_EXACT = 1 << 1,//--cpu-exact-events : one insn per guest block
+	RF_RAN = 1 << 3,//the entry's block ran as tier 1 before (GF_RAN) , rgn_form only
 	RF_IDLE = 1 << 2//idle skip (--idle-skip) : an idle loop is its own region , its back edge an EK_IDLE exit
 };
 //f is reset (nfn_init on its arena) , props = P_GIR , mtag = ctx.mtag

@@ -909,28 +909,18 @@ static void e_pair(cbuf& c, u32 R, u32 h, u32 l)
 		a_vsri32(c, R, D7);
 	}
 }
-//f32 pin v into slot s , unless it is PIN_CLEAN (clean) , or what the context has rounded (cmp) . r12 lr d7
-static void e_f32st(ectx& E, u32 id, u32 s, u32 v, bool clean, bool cmp)
+//f32 pin v into slot s , fl : if flag fl - 1 is set . r12 d7
+void a32_emit_f32st(ectx& E, u32 id, u32 s, u32 v, u32 fl)
 {
 	cbuf& c = *E.c;
-	s32 o = a32_cofs(slot_inf(s).ofs);
-	a_vmov_rs(c, A_LR, v);
-	if (clean)
-		a_cmn(c, A_LR, a_imm(0u - PIN_CLEAN));
-	if (cmp)
+	u32 cc = fl ? AC_NE : AC_AL;
+	if (fl)
 	{
-		e_chk(E, a_vldr(c, D7, A32_BASE, o), "a slot out of reach", id);
-		a_vcvt_sd(c, S14, D7);
-		a_vmov_rs(c, IP, S14, clean ? AC_NE : AC_AL);
-		a_cmp(c, IP, a_reg(A_LR), clean ? AC_NE : AC_AL);
+		a_ldr(c, IP, A_SP, RT_PFLG_OFS + 4 * (fl - 1));
+		a_cmp(c, IP, a_imm(0));
 	}
-	a_vcvt_ds(c, D7, v, AC_NE);
-	e_chk(E, a_vstr(c, D7, A32_BASE, o, AC_NE), "a slot out of reach", id);
-}
-//a cold tail's (state maps)
-void a32_emit_f32st(ectx& E, u32 id, u32 s, u32 v)
-{
-	e_f32st(E, id, s, v, true, true);
+	a_vcvt_ds(c, D7, v, cc);
+	e_chk(E, a_vstr(c, D7, A32_BASE, a32_cofs(slot_inf(s).ofs), cc), "a slot out of reach", id);
 }
 static void e_fs(ectx& E, u32 id)
 {
@@ -948,14 +938,19 @@ static void e_fs(ectx& E, u32 id)
 		a_vcvt_sd(c, R, ro(f, n.a[0]));
 		return;
 	case OP_a32_fclean:
-		a_movk(c, IP, PIN_CLEAN);
-		a_vmov_sr(c, R, IP);
 		return;
-	case OP_a32_fpst: {
-		u32 v = ro(f, n.a[1]);
-		e_f32st(E, id, slot_of(n.a[0]), v, x == 0, x == 1);
+	case OP_a32_pflg: {
+		//(set : anything but 0 , sp)
+		bool set = (f.aux[id] >> 16) & 1;
+		if (!set)
+			a_movk(c, IP, 0);
+		for (u32 m = f.aux[id] & 0xFFFF; m; m &= m - 1)
+			a_str(c, set ? (u32)A_SP : (u32)IP, A_SP, RT_PFLG_OFS + 4 * __builtin_ctz(m));
 		return;
 	}
+	case OP_a32_fpst:
+		a32_emit_f32st(E, id, slot_of(n.a[0]), ro(f, n.a[1]), x + 1);
+		return;
 	case OP_a32_fs2:
 		a_vs3(c, VS_ADD + (x & 3), R, so(f, id, 0), so(f, id, 1));
 		return;
@@ -1285,9 +1280,9 @@ void a32_emit_fp_tail(ectx& E, u32 i)
 	{
 		//al4 : the evcall site (raises , leaves)
 		u32 ea = ro(f, f.n[id].a[0]);
-		e_smap_st(E, id);
 		if (ea != A_R0)
 			a_mov(c, A_R0, a_reg(ea));
+		e_smap_st(E, id);
 		if (E.tmode)
 			e_site(E, id, 5, 0, 0, OP_al4 | (u32)T_NONE << 16, f.aux[id]);
 		else

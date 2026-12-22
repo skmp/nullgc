@@ -11,7 +11,7 @@
 
 //the frame (rt.h) : spill slots in vldr / vstr reach of sp , synthetic names in ldr / str reach
 static_assert(RT_SPILL_OFS + 8 * RT_NSPILL <= 1020, "spill slots past vldr's reach");
-static_assert(RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0) <= 4095, "synthetic names past ldr's reach");
+static_assert(RT_FRAME <= 4095, "synthetic names , pin flags past ldr's reach");
 
 //the shift type of an imm shift row , 0xFF if op isn't one
 static u32 sh_of(u32 op)
@@ -259,7 +259,7 @@ void e_smap_st(ectx& E, u32 id)
 		bool byte;
 		if (sm_kind(e) == SMK_F32)
 		{
-			a32_emit_f32st(E, id, sm_slot(e), hr_reg(sm_loc(e)));
+			a32_emit_f32st(E, id, sm_slot(e), hr_reg(sm_loc(e) & 0xFF), sm_loc(e) >> 8);
 			continue;
 		}
 		slot_at(sm_slot(e), &base, &ofs, &byte);

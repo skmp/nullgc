@@ -23,6 +23,9 @@
 #include "gc/jit/rt.h"
 #include "gc/jit/pins.h"
 #include "gc/jit/jit_hint.h"
+#include "gc/gc_config.h"
+#include "gc/mem/mem.h"
+#include "gc/jit/a32_sel.h"
 #include <cfenv>
 
 static int fails;
@@ -129,7 +132,7 @@ struct cfield
 };
 #define CF(f, cnt) { #f, (u32)offsetof(gc_context, f), (u32)(sizeof(((gc_context*)0)->f) / (cnt)), cnt }
 static const cfield cfields[] = {
-	CF(fpr, 32), CF(gpr, 32), CF(cr, 8), CF(xer, 1), CF(pc, 1), CF(npc, 1), CF(msr, 1), CF(fpscr, 1), CF(cnt, 1), CF(exc_pending, 1), CF(resv_addr, 1), CF(resv_valid, 1), CF(spr_lr, 1), CF(spr_ctr, 1), CF(spr_srr0, 1), CF(spr_srr1, 1), CF(spr_gqr, 8), CF(spr_hid2, 1), CF(spr_wpar, 1), CF(scyc, 1), CF(snext, 1), CF(mtag, 1), CF(sr, 16), CF(tb_ofs, 1), CF(dec_tick, 1), CF(dec_base, 1), CF(gp_fill, 1), CF(gp_bursts, 1), CF(gp_buf, 1), CF(spr, 1024)
+	CF(fpr, 64), CF(gpr, 32), CF(cr, 8), CF(xer, 1), CF(pc, 1), CF(npc, 1), CF(msr, 1), CF(fpscr, 1), CF(cnt, 1), CF(exc_pending, 1), CF(resv_addr, 1), CF(resv_valid, 1), CF(spr_lr, 1), CF(spr_ctr, 1), CF(spr_srr0, 1), CF(spr_srr1, 1), CF(spr_gqr, 8), CF(spr_hid2, 1), CF(spr_wpar, 1), CF(scyc, 1), CF(snext, 1), CF(mtag, 1), CF(sr, 16), CF(tb_ofs, 1), CF(dec_tick, 1), CF(dec_base, 1), CF(gp_fill, 1), CF(gp_bursts, 1), CF(gp_buf, 1), CF(spr, 1024)
 };
 //noflags : cr , xer , fpscr not compared (an event exit w/o strict flags , d15 : dead flags may be stale there)
 static u32 diff(const snap& a, const snap& b, bool print, bool noflags = false)
@@ -803,7 +806,8 @@ static u32 rg_ev, rg_done;
 static bool tier1_to(u64 lim)
 {
 	gc_context* c = C();
-	while (c->scyc < lim)
+	//(no way on : an entry guard failed , compiled again for the state it is)
+	for (u64 was = 0; c->scyc < lim;)
 	{
 		if (g_fetch32(c->pc) == I_B_SELF)
 		{
@@ -811,8 +815,9 @@ static bool tier1_to(u64 lim)
 			c->scyc += 1;
 			continue;
 		}
-		if (!jit_compile(kJitA32, c->pc, 0, err, sizeof(err)))
+		if ((was == c->scyc || !rt_ran(c->pc, c->mtag)) && !jit_compile(kJitA32, c->pc, 0, err, sizeof(err)))
 			return false;
+		was = c->scyc;
 		u32 ek = 0, why = rt_step(&ek);
 		if (why == RT_TIME)
 			break;
@@ -821,11 +826,18 @@ static bool tier1_to(u64 lim)
 	}
 	return true;
 }
-static bool rg_run(bool fast, bool print)
+//ran : its blocks ran on their own before (what they hit is hinted , P_cse's loads)
+static bool rg_run(bool fast, bool ran, bool print)
 {
 	put(s0);
 	rt_flush();
-	if (!jit_compile(kJitA32Rgn, C()->pc, 0, err, sizeof(err)))
+	if (ran)
+	{
+		C()->snext = C()->scyc + 100000;
+		tier1_to(C()->scyc + 400);//(or up to where there is no code)
+		put(s0);
+	}
+	if (!jit_compile(kJitA32Rgn, C()->pc, ran ? RF_RAN : 0, err, sizeof(err)))
 	{
 		if (print)
 			printf("  jit_region : %s\n", err);
@@ -870,6 +882,295 @@ static bool rg_run(bool fast, bool print)
 	}
 	put(s0);
 	return d == 0;
+}
+//the program to its end (or 400 cycles) in regions w/ an event every few cycles , each goes on from the context , against
+//tier 1 w/o events
+static bool rg_chain(bool fast, bool print)
+{
+	put(s0);
+	rt_flush();
+	gc_context* c = C();
+	u64 lim = c->scyc + 400;
+	u32 k = 1 + fz_rnd() % 23;
+	c->snext = c->scyc + k;
+	for (u64 was = 0; c->scyc < lim && mem_ram_pa(c->pc, 4) != 0xFFFFFFFF && g_fetch32(c->pc) != I_B_SELF;)
+	{
+		if ((was == c->scyc || !rt_ran(c->pc, c->mtag)) && !jit_compile(kJitA32Rgn, c->pc, 0, err, sizeof(err)))
+			return false;
+		was = c->scyc;
+		u32 ek = 0, why = rt_step(&ek);
+		if (why == RT_TIME)
+			c->snext = c->scyc + k;
+		else if (why != RT_DONE && why != RT_EXIT)
+			return false;
+	}
+	u64 end = c->scyc;
+	take(s2);
+	put(s0);
+	rt_flush();
+	c->snext = end + 100000;
+	if (!fast)
+		interp_to(end);
+	else if (!tier1_to(end))
+		return false;
+	c->snext = ((gc_context*)s2.ctx)->snext;
+	take(s1);
+	bool ok = diff(s1, s2, print, !gdead_strict) == 0;
+	if (!ok && print)
+		printf("  chain , an event every %u\n", k);
+	put(s0);
+	return ok;
+}
+
+//---- what the fuzz seldom hits ----
+//code from the state of a fresh program (set) in regions , an event every ev cycles (0 : none) , up to its b .
+static bool rg_go(const jit_target& t, u32 rfl, u32 ev)
+{
+	gc_context* c = C();
+	for (u32 i = 0; i < 2000 && g_fetch32(c->pc) != I_B_SELF; i++)
+	{
+		c->snext = c->scyc + (ev ? ev : 100000);
+		jblock* b = rt_lookup(c->pc, c->mtag);
+		if ((!b || b->rgn != (t.prof == kJitA32Rgn.prof)) && !jit_compile(t, c->pc, rfl, err, sizeof(err)))
+			return false;
+		u32 ek = 0, why = rt_step(&ek);
+		if (why != RT_TIME && why != RT_DONE && why != RT_EXIT)
+			return false;
+	}
+	return g_fetch32(c->pc) == I_B_SELF;
+}
+static u64 fpr_bits(u32 r, u32 l)
+{
+	u64 v;
+	memcpy(&v, l ? &C()->fpr[r].ps1 : &C()->fpr[r].ps0, 8);
+	return v;
+}
+static void set_fpr(u32 r, f64 d)
+{
+	memcpy(&C()->fpr[r].ps0, &d, 8);
+	memcpy(&C()->fpr[r].ps1, &d, 8);
+}
+static void set_cr1(bool eq)
+{
+	memset(&C()->cr[1], 0, sizeof(C()->cr[1]));
+	C()->cr[1].bit2 = eq;
+}
+static void rg_begin(const u32* w, u32 n)
+{
+	fz_prog_state();
+	C()->fpscr = 0;
+	put_code(PC0, w, n);
+	rt_flush();
+	hint_clear();
+}
+//f32 pins and events : words that look like anything , steps of an ulp , lanes some way doesn't write
+static void rg_f32_ev()
+{
+	//loop: lfs f1,0(r3) ; addi r3,r3,4 ; beq cr1,+8 ; addi r5,r5,1 ; stfs f1,0(r4) ; addi r4,r4,4 ; bdnz loop ; b .
+	static const u32 copy[] = { 0xC0230000, 0x38630004, bc_w(12, 6, 8, 0), 0x38A50001, 0xD0240000, 0x38840004, bc_w(16, 0, -24, 0), I_B_SELF };
+	//(a signalling nan goes through a vcvt between blocks , --fp fast quiets it)
+	static const u32 v[4][8] = { { 0x11223344, 0xFFFFFF00, 0x3F800000, 0xFFFFFF00, 0xFFC000FF, 0x40000000, 0, 0xFFFFFF00 },
+	                             { 1, 0, 1, 0, 1, 0, 1, 0 },
+	                             { 0x3F800000, 0x3F800001, 0x3F800002, 0x3F800001, 0x4B000000, 0x4B000001, 0x4B000002, 0x4B000003 },
+	                             { 0x7F800000, 0xFF800000, 0x7F7FFFFF, 0x80000000, 0x7FC00000, 0x80000001, 0x007FFFFF, 0 } };
+	static const f32 f1[4] = { 7, 1.4e-45f, 1, 3e38f };
+	const u32 S = FZ_WIN + 0x100, D = FZ_WIN + 0x1000;
+	u32 bad = 0;
+	for (u32 k = 0; k < 4; k++)
+		for (u32 ev = 1; ev < 40; ev++)
+			for (u32 rgn = 0; rgn < 2; rgn++)
+			{
+				rg_begin(copy, 8);
+				C()->gpr[3] = S;
+				C()->gpr[4] = D;
+				C()->spr_ctr = 8;
+				set_cr1(ev & 1);
+				set_fpr(1, f1[k]);
+				for (u32 i = 0; i < 8; i++)
+					g_w32((S & 0x01FFFFFF) + 4 * i, v[k][i]);
+				CHECK(rg_go(rgn ? kJitA32Rgn : kJitA32, 0, ev));
+				for (u32 i = 0; i < 8; i++)
+					bad += g_r32((D & 0x01FFFFFF) + 4 * i) != v[k][i];
+			}
+	CHECK(bad == 0);
+	//loop: ps_add f1,f1,f2 ; bdnz loop ; b .
+	static const u32 cnt[] = { 0x1021102A, bc_w(16, 0, -4, 0), I_B_SELF };
+	for (u32 ev = 0; ev < 8; ev++)
+	{
+		rg_begin(cnt, 3);
+		set_fpr(1, 8388608.0);
+		set_fpr(2, 1.0);
+		C()->spr_ctr = 100;
+		CHECK(rg_go(kJitA32Rgn, 0, ev));
+		f64 w = 8388708.0;
+		u64 x;
+		memcpy(&x, &w, 8);
+		CHECK(C()->spr_ctr == 0 && fpr_bits(1, 0) == x && fpr_bits(1, 1) == x);
+	}
+	//a double the region may leave alone stays one : loop: beq cr1,+8 ; fadds f1,f2,f2 ; addi r3,r3,1 ; bdnz loop ; b .
+	static const u32 part[] = { bc_w(12, 6, 8, 0), 0xEC22102A, 0x38630001, bc_w(16, 0, -12, 0), I_B_SELF };
+	for (u32 ev = 0; ev < 16; ev++)
+	{
+		rg_begin(part, 5);
+		f64 d = 1.0 / 3, two = 2;
+		bool skip = ev & 1;
+		set_fpr(1, d);
+		set_fpr(2, 1.0);
+		set_cr1(skip);
+		C()->spr_ctr = 6;
+		CHECK(rg_go(kJitA32Rgn, 0, ev / 2));
+		u64 x;
+		memcpy(&x, skip ? &d : &two, 8);
+		CHECK(fpr_bits(1, 0) == x && fpr_bits(1, 1) == x);
+	}
+}
+//an unaligned lmw between two pipe writes raises w/ the pins' values in the context
+static void rg_al4g()
+{
+	//loop: addi r5,r5,1 ; stw r6,0(r4) ; lmw r31,0(r3) ; stw r6,0(r4) ; add r3,r3,r7 ; bdnz loop ; b .
+	static const u32 code[] = { 0x38A50001, 0x90C40000, 0xBBE30000, 0x90C40000, 0x7C633A14, bc_w(16, 0, -20, 0), I_B_SELF };
+	static const u32 self = I_B_SELF;
+	bool was = gc_cfg.gx_relaxed;
+	gc_context* c = C();
+	for (u32 k = 0; k < 2; k++)
+	{
+		gc_cfg.gx_relaxed = k;
+		rg_begin(code, 7);
+		u32 v600 = g_fetch32(0x80000600);
+		put_code(0x80000600, &self, 1);
+		c->gpr[3] = FZ_WIN + 0x100;
+		c->gpr[7] = 5;
+		c->gpr[4] = 0xCC008000;
+		c->gpr[5] = 100;
+		c->spr_ctr = 6;
+		c->msr &= ~0x40u;
+		c->snext = c->scyc + 100000;
+		c->gp_fill = 0;
+		c->pi.fifo_base = c->pi.fifo_wptr = 0x500000;
+		c->pi.fifo_end = 0x500FE0;
+		hint_bump(PC0 + 4, HINT_GP);
+		hint_bump(PC0 + 12, HINT_GP);
+		CHECK(jit_compile(kJitA32Rgn, PC0, 0, err, sizeof(err)));
+		u32 ek = 0;
+		rt_step(&ek);
+		CHECK(c->gpr[5] == 102 && c->gpr[3] == FZ_WIN + 0x105 && c->spr_srr0 == PC0 + 8 && c->gp_fill == 12);
+		put_code(0x80000600, &v600, 1);
+		c->gp_fill = 0;
+	}
+	gc_cfg.gx_relaxed = was;
+}
+//loads P_cse must not answer : a register on a way that never ran , ram a gather pipe store wrote after all
+static void rg_cse_io()
+{
+	//loop: beq cr1,+12 ; stw r5,0(r6) ; lwz r7,0(r6) ; addi r3,r3,1 ; bdnz loop ; b . (pi intsr : a write clears)
+	static const u32 io[] = { bc_w(12, 6, 12, 0), 0x90A60000, 0x80E60000, 0x38630001, bc_w(16, 0, -16, 0), I_B_SELF };
+	gc_context* c = C();
+	u32 r[2];
+	for (u32 k = 0; k < 2; k++)
+	{
+		rg_begin(io, 6);
+		set_cr1(true);
+		c->spr_ctr = 2;
+		CHECK(rg_go(kJitA32, 0, 0));//the way around it
+		c->pc = PC0;
+		set_cr1(false);
+		c->spr_ctr = 1;
+		c->gpr[6] = 0xCC003000;
+		c->gpr[5] = 0x3FFF;
+		if (k)
+		{
+			//(only what ran is in the table : the side block never did)
+			CHECK(rt_ran(PC0, c->mtag) && !rt_ran(PC0 + 4, c->mtag));
+			CHECK(jit_compile(kJitA32Rgn, PC0, RF_RAN, err, sizeof(err)));
+		}
+		CHECK(rg_go(k ? kJitA32Rgn : kJitA32, RF_RAN * k, 0));
+		r[k] = c->gpr[7];
+	}
+	CHECK(r[1] == r[0]);
+	//lwz r3,0(r28) ; stw r4,0(r29) ; lwz r5,0(r28) ; b .
+	static const u32 gp[] = { 0x807C0000, 0x909D0000, 0x80BC0000, I_B_SELF };
+	rg_begin(gp, 4);
+	c->gpr[28] = c->gpr[29] = FZ_WIN + 0x40;
+	c->gpr[4] = 0x22222222;
+	g_w32((FZ_WIN + 0x40) & 0x01FFFFFF, 0x11111111);
+	hint_bump(PC0 + 4, HINT_GP);
+	hint_bump(PC0 + 4, HINT_SLOWMEM);
+	CHECK(rg_go(kJitA32Rgn, RF_RAN, 0));
+	CHECK(c->gpr[3] == 0x11111111 && c->gpr[5] == 0x22222222);
+}
+//accesses of all sizes to the same few bytes
+static u32 rg_overlap(u32 iters)
+{
+	static const u32 op[] = { 32, 32, 36, 36, 34, 38, 40, 44, 48, 52, 50, 54 };//lwz stw lbz stb lhz sth lfs stfs lfd stfd
+	u32 w[20], bad = 0;
+	u64 m0 = cse_st.mem;
+	for (u32 it = 0; it < iters; it++)
+	{
+		fz_prog_state();
+		C()->fpscr = 0;
+		C()->snext = C()->scyc + 100000;
+		C()->gpr[28] = FZ_WIN + 0x40;
+		C()->gpr[29] = FZ_WIN + 0x40 + 4 * (fz_rnd() % 4);
+		for (u32 i = 0; i < 6; i++)//(no nans : an lfs quiets them)
+			g_w32(((FZ_WIN + 0x40) & 0x01FFFFFF) + 4 * i, 0x40000000 | (fz_rnd() & 0x00FFFFFF));
+		for (u32 i = 0; i < 4; i++)
+			set_fpr(i, (f64)(s32)fz_rnd());
+		u32 n = 0, k = 4 + fz_rnd() % 12;
+		while (n < k)
+		{
+			u32 o = op[fz_rnd() % 12], b = fz_rnd() % 8 ? 28 : 29, d = fz_rnd() % 4 ? 4 * (fz_rnd() % 4) : fz_rnd() % 16;
+			w[n++] = o << 26 | (o >= 48 ? fz_rnd() % 4 : fz_rnd() % 8) << 21 | b << 16 | d;
+		}
+		w[n++] = I_B_SELF;
+		put_code(PC0, w, n);
+		take(s0);
+		hint_clear();
+		if (rg_run(true, true, bad < 3))
+			continue;
+		if (bad++ < 3)
+		{
+			printf("  jit_region overlap :");
+			for (u32 i = 0; i < n; i++)
+				printf(" %08X", w[i]);
+			printf("\n");
+		}
+	}
+	CHECK(cse_st.mem > m0);
+	return bad;
+}
+//a way out to no ram isn't looked at , the region is made
+static void rg_noram()
+{
+	//loop: addi r3,r3,1 ; beqa cr1,0xFFFFFF00 ; bdnz loop ; b .
+	static const u32 code[] = { 0x38630001, bc_w(12, 6, -256, 0) | 2, bc_w(16, 0, -8, 0), I_B_SELF };
+	rg_begin(code, 4);
+	set_cr1(false);
+	C()->spr_ctr = 5;
+	C()->gpr[3] = 0;
+	CHECK(jit_compile(kJitA32Rgn, PC0, 0, err, sizeof(err)));
+	CHECK(rg_go(kJitA32Rgn, 0, 0) && C()->gpr[3] == 5);
+}
+//code the interpreter writes back is looked at too (icfi doesn't)
+static void rg_dcst()
+{
+	static const u32 code[] = { 0x38630001, I_B_SELF };
+	static const u32 op[] = { 0x7C00E06C, 0x7C00E0AC };//dcbst , dcbf 0,r28
+	u32 smc = jit_smc;
+	cpu_if *was = cpu, x = *GetJit();
+	x.inval = [](u32 pa, u32 len) { rt_inval(pa, len); };
+	jit_smc = SMC_FLUSH;
+	cpu = &x;
+	for (u32 k = 0; k < 2; k++)
+	{
+		rg_begin(code, 2);
+		CHECK(rg_go(kJitA32, 0, 0) && rt_lookup(PC0, C()->mtag));
+		g_w32(PC0 & 0x01FFFFFF, 0x38630002);
+		C()->gpr[28] = PC0;
+		cpu_op_table[gisa::decode(op[k])](op[k]);
+		CHECK(!rt_lookup(PC0, C()->mtag));
+	}
+	jit_smc = smc;
+	cpu = was;
 }
 //a region's code changed past its entry's block : rt_inval drops it
 static void rg_smc()
@@ -993,7 +1294,7 @@ static u32 rg_fuzz(u32 iters, bool fast)
 		bool ok = rg_lower(rep < 3);
 #if NGC_JIT_A32
 		if (ok && rt_ready())
-			ok = rg_run(fast, rep < 3);
+			ok = rg_run(fast, it % 5 < 2, rep < 3) && (it % 4 || rg_chain(fast, rep < 3));
 #endif
 		if (ok)
 			continue;
@@ -1030,7 +1331,16 @@ static int t_jit_region()
 	u32 it = e ? (u32)atoi(e) : 1500;
 #if NGC_JIT_A32
 	if (rt_ready())
+	{
 		rg_smc();
+		rg_al4g();
+		jit_fp_fast = true;
+		rg_f32_ev();
+		rg_cse_io();
+		rg_noram();
+		rg_dcst();
+		fails += rg_overlap(2 * it);
+	}
 #endif
 	gdead_strict = true;
 	u32 bad = rg_fuzz(it, false);

@@ -6,6 +6,7 @@
 static u32 hk[HINT_N];
 static u16 hc[HINT_N];
 static u32 hn;
+static bool lost;
 
 static INLINE u32 hint_key(u32 pc, u32 kind)
 {
@@ -35,6 +36,7 @@ u32 hint_bump(u32 pc, u32 kind)
 			if (hn >= HINT_N / 2)
 			{
 				hint_clear();
+				lost = true;
 				return hint_bump(pc, kind);
 			}
 			hk[i] = k;
@@ -62,6 +64,11 @@ void hint_clear()
 	memset(hk, 0, sizeof(hk));
 	memset(hc, 0, sizeof(hc));
 	hn = 0;
+	lost = false;
+}
+bool hint_lost()
+{
+	return lost;
 }
 
 u32 hint_count(u32 kind)

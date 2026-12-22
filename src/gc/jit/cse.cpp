@@ -3,13 +3,15 @@
 //    sums w/ a constant (an insn at most , address arithmetic the access rows take in)
 //  loads (regions , --fp fast) : of bytes loaded or stored before at the same root + constant w/ nothing in between that may have
 //    written them : the value there , moved between the register files where the types differ (stfd , lwz : the int casts)
-//    . only accesses the fastmem rows do (ram : an insn that ever hit mmio is hinted , a
-//    region's insns ran as tier 1 blocks before) ; a gather pipe store writes no ram .
-//    a store off another root may be to anything . calls , interp , whatever may leave or trap forget everything
+//    . only accesses the fastmem rows do (ram : an insn that ever hit mmio is hinted) in guest blocks that ran on their own
+//    before (GF_RAN) , or off the stack and small data pointers and constant ram addresses .
+//    a store off another root may be to anything (a gather pipe one too , it was the pipe before , not always) . calls ,
+//    interp , whatever may leave or trap forget everything
 //the uses in other blocks see the first node too (it dominates them , it is in the same block)
 #include "passes.h"
 #include "jit_hint.h"
 #include "rt.h"
+#include "gc/mem/mem.h"
 
 #define CS_MEM 48
 #define CS_WIN 96//nodes back a pure op is looked for
@@ -140,6 +142,16 @@ static u32 cs_ld_of(u32 op)
 	}
 	return 0;
 }
+//what r1 , r2 , r13 point at , or a constant , is ram
+static bool cs_ram(const nfn& f, opnd r, u32 k)
+{
+	if (!r)
+		return mem_ram_pa(k | 0x80000000, 4) != 0xFFFFFFFF;
+	if (okind(r) != K_VAL || f.n[val_id(r)].op != OP_ld_slot)
+		return false;
+	u32 s = slot_of(f.n[val_id(r)].a[0]);
+	return s == S_GPR + 1 || s == S_GPR + 2 || s == S_GPR + 13;
+}
 //exact fp ops depend on fpscr , it changes in between
 static bool cs_fp(const irn& n)
 {
@@ -163,7 +175,7 @@ static opnd cs_conv(nfn& f, const cs_mem& m, u32 op, u32 k, u16 gi)
 		return mk_val(nb_add(f, OP_fsldq, T_F32, m.v, 0, 0, 0, gi), 0);
 	if (m.ld == OP_fmld && op == OP_ld32)
 		return mk_val(nb_add(f, OP_fsbits, T_I32, m.v, 0, 0, 0, gi), 0);
-	if (m.ld == OP_fmldd && op == OP_ld32 && okind(m.v) == K_VAL)
+	if (m.ld == OP_fmldd && op == OP_ld32 && !(o & 3) && okind(m.v) == K_VAL)
 		return mk_val(nb_add(f, o ? OP_f64lo : OP_f64hi, T_I32, m.v, 0, 0, 0, gi), 0);
 	return 0;
 }
@@ -241,7 +253,7 @@ static void cse_run(nfn& f, const jit_profile& p)
 				u32 k, gi = f.gidx[id], pc = gi < f.ng ? f.g[gi].gpc : 0;
 				opnd r = cs_root(f, n.a[0], &k);
 				k += (u32)d;
-				bool ok = gi < f.ng && !hint_has(pc, HINT_SLOWMEM);
+				bool ok = gi < f.ng && !hint_has(pc, HINT_SLOWMEM) && (((f.g[gi].gfl & GF_RAN) && !hint_lost()) || cs_ram(f, r, k));
 				if (!st && ok)
 				{
 					opnd x = 0;
@@ -260,7 +272,7 @@ static void cse_run(nfn& f, const jit_profile& p)
 						continue;
 					}
 				}
-				if (st && !hint_has(pc, HINT_GP))
+				if (st)
 				{
 					u32 w = 0;
 					for (u32 q = 0; q < C.nm; q++)
@@ -269,7 +281,7 @@ static void cse_run(nfn& f, const jit_profile& p)
 					C.nm = w;
 				}
 				u32 lop = st ? cs_ld_of(n.op) : n.op;
-				if (ok && lop && !(st && hint_has(pc, HINT_GP)) && (st || res_ty(n, 0) != T_NONE))
+				if (ok && lop && (st || res_ty(n, 0) != T_NONE))
 				{
 					if (C.nm == CS_MEM)
 						memmove(C.m, C.m + 1, --C.nm * sizeof(C.m[0]));

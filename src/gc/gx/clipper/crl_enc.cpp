@@ -574,6 +574,8 @@ static void p_put(gx_psink* ps, u32 nw, u32 p0, u32 p1)
 	//every tile may start a chunk
 	if (!fits(192, GV_TILES))
 	{
+		//(or this one was the draw's last : nothing says so here , the flag only makes a tile check soft)
+		s_flags |= GV_SI_SPLIT;
 		crl_enc_close(0);
 		ps->hdr = state_hdr(p_st);
 	}

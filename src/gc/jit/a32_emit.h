@@ -77,7 +77,7 @@ void e_cold_br(ectx& E, u32 ci, u32 cc);
 
 //a tail that leaves : node id's state map (dirty pins) to the context
 void e_smap_st(ectx& E, u32 id);
-void a32_emit_f32st(ectx& E, u32 id, u32 s, u32 v);
+void a32_emit_f32st(ectx& E, u32 id, u32 s, u32 v, u32 fl);
 //a site w/o a runtime (tmode , a32_emit.cpp)
 void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0, u32 d0 = 0, u32 d1 = 0);
 

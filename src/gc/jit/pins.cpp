@@ -2,6 +2,7 @@
 #include "pins.h"
 #include "ra.h"
 #include "a32_regs.h"
+#include "rt.h"
 
 pin_stats pin_st;
 
@@ -34,6 +35,8 @@ struct pn_st
 	//f32 lanes (forms) : candidates , those w/ ps1 along , read before the region writes them , maybe stored back before
 	//it does
 	u64 f32, tw, lvin, part;
+	u64 pm[PN_NC][PN_MAXB / 64];//blocks that wrote a lane , then lead to where some way didn't : its flag is set there
+	u8 pfl[PN_NC];//1 + its flag (rt.h RT_PFLG_OFS , the same pm : the same one) , 0 : none
 	u16 rep[NIR_MAXN];//a value -> what takes its place (id + 1) , f32
 	u16 cvt[NIR_MAXN];//an f32 pin's value -> its f64
 	u8 frd[NIR_MAXN];//1 a pin's f32 , 2 read as a double too
@@ -76,6 +79,7 @@ static u32 pk_of(const nfn& f, u32 id)
 		return PK_ST;
 	case OP_h_gblk:
 	case OP_a32_al4:
+	case OP_a32_al4g:
 		return PK_HEAD;
 	case OP_h_interp:
 		return PK_INTERP;
@@ -407,7 +411,7 @@ static void forms(pn_st& P, nfn& f, u64 all)
 	for (u32 c = 0; c < P.nc; c++)
 	{
 		u32 s = P.cs[c], c1 = s >= S_PS0 && s < S_PS1 ? P.cix[s + 32] : (u32)PN_NONE;
-		if (c1 == PN_NONE || !((m >> c) & (m >> c1) & 1) || ((P.lvin >> c1) & 1) || ((P.lvin & P.part) >> c & 1))
+		if (c1 == PN_NONE || !((m >> c) & (m >> c1) & 1) || ((P.lvin >> c1) & 1))
 			continue;
 		bool ok = true;
 		for (u32 b = 0; b < f.nb && ok; b++)
@@ -641,7 +645,7 @@ static void flush(pn_st& P, nfn& f, u64 m, u64 wr, u32 gi)
 					if (w)
 						nb_add(f, OP_h_stctx, T_F64, mk_slot(P.cs[c] + 32 * l), mk_val(t, 0), 0, 0, (u16)gi);
 					else
-						nb_add(f, OP_a32_fpst, T_NONE, mk_slot(P.cs[c] + 32 * l), mk_val(t, 0), 0, (P.lvin >> c) & 1, (u16)gi);
+						nb_add(f, OP_a32_fpst, T_NONE, mk_slot(P.cs[c] + 32 * l), mk_val(t, 0), 0, P.pfl[c] - 1u, (u16)gi);
 					pin_st.flushes++;
 				}
 				continue;
@@ -670,7 +674,8 @@ static void load(pn_st& P, nfn& f, u64 m, u32 gi)
 			pin_st.loads++;
 		}
 }
-static u16 state_map(pn_st& P, nfn& f, u64 m)
+//wr : as flush's
+static u16 state_map(pn_st& P, nfn& f, u64 m, u64 wr)
 {
 	u32 n = 0;
 	for (u32 c = 0; c < P.nc; c++)
@@ -679,17 +684,45 @@ static u16 state_map(pn_st& P, nfn& f, u64 m)
 	for (u32 c = 0; c < P.nc; c++)
 		if ((m & P.f32) >> c & 1)
 		{
-			nir_pool(f, sm_ent(P.cs[c], SMK_F32, P.creg[c]));
+			u32 loc = P.creg[c] | ((wr >> c) & 1 ? 0u : (u32)P.pfl[c] << 8);
+			nir_pool(f, sm_ent(P.cs[c], SMK_F32, loc));
 			if ((P.tw >> c) & 1)
-				nir_pool(f, sm_ent(P.cs[c] + 32, SMK_F32, P.creg[c]));
+				nir_pool(f, sm_ent(P.cs[c] + 32, SMK_F32, loc));
 		}
 		else if ((m >> c) & 1)
 			nir_pool(f, sm_ent(P.cs[c], P.cs[c] >= S_CR && P.cs[c] < S_CR + 8 ? SMK_WORD : SMK_REG, P.creg[c]));
 	return p;
 }
 
+//the flags of the f32 lanes that aren't written on every way to where they are stored
+static u32 pflags(pn_st& P, nfn& f)
+{
+	u32 n = 0;
+	memset(P.pfl, 0, sizeof(P.pfl));
+	memset(P.pm, 0, sizeof(P.pm));
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 s = 0; s < 2 && f.rpoi[b] != NIR_NOBLK; s++)
+			if (f.b[b].succ[s] != NIR_NOBLK)
+				for (u64 m = s_mat[blk_lim(f, b) - 1] & ~s_mat[blk_beg(f, f.b[b].succ[s])] & P.part & P.f32; m; m &= m - 1)
+					P.pm[__builtin_ctzll(m)][b >> 6] |= 1ull << (b & 63);
+	for (u32 c = 0; c < P.nc; c++)
+	{
+		if (!((P.part & P.f32) >> c & 1))
+			continue;
+		for (u32 q = 0; q < c && !P.pfl[c]; q++)
+			if (P.pfl[q] && !memcmp(P.pm[q], P.pm[c], sizeof(P.pm[c])))
+				P.pfl[c] = P.pfl[q];
+		if (!P.pfl[c])
+			P.pfl[c] = (u8)++n;
+	}
+	if (n > RT_NPFLG)
+		nir_fail(f, "pins: too many flags");
+	return n;
+}
+
 static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 {
+	const u32 nfl = pflags(P, f);
 	//(names aren't in the context : only a call's save / restore moves them)
 	u64 gs = 0;
 	for (u32 c = 0; c < P.nc; c++)
@@ -715,7 +748,11 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			continue;
 		}
 		if (b == b0)
+		{
 			load(P, f, lent, NIR_NOGI);
+			if (nfl)
+				nb_add(f, OP_a32_pflg, T_NONE, 0, 0, 0, (1u << nfl) - 1, NIR_NOGI);
+		}
 		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && !f.oflow; i++)
 		{
 			u32 id = f.seq[i];
@@ -793,7 +830,7 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 				break;
 			case PK_HEAD:
 				if (dm)
-					f.smap[id] = state_map(P, f, dm);
+					f.smap[id] = state_map(P, f, dm, s_mat[i]);
 				break;
 			case PK_SYNC:
 			case PK_INTERP:
@@ -804,6 +841,14 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			case PK_CALL:
 				flush(P, f, s_dat[i] & cs, s_mat[i], gi);
 				break;
+			}
+			if (i + 1 == blk_lim(f, b) && nfl)
+			{
+				u32 m = 0;
+				for (u32 q = 0; q < P.nc; q++)
+					m |= P.pfl[q] && in_set(P.pm[q], b) ? 1u << (P.pfl[q] - 1) : 0;
+				if (m)
+					nb_add(f, OP_a32_pflg, T_NONE, 0, 0, 0, m | 1u << 16, (u16)gi);
 			}
 			nb_keep(f, (u16)id);
 			u64 l = s_lat[i];

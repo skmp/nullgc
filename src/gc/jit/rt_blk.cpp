@@ -282,18 +282,15 @@ uintptr_t rt_c_time(const u8* rec, u8* frame)
 				break;
 			}
 			case SMK_F32: {
-				//(not written yet , or the same as before)
-				u32 w = (u32)rt_host_saved(frame, loc), o;
-				double d;
-				memcpy(&d, (u8*)mem_base + slot_inf(sm_slot(e[i])).ofs, 8);
-				float s = (float)d;
-				memcpy(&o, &s, 4);
-				//(the region rounded it as the guest's rn says , an ulp off this)
-				if (w == PIN_CLEAN || w - o + 1 <= 2)
+				//(not written on the way here : the context has it)
+				u32 fl = 1;
+				if (loc >> 8)
+					memcpy(&fl, frame + RT_PFLG_OFS + 4 * ((loc >> 8) - 1), 4);
+				if (!fl)
 					break;
-				memcpy(&s, &w, 4);
-				d = s;
-				memcpy(&v, &d, 8);
+				//(the bits , as an lfs : no fpu , it quiets nans)
+				u64 w = (u32)rt_host_saved(frame, loc & 0xFF);
+				ev_fflds(&v, &w, 0);
 				slot_st(sm_slot(e[i]), v);
 				break;
 			}
@@ -485,6 +482,12 @@ void rt_abort(rt_bld& b)
 	b.bad = 1;
 }
 
+bool rt_ran(u32 pc, u32 mtag)
+{
+	jblock* b = rt_lookup(pc, mtag);
+	return b && rt_words_same(*b, 0, b->ng);
+}
+
 #else
 
 void rt_inval(u32 pa, u32 len)
@@ -505,6 +508,11 @@ jblock* rt_lookup(u32 pc, u32 mtag)
 jblock* rt_find_host(const void* p)
 {
 	return 0;
+}
+
+bool rt_ran(u32 pc, u32 mtag)
+{
+	return false;
 }
 
 bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)

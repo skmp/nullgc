@@ -301,7 +301,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 			bool sync = leaves || n.op == OP_h_interp;
 			if (n.op == OP_a32_evcall || n.op == OP_a32_evcallv)
 				sync = (kOps[(u32)(f.pool[f.aux[id]] >> 32)].fl & OF_SYNC) != 0;
-			for (u32 p = 0; p < f.npin && (sync || n.op == OP_h_gblk || n.op == OP_a32_al4); p++)
+			for (u32 p = 0; p < f.npin && (sync || n.op == OP_h_gblk || n.op == OP_a32_al4 || n.op == OP_a32_al4g); p++)
 			{
 				const nir_pin& x = f.pin[p];
 				const bool s = x.form == PF_F32;
@@ -314,7 +314,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 						u64 e = f.pool[f.smap[id] + 1 + j];
 						u32 k = s ? (u32)SMK_F32 : x.slot >= S_CR && x.slot < S_CR + 8 ? (u32)SMK_WORD
 						                                                               : (u32)SMK_REG;
-						ok += v_pin(f, sm_slot(e)) == p && sm_loc(e) == x.hr && sm_kind(e) == k;
+						ok += v_pin(f, sm_slot(e)) == p && (s ? sm_loc(e) & 0xFF : sm_loc(e)) == x.hr && sm_kind(e) == k;
 					}
 				if (ok != 1u + x.tw)
 					return verr(err, errcap, "%%%u %s: the context of pin %u (slot %u) is stale", id, op_name(n.op), p, x.slot);
@@ -391,7 +391,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 			}
 			else if (n.op == OP_h_const)
 				c0 = c_canon(V, f, id, st);
-			//f32 pins : a loaded double rounded is the slot , PIN_CLEAN stands for what the context has , fpst stores the slot
+			//f32 pins : a loaded double rounded is the slot , fclean stands for what the context has , fpst stores the slot
 			else if (n.op == OP_a32_ffcvd && v_f32ld(f, n.a[0]) != 0xFF)
 				c0 = V.canon[vx_of(n.a[0])];
 			else if (n.op == OP_a32_fclean)
@@ -447,6 +447,8 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 					if (pn != 0xFF)
 					{
 						u64 m = hr_units(d, f.pin[pn].hr);
+						if (f.pin[pn].form == PF_F32)
+							loc &= 0xFF;
 						for (; m; m &= m - 1)
 							if (loc != f.pin[pn].hr || V.reg[hr_bank(d, loc)][b_first(m)] != V.sem[pn])
 								return verr(err, errcap, "%%%u %s: state map , the register of slot %u doesn't hold it", id, op_name(n.op), s);

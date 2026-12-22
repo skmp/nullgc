@@ -53,10 +53,11 @@ HA(ffstq,   "unk > *",               OF_PURE,                "r > r ! d7",      
 //lane , the low half) , doubles in any d . ffcvs : f64 <- f32 , ffcvd : f32 <- f64 . fs1 aux 3 : a move
 HA(ffcvs,   "unk > *",               OF_PURE,                "r > r",                    0,      4)
 HA(ffcvd,   "unk > *",               OF_PURE,                "r > r",                    0,      4)
-//f32 pins (pins.h) : fclean PIN_CLEAN , aux the slot . fpst : the pin into its slot where it was written (aux 0 : it isn't
-//PIN_CLEAN , 1 : it isn't the context's value rounded)
-HA(fclean,  "> *",                   OF_PURE,                "> r ! r12",                0,      8)
-HA(fpst,    "slot unk >",            OF_SLOTW | OF_SIDE,     "- r > ! r12 lr d7",        HF_WF,  32)
+//f32 pins (pins.h) : fclean a register nothing is in yet , aux the slot . pflg : the frame's flags in aux's low half cleared ,
+//or set (bit 16) . fpst : the pin into its slot if flag aux is set
+HA(fclean,  "> *",                   OF_PURE,                "> r",                      0,      4)
+HA(pflg,    ">",                     OF_SIDE,                "> ! r12",                  0,      68)
+HA(fpst,    "slot unk >",            OF_SLOTW | OF_SIDE,     "- r > ! r12 d7",           HF_WF,  16)
 HA(fs2,     "unk unk > *",           OF_PURE,                "r r > r",                  0,      4)
 HA(fs3,     "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      4)
 HA(fs1,     "unk > *",               OF_PURE,                "r > r",                    0,      8)

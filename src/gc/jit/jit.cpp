@@ -101,7 +101,7 @@ jblock* jit_compile(const jit_target& t, u32 pc, u32 rfl, char* err, u32 errcap)
 	jblock* jb = 0;
 	if (!rt_ready())
 		snprintf(err, errcap, "rt: not ready");
-	else if (!rt_begin(b, *f, rfl))
+	else if (!rt_begin(b, *f, rfl & ~(u32)RF_RAN))
 		snprintf(err, errcap, "rt: no room in the tcb");
 	else if (b.rgn = t.prof->max_blocks > 1, !t.emit(*f, b))
 	{

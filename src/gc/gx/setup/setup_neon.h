@@ -24,6 +24,12 @@ struct su_fv
 #define SU_RJ_SH 8//rj , 6 bits
 #define SU_PEND 0x10000//the attributes aren't there yet
 
+//s or t -> s n for a record , 0 where |s / q| is under 2^-21 (setup.h , and su_floor makes -0 a -1)
+static INLINE float32x4_t su_tc(float32x4_t s, float32x4_t q, f32 n)
+{
+	return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(vmulq_n_f32(s, n)), vcageq_f32(s, vmulq_n_f32(q, 1.0f / 2097152))));
+}
+
 //what a draw's records have in common
 struct su_draw
 {
@@ -33,7 +39,7 @@ struct su_draw
 	bool aff;//w is 1 everywhere
 	u32 q1;//bit i : q of texcoord i is 1 everywhere
 };
-//a vertex's attributes : colors (r g b a , 0-255 , whole numbers) , then texcoords (s n , t n , q , -) , 4 floats each , 16
+//a vertex's attributes : colors (r g b a , 0-255 , whole numbers) , then texcoords (s n , t n (su_tc) , q , -) , 4 floats each , 16
 //byte aligned
 #define SU_ATTR_MAX (10 * 4)
 
@@ -250,7 +256,9 @@ static INLINE void su_planes(const su_draw* d, const u32 nc, const u32 nt, const
 		W = vld1q_lane_f32(&c->iw, vcombine_f32(vld1_lane_f32(&b->iw, vld1_dup_f32(&a->iw), 1), vdup_n_f32(0)), 2);
 	}
 	//W by the power of 2 that brings the largest to [0.5 , 1) , its q plane
-	float32x2_t mx = vpmax_f32(vget_low_f32(W), vget_high_f32(W));
+	//(a w under 0 : clipping is off)
+	float32x4_t Wa = vabsq_f32(W);
+	float32x2_t mx = vpmax_f32(vget_low_f32(Wa), vget_high_f32(Wa));
 	int32x2_t e2 = vand_s32(vreinterpret_s32_f32(vpmax_f32(mx, mx)), vdup_n_s32(0x7F800000));
 	float32x4_t Wn = vmulq_lane_f32(W, vreinterpret_f32_s32(vsub_s32(vdup_n_s32(0x7E800000), e2)), 0);
 	if (aff)

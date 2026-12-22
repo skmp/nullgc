@@ -64,6 +64,23 @@ static gx_svtx V(f64 x, f64 y, f32 s, f32 t, f32 z)
 	return v;
 }
 
+//p as the record the xf writes , its words
+static u32 rec_of(gx_psink* ps, const gx_prim& p)
+{
+	u32 *w = ps->w, nc = (p.flags >> GX_PF_NCOL_SH) & 3, nt = p.flags & GX_PF_NTEX;
+	w[0] = (u32)p.x0 | (u32)p.y0 << 16;
+	w[1] = (u32)p.x1 | (u32)p.y1 << 16;
+	memcpy(w + 2, p.e, 9 * 4);
+	w[11] = (p.flags & 0xFFFFFF) | p.bias << 24;
+	w[12] = p.tk[0];
+	w[13] = ps->hdr;
+	w[14] = p.tk[1];
+	memcpy(w + 15, &p.z, 6 * 4);
+	memcpy(w + 21, p.c, nc * 48);
+	memcpy(w + 21 + nc * 12, p.t, nt * 72);
+	return 21 + nc * 12 + nt * 18;
+}
+
 static void rect(f64 x0, f64 y0, f64 x1, f64 y1, f32 z)
 {
 	gx_tri t[2];
@@ -86,18 +103,7 @@ static void rect(f64 x0, f64 y0, f64 x1, f64 y1, f32 z)
 		gx_prim p;
 		if (!gx_prim_setup(ps->rs, &t[i], &p))
 			continue;
-		u32 *w = ps->w, nc = (p.flags >> GX_PF_NCOL_SH) & 3, nt = p.flags & GX_PF_NTEX;
-		w[0] = (u32)p.x0 | (u32)p.y0 << 16;
-		w[1] = (u32)p.x1 | (u32)p.y1 << 16;
-		memcpy(w + 2, p.e, 9 * 4);
-		w[11] = (p.flags & 0xFFFFFF) | p.bias << 24;
-		w[12] = p.tk[0];
-		w[13] = ps->hdr;
-		w[14] = p.tk[1];
-		memcpy(w + 15, &p.z, 6 * 4);
-		memcpy(w + 21, p.c, nc * 48);
-		memcpy(w + 21 + nc * 12, p.t, nt * 72);
-		ps->put(ps, 21 + nc * 12 + nt * 18, w[0], w[1]);
+		ps->put(ps, rec_of(ps, p), (u32)p.x0 | (u32)p.y0 << 16, (u32)p.x1 | (u32)p.y1 << 16);
 	}
 	if (ps)
 		be->pend();
@@ -234,7 +240,7 @@ static bool load(const char* f, std::vector<cl_rec>* v)
 		c.n = r.n >= 2 ? r.w[1] : 0;
 		if (r.type == GV_CMD || r.type == GV_DDR)
 			c.w.assign(r.w, r.w + r.n);
-		if (r.type == GV_END)
+		if (r.type == GV_END || r.type == GV_SEGINFO)
 			c.w.assign(r.w, r.w + r.n);
 		v->push_back(c);
 	}
@@ -259,6 +265,51 @@ static size_t cmd_at(const std::vector<cl_rec>& v, u32 op, u32 k)
 		if (v[i].type == GV_CMD && v[i].op == op && !k--)
 			return i;
 	return v.size();
+}
+
+//a draw of more records than a segment holds : all but the last segment say SPLIT
+static void t_split()
+{
+	char f[64], io[80];
+	snprintf(f, sizeof(f), "gx_clipper_split_%d.ngv", (int)getpid());
+	snprintf(io, sizeof(io), "tape:%s", f);
+	const char* io0 = gc_cfg.clipper_io;
+	gc_cfg.clipper_io = io;
+	be = &gx_be_clipper;
+	CHECK(be->init());
+	st_default();
+	S.seq = ++seqc;
+	gx_psink* ps = be->pbegin(&S);
+	const u32 N = 120000;
+	CHECK(ps);
+	gx_tri t;
+	for (u32 k = 0; k < 3; k++)
+		t.v[k] = V(100 + 8 * (k == 1), 100 + 8 * (k == 2), 0, 0, 0);
+	t.flags = 0;
+	gx_prim p;
+	CHECK(ps && gx_prim_setup(ps->rs, &t, &p));
+	for (u32 i = 0; i < N && ps; i++)
+		ps->put(ps, rec_of(ps, p), (u32)p.x0 | (u32)p.y0 << 16, (u32)p.x1 | (u32)p.y1 << 16);
+	be->pend();
+	be->term();
+	gc_cfg.clipper_io = io0;
+	std::vector<cl_rec> r;
+	CHECK(load(f, &r));
+	remove(f);
+	u32 nseg = 0, prims = 0, draws = 0, split = 0;
+	for (const cl_rec& c : r)
+		if (c.type == GV_SEGINFO)
+		{
+			nseg++;
+			split += (c.w[1] & GV_SI_SPLIT) != 0;
+			prims += c.w[2];
+			draws += c.w[3];
+		}
+	if (nseg < 2 || split != nseg - 1)
+		printf("split : %u segments , %u flagged\n", nseg, split);
+	CHECK(nseg > 1 && split == nseg - 1);
+	CHECK_EQ(prims, N);
+	CHECK_EQ(draws, 1);
 }
 
 static int t_clipper()
@@ -358,6 +409,7 @@ static int t_clipper()
 	CHECK_EQ(mems(t, CPY, CPY + 4096, cp, rs), 0);
 	//after the reset everything again
 	CHECK_EQ(mems(t, TEX, TEX + 512, rs), 1);
+	t_split();
 	return fails;
 }
 UNIT_TEST(gx_clipper, t_clipper);

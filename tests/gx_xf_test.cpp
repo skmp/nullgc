@@ -1232,7 +1232,7 @@ static void t_dir()
 	gc_cfg.xf_fast = true;
 	xf_init();
 	gx_backend *old = gx_be, be = be_cap;
-	u32 raw = 0, prims = 0, diff = 0, miss = 0, bade = 0, badv = 0, pix = 0;
+	u32 raw = 0, prims = 0, diff = 0, miss = 0, bade = 0, badv = 0, pix = 0, tcs = 0, badt = 0;
 	for (u32 n = 0; n < 1200; n++)
 	{
 		u32 nc, nt;
@@ -1328,6 +1328,10 @@ static void t_dir()
 				gx_prim o = p;
 				memcpy(&o.z, q + 15, 6 * 4);
 				memcpy(o.c, q + 21, nc * 48);
+				memcpy(o.t, q + 21 + nc * 12, nt * 72);
+				o.tk[0] = q[12];
+				o.tk[1] = q[14];
+				o.flags = q[11] & 0xFFFFFF;
 				//a few pixels , not a sliver's (its planes are steep , a slope's last bit shows) . depths : what the weights'
 				//cuts (2^-(ex + 10) units) make of each
 				if (std::abs(area(t)) < 4000)
@@ -1344,6 +1348,15 @@ static void t_dir()
 					for (u32 j = 0; j < nc * 4; j++)
 						b = b || abs(gx_px_color(&p, j >> 2, j & 3, x, y) - gx_px_color(&o, j >> 2, j & 3, x, y)) > 2;
 					badv += b;
+					//texcoords : 2 / 128 of a texel , more where they are large
+					for (u32 j = 0; j < nt; j++)
+					{
+						s32 g[2], h[2];
+						gx_px_tc(&p, j, x, y, g);
+						gx_px_tc(&o, j, x, y, h);
+						tcs++;
+						badt += abs(g[0] - h[0]) > 2 + abs(g[0]) / 512 || abs(g[1] - h[1]) > 2 + abs(g[1]) / 512;
+					}
 				}
 				continue;
 			}
@@ -1360,12 +1373,14 @@ static void t_dir()
 	xf_term();
 	gc_cfg.xf_fast = was;
 	xf_init();
-	printf("gx_xf records : %u in place , %u prims , %u differ from the pipe's , %u pixels missed , %u bad words , %u of %u pixels off\n", raw, prims, diff, miss, bade, badv, pix);
+	printf("gx_xf records : %u in place , %u prims , %u differ from the pipe's , %u pixels missed , %u bad words , %u of %u pixels off , %u of %u texcoords\n", raw, prims, diff, miss, bade, badv, pix, badt, tcs);
 	CHECK(raw > 300 && prims > 5000 && pix > 5000);
 	CHECK_EQ(diff, 0);
 	CHECK_EQ(miss, 0);
 	CHECK_EQ(bade, 0);
 	CHECK_EQ(badv, 0);
+	//(steep ones , a q that changes its sign)
+	CHECK(tcs > 5000 && badt * 100 <= tcs);
 }
 #endif
 

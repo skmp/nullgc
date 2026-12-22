@@ -55,8 +55,11 @@ static void at_put(const xf_vert* v, f32* o, bool sc)
 			continue;
 		}
 		const f32* t = &v->a[XV_T + i * 3];
-		o[0] = sc ? t[0] * f_n8[i][0] : t[0];
-		o[1] = sc ? t[1] * f_n8[i][1] : t[1];
+		f32 z = fabsf(t[2]) * (1.0f / 2097152);
+		o[0] = !sc ? t[0] : fabsf(t[0]) >= z ? t[0] * f_n8[i][0]
+		                                     : 0;
+		o[1] = !sc ? t[1] : fabsf(t[1]) >= z ? t[1] * f_n8[i][1]
+		                                     : 0;
 		o[2] = t[2];
 	}
 }
@@ -122,8 +125,8 @@ static __attribute__((noinline)) void dir_attr4(u32 i)
 		v43 t = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(1) };
 		if (c < xf_st.ntex)
 			t = texgen4(s, lc, c);
-		t.x = vmulq_n_f32(t.x, f_n8[c][0]);
-		t.y = vmulq_n_f32(t.y, f_n8[c][1]);
+		t.x = su_tc(t.x, t.z, f_n8[c][0]);
+		t.y = su_tc(t.y, t.z, f_n8[c][1]);
 		vf4 w = t.z;
 		tr4(t.x, t.y, t.z, w);
 		vst1q_f32(o[0], t.x);

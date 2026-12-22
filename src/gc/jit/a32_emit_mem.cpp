@@ -259,11 +259,12 @@ static bool e_opt_tail(ectx& E, u32 i)
 		rt_a32_gpburst(*E.b, OP_gp_w32, 0, gi, rem);
 	else
 	{
-		//the run's bytes so far count , then the exception (it leaves , the context has the state : any register is free)
+		//the pins , the run's bytes so far count , then the exception (it leaves : any register is free)
 		u32 ea = hreg_of(f, n.a[0]);
 		u64 w = f.pool[f.aux[id]];
 		if (ea != A_R0)
 			a_mov(c, A_R0, a_reg(ea));
+		e_smap_st(E, id);
 		a_ldr(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
 		a_add(c, A32_IP, A32_IP, a_imm(hma_go(w)));
 		a_str(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));

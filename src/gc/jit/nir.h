@@ -329,7 +329,11 @@ struct ginsn
 	u32 gpc, word;
 	u16 gop;//gisa id
 	u8 ofs;//index in its guest block (time : the insn runs at block start + ofs)
-	u8 gfl;
+	u8 gfl;//GF_*
+};
+enum : u8
+{
+	GF_RAN = 1 << 0//its block has run on its own : what hit mmio there is hinted (jit_hint.h) , regions only
 };
 //block flags
 enum : u8

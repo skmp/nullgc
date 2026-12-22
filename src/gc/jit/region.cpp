@@ -1,5 +1,6 @@
 //region former : guest code -> G-IR
 #include "region.h"
+#include "rt.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
 #include "gc/mem/mem.h"
@@ -87,11 +88,16 @@ static bool is_leaf(u32 pc)
 	return ret;
 }
 
+//(a fetch outside of ram may be an mmio read)
+static bool in_ram(u32 pc)
+{
+	return mem_ram_pa(pc, 4) != 0xFFFFFFFF;
+}
 //insns of the guest block at bpc (to its block ending op , the cap , or a test mode 'b .')
 static u32 blk_len(u32 bpc, u32 pc, u32 cap, u32 flags)
 {
 	u32 n = 0;
-	for (u32 a = bpc; n < cap; a += 4)
+	for (u32 a = bpc; n < cap && in_ram(a); a += 4)
 	{
 		u32 w = g_fetch32(a);
 		if ((flags & RF_STOPB) && w == I_B_SELF && a != pc)
@@ -229,6 +235,9 @@ void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags)
 		u32 ret = wret[qh], bpc = work[qh++];
 		if (blk_at(f, bpc, ret) != NIR_NOBLK || in_blk(f, bpc, ret))
 			continue;
+		//a way that was never taken may lead anywhere
+		if (bpc != pc && !in_ram(bpc))
+			continue;
 		//test mode : a 'b .' at a block head out of the entry stays out (the dispatcher stops there)
 		if ((flags & RF_STOPB) && bpc != pc && g_fetch32(bpc) == I_B_SELF)
 			continue;
@@ -245,10 +254,11 @@ void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags)
 		irb& x = f.b[b];
 		x.fl = BF_GHEAD;
 		x.g0 = f.ng;
+		bool ran = maxb > 1 && ((bpc == pc && (flags & RF_RAN)) || rt_ran(bpc, f.mtag));
 		u32 a = bpc;
 		for (;;)
 		{
-			if (x.ng >= cap || f.ng >= maxi)
+			if (x.ng >= cap || f.ng >= maxi || (x.ng && maxb > 1 && !in_ram(a)))
 			{
 				x.fl |= BF_CAP;
 				x.fpc = a;
@@ -268,7 +278,7 @@ void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags)
 			g.word = w;
 			g.gop = (u16)gop;
 			g.ofs = (u8)x.ng;
-			g.gfl = 0;
+			g.gfl = ran ? GF_RAN : 0;
 			nb_add(f, (u16)gop, T_NONE, 0, 0, 0, w, gi);
 			x.ng++;
 			a += 4;
