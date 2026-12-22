@@ -14,9 +14,11 @@
 //           bne stale   (the word at pa is [r11 - pa] , so ldmda gives r3 = pa , r2 = pa + 4 ..)
 //link       the exit's bl s_link word <-> b target , __builtin___clear_cache on the word
 #include "rt.h"
+#include "pass.h"
 #include "irint.h"
 #include "jit_hint.h"
 #include "gc/gc_context.h"
+#include "gc/mem/gpipe.h"
 
 #if NGC_JIT_HOST && NGC_JIT_A32
 
@@ -255,13 +257,32 @@ void rt_a32_ld_dc(cbuf& c)
 }
 
 //---- fp ----
-void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx)
+void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx, bool time, u32 rem)
 {
-	if (!rt_rec_evall(b, op, aux, gi, ha, hr, fpx))
+	rt_rec* r = rt_rec_evall(b, op, aux, gi, ha, hr, fpx);
+	if (!r)
 		return;
+	if (time)
+	{
+		r->fl |= RR_TIME;
+		r->rem = (u16)rem;
+	}
 	u32 idx = rt.nrec++;
 	a_str(b.cb, A_LR, A_SP, RT_A32_SAVE_LR);
 	a_bl(b.cb, (u64)(uintptr_t)rt.s_evall);
+	cb_u32(b.cb, idx);
+}
+
+void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem)
+{
+	static const u8 no[3] = { HR_NONE, HR_NONE, HR_NONE };
+	rt_rec* r = rt_rec_evall(b, op, aux, gi, no, no, false);
+	if (!r)
+		return;
+	r->rem = (u16)rem;
+	u32 idx = rt.nrec++;
+	a_str(b.cb, A_LR, A_SP, RT_A32_SAVE_LR);
+	a_bl(b.cb, (u64)(uintptr_t)rt.s_gpb);
 	cb_u32(b.cb, idx);
 }
 
@@ -357,6 +378,29 @@ void rt_host_stubs()
 	rt_a32_call_c(c, (const void*)rt_c_evall);
 	rt_a32_restore_all(c, true);
 	a_ldr(c, A_PC, A_SP, RT_A32_SAVE_RET);
+	//s_gpb : r0-r3 , d0-d7 , d16-d31 (the row writes the flags and ip) , fpscr too when the fp is exact (its flags) ,
+	//rt_c_gpburst , on past the record
+	rt.s_gpb = here(c);
+	a_push(c, 0x0F);
+	a_ldr(c, A_R0, A_LR, 0);
+	a_add(c, A_R2, A_LR, a_imm(4));
+	if (!jit_fp_fast)
+		a_vmrs(c, A_R3);
+	a_push(c, 0x0C);
+	a_vpush(c, 16, 16);
+	a_vpush(c, 0, 8);
+	rt_a32_st_dc(c);
+	rt_a32_call_c(c, (const void*)rt_c_gpburst);
+	rt_a32_ld_dc(c);
+	a_vpop(c, 0, 8);
+	a_vpop(c, 16, 16);
+	a_pop(c, 0x0C);
+	if (!jit_fp_fast)
+		a_vmsr(c, A_R3);
+	a_mov(c, A32_IP, a_reg(A_R2));
+	a_pop(c, 0x0F);
+	a_ldr(c, A_LR, A_SP, RT_A32_SAVE_LR);
+	a_bx(c, A32_IP);
 	here(c);
 	verify(!c.oflow);
 	rt.stub_end = (c.len + 4095) & ~4095u;
@@ -501,6 +545,17 @@ static void saved_put(u8* frame, u32 loc, u64 v)
 	}
 }
 
+//time and pc exact , as rt_c_fmslow
+void rt_c_gpburst(u32 idx)
+{
+	const rt_rec& r = rt.rec[idx];
+	gc_context* c = gc_ctx();
+	c->scyc = rt.dcref - (u64)(s64)c->dc - r.rem;
+	c->pc = r.gpc;
+	c->npc = r.gpc + 4;
+	gp_burst();
+	rt_set_end(c->scyc + r.rem);
+}
 void rt_c_evall(const u8* recp, u8* frame)
 {
 	u32 idx;
@@ -515,6 +570,19 @@ void rt_c_evall(const u8* recp, u8* frame)
 		if (r.xa[j] != HR_NONE)
 			a[j] = ty_mask(o.at[j], rt_host_saved(frame, r.xa[j]));
 	u64 v[2] = { 0, 0 };
+	if (r.fl & RR_TIME)
+	{
+		//the gather pipe rows' tail (a32_emit_mem.cpp) , as rt_c_fmslow
+		u32* R = (u32*)(frame + RT_SAVE_OFS);
+		c->dc = (s32)R[A32_DC];
+		c->scyc = rt.dcref - (u64)(s64)c->dc - r.rem;
+		r.ev(v, a, r.aux);
+		rt_set_end(c->scyc + r.rem);
+		R[A32_DC] = (u32)c->dc;
+		if (o.na == 2 && !gp_hit((u32)a[0]) && hint_bump(r.gpc, HINT_NOGP) == GP_MAXMISS)
+			rt_retire(r.blk);
+		return;
+	}
 	r.ev(v, a, r.aux);
 	for (u32 k = 0; k < o.nr; k++)
 		if (r.xr[k] != HR_NONE)
@@ -589,7 +657,12 @@ void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, 
 	b.bad = 1;
 }
 //---- fp ----
-void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx)
+void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx, bool time, u32 rem)
+{
+	b.bad = 1;
+}
+
+void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem)
 {
 	b.bad = 1;
 }

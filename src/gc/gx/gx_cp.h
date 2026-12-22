@@ -45,7 +45,7 @@ u32 gx_vtx_size(u32 vat);
 
 //triangle sink for the xf : a slot in the current batch , flushed to the backend when full or
 //before any bp write that changes state (the batch was set up w/ the old one)
-gx_tri* gx_tri_new();
+gx_tri* gx_tri_new(u32 ntex);//texcoords 0 .. ntex - 1 are the caller's to fill , the rest are 0 already
 void gx_tri_flush();
 
 //guest ram reads for the modules (arrays , textures , tluts , dls) , pa physical , out of ram reads 0 (warn once)

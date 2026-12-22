@@ -1,6 +1,9 @@
 //vertex loader : (vcd , vat) -> a decoded plan (cached) , the generic loader runs it , see vtx.h
 #include "vtx.h"
 #include "gc/gx/gx_cp.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 vtx_stats_t vtx_stats;
 
@@ -234,12 +237,27 @@ static INLINE u32 rd_idx(gx_stream* s, u32 mode)
 	return mode == GX_VA_INDEX8 ? s->r8() : s->r16();
 }
 
+//*v = dflt , inline (gcc calls memcpy for it on arm)
+static INLINE void vtx_dflt(gx_vtx* v)
+{
+#ifdef __ARM_NEON
+	static_assert(sizeof(gx_vtx) % 16 == 4, "the last word");
+	const u32* s = (const u32*)&dflt;
+	u32* o = (u32*)v;
+	for (u32 i = 0; i < sizeof(gx_vtx) / 16; i++, s += 4, o += 4)
+		vst1q_u32(o, vld1q_u32(s));
+	*o = *s;
+#else
+	*v = dflt;
+#endif
+}
+
 void vtx_load_generic(const vtx_plan* p, gx_stream* s, u32 n, gx_vtx* out)
 {
 	for (u32 k = 0; k < n; k++)
 	{
 		gx_vtx* v = &out[k];
-		*v = dflt;
+		vtx_dflt(v);
 		for (u32 i = 0; i < p->nops; i++)
 		{
 			const vtx_op* o = &p->op[i];

@@ -32,11 +32,16 @@
 //is clipped
 //texcoord offsets (1/16 .. 1 , in normalized coordinates) go to the + side across a line , to the right (s) / bottom (t) corners of a point , for coords w/ the enable bit in their BP_TC_SCALE reg (18
 //lines , 19 points) (*) ; bits 16 (range bias) and 17 (cylindrical wrap) aren't implemented (sw_raster.cpp)
-#define XF_FAST_TU xf_fast
+#ifndef XF_FAST_TU
+#define XF_FAST_TU 0//xf_fast.cpp includes this file w/ 1
+#endif
 #include "xf.h"
 #include "xf_int.h"
 #include "xf_fp.h"
 #include "gc/gx/gx_cp.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #define XF_CLIP_MAX 16//3 + one per plane
 
@@ -99,7 +104,8 @@ static void window(xf_vert* v)
 //cut) . a nan is outside of every plane , beyond no side
 void xf_codes(xf_vert* v)
 {
-	f64 x = v->a[0], y = v->a[1], z = v->a[2], w = v->a[3];
+	//2 w is exact in f32 (or inf , which compares the same)
+	f32 x = v->a[0], y = v->a[1], z = v->a[2], w = v->a[3];
 	v->oc = (u8)(!(z < 0) << CP_FAR | !(z >= -w) << CP_NEAR | !(x >= -2 * w) << CP_LEFT | !(x <= 2 * w) << CP_RIGHT | !(y >= -2 * w) << CP_TOP | !(y <= 2 * w) << CP_BOTTOM);
 	v->rj = (u8)((x > w) | (x < -w) << 1 | (y > w) << 2 | (y < -w) << 3 | (z >= 0) << 4 | (z < -w) << 5);
 	if (!v->oc || clip_dis())
@@ -141,13 +147,28 @@ static INLINE void svtx(const xf_vert* v, gx_svtx* o)
 	o->y = v->y;
 	o->z = v->z;
 	o->w = v->a[3];
+#ifdef __ARM_NEON
+	//the same : vcvt cuts toward 0 and saturates , a nan is 0
+	for (u32 k = 0; k < 2; k++)
+	{
+		int32x4_t c = vcvtq_s32_f32(vld1q_f32(&v->a[XV_C + k * 4]));
+		vst1q_f32(o->clr[k], vcvtq_f32_s32(vmaxq_s32(vminq_s32(c, vdupq_n_s32(255)), vdupq_n_s32(0))));
+	}
+#else
 	for (u32 k = 0; k < 8; k++)
 	{
 		f32 c = v->a[XV_C + k];
 		o->clr[k >> 2][k & 3] = c >= 255 ? 255.0f : c > 0 ? (f32)(s32)c
 		                                                  : 0.0f;
 	}
-	memcpy(o->tex, &v->a[XV_T], sizeof(o->tex));
+#endif
+	const f32* t = &v->a[XV_T];
+	for (u32 i = 0; i < xf_st.ntex; i++, t += 3)
+	{
+		o->tex[i][0] = t[0];
+		o->tex[i][1] = t[1];
+		o->tex[i][2] = t[2];
+	}
 	for (u32 i = 0; i < xf_st.ntex; i++)
 	{
 		f32 q = o->tex[i][2];
@@ -165,7 +186,7 @@ static bool tri_out(const xf_vert* a, const xf_vert* b, const xf_vert* c)
 	s32 area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
 	if (!area || xf_st.cull == (area < 0 ? 1u : 2u))
 		return false;
-	gx_tri* t = gx_tri_new();
+	gx_tri* t = gx_tri_new(xf_st.ntex);
 	svtx(a, &t->v[0]);
 	svtx(b, &t->v[1]);
 	svtx(c, &t->v[2]);
@@ -277,7 +298,7 @@ static void tri3(const gx_svtx* a, const gx_svtx* b, const gx_svtx* c, u32 flags
 {
 	if ((b->x - a->x) * (c->y - a->y) == (c->x - a->x) * (b->y - a->y))
 		return;
-	gx_tri* t = gx_tri_new();
+	gx_tri* t = gx_tri_new(8);
 	t->v[0] = *a;
 	t->v[1] = *b;
 	t->v[2] = *c;

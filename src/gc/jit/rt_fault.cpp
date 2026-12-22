@@ -14,6 +14,7 @@
 #include "jit_hint.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
+#include "gc/mem/gpipe.h"
 
 u8 rt_fm_on;
 
@@ -142,6 +143,8 @@ uintptr_t rt_c_fmslow(u8* frame)
 		jblock& b = rt.blk[r.blk];
 		if (b.dead)
 			rt_st.fm_refaults++;
+		if (!(s.kind & FM_LD) && gp_hit(ea))
+			hint_bump(r.gpc, HINT_GP);
 		if (hint_bump(r.gpc, HINT_SLOWMEM) == 1)
 			rt_st.fm_sites++;
 		if (!b.dead)

@@ -69,21 +69,38 @@ static u32 inl_sent;
 
 static bool warn_ring, warn_ovf, warn_rptr;
 
+//inline mode has no other thread on these (sh is the cpu thread's alone) : plain accesses , no barriers (a dmb each on
+//armv7 , several a burst)
 static INLINE u32 ld(u32* p)
 {
-	return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+	return gx_inline ? __atomic_load_n(p, __ATOMIC_RELAXED) : __atomic_load_n(p, __ATOMIC_ACQUIRE);
 }
 static INLINE u32 ld_sc(u32* p)
 {
-	return __atomic_load_n(p, __ATOMIC_SEQ_CST);
+	return gx_inline ? __atomic_load_n(p, __ATOMIC_RELAXED) : __atomic_load_n(p, __ATOMIC_SEQ_CST);
 }
 static INLINE void st(u32* p, u32 v)
 {
-	__atomic_store_n(p, v, __ATOMIC_RELEASE);
+	if (gx_inline)
+		__atomic_store_n(p, v, __ATOMIC_RELAXED);
+	else
+		__atomic_store_n(p, v, __ATOMIC_RELEASE);
 }
 static INLINE void st_sc(u32* p, u32 v)
 {
-	__atomic_store_n(p, v, __ATOMIC_SEQ_CST);
+	if (gx_inline)
+		__atomic_store_n(p, v, __ATOMIC_RELAXED);
+	else
+		__atomic_store_n(p, v, __ATOMIC_SEQ_CST);
+}
+//the old value
+static INLINE u32 add_sc(u32* p, u32 v)
+{
+	if (!gx_inline)
+		return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+	u32 o = *p;
+	*p = o + v;
+	return o;
 }
 
 bool gx_is_inline()
@@ -176,7 +193,7 @@ static void publish()
 	if (pend)
 	{
 		st(&sh.rptr, fp);
-		u32 d0 = __atomic_fetch_sub(&sh.dist, pend, __ATOMIC_SEQ_CST);
+		u32 d0 = add_sc(&sh.dist, 0 - pend);
 		bool wrap = (d0 & FIFO_ADDR) < pend;
 		u32 d = d0 - pend;
 		pend = 0;
@@ -538,7 +555,7 @@ void gx_fifo_written()
 	u32 w = sh.wptr;
 	w = w == sh.end ? sh.base : (w + GP_BURST) & FIFO_ADDR;
 	st_sc(&sh.wptr, w);
-	u32 d = __atomic_add_fetch(&sh.dist, GP_BURST, __ATOMIC_SEQ_CST);
+	u32 d = add_sc(&sh.dist, GP_BURST) + GP_BURST;
 	wm_update(d & FIFO_ADDR);
 	if (gx_inline)
 	{

@@ -13,6 +13,9 @@
 #include "gc/si/si.h"
 #include "gc/exi/exi.h"
 #include "gc/ai/ai.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 //write gather pipe , bursts go to the pi fifo , the cp (gc/gx) reads them when linked
 template<u32 sz>
@@ -24,6 +27,18 @@ void GX_FIFO_Write(u32 addr, u32 data)
 		gp_append<u16>((u16)data);
 	else
 		gp_append<u32>(data);
+}
+
+//32 bytes , inline (gcc calls memcpy for them on arm)
+static INLINE void burst_copy(void* d, const void* s)
+{
+#ifdef __ARM_NEON
+	uint8x16_t a = vld1q_u8((const u8*)s), b = vld1q_u8((const u8*)s + 16);
+	vst1q_u8((u8*)d, a);
+	vst1q_u8((u8*)d + 16, b);
+#else
+	memcpy(d, s, GP_BURST);
+#endif
 }
 
 void gp_burst()
@@ -39,7 +54,7 @@ void gp_burst()
 		//buffer bytes [0,32) -> ram [wptr,wptr+32) , same layout , one copy
 		if (wptr <= RAM_SIZE - GP_BURST)
 		{
-			memcpy(gptr(wptr, GP_BURST), gp_ptr(c, 0, GP_BURST), GP_BURST);
+			burst_copy(gptr(wptr, GP_BURST), gp_ptr(c, 0, GP_BURST));
 			//not a cpu store to that address , code invalidation has to hear about it
 			gmem_dirty(wptr, GP_BURST);
 		}
@@ -56,7 +71,8 @@ void gp_burst()
 
 		//move the bytes that crossed down
 		u32 left = c->gp_fill - GP_BURST;
-		memmove(gp_ptr(c, 0, left), gp_ptr(c, GP_BURST, left), left);
+		if (left)
+			memmove(gp_ptr(c, 0, left), gp_ptr(c, GP_BURST, left), left);
 		c->gp_fill = left;
 		c->gp_bursts++;
 	}
