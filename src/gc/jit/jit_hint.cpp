@@ -2,7 +2,7 @@
 #include "jit_hint.h"
 
 //pc << 2 | kind (pcs are word aligned) , 0 empty
-#define HINT_N 8192
+#define HINT_N 16384
 static u32 hk[HINT_N];
 static u16 hc[HINT_N];
 static u32 hn;
@@ -13,7 +13,7 @@ static INLINE u32 hint_key(u32 pc, u32 kind)
 }
 static INLINE u32 hint_h(u32 k)
 {
-	return (k * 0x9E3779B1u) >> 19;
+	return (k * 0x9E3779B1u) >> 18;
 }
 
 u32 hint_bump(u32 pc, u32 kind)
@@ -29,9 +29,13 @@ u32 hint_bump(u32 pc, u32 kind)
 		}
 		if (!hk[i])
 		{
-			//half full : no new ones (probes stay short)
+			//half full (probes stay short) : all go , what still matters bumps again . a bump always sticks (rt_c_fmslow
+			//retires the block on it : the recompile has to see the hint)
 			if (hn >= HINT_N / 2)
-				return 0;
+			{
+				hint_clear();
+				return hint_bump(pc, kind);
+			}
 			hk[i] = k;
 			hc[i] = 1;
 			hn++;
