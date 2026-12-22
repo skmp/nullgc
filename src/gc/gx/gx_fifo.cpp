@@ -62,6 +62,10 @@ static bool draw_flag;
 //cpu thread : gx_poll saw the consumer idle w/ nothing it could run , only the cpu's own writes below change that
 //(they clear it)
 static bool quiet;
+//inline : bytes sent since the last drain , run in batches of INL_BATCH : every place that sees the gx' state syncs
+//first (gx_poll , gx_park) , as w/ the thread
+#define INL_BATCH 2048
+static u32 inl_sent;
 
 static bool warn_ring, warn_ovf, warn_rptr;
 
@@ -350,6 +354,7 @@ static bool gx_drain()
 {
 	if (!gx_inline)
 		return gx_drain_run();
+	inl_sent = 0;
 	bool o = pi_irq_defer(true);
 	bool any = gx_drain_run();
 	pi_irq_defer(o);
@@ -519,10 +524,15 @@ void gx_fifo_written()
 	}
 	//threaded : a burst that would go over hi waits for the consumer first , so ovf sees what inline mode sees (dist
 	//after the drain at the last burst + 32) , not how far behind the gx thread is
-	if (!gx_inline && gx_running && ((ld(&sh.dist) + GP_BURST) & FIFO_ADDR) > sh.hiwm && can_run())
+	if ((gx_inline || gx_running) && ((ld(&sh.dist) + GP_BURST) & FIFO_ADDR) > sh.hiwm && can_run())
 	{
-		idle_wait();
-		plat_mutex_unlock(gx_mtx);
+		if (gx_inline)
+			gx_drain();
+		else
+		{
+			idle_wait();
+			plat_mutex_unlock(gx_mtx);
+		}
 	}
 	//only the burst at end wraps (end inclusive) , dist + 32 whatever it was (FIFO_ADDR wide , wraps , measured)
 	u32 w = sh.wptr;
@@ -532,7 +542,9 @@ void gx_fifo_written()
 	wm_update(d & FIFO_ADDR);
 	if (gx_inline)
 	{
-		gx_drain();
+		inl_sent += GP_BURST;
+		if (inl_sent >= INL_BATCH)
+			gx_drain();
 		return;
 	}
 	if (ld_sc(&sh.sleeping))
@@ -602,7 +614,11 @@ void gx_park()
 {
 	quiet = false;
 	if (!gx_running)
+	{
+		if (gx_inline)
+			gx_drain();
 		return;
+	}
 	idle_wait();
 	st(&sh.park, 1);
 }
@@ -687,7 +703,7 @@ void gx_poll()
 			idle_wait();
 			plat_mutex_unlock(gx_mtx);
 		}
-		quiet = gx_running;
+		quiet = gx_running || gx_inline;
 	}
 	pe_sync();
 }
@@ -807,6 +823,7 @@ void gx_reset()
 	memset(&sh, 0, sizeof(sh));
 	rd = fp = 0;
 	pend = xmoved = 0;
+	inl_sent = 0;
 	draw_flag = false;
 	warn_ring = warn_ovf = warn_rptr = false;
 	gx_inline = gc_cfg.gx_inline;

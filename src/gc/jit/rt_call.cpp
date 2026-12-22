@@ -10,6 +10,8 @@
 #include "irint.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
+#include "gc/mem/gpipe.h"
+#include "gc/mmio.h"
 #include "gc/gekko/cpu_ops.h"
 
 #if NGC_JIT_HOST
@@ -259,7 +261,20 @@ RT_NOSP static rt_word evm_t(rt_word a0, rt_word a1, rt_word a2, u32 idx)
 {
 	u32 pa = mem_ram_pa((u32)a0, N);
 	if (pa == 0xFFFFFFFF)
+	{
+		//the gather pipe w/o a burst : only an append , no time in it
+		if (K == MK_ST && gp_hit((u32)a0) && gc_ctx()->gp_fill + N < GP_BURST && !mmio_trace)
+		{
+			if (N == 4)
+				gp_append<u32>((u32)a1);
+			else if (N == 2)
+				gp_append<u16>((u16)a1);
+			else
+				gp_append<u8>((u8)a1);
+			return 0;
+		}
 		return evt_t<E>(a0, a1, a2, idx);
+	}
 	if (K == MK_LD || K == MK_LDS || K == MK_LDBR)
 	{
 		u32 v = N == 4 ? g_r32(pa) : (u32)(N == 2 ? g_r16(pa) : g_r8(pa));
