@@ -64,6 +64,10 @@ static void tw_fp(u32 gop, u32* word, u32 it)
 		f |= FPSCR_XX;
 	if (fz_rnd() & 1)
 		f &= ~FPSCR_RN;
+	//ni on and off w/ native code (no enables) half of the time
+	if (fz_rnd() & 1)
+		f &= ~(FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE);
+	f = (fz_rnd() & 1) ? f | FPSCR_NI : f & ~FPSCR_NI;
 	c->fpscr = f;
 	//the host rounds as fpscr[rn] says (fpscr_sync_host)
 	static const int rm[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
