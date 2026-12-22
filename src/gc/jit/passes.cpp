@@ -37,7 +37,7 @@ static u64 rs64(const gisa::regset& r)
 static u64 gd_out(const nfn& f, u32 b, const u64* lin)
 {
 	const irb& x = f.b[b];
-	bool ex = (!x.tpc && !x.fpc) || (x.tpc && x.succ[0] == NIR_NOBLK) || (x.fpc && x.succ[1] == NIR_NOBLK);
+	bool ex = (x.fl & BF_OUT) || (!x.tpc && !x.fpc) || (x.tpc && x.succ[0] == NIR_NOBLK) || (x.fpc && x.succ[1] == NIR_NOBLK);
 	if (ex)
 		return GD_ALL;
 	u64 o = 0;
@@ -605,7 +605,7 @@ static void dce_run(nfn& f, const jit_profile& p)
 
 //---- P_ossa ----
 //slots holding a value at a block head : tracked for the guest slots of the first OS_VB blocks
-#define OS_VB 64
+#define OS_VB 128
 #define OS_NONE 0x1FFF//(an opnd that is none : K_NONE w/ a payload) a value w/o a name
 struct os_ld
 {

@@ -241,6 +241,8 @@ void rt_flush()
 		rt.tab[rt.blk[i].pa >> 2] = 0;
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;
 	rt.nfm = 0;
+	rt.nrgn = 0;
+	memset(rt.rgnpg, 0, sizeof(rt.rgnpg));
 	rt.maxng = 1;
 	rt_dc_clear();
 	//the old code back to the trap

@@ -22,6 +22,7 @@ struct jit_profile
 	u8 acc;//fp accuracy level (design 10.5) : 0 fp / ps through interp , 2 level B (lift_fp , landing 1 : "B exact")
 	const jit_pass* const* pipe;
 	u8 npipe;
+	bool calls;//follow bl to small leaf functions , their blr back
 	bool pins;//registers across blocks (pins.h) : the lifter makes a preheader for their loads
 };
 

@@ -338,6 +338,7 @@ enum : u8
 	BF_EXIT = 1 << 2,//exit block (side exit)
 	BF_CAP = 1 << 3,//G : the guest block ended at the insn cap , not a block ending op
 	BF_STOPB = 1 << 4,//G : ended before a 'b .' (test mode)
+	BF_OUT = 1 << 6,//G : leaves the region too , to where only the run knows (a conditional blr whose fall through is in it)
 	BF_IDLE = 1 << 5//G : an idle loop (rgn_idle_len) , its back edge is an EK_IDLE exit
 };
 struct irb

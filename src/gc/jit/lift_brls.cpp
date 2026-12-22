@@ -169,7 +169,7 @@ static bool l_bx(lctx& L)
 	u32 t = (((L.op >> 1) & 1) ? 0 : L.gpc) + (u32)((s32)(L.op << 6) >> 6 & ~3);
 	if (lk)
 		l_wr(L, S_LR, l_k32(L, L.gpc + 4));
-	go(L, lk ? (u16)NIR_NOBLK : l_taken_blk(L), t, lk ? EK_CALL : l_tk(L, t, EK_FIXED));
+	go(L, l_taken_blk(L), t, lk ? EK_CALL : l_tk(L, t, EK_FIXED));
 	return true;
 }
 
@@ -195,7 +195,8 @@ static bool l_bcx(lctx& L)
 	return true;
 }
 
-//bclr / bcctr : the target is the old lr / ctr , lk writes lr on both paths (the fall through never is in the region)
+//bclr / bcctr : the target is the old lr / ctr , lk writes lr on both paths . the region former may have taken a blr's
+//return (of a call it followed) and its fall through
 static void l_bind(lctx& L, u32 ts, u32 bo, u32 bi, bool lk, u32 kind)
 {
 	u32 fpc = L.gpc + 4;
@@ -203,21 +204,28 @@ static void l_bind(lctx& L, u32 ts, u32 bo, u32 bi, bool lk, u32 kind)
 	bool sense;
 	bool cond = br_cond(L, bo, bi, &c, &sense);
 	u16 te = NIR_NOBLK, fe = NIR_NOBLK;
+	u16 rt = lk ? (u16)NIR_NOBLK : l_taken_blk(L), rf = lk ? (u16)NIR_NOBLK : l_fall_blk(L);
 	if (cond)
 	{
-		te = l_newblk(L, BF_EXIT);
-		fe = l_newblk(L, BF_EXIT);
+		te = rt != NIR_NOBLK ? rt : l_newblk(L, BF_EXIT);
+		fe = rf != NIR_NOBLK ? rf : l_newblk(L, BF_EXIT);
 		if (sense)
 			l_cbr(L, c, te, fe);
 		else
 			l_cbr(L, c, fe, te);
-		l_at(L, te);
+		if (rt == NIR_NOBLK)
+			l_at(L, te);
 	}
-	opnd tv = l_emit(L, OP_brtgt, T_I32, l_rd(L, ts));
-	if (lk)
-		l_wr(L, S_LR, l_k32(L, fpc));
-	l_exit_ind(L, tv, kind);
-	if (cond)
+	else if (rt != NIR_NOBLK)
+		l_br(L, rt);
+	if (rt == NIR_NOBLK)
+	{
+		opnd tv = l_emit(L, OP_brtgt, T_I32, l_rd(L, ts));
+		if (lk)
+			l_wr(L, S_LR, l_k32(L, fpc));
+		l_exit_ind(L, tv, kind);
+	}
+	if (cond && rf == NIR_NOBLK)
 	{
 		l_at(L, fe);
 		if (lk)

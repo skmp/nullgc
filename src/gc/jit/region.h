@@ -4,7 +4,7 @@
 //interpreter's do : events are delivered only between them (sec. 17) . a block that runs into another one's head
 //goes on through its insns (they are in the region twice) , a block that wouldn't fit whole isn't formed (only
 //the first may be cut by max_insns , the fuzz harness) . light profiles (max_blocks 1) take one
-//guest block ; bigger ones follow direct branch targets and fall throughs (not calls) within the caps , back edges
+//guest block ; bigger ones follow direct branch targets and fall throughs (calls : to small leaves , profile.calls) within the caps , back edges
 //only w/ profile.loops . each G block's tpc/fpc are the taken / fall through pcs (0 : none) , succ[0]/[1] the in
 //region blocks for them
 #include "pass.h"

@@ -482,6 +482,14 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 	for (u32 b = 0; b < f.nb && !f.oflow; b++)
 	{
 		nb_at(f, (u16)b);
+		//nothing leads here any more (select decided a branch) : a branch to itself
+		if (f.rpoi[b] == NIR_NOBLK)
+		{
+			f.b[b].succ[0] = (u16)b;
+			f.b[b].succ[1] = NIR_NOBLK;
+			nb_add(f, OP_h_br, T_NONE, mk_blk(b), 0, 0, 0, NIR_NOGI);
+			continue;
+		}
 		if (b == b0)
 			load(P, f, lent, NIR_NOGI);
 		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && !f.oflow; i++)

@@ -870,6 +870,37 @@ static void rg_smc()
 }
 #endif
 
+//leaf functions behind the program , bl to them in place of some of its ops
+static u32 rg_calls(u32* w, u32 n)
+{
+	u32 nf = fz_rnd() % 3, n0 = n;
+	for (u32 k = 0; k < nf; k++)
+	{
+		u32 a = n, len = fz_rnd() % 5;
+		for (u32 i = 0; i < len; i++)
+			w[n++] = gen_op();
+		u32 r = fz_rnd() % 4;
+		if (r == 0)//bt / bf over an op
+		{
+			w[n++] = bc_w((fz_rnd() & 1) ? 12 : 4, fz_rnd() % 32, 8, 0);
+			w[n++] = gen_op();
+		}
+		else if (r == 1)//btlr / bflr , an op
+		{
+			w[n++] = 0x4C000020 | (((fz_rnd() & 1) ? 12 : 4) << 21) | ((fz_rnd() % 32) << 16);
+			w[n++] = gen_op();
+		}
+		w[n++] = 0x4E800020;//blr
+		for (u32 i = 1 + fz_rnd() % 3; i--;)
+		{
+			u32 x = fz_rnd() % n0;
+			if (!gisa::ends_block(gisa::decode(w[x]), w[x]))
+				w[x] = 0x48000001 | (((a - x) * 4) & 0x03FFFFFC);
+		}
+	}
+	return n;
+}
+
 static u32 rg_fuzz(u32 iters, bool fast)
 {
 	static u32 w[256];
@@ -883,7 +914,7 @@ static u32 rg_fuzz(u32 iters, bool fast)
 			C()->gpr[28 + fz_rnd() % 4] += 0x40000000;
 		if (it & 1)
 			C()->snext = C()->scyc + 1 + fz_rnd() % 48;
-		u32 n = gen_prog(w);
+		u32 n = rg_calls(w, gen_prog(w));
 		put_code(PC0, w, n);
 		take(s0);
 		//(the hints of the program before : the pcs are the same)

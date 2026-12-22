@@ -118,7 +118,7 @@ jblock* rt_lookup(u32 pc, u32 mtag);
 jblock* rt_find_host(const void* p);
 
 //---- emission (x64_emit calls these) ----
-#define RT_MAXTAIL 256
+#define RT_MAXTAIL 32
 struct rt_bld
 {
 	cbuf cb;//the block's code , in the tcb
