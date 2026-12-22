@@ -24,6 +24,7 @@ enum ir_ty : u8
 	T_F32,//f32 bits
 	T_F64,//f64 bits
 	T_V2F64,//host level pairs only
+	T_V2F32,//a pair of f32 , ps0 the high word , ps1 the low one (guest memory's order)
 	T_CR4,//cr field nibble , lt 8 gt 4 eq 2 so 1 (cr_pack order)
 	T_PTR,//host pointer
 	T_ANY,//op rows only : the node's ty decides

@@ -129,12 +129,12 @@ uintptr_t rt_c_fmslow(u8* frame)
 	c->scyc = rt.dcref - (u64)(s64)c->dc - r.rem;
 	c->pc = r.gpc;
 	c->npc = r.gpc + 4;
-	u64 a[3] = { ea & r.am[0], (s.kind & FM_LD) ? 0 : R[s.val] & r.am[1], 0 };
+	u64 a[3] = { ea & r.am[0], (s.kind & FM_LD) ? 0 : rt_host_saved(frame, s.val) & r.am[1], 0 };
 	u64 v[2] = { 0, 0 };
 	r.ev(v, a, r.aux);
 	rt_set_end(c->scyc + r.rem);
 	if (s.kind & FM_LD)
-		R[s.val] = (u32)(v[0] & r.rm);
+		rt_host_put(frame, s.val, v[0] & r.rm);
 	R[A32_DC] = (u32)c->dc;
 	//accesses outside ram , and 0xC / 0x4 (the 2 gb window's unmapped half) , hint (a fault in 0x0 / 0x8 ram would be a
 	//mode that protects ram , design sec. 15.3)

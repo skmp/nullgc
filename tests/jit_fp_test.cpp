@@ -81,7 +81,7 @@ static void tw_fp(u32 gop, u32* word, u32 it)
 
 //--fp fast : values where one rounding or two make no difference (small , 2 bits of fraction ; ints for fctiw : no -0) ,
 //so the interpreter's results , without the fpscr's
-static void tw_fast(u32 gop, u32* word, u32 it)
+static void tw_vals(u32 gop, u32* word, bool mem)
 {
 	gc_context* c = gc_ctx();
 	bool in = gop == gisa::GOP_fctiwx || gop == gisa::GOP_fctiwzx;
@@ -92,14 +92,152 @@ static void tw_fast(u32 gop, u32* word, u32 it)
 		memcpy((i & 1) ? &c->fpr[i >> 1].ps1 : &c->fpr[i >> 1].ps0, &v, 8);
 	}
 	//no nans , big ones , in what lfs / psq_l read
-	for (u32 a = FZ_WIN & 0x1FFFFFFF; a < (FZ_WIN & 0x1FFFFFFF) + FZ_WIN_SIZE; a += 4)
+	for (u32 a = FZ_WIN & 0x1FFFFFFF; mem && a < (FZ_WIN & 0x1FFFFFFF) + FZ_WIN_SIZE; a += 4)
 		g_w32(a, g_r32(a) & 0xBFFFFFFF);
 	c->fpden[0] = c->fpden[1] = 0;
 	c->fpscr &= ~(FPSCR_RN | FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE);
 	fesetround(FE_TONEAREST);
 	if (!(gisa::desc(gop).flags & (gisa::F_LOAD | gisa::F_STORE)))
 		*word &= ~1u;
-	mtag_update();
+	else
+	{
+		//aligned : the interpreter takes the exception fast leaves out (t_unal has the others)
+		for (u32 i = 0; i < 32; i++)
+			c->gpr[i] &= ~3u;
+		if ((*word >> 26) != 31 && (*word >> 26) != 4)
+			*word &= ~3u;
+	}
+	//(255 gqr sets are known by the mode tag , w/ the table full psq is the interpreter's)
+	mtag_reset();
+}
+static void tw_fast(u32 gop, u32* word, u32 it)
+{
+	tw_vals(gop, word, true);
+}
+//the same , what memory holds in 2^-7 .. 1 : products of a few of them are no denormals
+static u32 seq_it;
+static void tw_seq(u32 gop, u32* word, u32 it)
+{
+	//(the window once per state , not per insn)
+	bool first = it != seq_it;
+	seq_it = it;
+	tw_vals(gop, word, first);
+	for (u32 a = FZ_WIN & 0x1FFFFFFF; first && a < (FZ_WIN & 0x1FFFFFFF) + FZ_WIN_SIZE; a += 4)
+		g_w32(a, (g_r32(a) & 0x83FFFFFF) | 0x3C000000);
+}
+static f64& fpv(u32 i, u32 l)
+{
+	return *(f64*)(l ? &gc_ctx()->fpr[i].ps1 : &gc_ctx()->fpr[i].ps0);
+}
+static u32 iform(u32 op, u32 d, u32 a, u32 i)
+{
+	return (op << 26) | (d << 21) | (a << 16) | (i & 0xFFFF);
+}
+#define FA (FZ_WIN + 0x8000)
+//an int's double the compilers' way : 0x43300000 : i ^ 80000000 stored , lfd , - 2^52 + 2^31 w/ fsubs
+static void set_i2f(u32 it)
+{
+	tw_fast(gisa::GOP_faddsx, &it, 0);
+	gc_ctx()->gpr[28] = FA;
+	gc_ctx()->gpr[5] = 0x43300000;
+	fpv(2, 0) = 4503601774854144.0;
+}
+static u32 t_i2f(const fz_cfg& c)
+{
+	const u32 w[] = {
+		0x6CC78000,//xoris r7 , r6 , 8000
+		iform(36, 7, 28, 12),//stw r7 , 12(r28)
+		iform(36, 5, 28, 8),//stw r5 , 8(r28)
+		iform(50, 1, 28, 8),//lfd f1 , 8(r28)
+		0xEC011028,//fsubs f0 , f1 , f2
+		0xEC600032,//fmuls f3 , f0 , f0
+		iform(52, 3, 28, 16),//stfs f3 , 16(r28)
+		iform(36, 6, 28, 8),//stw r6 , 8(r28)
+		iform(36, 5, 28, 12),//stw r5 , 12(r28)
+		iform(50, 4, 28, 8),//lfd f4 , 8(r28)
+		iform(48, 0, 28, 16),//lfs f0 , 16(r28) (f0's ps1 : the hw's is of the cut operands , fast has ps0's)
+	};
+	return fz_fixed(w, sizeof(w) / 4, set_i2f, c);
+}
+//any alignment works , no exception
+static u32 t_unal(bool jit)
+{
+	u32 bad = 0;
+	gc_context* x = gc_ctx();
+	for (u32 o = 0; o < 4; o++)
+	{
+		fz_state();
+		u32 it = 0;
+		tw_fast(gisa::GOP_faddsx, &it, 0);
+		x->spr_gqr[0] = 0;
+		mtag_reset();
+		x->gpr[3] = FA + o;
+		x->gpr[4] = FA + 0x100 + o;
+		f64 d = 1234.5678901, s = -2.75, p0 = 0.5, p1 = 1e10f;
+		u64 db;
+		memcpy(&db, &d, 8);
+		for (u32 i = 0; i < 8; i++)
+			g_w8((FA & 0x1FFFFFFF) + o + i, (u8)(db >> (56 - i * 8)));
+		f32 v[3] = { (f32)s, (f32)p0, (f32)p1 };
+		for (u32 i = 0; i < 12; i++)
+		{
+			u32 b;
+			memcpy(&b, &v[i >> 2], 4);
+			g_w8((FA & 0x1FFFFFFF) + o + 8 + i, (u8)(b >> (24 - (i & 3) * 8)));
+		}
+		const u32 w[] = {
+			iform(50, 1, 3, 0),//lfd
+			iform(48, 2, 3, 8),//lfs
+			iform(56, 3, 3, 12),//psq_l
+			iform(54, 1, 4, 0),//stfd
+			iform(52, 2, 4, 8),//stfs
+			iform(60, 3, 4, 12),//psq_st
+			iform(46, 30, 3, 0),//lmw r30
+			iform(47, 30, 4, 20),//stmw r30
+		};
+		if (!fz_exec(w, sizeof(w) / 4, jit))
+			return bad + 1;
+		bool ok = x->pc == FZ_PC + sizeof(w) && fpv(1, 0) == d && fpv(2, 0) == s && fpv(2, 1) == s && fpv(3, 0) == p0 && fpv(3, 1) == p1;
+		ok &= x->gpr[30] == (u32)(db >> 32) && x->gpr[31] == (u32)db;
+		for (u32 i = 0; i < 28; i++)
+			ok &= g_r8((FA & 0x1FFFFFFF) + 0x100 + o + i) == g_r8((FA & 0x1FFFFFFF) + o + i % 20);
+		if (!ok)
+		{
+			printf("  jit_fp unaligned%s + %u : wrong (pc %08X , srr0 %08X)\n", jit ? " , jit" : "", o, x->pc, x->spr_srr0);
+			bad++;
+		}
+	}
+	return bad;
+}
+//the edges (nans , inf , denormals , doubles) through every op : it only has to come out at the next insn
+static u32 t_edges(bool jit)
+{
+	u32 bad = 0;
+	for (u32 g = 0; g < gisa::GOP_COUNT; g++)
+	{
+		const gisa::op_desc& d = gisa::desc(g);
+		if (!lift_table.f[g] || !(d.flags & gisa::F_FPU) || (d.flags & (gisa::F_LOAD | gisa::F_STORE)))
+			continue;
+		for (u32 it = 0; it < 24; it++)
+		{
+			fz_state();
+			u32 w = fz_word(g);
+			if (!w)
+				break;
+			tw_fp(g, &w, it);
+			gc_ctx()->fpscr &= ~(FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE);
+			w &= ~1u;
+			if (gisa::decode(w) != g)
+				continue;
+			if (!fz_exec(&w, 1, jit) || gc_ctx()->pc != FZ_PC + 4)
+			{
+				if (!bad)
+					printf("  jit_fp edges : %08X (%s) pc %08X\n", w, d.name, gc_ctx()->pc);
+				bad++;
+			}
+		}
+	}
+	return bad;
 }
 static bool fast_op(u32 g)
 {
@@ -123,6 +261,29 @@ static u32 fast_run(fz_cfg c)
 			bad += b;
 			n++;
 		}
+	//values crossing insns , all of them singles : every op here rounds once , to the same f32
+	using namespace gisa;
+	static const u32 ops[] = { GOP_faddsx, GOP_fsubsx, GOP_fmulsx, GOP_frspx, GOP_ps_add, GOP_ps_sub, GOP_ps_mul, GOP_ps_muls0, GOP_ps_muls1, GOP_ps_sum0, GOP_ps_sum1, GOP_ps_merge00, GOP_ps_merge01, GOP_ps_merge10, GOP_ps_merge11, GOP_ps_neg, GOP_ps_abs, GOP_ps_mr, GOP_ps_sel, GOP_fselx, GOP_fmrx, GOP_fnegx, GOP_fabsx, GOP_fnabsx, GOP_fcmpu, GOP_fcmpo, GOP_ps_cmpo0, GOP_ps_cmpu1, GOP_lfs, GOP_stfs, GOP_stfd, GOP_lfsu, GOP_lfsx, GOP_stfsx, GOP_stfdx, GOP_psq_st };
+	if (!getenv("NGC_FP_ONLY"))
+	{
+		c.tweak = tw_seq;
+		c.iters = c.jit ? 400 : 150;
+		u32 b = 0;
+		for (u32 len = 2; len <= 16; len *= 2)
+		{
+			seq_it = 0xFFFFFFFF;
+			b += fz_seq(ops, sizeof(ops) / 4, len, c);
+		}
+		c.iters = 40;
+		u32 i = t_i2f(c), u = t_unal(false), e = t_edges(false);
+		if (c.jit)
+		{
+			u += t_unal(true);
+			e += t_edges(true);
+		}
+		printf("  jit_fp fast%s : sequences %u , int to float %u , unaligned %u , edges %u bad\n", c.jit ? " , jit" : "", b, i, u, e);
+		bad += b + i + u + e;
+	}
 	jit_fp_fast = false;
 	printf("  jit_fp fast%s : %u ops , %u mismatches\n", c.jit ? " , jit" : "", n, bad);
 	return bad;

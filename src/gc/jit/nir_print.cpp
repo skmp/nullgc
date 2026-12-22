@@ -29,7 +29,7 @@ static void pf(pbuf& b, const char* fmt, ...)
 		b.len += n;
 }
 
-static const char* const ty_names[T_COUNT] = { "none", "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v2f64", "cr4", "ptr", "any", "unk" };
+static const char* const ty_names[T_COUNT] = { "none", "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v2f64", "v2f32", "cr4", "ptr", "any", "unk" };
 const char* nir_ty_name(u32 t)
 {
 	return t < T_COUNT ? ty_names[t] : "?";

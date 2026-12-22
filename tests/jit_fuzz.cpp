@@ -553,3 +553,21 @@ u32 fz_fixed(const u32* w, u32 n, void (*set)(u32 it), const fz_cfg& c)
 	jit_debug = o;
 	return r.bad;
 }
+
+bool fz_exec(const u32* w, u32 n, bool jit)
+{
+	jit_dbg o = jit_debug;
+	jit_debug.validate = true;
+	put_words(w, n);
+	gc_context* x = gc_ctx();
+	x->pc = FZ_PC;
+	x->npc = FZ_PC + 4;
+	x->snext = x->scyc + 1000000;
+	mtag_update();
+	char err[256] = "";
+	bool ok = jit ? run_jit(n, err, sizeof(err)) : run_irint(kIrint, n, err, sizeof(err));
+	if (!ok)
+		printf("  fz_exec : %s\n", err);
+	jit_debug = o;
+	return ok;
+}
