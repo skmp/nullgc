@@ -9,9 +9,9 @@
 //the f64 ops below are exact (48 bit products , 27 bit sums) , the cuts are integer ops on the bits : no dependence on
 //the host's rounding mode , fma contraction or x87 precision
 //not measured , our choice : results under 2^-126 are 0 , over the f32 range inf , nans are 0x7FC00000 , rcp(0) = inf
-//--xf-fast : the xf's own files (XF_FAST_TU before their includes) do plain f32 math instead , rounded to nearest ,
-//not the hw's bits (a speed option : the rest , setup/ and the tests , always the hw's)
-extern bool xf_fast;
+//--xf-fast : the xf's own files do plain f32 math instead , rounded to nearest , not the hw's bits (a speed option : the
+//rest , setup/ and the tests , always the hw's) . they are compiled twice (XF_FAST_TU 0 , and 1 by xf_fast.cpp) , so
+//the choice costs nothing per operation
 #ifndef XF_FAST_TU
 #define XF_FAST_TU 0
 #endif

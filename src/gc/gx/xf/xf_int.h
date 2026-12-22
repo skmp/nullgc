@@ -2,6 +2,16 @@
 #include "types.h"
 #include "gc/gx/gx_types.h"
 
+//the module is compiled twice (xf_fp.h) : the names both have
+#if XF_FAST_TU
+#define XFN(n) xf_f_##n
+#else
+#define XFN(n) xf_x_##n
+#endif
+#define xf_st XFN(st)
+#define xf_assemble XFN(assemble)
+#define xf_codes XFN(codes)
+
 //xf module internals , shared by xf.cpp (transform , lighting , texgen) and xf_prim.cpp (primitive assembly ,
 //clipping , culling , setup)
 

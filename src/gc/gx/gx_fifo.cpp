@@ -62,24 +62,45 @@ static bool draw_flag;
 //cpu thread : gx_poll saw the consumer idle w/ nothing it could run , only the cpu's own writes below change that
 //(they clear it)
 static bool quiet;
+//inline : bytes sent since the last drain , run in batches of INL_BATCH : every place that sees the gx' state syncs
+//first (gx_poll , gx_park) , as w/ the thread
+#define INL_BATCH 2048
+static u32 inl_sent;
 
 static bool warn_ring, warn_ovf, warn_rptr;
 
+//inline mode has no other thread on these (sh is the cpu thread's alone) : plain accesses , no barriers (a dmb each on
+//armv7 , several a burst)
 static INLINE u32 ld(u32* p)
 {
-	return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+	return gx_inline ? __atomic_load_n(p, __ATOMIC_RELAXED) : __atomic_load_n(p, __ATOMIC_ACQUIRE);
 }
 static INLINE u32 ld_sc(u32* p)
 {
-	return __atomic_load_n(p, __ATOMIC_SEQ_CST);
+	return gx_inline ? __atomic_load_n(p, __ATOMIC_RELAXED) : __atomic_load_n(p, __ATOMIC_SEQ_CST);
 }
 static INLINE void st(u32* p, u32 v)
 {
-	__atomic_store_n(p, v, __ATOMIC_RELEASE);
+	if (gx_inline)
+		__atomic_store_n(p, v, __ATOMIC_RELAXED);
+	else
+		__atomic_store_n(p, v, __ATOMIC_RELEASE);
 }
 static INLINE void st_sc(u32* p, u32 v)
 {
-	__atomic_store_n(p, v, __ATOMIC_SEQ_CST);
+	if (gx_inline)
+		__atomic_store_n(p, v, __ATOMIC_RELAXED);
+	else
+		__atomic_store_n(p, v, __ATOMIC_SEQ_CST);
+}
+//the old value
+static INLINE u32 add_sc(u32* p, u32 v)
+{
+	if (!gx_inline)
+		return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+	u32 o = *p;
+	*p = o + v;
+	return o;
 }
 
 bool gx_is_inline()
@@ -172,7 +193,7 @@ static void publish()
 	if (pend)
 	{
 		st(&sh.rptr, fp);
-		u32 d0 = __atomic_fetch_sub(&sh.dist, pend, __ATOMIC_SEQ_CST);
+		u32 d0 = add_sc(&sh.dist, 0 - pend);
 		bool wrap = (d0 & FIFO_ADDR) < pend;
 		u32 d = d0 - pend;
 		pend = 0;
@@ -350,6 +371,7 @@ static bool gx_drain()
 {
 	if (!gx_inline)
 		return gx_drain_run();
+	inl_sent = 0;
 	bool o = pi_irq_defer(true);
 	bool any = gx_drain_run();
 	pi_irq_defer(o);
@@ -519,20 +541,27 @@ void gx_fifo_written()
 	}
 	//threaded : a burst that would go over hi waits for the consumer first , so ovf sees what inline mode sees (dist
 	//after the drain at the last burst + 32) , not how far behind the gx thread is
-	if (!gx_inline && gx_running && ((ld(&sh.dist) + GP_BURST) & FIFO_ADDR) > sh.hiwm && can_run())
+	if ((gx_inline || gx_running) && ((ld(&sh.dist) + GP_BURST) & FIFO_ADDR) > sh.hiwm && can_run())
 	{
-		idle_wait();
-		plat_mutex_unlock(gx_mtx);
+		if (gx_inline)
+			gx_drain();
+		else
+		{
+			idle_wait();
+			plat_mutex_unlock(gx_mtx);
+		}
 	}
 	//only the burst at end wraps (end inclusive) , dist + 32 whatever it was (FIFO_ADDR wide , wraps , measured)
 	u32 w = sh.wptr;
 	w = w == sh.end ? sh.base : (w + GP_BURST) & FIFO_ADDR;
 	st_sc(&sh.wptr, w);
-	u32 d = __atomic_add_fetch(&sh.dist, GP_BURST, __ATOMIC_SEQ_CST);
+	u32 d = add_sc(&sh.dist, GP_BURST) + GP_BURST;
 	wm_update(d & FIFO_ADDR);
 	if (gx_inline)
 	{
-		gx_drain();
+		inl_sent += GP_BURST;
+		if (inl_sent >= INL_BATCH)
+			gx_drain();
 		return;
 	}
 	if (ld_sc(&sh.sleeping))
@@ -602,7 +631,11 @@ void gx_park()
 {
 	quiet = false;
 	if (!gx_running)
+	{
+		if (gx_inline)
+			gx_drain();
 		return;
+	}
 	idle_wait();
 	st(&sh.park, 1);
 }
@@ -687,7 +720,7 @@ void gx_poll()
 			idle_wait();
 			plat_mutex_unlock(gx_mtx);
 		}
-		quiet = gx_running;
+		quiet = gx_running || gx_inline;
 	}
 	pe_sync();
 }
@@ -807,6 +840,7 @@ void gx_reset()
 	memset(&sh, 0, sizeof(sh));
 	rd = fp = 0;
 	pend = xmoved = 0;
+	inl_sent = 0;
 	draw_flag = false;
 	warn_ring = warn_ovf = warn_rptr = false;
 	gx_inline = gc_cfg.gx_inline;

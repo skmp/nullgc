@@ -4,14 +4,18 @@
 //math : the hw's two truncating float units , as measured on a wii (docs/hw/GX_RASTER.md) : 24 bits for positions ,
 //projection , viewport , clipper and texgens (xf_fp.h) , 12 bits for normals and lighting (xf_lu.h) . same bits on every
 //host
-#define XF_FAST_TU xf_fast
+#ifndef XF_FAST_TU
+#define XF_FAST_TU 0//xf_fast.cpp includes this file w/ 1
+#endif
 #include "xf.h"
 #include "xf_int.h"
 #include "xf_fp.h"
 #include "xf_lu.h"
 #include "gc/gx/gx_cp.h"
-#include "gc/gc_config.h"
 #include <stdlib.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #define XF_MAX_VTX 65536
 
@@ -249,7 +253,7 @@ static void light(u32 ctl, u32 ch, const u8* vc, xf_eye* e, u32 c0, u32 c1, u8* 
 		return;
 	}
 	s32 s[4];
-	for (u32 c = c0; c < c1; c++)
+	for (u32 c = 0; c < 4; c++)
 		s[c] = amb[c];
 	u32 key = CC_FMODE(ctl) | 16;
 	for (u32 m = CC_LMASK(ctl), i = 0; m; m >>= 1, i++)
@@ -261,6 +265,17 @@ static void light(u32 ctl, u32 ch, const u8* vc, xf_eye* e, u32 c0, u32 c1, u8* 
 			e->fk[i] = key;
 			e->f[i] = lfactor(ctl, &d.lt[i], e);
 		}
+#ifdef __ARM_NEON
+		if (XF_FAST_TU)
+		{
+			//the loop below on 4 lanes : a nan is 0 in vcvt , the cut to +-255 before or after it is the same
+			int32x4_t t = vcvtq_s32_f32(vmulq_n_f32(vld1q_f32(d.lt[i].c), e->f[i]));
+			t = vmaxq_s32(vminq_s32(t, vdupq_n_s32(255)), vdupq_n_s32(-255));
+			int32x4_t r = vaddq_s32(vld1q_s32(s), t);
+			vst1q_s32(s, vmaxq_s32(vminq_s32(r, vdupq_n_s32(255)), vdupq_n_s32(-256)));
+			continue;
+		}
+#endif
 		for (u32 c = c0; c < c1; c++)
 		{
 			f32 t = xl_mul(e->f[i], d.lt[i].c[c]);
@@ -307,10 +322,11 @@ static void norm3(f32* v)
 static void texgen(const gx_vtx* v, const xf_eye* e, const f32* bt, const f32* tt, const u8 clr[2][4], xf_vert* o)
 {
 	f32* oc = &o->a[XV_T];
-	f32 pre[8 * 3] = {};//before the post transforms
+	//before the post transforms , only the embosses read it . oc past ntex isn't read (svtx , cross)
+	f32 pre[8 * 3];
 	u32 nt = xf_st.ntex, emb[8], k = 0;
-	for (u32 i = 0; i < 8 * 3; i++)
-		oc[i] = 0;
+	if (d.emb)
+		memset(pre, 0, sizeof(pre));
 	for (u32 i = 0; i < nt; i++)
 	{
 		u32 tg = d.tg[i];
@@ -492,39 +508,31 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 	xf_codes(o);
 }
 
-bool xf_fast;
-
-bool xf_init()
+bool XFN(init)()
 {
-	xf_fast = gc_cfg.xf_fast;
 	xbuf = (xf_vert*)malloc(XF_MAX_VTX * sizeof(xf_vert));
 	return xbuf != 0;
 }
 
-void xf_reset()
+void XFN(reset)()
 {
 	memset(&d, 0, sizeof(d));
 	memset(&xf_st, 0, sizeof(xf_st));
 	memset(&sv, 0, sizeof(sv));
 }
 
-void xf_fifo_reset()
+void XFN(fifo_reset)()
 {
 	sv.wp = 0;
 }
 
-void xf_term()
+void XFN(term)()
 {
 	free(xbuf);
 	xbuf = 0;
 }
 
-//the state is decoded at each draw , nothing cached
-void xf_changed(u32 addr, u32 n)
-{
-}
-
-void xf_draw(u32 prim, const gx_vtx* v, u32 n)
+void XFN(draw)(u32 prim, const gx_vtx* v, u32 n)
 {
 	if (n > XF_MAX_VTX)
 		n = XF_MAX_VTX;

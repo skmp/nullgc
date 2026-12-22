@@ -10,6 +10,8 @@ struct rt_bld;
 #define ECOLD_BR 8
 //cold tail kinds : fp 0..63 (a32_emit_fp.cpp) , mem from 64
 #define ECK_MEM 64
+#define ECK_GP 64//gst* , another ea
+#define ECK_GPB 65//a full burst in gp_buf
 struct ectx
 {
 	nfn* f;
@@ -81,3 +83,4 @@ bool a32_emit_mem(ectx& E, u32 id);
 bool a32_emit_fp(ectx& E, u32 id);
 //cold tail i (E.cold[i] , its kind < ECK_MEM) , bound by the caller
 void a32_emit_fp_tail(ectx& E, u32 i);
+void a32_emit_mem_tail(ectx& E, u32 i);//kind >= ECK_MEM

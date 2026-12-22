@@ -5,6 +5,7 @@
 #include "jit_hint.h"
 #include "rt.h"
 #include "gc/mem/gmem.h"
+#include "gc/mmio.h"
 
 //the one predicate (rt.h rt_fm_on : window + handler , !NGC_JIT_FORCECHECK ; the insn hasn't faulted before)
 bool a32_fm_ok(const nfn& f, u32 gi)
@@ -40,9 +41,37 @@ static u16 fm_row(u32 op)
 	return 0;
 }
 
+//a store site that hit the gather pipe : the append inline (not w/ the mmio trace , it wants every access)
+static bool sel_gst(sctx& S, u32 id, const irn& n)
+{
+	nfn& f = *S.f;
+	u16 h = n.op == OP_st8 ? OP_a32_gst8 : n.op == OP_st16   ? OP_a32_gst16
+	                                       : n.op == OP_st32 ? OP_a32_gst32
+	                                                         : 0;
+	if (!h || !rt_fm_on || mmio_trace || S.gi >= f.ng)
+		return false;
+	u32 pc = f.g[S.gi].gpc;
+	if (!hint_has(pc, HINT_GP) || hint_has(pc, HINT_NOGP, GP_MAXMISS))
+		return false;
+	opnd ea = s_reg(S, n.a[0], T_I32);
+	s_add(S, h, T_NONE, ea, s_reg(S, n.a[1], T_I32), 0, f.aux[id]);
+	return true;
+}
+static bool sel_gpw(sctx& S, u32 id, const irn& n)
+{
+	if (!rt_fm_on || mmio_trace)
+		return false;
+	u16 h = n.op == OP_gp_w8 ? OP_a32_gpw8 : n.op == OP_gp_w16 ? OP_a32_gpw16
+	                                                           : OP_a32_gpw32;
+	s_add(S, h, T_NONE, s_reg(S, n.a[0], T_I32), 0, 0, S.f->aux[id]);
+	return true;
+}
+
 static bool sel_fm(sctx& S, u32 id, const irn& n)
 {
 	nfn& f = *S.f;
+	if (sel_gst(S, id, n))
+		return true;
 	if (!a32_fm_ok(f, S.gi))
 		return false;
 	u16 h = fm_row(n.op);
@@ -59,4 +88,7 @@ void a32_sel_mem_reg(sel_reg_fn* reg)
 	static const u16 ops[] = { OP_ld8, OP_ld16, OP_ld16s, OP_ld32, OP_st8, OP_st16, OP_st32 };
 	for (u32 i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
 		reg(ops[i], sel_fm);
+	reg(OP_gp_w8, sel_gpw);
+	reg(OP_gp_w16, sel_gpw);
+	reg(OP_gp_w32, sel_gpw);
 }

@@ -41,6 +41,7 @@ static struct
 //triangle batch
 #define GX_TRI_BATCH 256
 static gx_tri tbuf[GX_TRI_BATCH];
+static u8 tntex[GX_TRI_BATCH];//texcoords written in each , the rest are 0
 static u32 tcount;
 
 static bool warn_op, warn_cp, warn_xf, warn_dl, warn_nest, warn_ram;
@@ -115,11 +116,18 @@ bool gx_ram_ok(u32 pa, u32 n)
 	return false;
 }
 
-gx_tri* gx_tri_new()
+gx_tri* gx_tri_new(u32 ntex)
 {
 	if (tcount == GX_TRI_BATCH)
 		gx_tri_flush();
-	return &tbuf[tcount++];
+	gx_tri* t = &tbuf[tcount];
+	//coords the last user of the slot wrote and this one won't
+	u8* n = &tntex[tcount++];
+	if (*n > ntex)
+		for (u32 i = 0; i < 3; i++)
+			memset(t->v[i].tex[ntex], 0, (*n - ntex) * sizeof(t->v[i].tex[0]));
+	*n = (u8)ntex;
+	return t;
 }
 
 void gx_tri_flush()

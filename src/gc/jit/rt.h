@@ -180,7 +180,11 @@ void rt_a32_interp(rt_bld& b, u32 gi, u32 rem);
 //an fp cold tail's call (s_evall , rt_c_evall below) : str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec (12 bytes) .
 //op the M op , aux its aux , gi the insn , ha / hr the operands' / results' hregs (HR_NONE none) , fpx an fp commit
 #define RT_A32_EVALL_SZ 12
-void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx);
+//time : an op that sees time (the gather pipe's) , rem its jit_rem_at : sched_cyc exact before , the block end after
+void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx, bool time = false, u32 rem = 0);
+//the gather pipe rows' burst tail : str lr , [sp , #SAVE_LR] ; bl s_gpb ; .word rec
+void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem);
+void rt_c_gpburst(u32 idx);
 
 //---- fastmem (A32 , design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.17) ----
 //rt_fm_on : the window is there (gmem_window_size 1 or 2 gb) , the fault handler is installed , NGC_JIT_FORCECHECK isn't
@@ -293,6 +297,7 @@ struct rt_glob
 	u8* s_fmslow;
 	//---- fp ----
 	u8* s_evall;
+	u8* s_gpb;//a gather pipe row w/ a full burst
 };
 extern rt_glob rt;
 

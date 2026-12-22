@@ -777,7 +777,7 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 		if (E.cold[i].kind < ECK_MEM)
 			a32_emit_fp_tail(E, i);
 		else
-			e_fail(E, "a cold tail of no module", E.cold[i].id);
+			a32_emit_mem_tail(E, i);
 	}
 	if (E.bad)
 	{

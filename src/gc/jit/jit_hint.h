@@ -6,11 +6,16 @@
 //interpreter (lift_fp.cpp , FPX_MAXFAIL of them and the insn is lifted as interp)
 #include "types.h"
 
+//HINT_GP : a store site that hit the gather pipe (inline append , a32_gst*) . HINT_NOGP : such a site w/ another ea ,
+//GP_MAXMISS of them and it is a plain slow store again
 enum : u32
 {
+	HINT_NOGP = 0,
 	HINT_SLOWMEM = 1,
-	HINT_FPX = 2
+	HINT_FPX = 2,
+	HINT_GP = 3
 };
+#define GP_MAXMISS 16
 //an fp commit's fallbacks at one pc before that insn is lifted as interp
 #define FPX_MAXFAIL 16
 //the new count (saturates at 0xFFFF)
