@@ -68,7 +68,6 @@ void vtx_plan_build(vtx_plan* p, const u32* key)
 	memcpy(p->key, key, sizeof(p->key));
 	p->valid = true;
 	p->nops = 0;
-	p->load = vtx_load_generic;
 	u32 lo = key[0], hi = key[1];
 	const u32* v = key + 2;
 	bool deq = VAT_BYTE_DEQUANT(v[0]) != 0;
@@ -127,6 +126,7 @@ void vtx_plan_build(vtx_plan* p, const u32* key)
 	p->size = 0;
 	for (u32 i = 0; i < p->nops; i++)
 		p->size += op_size(&p->op[i]);
+	p->load = vtx_load_pick(p);
 }
 
 //cnt components of fmt
@@ -325,6 +325,80 @@ void vtx_load_generic(const vtx_plan* p, gx_stream* s, u32 n, gx_vtx* out)
 			}
 		}
 	}
+}
+
+//word i of the vertex at p in the stream (guest order)
+static INLINE u32 fw(const u8* p, u32 i)
+{
+	u32 v;
+#if HOST_BIG_ENDIAN
+	memcpy(&v, p + i * 4, 4);
+#else
+	memcpy(&v, p - i * 4 - 4, 4);
+#endif
+	return v;
+}
+
+//one loop for the whole vertex , NRM , CLR : there or not , NT texcoords (0 , 1 .. in order)
+template<u32 NRM, u32 CLR, u32 NT>
+static void vtx_load_fused(const vtx_plan* p, gx_stream* s, u32 n, gx_vtx* out)
+{
+	const u32 sz = 3 + NRM * 3 + CLR + NT * 2;
+	const u8* q = s->p;
+	for (u32 k = 0; k < n; k++)
+	{
+		gx_vtx* v = &out[k];
+		vtx_dflt(v);
+		//position and normal are next to each other
+		u32 t[6];
+		for (u32 i = 0; i < 3 + NRM * 3; i++)
+			t[i] = fw(q, i);
+		memcpy(v->pos, t, (3 + NRM * 3) * 4);
+		if (CLR)
+		{
+			u32 c = fw(q, 3 + NRM * 3);
+#if !HOST_BIG_ENDIAN
+			c = __builtin_bswap32(c);
+#endif
+			memcpy(v->clr[0], &c, 4);
+		}
+		u32 x[4];
+		for (u32 i = 0; i < NT * 2; i++)
+			x[i] = fw(q, 3 + NRM * 3 + CLR + i);
+		memcpy(v->tex, x, NT * 8);
+#if HOST_BIG_ENDIAN
+		q += sz * 4;
+#else
+		q -= sz * 4;
+#endif
+	}
+	s->skip(n * sz * 4);
+}
+
+vtx_load_fn* vtx_load_pick(const vtx_plan* p)
+{
+	static vtx_load_fn* const f[2][2][3] = {
+		{ { vtx_load_fused<0, 0, 0>, vtx_load_fused<0, 0, 1>, vtx_load_fused<0, 0, 2> }, { vtx_load_fused<0, 1, 0>, vtx_load_fused<0, 1, 1>, vtx_load_fused<0, 1, 2> } },
+		{ { vtx_load_fused<1, 0, 0>, vtx_load_fused<1, 0, 1>, vtx_load_fused<1, 0, 2> }, { vtx_load_fused<1, 1, 0>, vtx_load_fused<1, 1, 1>, vtx_load_fused<1, 1, 2> } }
+	};
+	u32 pos = 0, nrm = 0, clr = 0, nt = 0;
+	for (u32 i = 0; i < p->nops; i++)
+	{
+		const vtx_op* o = &p->op[i];
+		if (o->mode != GX_VA_DIRECT)
+			return vtx_load_generic;
+		if (o->kind == VOP_POS && o->fmt >= GX_F_F32 && o->cnt == 3)
+			pos = 1;
+		else if (o->kind == VOP_NRM && o->fmt >= GX_F_F32 && o->cnt == 3)
+			nrm = 1;
+		else if (o->kind == VOP_CLR && o->slot == 0 && o->fmt >= GX_C_RGBA8888)
+			clr = 1;
+		else if (o->kind == VOP_TEX && o->slot == nt && nt < 2 && o->fmt >= GX_F_F32 && o->cnt == 2)
+			nt++;
+		else
+			return vtx_load_generic;
+	}
+	return pos ? f[nrm][clr][nt] : vtx_load_generic;
 }
 
 static u32 key_hash(const u32* k)

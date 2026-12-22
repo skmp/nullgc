@@ -22,6 +22,18 @@
 #define XV_C 4//[chan][r g b a] , 8 bits c as c 256 / 255 (what the clipper interpolates , the 8 bit value is floor , 255 max)
 #define XV_T 12//[coord][s t q]
 #define XV_N 36
+//clip planes , in the order they're applied (xf_prim.cpp)
+enum
+{
+	CP_FAR,
+	CP_NEAR,
+	CP_LEFT,
+	CP_RIGHT,
+	CP_TOP,
+	CP_BOTTOM,
+	CP_N
+};
+
 struct xf_vert
 {
 	f32 a[XV_N];

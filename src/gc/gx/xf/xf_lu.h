@@ -84,12 +84,12 @@ static INLINE f32 xl_mulw(f32 a, f64 b)
 		return 0;
 	return xl_cut((f32)p);
 }
-//x >= 0
+//of |x|
 static INLINE f32 xl_rsq(f32 x)
 {
 	if (XF_FAST_TU)
 		return x == 0 ? 0x1.6ap63f : x == (f32)INFINITY ? 0x1p-64f
-		                                                : 1.0f / sqrtf(x);
+		                                                : 1.0f / sqrtf(fabsf(x));
 	u32 b = xf_bits(x) & 0x7FFFFFFF, e = b >> 23, o = ~e & 1, t = xl_rsq_tab[o << 7 | (b >> 16 & 0x7F)];
 	if (e == 255)
 		return 0x1p-64f;

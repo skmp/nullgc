@@ -21,6 +21,7 @@
 
 xf_state xf_st;
 static xf_vert* xbuf;
+static u32 xn;//vertices of the draw in it
 
 //channel ctrl (XF_COLOR_CTRL0/XF_ALPHA_CTRL0 + chan)
 #define CC_MATSRC 0x1//material from the vertex color (else the material reg)
@@ -68,7 +69,11 @@ static struct
 	bool dual;
 	bool lit, emb;//a channel w/ lighting , an emboss texgen
 	xf_light lt[8];
+	u32 post_id;//bit i : texgen i's post matrix is the identity , not normalized
+	bool v4, a4;//the 4 vertex code does the positions , the attributes (xf_neon.h)
 } d;
+//the light words were written since they were decoded (xf_changed)
+static bool lt_new;
 
 static INLINE f32 xmem(u32 a)
 {
@@ -87,6 +92,9 @@ static void rgba(u32 v, u8* o)
 //dual tex post (w/ a q row of 1) don't matter . emboss doesn't
 static u32 tc_rcp1()
 {
+	//rcp(1) is 1 there
+	if (XF_FAST_TU)
+		return 0;
 	u32 tg = d.tg[0];
 	bool plain = gx_xf_reg(XF_NUM_TEXGENS) == 1 && TG_TYPE(tg) == 0 && !(tg & TG_STQ) && !(gx_xf_reg(XF_INVTXSPEC) & 15) && gx_xf_reg(XF_NUM_COLORS) == 0;
 	u32 m = 0, nt = xf_st.ntex, k = 0;
@@ -133,6 +141,9 @@ static void decode()
 		d.tg[i] = gx_xf_reg(XF_TEXGEN + i);
 		d.post[i] = gx_xf_reg(XF_POST + i);
 		d.emb = d.emb || (i < xf_st.ntex && TG_TYPE(d.tg[i]) == 1);
+	}
+	for (u32 i = 0; i < 8 && lt_new; i++)
+	{
 		xf_light* l = &d.lt[i];
 		u32 b = XF_LIGHTS + i * 16;
 		for (u32 k = 0; k < 4; k++)
@@ -145,6 +156,7 @@ static void decode()
 			l->dir[k] = xl_cut(xmem(b + 13 + k));
 		}
 	}
+	lt_new = false;
 	//color 0 : a channel or a texgen source ; the normal : lighting or a texgen source ; texcoords : texgen sources
 	u32 use = (xf_st.ncol ? 1 : 0) | (d.lit ? 2 : 0);
 	for (u32 i = 0; i < xf_st.ntex; i++)
@@ -158,6 +170,20 @@ static void decode()
 			use |= 1u << (r + 3);
 	}
 	d.fill = use & ~d.vin;
+#ifdef __ARM_NEON
+	if (XF_FAST_TU)
+	{
+		d.v4 = !d.fill && !VCD_PNMTXIDX(d.vcd_lo);
+		d.a4 = d.v4 && !d.emb && !(d.vcd_lo & 0x1FF);
+		d.post_id = 0;
+		for (u32 i = 0; i < xf_st.ntex; i++)
+		{
+			static const f32 id[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+			d.a4 = d.a4 && TG_ROW(d.tg[i]) <= 12 && TG_TYPE(d.tg[i]) <= 3;
+			d.post_id |= (u32)(d.dual && !(d.post[i] & PT_NORM) && !memcmp(&gx_xf.mem[XF_POST_MTX + PT_MTX(d.post[i]) * 4], id, sizeof(id))) << i;
+		}
+	}
+#endif
 	xf_st.tq = tc_rcp1();
 	u32 gm = gx_bp.bp[BP_GENMODE];
 	xf_st.cull = (gm >> 14) & 3;
@@ -448,6 +474,26 @@ static const gx_vtx* stale(const gx_vtx* v, gx_vtx* t)
 	return t;
 }
 
+//stale() of n vertices that have all they need : only what's kept
+static void stale_n(const gx_vtx* v, u32 n)
+{
+	if (d.vin & 1)
+	{
+		for (u32 i = n > 16 ? n - 16 : 0; i < n; i++)
+			memcpy(sv.ring[(sv.wp + i) & 15], v[i].clr[0], 4);
+		sv.wp = (sv.wp + n) & 15;
+	}
+	if (d.vin & 2)
+		memcpy(sv.nrm, v[n - 1].nrm, 12);
+	for (u32 i = 0; i < 8; i++)
+		if (d.vin >> (8 + i) & 1)
+			memcpy(sv.tex[i], v[n - 1].tex[i], 8);
+}
+
+#if XF_FAST_TU && defined(__ARM_NEON)
+#include "xf_neon.h"
+#endif
+
 static void xf_vertex(const gx_vtx* v, xf_vert* o)
 {
 	u32 pn = VCD_PNMTXIDX(d.vcd_lo) ? v->pnmtx & 63 : d.midx_a & 63;
@@ -477,6 +523,13 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 
 void xf_attr(xf_vert* o)
 {
+#if XF_FAST_TU && defined(__ARM_NEON)
+	if (d.a4)
+	{
+		xf_attr4(o);
+		return;
+	}
+#endif
 	const gx_vtx* v = o->src;
 	o->src = 0;
 	u32 pn = VCD_PNMTXIDX(d.vcd_lo) ? v->pnmtx & 63 : d.midx_a & 63;
@@ -528,11 +581,18 @@ void XFN(reset)()
 	memset(&d, 0, sizeof(d));
 	memset(&xf_st, 0, sizeof(xf_st));
 	memset(&sv, 0, sizeof(sv));
+	lt_new = true;
 }
 
 void XFN(fifo_reset)()
 {
 	sv.wp = 0;
+}
+
+void XFN(changed)(u32 addr, u32 n)
+{
+	addr &= 0xFFFF;
+	lt_new = lt_new || (addr < XF_LIGHTS + 0x80 && addr + n > XF_LIGHTS);
 }
 
 void XFN(term)()
@@ -548,7 +608,28 @@ void XFN(draw)(u32 prim, const gx_vtx* v, u32 n)
 	if (!n)
 		return;
 	decode();
+	xn = n;
+#if XF_FAST_TU && defined(__ARM_NEON)
+	if (d.v4)
+	{
+		stale_n(v, n);
+		if (d.ortho)
+			xf_vertex4<true>(v, n, xbuf);
+		else
+			xf_vertex4<false>(v, n, xbuf);
+		xf_assemble(prim, xbuf, n);
+		return;
+	}
+#endif
 	gx_vtx t;
+	if (!d.fill)
+	{
+		stale_n(v, n);
+		for (u32 i = 0; i < n; i++)
+			xf_vertex(&v[i], &xbuf[i]);
+		xf_assemble(prim, xbuf, n);
+		return;
+	}
 	for (u32 i = 0; i < n; i++)
 	{
 		const gx_vtx* s = stale(&v[i], &t);

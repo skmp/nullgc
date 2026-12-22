@@ -50,18 +50,6 @@ static INLINE u32 clip_dis()
 	return gx_xf_reg(XF_CLIP_DISABLE) & 3;
 }
 
-//clip planes , in the order they're applied
-enum
-{
-	CP_FAR,
-	CP_NEAR,
-	CP_LEFT,
-	CP_RIGHT,
-	CP_TOP,
-	CP_BOTTOM,
-	CP_N
-};
-
 //signed distance , inside >= 0 (far : > 0)
 static f32 pdist(const f32* a, u32 p)
 {

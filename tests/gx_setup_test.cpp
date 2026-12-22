@@ -607,6 +607,79 @@ static void t_fog()
 	CHECK_EQ(bad, 0);
 }
 
+#define T_BITS 0x814EFE12C7F40AFCull
+//every bit of 200000 random triangles' setup : the hash is of the plain integer code , before any host simd
+static u32 rs_;
+static u32 rn(u32 n)
+{
+	rs_ = rs_ * 1664525 + 1013904223;
+	return (u32)(((u64)rs_ * n) >> 32);
+}
+static f32 rf(f32 lo, f32 hi)
+{
+	return lo + (hi - lo) * (f32)rn(1 << 24) / 16777216.0f;
+}
+static void t_bits()
+{
+	u64 h = 0xCBF29CE484222325ull;
+	u32 drawn = 0;
+	rs_ = 1;
+	for (u32 n = 0; n < 200000; n++)
+	{
+		if (n % 64 == 0)
+		{
+			u32 nt = rn(9), nc = rn(3), sc = rn(3) ? 1024 : 65536;
+			st(nt, nc, 1 + rn(sc));
+		}
+		gx_tri t;
+		gx_prim p;
+		memset(&t, 0, sizeof(t));
+		u32 sz = 1 + rn(rn(4) ? 600 : 16000), m = rn(32);
+		s32 bx = 342 * 12 + (s32)rn(7000), by = 342 * 12 + (s32)rn(5500);
+		for (u32 k = 0; k < 3; k++)
+		{
+			gx_svtx* v = &t.v[k];
+			s32 x = bx + (s32)rn(sz) - (s32)(sz / 2), y = by + (s32)rn(sz) - (s32)(sz / 2);
+			v->x = x < 0 ? 0 : x > GX_SU_MAX ? GX_SU_MAX
+			                                 : x;
+			v->y = y < 0 ? 0 : y > GX_SU_MAX ? GX_SU_MAX
+			                                 : y;
+			v->z = m & 1 && k ? t.v[0].z : rf(-1e5f, 17e6f);
+			v->w = m & 2 ? 1 : rf(0.01f, rn(2) ? 4 : 4000.0f);
+			for (u32 c = 0; c < 8; c++)
+				v->clr[c >> 2][c & 3] = (c & 3) == 3 && m & 4 ? 255 : rf(-20, 280);
+			for (u32 i = 0; i < 8; i++)
+			{
+				f32 r = rn(4) ? 4 : 5000.0f;
+				v->tex[i][0] = m & 8 && i & 1 ? 0 : rf(-r, r);
+				v->tex[i][1] = m & 8 && i & 1 ? 0 : rf(-r, r);
+				v->tex[i][2] = m & 16 ? 1 : rf(-0.1f, 3);
+			}
+		}
+		if (rn(100) == 0)
+		{
+			static const u32 odd[6] = { 0x7FC00000, 0x7F800000, 0xFF800000, 0x00000001, 0x80000000, 0x4F800000 };
+			for (u32 k = 0; k < 6; k++)
+				memcpy(&t.v[k % 3].clr[k & 1][k >> 1], &odd[k], 4);
+			memcpy(&t.v[1].z, &odd[rn(6)], 4);
+			memcpy(&t.v[2].tex[0][0], &odd[rn(6)], 4);
+		}
+		if (!gx_prim_setup(&R, &t, &p))
+			continue;
+		drawn++;
+		u32 w[GX_PRIM_WORDS];
+		memcpy(w, &p, sizeof(w));
+		for (u32 i = 0; i < GX_PRIM_WORDS; i++)
+			h = (h ^ w[i]) * 0x100000001B3ull;
+	}
+	CHECK(drawn > 100000);
+	if (h != T_BITS)
+	{
+		fails++;
+		printf("FAIL setup bits : %08X%08X , %u drawn\n", (u32)(h >> 32), (u32)h, drawn);
+	}
+}
+
 static int gx_setup_tests()
 {
 	fails = 0;
@@ -617,6 +690,7 @@ static int gx_setup_tests()
 	t_wrap();
 	t_divide();
 	t_limits();
+	t_bits();
 	t_fog();
 	return fails;
 }

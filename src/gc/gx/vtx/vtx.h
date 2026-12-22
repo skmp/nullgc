@@ -87,6 +87,9 @@ struct vtx_plan
 
 void vtx_plan_build(vtx_plan* p, const u32* key);
 vtx_load_fn vtx_load_generic;
+//the loader for p : a fused one (all direct , f32 position (3) , f32 normal (3) , rgba8 color 0 , f32 texcoords (2) , 0-2)
+//or the generic
+vtx_load_fn* vtx_load_pick(const vtx_plan* p);
 
 //counters (gx thread , tests read them after gx_sync)
 struct vtx_stats_t

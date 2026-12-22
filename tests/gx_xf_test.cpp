@@ -10,8 +10,10 @@
 #include "gc/gx/backend.h"
 #include "gc/gx/xf/xf.h"
 #include "gc/gx/xf/xf_lu.h"
+#include "gc/gc_config.h"
 #include <math.h>
 #include <vector>
+#include <algorithm>
 
 static int fails;
 #define CHECK GXT_CHECK
@@ -1051,6 +1053,143 @@ static void t_line_point()
 	CHECK_EQ(cap.size(), 0);
 }
 
+//--xf-fast (neon on arm) vs the hw's arithmetic , random states : the same triangles , near the same values . what
+//sits on a clip plane or has next to no area can go either way , a few draws
+static u32 fr_ = 1;
+static f32 fr(f32 lo, f32 hi)
+{
+	fr_ = fr_ * 1664525 + 1013904223;
+	return lo + (hi - lo) * (f32)(fr_ >> 8) / 16777216.0f;
+}
+static u32 fn(u32 n)
+{
+	return (u32)fr(0, (f32)n - 0.001f);
+}
+static void t_fast()
+{
+	u32 odd = 0, tris = 0, clipped = 0, badc = 0, bad[4] = {};
+	f32 worst[4] = {};
+	bool was = gc_cfg.xf_fast;
+	for (u32 n = 0; n < 1500; n++)
+	{
+		base();
+		bool pe = fn(3) != 0;
+		if (pe)
+			persp();
+		u32 pn = fn(3) * 3, tn = 30 + fn(4) * 3;
+		for (u32 r = 0; r < 3; r++)
+		{
+			xf_f((pn + r) * 4, { fr(-1, 1), fr(-1, 1), fr(-1, 1), r == 2 && pe ? fr(-3, -1.5f) : fr(-0.3f, 0.3f) });
+			xf_f((tn + r) * 4, { fr(-2, 2), fr(-2, 2), fr(-2, 2), r == 2 ? fr(4, 6) : fr(-1, 1) });
+			xf_f(XF_POST_MTX + (6 + r) * 4, { fr(-1, 1), fr(-1, 1), fr(-1, 1), r == 2 ? 9.0f : fr(-1, 1) });
+			xf_f(XF_POST_MTX + (61 + r) * 4, { r == 0 ? 1.0f : 0, r == 1 ? 1.0f : 0, r == 2 ? 1.0f : 0, 0 });
+			xf_f(XF_NRM_MTX + (pn + r) * 3, { fr(-1, 1), fr(-1, 1), fr(-1, 1) });
+		}
+		xf_u(XF_MATIDX_A, pn | tn << 6 | tn << 12 | tn << 18 | tn << 24);
+		xf_u(XF_MATIDX_B, 0);
+		for (u32 i = 0; i < 8; i++)
+		{
+			u32 b = XF_LIGHTS + i * 16;
+			xf_u(b + 3, fn(65536) << 16 | fn(65536));
+			xf_f(b + 4, { fr(-0.5f, 1), fr(-1, 2), fr(0, 2), fr(0.5f, 2), fr(0, 1), fr(0, 1) });
+			xf_f(b + 10, { fr(-5, 5), fr(-5, 5), fr(-5, 5), fr(-1, 1), fr(-1, 1), fr(-1, 1) });
+		}
+		u32 nc = fn(3), nt = fn(5);
+		xf_u(XF_NUM_COLORS, nc);
+		for (u32 c = 0; c < 2; c++)
+		{
+			xf_u(XF_COLOR_CTRL0 + c, fn(0x8000));
+			xf_u(XF_ALPHA_CTRL0 + c, fn(0x8000));
+			xf_u(XF_AMBIENT0 + c, fn(65536) << 16 | fn(65536));
+			xf_u(XF_MATERIAL0 + c, fn(65536) << 16 | fn(65536));
+		}
+		xf_u(XF_NUM_TEXGENS, nt);
+		xf_u(XF_DUALTEX, fn(3) != 0);
+		for (u32 i = 0; i < nt; i++)
+		{
+			u32 ty = fn(5), row = fn(13);
+			xf_u(XF_TEXGEN + i, ty == 2 || ty == 3 ? ty << 4 | 2 << 7 : row << 7 | fn(4) << 1);
+			xf_u(XF_POST + i, fn(2) ? 61 : 6 | fn(2) << 8);
+		}
+		gxt_bp(BP_GENMODE, fn(3) << 14);
+		gxt_flush();
+		std::vector<gx_vtx> v;
+		u32 nv = 3 + fn(21);
+		for (u32 k = 0; k < nv; k++)
+		{
+			gx_vtx x = vx(fr(-0.5f, 0.5f), fr(-0.5f, 0.5f), fr(-0.3f, 0.3f));
+			for (u32 j = 0; j < 3; j++)
+			{
+				x.nrm[j] = fr(-1, 1);
+				x.bin[j] = fr(-1, 1);
+				x.tan[j] = fr(-1, 1);
+			}
+			for (u32 j = 0; j < 8; j++)
+			{
+				x.clr[j >> 2][j & 3] = (u8)fn(256);
+				x.tex[j][0] = fr(-2, 2);
+				x.tex[j][1] = fr(-2, 2);
+			}
+			v.push_back(x);
+		}
+		u32 prim = fn(3) == 0 ? GX_PRIM_TRIS : fn(2) ? GX_PRIM_STRIP
+		                                             : GX_PRIM_FAN;
+		std::vector<gx_tri> r[2];
+		u64 c0 = gx_stats.tris_clip;
+		for (u32 f = 0; f < 2; f++)
+		{
+			xf_term();
+			gc_cfg.xf_fast = f;
+			xf_init();
+			draw(prim, v);
+			r[f] = cap;
+		}
+		if (r[0].size() != r[1].size())
+		{
+			odd++;
+			continue;
+		}
+		//a clipped polygon can start at another vertex (one on a plane , by a rounding) : its area then
+		if (gx_stats.tris_clip != c0)
+		{
+			f64 s[2] = {};
+			for (u32 f = 0; f < 2; f++)
+				for (const gx_tri& t : r[f])
+					s[f] += (f64)std::abs(area(t));
+			clipped++;
+			badc += fabs(s[0] - s[1]) > 2000 + s[0] * 1e-3;
+			continue;
+		}
+		tris += (u32)r[0].size();
+		for (u32 i = 0; i < r[0].size(); i++)
+			for (u32 k = 0; k < 3; k++)
+			{
+				const gx_svtx &a = r[0][i].v[k], &b = r[1][i].v[k];
+				f32 e[4] = { (f32)std::max(abs(a.x - b.x), abs(a.y - b.y)), 0, 0, fabsf(a.z - b.z) };
+				for (u32 j = 0; j < nc * 4; j++)
+					e[1] = std::max(e[1], fabsf(a.clr[j >> 2][j & 3] - b.clr[j >> 2][j & 3]));
+				for (u32 j = 0; j < nt * 3; j++)
+				{
+					f32 g = a.tex[j / 3][j % 3], q = fabsf(g - b.tex[j / 3][j % 3]) / (fabsf(g) + 1);
+					e[2] = std::max(e[2], q == q ? q : 1e9f);
+				}
+				static const f32 lim[4] = { 1, 6, 0.008f, 64 };//texcoords : the hw normalizes w/ a 12 bit table
+				for (u32 j = 0; j < 4; j++)
+				{
+					worst[j] = std::max(worst[j], e[j]);
+					bad[j] += !(e[j] <= lim[j]);
+				}
+			}
+	}
+	xf_term();
+	gc_cfg.xf_fast = was;
+	xf_init();
+	printf("gx_xf fast : %u tris , %u draws w/ other counts , %u clipped (%u off) , over the limit : su %u color %u tex %u z %u , worst %g %g %g %g\n", tris, odd, clipped, badc, bad[0], bad[1], bad[2], bad[3], worst[0], worst[1], worst[2], worst[3]);
+	CHECK(tris > 3000 && odd < 15 && clipped > 100 && badc < 10);
+	for (u32 j = 0; j < 4; j++)
+		CHECK(bad[j] * 500 <= tris);
+}
+
 static int gx_xf_tests()
 {
 	fails = 0;
@@ -1071,6 +1210,7 @@ static int gx_xf_tests()
 	t_clip_dis();
 	t_stale();
 	t_xf_pairs();
+	t_fast();
 	gxt_mode(true);
 	return fails;
 }

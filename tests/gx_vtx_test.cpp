@@ -627,9 +627,41 @@ static void t_fifo()
 	CHECK_EQ(gx_cpr.vat[3][0], POS(1, GX_F_S16, 4) | CLR(0, 1, GX_C_RGBA8888) | DEQ);
 }
 
+//the fused loaders vs the generic one , every one of them , at any alignment of the stream
+static void t_fused()
+{
+	u32 fused = 0;
+	for (u32 c = 0; c < 12; c++)
+		for (u32 al = 0; al < 4; al++)
+		{
+			u32 nrm = c & 1, clr = c >> 1 & 1, nt = c >> 2;
+			fmt(GX_VA_DIRECT << 9 | (nrm ? GX_VA_DIRECT << 11 : 0) | (clr ? GX_VA_DIRECT << 13 : 0), nt == 2 ? 5 : nt, POS(1, GX_F_F32, 3) | NRM(0, GX_F_F32) | CLR(0, 1, GX_C_RGBA8888) | TEX0(1, GX_F_F32, 2), 1 | GX_F_F32 << 1, 0);
+			vtx_plan p;
+			u32 key[5] = { gx_cpr.vcd[0], gx_cpr.vcd[1], gx_cpr.vat[0][0], gx_cpr.vat[0][1], gx_cpr.vat[0][2] };
+			vtx_plan_build(&p, key);
+			fused += p.load != vtx_load_generic;
+			CHECK_EQ(p.size, 12 + nrm * 12 + clr * 4 + nt * 8);
+			for (u32 i = 0; i < 5 * p.size + 8; i++)
+				g_w8(SPA + i, (u8)(i * 151 + c * 7 + (i >> 3)));
+			static gx_vtx a[5], b[5];
+			memset(a, 0xCD, sizeof(a));
+			memset(b, 0xAB, sizeof(b));
+			vtx_begin(0);
+			gx_stream s, t;
+			s.init_ram(SPA + al, 5 * p.size);
+			t = s;
+			p.load(&p, &s, 5, a);
+			vtx_load_generic(&p, &t, 5, b);
+			CHECK(s.p == t.p);
+			CHECK(!memcmp(a, b, sizeof(a)));
+		}
+	CHECK_EQ(fused, 48);
+}
+
 static int test_gx_vtx()
 {
 	fails = 0;
+	t_fused();
 	gxt_mode(true);
 	memset(&gx_cpr, 0, sizeof(gx_cpr));
 	t_pos();

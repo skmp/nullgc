@@ -7,6 +7,7 @@
 bool xf_x_init();
 void xf_x_reset();
 void xf_x_fifo_reset();
+void xf_x_changed(u32 addr, u32 n);
 void xf_x_term();
 void xf_x_draw(u32 prim, const gx_vtx* v, u32 n);
 
@@ -15,6 +16,8 @@ static bool fast;
 bool xf_init()
 {
 	fast = gc_cfg.xf_fast;
+	xf_f_changed(XF_LIGHTS, 1);
+	xf_x_changed(XF_LIGHTS, 1);
 	return fast ? xf_f_init() : xf_x_init();
 }
 
@@ -42,9 +45,13 @@ void xf_term()
 		xf_x_term();
 }
 
-//the state is decoded at each draw , nothing cached
+//the state is decoded at each draw , but for the lights
 void xf_changed(u32 addr, u32 n)
 {
+	if (fast)
+		xf_f_changed(addr, n);
+	else
+		xf_x_changed(addr, n);
 }
 
 void xf_draw(u32 prim, const gx_vtx* v, u32 n)

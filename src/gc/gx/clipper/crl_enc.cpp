@@ -358,7 +358,7 @@ void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu)
 	}
 	u32 m = 0, w = 0, r = 0;
 	for (u32 i = 0; i < n; i++)
-		if (gx_prim_setup(&rs, &t[i], &e_tmp[m]))
+		if (gx_prim_setup(&rs, &t[i], &e_tmp[m], false))
 		{
 			w += prim_words(&e_tmp[m]);
 			r += prim_tiles(&e_tmp[m]);
