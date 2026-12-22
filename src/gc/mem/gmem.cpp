@@ -14,7 +14,7 @@ static size_t ctx_span()
 	return (GC_CTX_SIZE + ps - 1) & ~(ps - 1);
 }
 
-//le : [window/ram ... ram_top) [context) , base=ram_top-4
+//le : [guard][window/ram ... ram_top) [context) , base=ram_top-4
 //be : [context) [base=ram ... window)
 bool gmem_init()
 {
@@ -22,8 +22,9 @@ bool gmem_init()
 	gmem_window = false;
 
 #if NGC_FASTMEM_WINDOW
-	//whole 512mb physical space , only ram + context are committed , the rest stays PROT_NONE
-	gmem_block_size = GMEM_WINDOW_SIZE + ctx;
+	//whole physical space (GMEM_WINDOW_SIZE) + a guard below it , only ram + context are committed , the rest stays
+	//PROT_NONE
+	gmem_block_size = GMEM_GUARD + (size_t)GMEM_WINDOW_SIZE + ctx;
 	gmem_block = (u8*)plat_vmem_reserve(gmem_block_size);
 	if (gmem_block)
 	{
@@ -31,7 +32,7 @@ bool gmem_init()
 		u8* commit = gmem_block;
 		mem_base = gmem_block + ctx;
 #else
-		u8* ram_top = gmem_block + GMEM_WINDOW_SIZE;
+		u8* ram_top = gmem_block + GMEM_GUARD + GMEM_WINDOW_SIZE;
 		u8* commit = ram_top - RAM_SIZE;
 		mem_base = ram_top - 4;
 #endif
@@ -77,6 +78,11 @@ void gmem_term()
 bool gmem_has_window()
 {
 	return gmem_window;
+}
+
+u32 gmem_window_size()
+{
+	return gmem_window ? (u32)GMEM_WINDOW_SIZE : 0;
 }
 
 //code pages (cpu thread writes , any thread reads) , dirty code pages (any thread sets , cpu thread drains)
@@ -163,6 +169,11 @@ void gmem_views(u8* uc_lo)
 	gmem_uc = uc_lo ? uc_lo - gmem_ram_lo() : 0;
 	cm_fast = gmem_uc ? 0x11 : 0x51;
 	__atomic_store_n(&gmem_fast, gmem_cm_n ? 0 : cm_fast, __ATOMIC_RELAXED);
+}
+
+bool gmem_two_views()
+{
+	return cm_fast != 0x51;
 }
 
 void gmem_uc_barrier()

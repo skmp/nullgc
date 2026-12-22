@@ -6,6 +6,7 @@
 #include "passes.h"
 #include "region.h"
 #include "idle.h"
+#include "jit_hint.h"
 #include "jit.h"
 #include "rt.h"
 #include "ra.h"
@@ -213,6 +214,7 @@ static bool jit_cpu_init()
 		ngc_log("jit: lockstep against the interpreter");
 	}
 	nj_clear();
+	hint_clear();
 	nfr = 0;
 	ngc_log("jit init (%s)", jit_host().name);
 	return true;
@@ -244,7 +246,9 @@ static void jit_cpu_term()
 static void jit_cpu_reset(u32 reset_vector)
 {
 	int_cpu_reset(reset_vector);
+	hint_clear();
 	jit_flush_all_blocks();
+	hint_clear();
 	irint_cache_drop();
 }
 

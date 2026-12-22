@@ -8,7 +8,7 @@ add_test(NAME ngc_unit COMMAND ngc_unit)
 set_tests_properties(ngc_unit PROPERTIES LABELS unit)
 #the dynarec (src/gc/jit) : nir core , the op / sequence / program differential fuzz (interpreter vs lift + irint) of the
 #int/br/ls lifters , then the cpu core tests and the whole runner again on --cpu irint
-add_test(NAME jit_fuzz COMMAND ngc_unit nir jit_fuzz jit_int jit_brls jit_ssa)
+add_test(NAME jit_fuzz COMMAND ngc_unit nir jit_fuzz jit_int jit_brls jit_ssa jit_fp)
 set_tests_properties(jit_fuzz PROPERTIES LABELS "unit;jit")
 add_test(NAME ngc_unit_irint COMMAND ngc_unit --cpu irint)
 set_tests_properties(ngc_unit_irint PROPERTIES LABELS "unit;jit;irint")
@@ -18,8 +18,8 @@ set_tests_properties(ngc_unit_irint PROPERTIES LABELS "unit;jit;irint")
 add_test(NAME jit_p2 COMMAND ngc_unit jit_core jit_ra jit_x64 jit_rt)
 #a region that falls back to irint (a compile failure : 'jit : N x <reason>' at exit) fails them
 set_tests_properties(jit_p2 PROPERTIES LABELS "unit;jit" FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ")
-#P4 (docs/dynarec/A32.md) : the A32 encoder / kA32 / its rows , select / emit , the runtime , every host
-add_test(NAME jit_p4 COMMAND ngc_unit jit_a32 jit_a32_sel jit_rt)
+#P4 (docs/dynarec/A32.md) : the A32 encoder / kA32 / its rows , select / emit , the runtime , fastmem , every host
+add_test(NAME jit_p4 COMMAND ngc_unit jit_a32 jit_a32_sel jit_rt jit_fm)
 set_tests_properties(jit_p4 PROPERTIES LABELS "unit;jit" FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ")
 if(NGC_JIT_RT)
 	add_test(NAME ngc_unit_jit COMMAND ngc_unit --cpu jit)

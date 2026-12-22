@@ -179,6 +179,14 @@ static void t_window()
 		if (!ok || strncmp(pr, "---", 3) != 0)
 			printf("  window pa %08X : %s\n", none_pa[i], ok ? pr : "unmapped");
 	}
+	CHECK(gmem_window_size() == GMEM_WINDOW_SIZE);
+#if !HOST_BIG_ENDIAN
+	//the guard under the window (an 8 byte access at its last pa reaches 7 bytes past it) , and no pa of the window
+	//reaches the context (fastmem's ea fold : any pa < GMEM_WINDOW_SIZE)
+	CHECK(map_perms(win_byte(GMEM_WINDOW_SIZE - 1) - 8, pr) && strncmp(pr, "---", 3) == 0);
+	CHECK(map_perms(win_byte(GMEM_WINDOW_SIZE - 1) - GMEM_GUARD + 8, pr) && strncmp(pr, "---", 3) == 0);
+	CHECK(win_byte(0) < (u8*)gc_ctx());
+#endif
 #endif
 #else
 	CHECK(!gmem_has_window());

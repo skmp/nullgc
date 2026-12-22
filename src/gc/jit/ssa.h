@@ -35,6 +35,10 @@ void ssa_sync(lctx& L);
 void ssa_forget(lctx& L);
 void ssa_term(lctx& L, u32 op);
 void ssa_end(lctx& L);
+//---- fp ----
+//slot s into the context now if it is written and not stored yet in the current block (an fp commit's cold path runs
+//the interpreter on the operands it reads)
+void ssa_flush_slot(lctx& L, u32 s);
 //stats (tests) : phis made , trivial ones removed , live in loads , loads after helpers for successors
 struct ssa_stats
 {
