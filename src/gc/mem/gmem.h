@@ -130,6 +130,8 @@ static INLINE void gmem_dirty(u32 pa, u32 len)
 }
 //dynarec , cpu thread : pages [pa , pa+len) hold translated code / no page does
 void gmem_code_mark(u32 pa, u32 len);
+//a page of [pa , pa+len) (ram) has translated code
+bool gmem_code_in(u32 pa, u32 len);
 void gmem_code_clear();
 //true if a code page got dirty since the last drain
 bool gmem_dirty_pending();

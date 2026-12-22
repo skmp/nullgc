@@ -8,6 +8,7 @@ struct gc_config
 	//video (host/video_out)
 	u32 frames;//--frames N : stop after N presented vi fields , 0 = run
 	s64 dump_frame;//--dump-frame N file.ppm : field N (0 based) as a ppm , -1 = off
+	u32 disc_speed;//--disc-speed N : the drive N times faster than the real one , 0 / 1 = real
 	u32 speed_log;//--speed-log S : a speed line every S seconds (video_out) , 0 = off
 	const char* dump_file;
 	bool frame_crc;//--frame-crc : "vi: field N crc 0x........" per presented field

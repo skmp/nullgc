@@ -3,6 +3,9 @@
 #include "exceptions.h"
 
 static u64 dec_ev;
+#if UINTPTR_MAX == 0xFFFFFFFFu
+u64 tb_near_cyc, tb_near_tick;
+#endif
 
 u64 tb_read()
 {

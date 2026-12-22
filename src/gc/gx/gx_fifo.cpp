@@ -59,6 +59,9 @@ static u32 fp;//fetch pointer , rd rounded up to a line , up to wptr when stalle
 static u32 pend;//bytes fetched , not yet taken off sh.dist
 static u32 xmoved;//bytes executed since the last publish
 static bool draw_flag;
+//cpu thread : gx_poll saw the consumer idle w/ nothing it could run , only the cpu's own writes below change that
+//(they clear it)
+static bool quiet;
 
 static bool warn_ring, warn_ovf, warn_rptr;
 
@@ -426,6 +429,7 @@ static u32 gx_thread(void* param)
 
 void gx_start()
 {
+	quiet = false;
 	if (gx_running || gx_inline)
 		return;
 	st(&sh.stop, 0);
@@ -442,6 +446,7 @@ void gx_start()
 
 void gx_stop()
 {
+	quiet = false;
 	if (!gx_running)
 		return;
 	plat_mutex_lock(gx_mtx);
@@ -502,6 +507,7 @@ static void idle_wait();
 
 void gx_fifo_written()
 {
+	quiet = false;
 	if (!(sh.cr & CP_CR_LINK))
 		return;
 	if (!sh.size)
@@ -594,6 +600,7 @@ static void idle_wait()
 //it runs what it can first (the change applies after everything already sent , as inline)
 void gx_park()
 {
+	quiet = false;
 	if (!gx_running)
 		return;
 	idle_wait();
@@ -602,6 +609,7 @@ void gx_park()
 
 void gx_unpark()
 {
+	quiet = false;
 	if (!gx_running)
 	{
 		if (gx_inline)
@@ -617,6 +625,7 @@ void gx_unpark()
 
 void gx_cfg_changed(u32 ptr)
 {
+	quiet = false;
 	cp_state* c = &gc_ctx()->cp;
 	u32 bp_old = sh.bp;
 	sh.base = c->fifo[CP_F_BASE] & FIFO_ADDR;
@@ -649,6 +658,7 @@ void gx_cfg_changed(u32 ptr)
 
 void gx_cp_clear(u16 bits)
 {
+	quiet = false;
 	u32 b = 0;
 	if (bits & CP_SR_OVF)
 		b |= GXS_OVF;
@@ -668,12 +678,16 @@ void gx_cp_clear(u16 bits)
 //the draw dones done by then go to the pe (its finish latency starts here)
 void gx_poll()
 {
-	if (gx_inline)
-		gx_drain();
-	else if (gx_running && (can_run() || ld_sc(&sh.busy)))
+	if (!quiet)
 	{
-		idle_wait();
-		plat_mutex_unlock(gx_mtx);
+		if (gx_inline)
+			gx_drain();
+		else if (gx_running && (can_run() || ld_sc(&sh.busy)))
+		{
+			idle_wait();
+			plat_mutex_unlock(gx_mtx);
+		}
+		quiet = gx_running;
 	}
 	pe_sync();
 }
@@ -696,6 +710,7 @@ void gx_sync()
 
 void gx_fifo_abort()
 {
+	quiet = false;
 	gx_park();
 	gx_cp_abort();
 	draw_flag = false;
@@ -788,6 +803,7 @@ bool gx_init()
 //the consumer is stopped (gc_reset)
 void gx_reset()
 {
+	quiet = false;
 	memset(&sh, 0, sizeof(sh));
 	rd = fp = 0;
 	pend = xmoved = 0;

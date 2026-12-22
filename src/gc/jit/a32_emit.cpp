@@ -315,8 +315,9 @@ static u32 node_max(u32 op)
 		return 8;
 	case OP_h_const:
 		return 8;
-	case OP_h_gblk:
 	case OP_h_interp:
+		return RT_A32_INTERP_MAX;
+	case OP_h_gblk:
 	case OP_h_exit:
 	case OP_h_exit_npc:
 	case OP_h_exit_ind:
