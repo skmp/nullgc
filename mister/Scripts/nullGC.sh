@@ -218,6 +218,9 @@ DISC_OPT = Option("Disc Speed", "DiscSpeed",
                   [("16", "Fast"), ("1", "Real")], "16")
 GX_OPT = Option("GX Thread", "GxThread",
                 [("threaded", "Threaded"), ("inline", "Inline")], "threaded")
+# threaded : the interrupt checks wait for the gx thread or not (nullGC --gx-sync)
+GXS_OPT = Option("GX Sync", "GxSync",
+                 [("relaxed", "Relaxed"), ("strict", "Strict")], "relaxed")
 PADS_OPT = Option("Controllers", "Pads",
                   [("auto", "Auto (mapped ports)"), ("1", "1"), ("2", "2"),
                    ("3", "3"), ("4", "4")], "auto")
@@ -230,7 +233,7 @@ CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
                            [("base", "Normal"), ("oc", "Overclock")], "base")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
-ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, DISC_OPT, GX_OPT,
+ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, DISC_OPT, GX_OPT, GXS_OPT,
                PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, STATS_OPT]
@@ -1871,7 +1874,8 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     rows = [("launch",)] if launch else []
     rows += [("back",), ("header", "nullGC"), ("opt", CPU_OPT),
              ("opt", IDLE_OPT), ("opt", FP_OPT), ("opt", SMC_OPT),
-             ("opt", DISC_OPT), ("opt", GX_OPT), ("header", "Controllers"), ("opt", PADS_OPT)]
+             ("opt", DISC_OPT), ("opt", GX_OPT), ("opt", GXS_OPT),
+             ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
@@ -2288,6 +2292,8 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if CPU_OPT.current(view) == "jit":
         cmd += ["--smc", SMC_OPT.current(view)]
     cmd += ["--disc-speed", DISC_OPT.current(view)]
+    if GX_OPT.current(view) == "threaded":
+        cmd += ["--gx-sync", GXS_OPT.current(view)]
     # window is nullGC's default on the board when mem_wc.ko can (else it
     # says why and mirrors)
     if GRAM_OPT.current(view) == "mirror":
