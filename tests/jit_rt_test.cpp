@@ -426,6 +426,36 @@ static void t_link()
 	c->gpr[3] = 0;
 	CHECK(rt_run(&ek) == RT_MISS && c->pc == PA && c->scyc == 1000 && c->gpr[3] == 0 && rt_st.stale == st + 1);
 	CHECK(rt_lookup(PA, c->mtag) == 0);
+	//--smc flush / none : no entry check , the old code runs on a plain store . flush : the icache flash invalidate
+	//retires what changed (and only that) , none : an inval over it (icbi , dma) does , nothing else
+	for (u32 k = 0; k < 2; k++)
+	{
+		jit_smc = k ? SMC_NONE : SMC_FLUSH;
+		rt_flush();
+		jblock* s = mk_a();
+		b = mk_b(EK_STOPB);
+		CHECK(s && b);
+		if (!s || !b)
+			break;
+		start(PA, 1000, 5000);
+		CHECK(rt_run(&ek) == RT_EXIT);
+		u32 was = g_r32(pa(PA) + 4);
+		g_w32(pa(PA) + 4, was ^ 1);
+		start(PA, 1000, 5000);
+		c->gpr[3] = 0;
+		CHECK(rt_run(&ek) == RT_EXIT && c->pc == PSTOP && c->gpr[3] == 3);
+		rt_icfi();
+		CHECK((rt_lookup(PA, c->mtag) == 0) == (k == 0) && rt_lookup(PB, c->mtag) == b);
+		if (k)
+			rt_inval(pa(PA), 32);
+		start(PA, 1000, 5000);
+		c->gpr[3] = 0;
+		CHECK(rt_run(&ek) == RT_MISS && c->pc == PA && c->gpr[3] == 0);
+		g_w32(pa(PA) + 4, was);
+	}
+	jit_smc = SMC_FULL;
+	rt_flush();
+	b = mk_b(EK_STOPB);
 	//indirect exits look the target up
 	const u32 w[] = { ADDI(3, 3, 1), B(PB - (PC + 4)) };
 	CHECK(begin(PC, w, 2));

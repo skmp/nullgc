@@ -86,7 +86,9 @@ static void disp(rt_bld& b, u32 kind, u32 rem)
 {
 	dc_add(b.cb, AD_ADD, rem);
 	a_movk(b.cb, A_R0, kind);
-	a_b(b.cb, (u64)(uintptr_t)rt.s_disp);
+	//what go() handles itself doesn't look up
+	bool c = kind == EK_STOPB || kind == EK_PRECOND || kind == EK_IDLE;
+	a_b(b.cb, (u64)(uintptr_t)(c ? rt.s_disp : rt.s_dispf));
 	b.nexit++;
 }
 
@@ -133,8 +135,35 @@ void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem)
 void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
 {
 	rt_rec* r = rt_rec_interp(b, gi, rem);
-	if (r)
-		call(b, OP_interp, *r);
+	if (!r)
+		return;
+	u32 fd = 0;
+	bool ee = r->gop == gisa::GOP_mtmsr;
+	if (ee)
+	{
+		//the os' interrupt disable , and a restore to the same : only ee moves and it ends 0 , or nothing does . msr
+		//and npc are all msr_write leaves then (the mode tag has no ee , pr 0 : no privilege trap)
+		cbuf& c = b.cb;
+		a_ldr(c, A_R0, A32_BASE, CX(gpr) + 4 * ((r->word >> 21) & 31));
+		a_ldr(c, A_R1, A32_BASE, CX(msr));
+		a_eor(c, A_R2, A_R0, a_reg(A_R1));
+		a_bic(c, A_R3, A_R2, a_imm(0x8000));
+		//ee rises : r2 & r0 & 0x8000
+		a_and(c, A_R2, A_R2, a_reg(A_R0));
+		a_and(c, A_R2, A_R2, a_imm(0x8000));
+		a_orr(c, A_R3, A_R3, a_reg(A_R2));
+		a_and(c, A_R2, A_R0, a_imm(0x4000));
+		a_dp_r(c, AD_ORR, 1, A_R3, A_R3, A_R2, AS_LSL, 0);
+		u32 slow = a_b_fwd(c, AC_NE);
+		a_movk(c, A_R2, r->gpc + 4);
+		a_str(c, A_R0, A32_BASE, CX(msr));
+		a_str(c, A_R2, A32_BASE, CX(npc));
+		fd = a_b_fwd(c);
+		a_bind(c, slow);
+	}
+	call(b, OP_interp, *r);
+	if (ee)
+		a_bind(b.cb, fd);
 }
 
 //---- fastmem ----
@@ -269,6 +298,23 @@ void rt_host_stubs()
 	rt_a32_call_c(c, (const void*)rt_c_disp);
 	rt_a32_ld_dc(c);
 	leave(c);
+	//the dispatch cache first (r0 : the kind , kept for s_disp) , every register is free at an exit
+	rt.s_dispf = here(c);
+	a_ldr(c, A_R1, A32_BASE, CX(pc));
+	a_ldr(c, A_R2, A32_BASE, CX(mtag) & ~3);
+	a_movk(c, A32_IP, (u32)(uintptr_t)&rt_dc.e[0]);
+	a_ubfx(c, A_R2, A_R2, (CX(mtag) & 3) * 8, 16);
+	a_ubfx(c, A_R3, A_R1, 2, 11);
+	a_ldr(c, A_R7, A32_IP, -4);
+	a_add(c, A_R3, A32_IP, a_reg(A_R3, AS_LSL, 4));
+	//ldm r3 , {r4-r6} : pc , mtag , code
+	a_ldm(c, A_R3, AM_IA, false, 0x70);
+	a_cmp(c, A_R7, a_imm(0));
+	a_cmp(c, A_R4, a_reg(A_R1), AC_EQ);
+	a_cmp(c, A_R5, a_reg(A_R2), AC_EQ);
+	a_str(c, A_R1, A32_BASE, CX(npc), AC_EQ);
+	a_bx(c, A_R6, AC_EQ);
+	a_b(c, (u64)(uintptr_t)rt.s_disp);
 	//a call record asked to leave (exception , smc) : C set pc , time , the kind (the site reloaded r10)
 	rt.s_cont = here(c);
 	rt_a32_call_c(c, (const void*)rt_c_cont);
@@ -329,20 +375,9 @@ static void adr_back(cbuf& c, u32 rd, u64 tgt)
 	a_sub(c, rd, rd, a_imm(n & 0xFFu));
 }
 
-void rt_host_entry(rt_bld& b)
+//the guest words from wd[w0] as compiled , else to stale
+static void check(cbuf& c, u32 w0, u32 n, u64 tab, u64 stale)
 {
-	cbuf& c = b.cb;
-	u32 w0 = b.wd0, n = rt.nwd - b.wd0;
-	//the table , udf up to the stale record (16 aligned entry after it)
-	u64 tab = cb_pc(c);
-	for (u32 i = 0; i < n; i++)
-		cb_u32(c, (u32)rt.wd[w0 + i]);
-	while ((c.len & 15) != 8)
-		a_udf(c);
-	u64 stale = cb_pc(c);
-	a_bl(c, (u64)(uintptr_t)rt.s_stale);
-	cb_u32(c, b.blk);
-	b.pre = c.len;
 	adr_back(c, A_LR, tab);
 	for (u32 i = 0; i < n;)
 	{
@@ -369,6 +404,30 @@ void rt_host_entry(rt_bld& b)
 			i += k;
 		}
 	}
+}
+
+void rt_host_entry(rt_bld& b)
+{
+	cbuf& c = b.cb;
+	u32 w0 = b.wd0, n = rt.nwd - b.wd0;
+	if (jit_smc != SMC_FULL)
+	{
+		while (c.len & 15)
+			a_udf(c);
+		b.pre = c.len;
+		return;
+	}
+	//the table , udf up to the stale record (16 aligned entry after it)
+	u64 tab = cb_pc(c);
+	for (u32 i = 0; i < n; i++)
+		cb_u32(c, (u32)rt.wd[w0 + i]);
+	while ((c.len & 15) != 8)
+		a_udf(c);
+	u64 stale = cb_pc(c);
+	a_bl(c, (u64)(uintptr_t)rt.s_stale);
+	cb_u32(c, b.blk);
+	b.pre = c.len;
+	check(c, w0, n, tab, stale);
 }
 
 //timeout tails : the caller's lr (allocatable) into the save area , bl stub_timeout ; .word gpc , smap

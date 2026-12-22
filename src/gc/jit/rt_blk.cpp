@@ -31,6 +31,13 @@ static u32 rd32(const u8* p)
 	return v;
 }
 
+alignas(16) rt_dcache rt_dc;
+void rt_dc_clear()
+{
+	for (u32 i = 0; i < RT_NDC; i++)
+		rt_dc.e[i].pc = 1;
+}
+
 jblock* rt_lookup(u32 pc, u32 mtag)
 {
 	if (!rt.ready)
@@ -108,6 +115,8 @@ void rt_retire(u32 bi)
 		return;
 	b.dead = 1;
 	rt_st.retired++;
+	if (rt_dc.e[(b.gpc >> 2) & (RT_NDC - 1)].blk == bi)
+		rt_dc.e[(b.gpc >> 2) & (RT_NDC - 1)].pc = 1;
 	for (u32* p = &rt.tab[b.pa >> 2]; *p; p = &rt.blk[*p - 1].next)
 		if (*p == bi + 1)
 		{
@@ -140,6 +149,9 @@ void rt_inval(u32 pa, u32 len)
 	if (!rt.ready || !rt.nblk || pa >= RAM_SIZE)
 		return;
 	u32 e = pa + len > RAM_SIZE ? RAM_SIZE : pa + len;
+	//every word a block was compiled from marked its page
+	if (!len || !gmem_code_in(pa, e - pa))
+		return;
 	u32 s = pa & ~3u;
 	s = s >= 4 * rt.maxng ? s - 4 * (rt.maxng - 1) : 0;
 	for (u32 a = s; a < e; a += 4)
@@ -155,8 +167,13 @@ void rt_inval(u32 pa, u32 len)
 
 void rt_icfi()
 {
-	//the entry checks keep blocks right , nothing to drop (libogc flash invalidates many times a frame)
 	rt_st.icfi++;
+	//full : the entry checks keep blocks right , nothing to drop (libogc flash invalidates many times a frame)
+	if (!rt.ready || jit_smc != SMC_FLUSH)
+		return;
+	for (u32 i = 0; i < rt.nblk; i++)
+		if (!rt.blk[i].dead && !rt_words_same(rt.blk[i], 0, rt.blk[i].ng))
+			rt_retire(i);
 }
 
 //---- the stubs' C side ----
@@ -181,6 +198,7 @@ static uintptr_t go(u32 ek)
 		rt_st.misses++;
 		return out(RT_MISS, ek);
 	}
+	rt_dc.e[(c->pc >> 2) & (RT_NDC - 1)] = { c->pc, c->mtag, (u32)(uintptr_t)t->code, (u32)(t - rt.blk) };
 	return (uintptr_t)t->code;
 }
 

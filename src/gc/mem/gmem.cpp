@@ -167,6 +167,14 @@ void gmem_code_mark(u32 pa, u32 len)
 	__atomic_store_n(&gmem_code_any, 1, __ATOMIC_RELAXED);
 }
 
+bool gmem_code_in(u32 pa, u32 len)
+{
+	for (u32 p = pa >> GMEM_PAGE_SHIFT; p <= (pa + len - 1) >> GMEM_PAGE_SHIFT; p++)
+		if (__atomic_load_n(&gmem_code[p >> 5], __ATOMIC_RELAXED) & (1u << (p & 31)))
+			return true;
+	return false;
+}
+
 void gmem_code_clear()
 {
 	__atomic_store_n(&gmem_code_any, 0, __ATOMIC_RELAXED);

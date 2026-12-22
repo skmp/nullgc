@@ -163,6 +163,8 @@ void rt_x64_interp(rt_bld& b, u32 gi, u32 rem);
 //body bytes . registers a site may touch : r0-r3 , r12 , lr , the flags , r10 (dc) . a stub (b.bad = 1) where rt
 //hasn't the A32 runtime
 #define RT_A32_SITE_MAX 48
+//rt_a32_interp : + mtmsr's inline path
+#define RT_A32_INTERP_MAX 96
 //h_gblk : cmp r10 , #0 ; ble <tail> ; sub r10 , r10 , #blen (the flags)
 void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm);
 //h_exit : [add r10 , r10 , #rem] ; bl s_link ; .word gpc ; .word kind | blk << 8
@@ -261,7 +263,7 @@ struct rt_glob
 	u64 dcref;
 	u32 reason, ek, pend;
 	//stubs (rt_x64.cpp / rt_a32.cpp)
-	u8 *s_enter, *s_toc, *s_link, *s_disp, *s_cont, *s_time, *s_stale;
+	u8 *s_enter, *s_toc, *s_link, *s_disp, *s_dispf, *s_cont, *s_time, *s_stale;
 	//x64 : veneers to the call records' C side (rt_c_ev , rt_c_evt , rt_c_call) , blocks out of their rel32 reach
 	//use them
 	u8* v_call[3];
@@ -293,6 +295,31 @@ struct rt_glob
 	u8* s_evall;
 };
 extern rt_glob rt;
+
+//--smc : when a block's guest words are looked at again (a store or a disc load over them) . full : at every entry .
+//flush : all of them once , when the guest drops its icache (hid0[icfi]) , entries cost nothing . none : never . icbi and
+//dma retire the changed blocks of their range in all three
+enum : u32
+{
+	SMC_NONE,
+	SMC_FLUSH,
+	SMC_FULL
+};
+extern u32 jit_smc;
+
+//the dispatch cache (A32 , s_dispf) : direct mapped by pc , what rt_lookup found last . filled by rt_c_disp , a
+//retired block's line and a flush clear it ; step (rt_step : no chaining) sits before it , the stub reads both
+#define RT_NDC 2048
+struct rt_dcache
+{
+	u32 pad[3], step;
+	struct
+	{
+		u32 pc, mtag, code, blk;//pc 1 : empty
+	} e[RT_NDC];
+};
+extern rt_dcache rt_dc;
+void rt_dc_clear();
 #define RT_MAXBLK (1u << 17)
 #define RT_MAXREC (1u << 20)
 #define RT_MAXLNK (1u << 18)

@@ -11,6 +11,7 @@
 #include "platform/plat.h"
 #include "gc/host/pad_evdev.h"
 #include "gc/jit/idle.h"
+#include "gc/jit/rt.h"
 #ifndef __PSL1GHT__
 #include <signal.h>
 #endif
@@ -47,6 +48,10 @@ static void usage()
 	printf("  --idle-skip off|normal|aggressive  irint / jit : an idle loop (loads , compares , a branch back) skips to the\n");
 	printf("                      next event (normal , the default) ; aggressive also jumps 1000 cycles a time\n");
 	printf("                      dependent iteration (vi position polls ..) , not interpreter exact\n");
+	printf("  --smc none|flush|full  jit : when a block checks that its guest code didn't change : never (icbi and disc\n");
+	printf("                      loads still drop the blocks they change) , after an icache flash invalidate (default , as\n");
+	printf("                      the hw) , at every entry (default w/ --test)\n");
+	printf("  --disc-speed N      the disc drive N times faster than the real one (1 , default , .. 1000)\n");
 	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped\n");
 	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted) ,\n");
 	printf("                      jit (x86-64 and armv7 (A32) hosts)\n");
@@ -195,6 +200,8 @@ int main(int argc, char* argv[])
 	//t&l : plain f32 by default on 32 bit arm (mister , rpi) , the hw's bits elsewhere and for --test (the hw tests
 	//check the hw's results) ; --xf-fast / --xf-exact say which
 	s32 xf = -1;
+	//--smc , -1 : not given
+	s32 smc = -1;
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -220,6 +227,18 @@ int main(int argc, char* argv[])
 			i++;
 			jit_idle_skip = strcmp(argv[i], "off") == 0 ? IDLE_OFF : strcmp(argv[i], "normal") == 0 ? IDLE_NORMAL
 			                                                                                        : IDLE_AGGR;
+		}
+		else if (strcmp(a, "--smc") == 0 && more && (strcmp(argv[i + 1], "none") == 0 || strcmp(argv[i + 1], "flush") == 0 || strcmp(argv[i + 1], "full") == 0))
+		{
+			i++;
+			smc = strcmp(argv[i], "none") == 0 ? SMC_NONE : strcmp(argv[i], "flush") == 0 ? SMC_FLUSH
+			                                                                              : SMC_FULL;
+		}
+		else if (strcmp(a, "--disc-speed") == 0 && more)
+		{
+			long n = atol(argv[++i]);
+			gc_cfg.disc_speed = n < 1 ? 1 : n > 1000 ? 1000
+			                                         : (u32)n;
 		}
 		else if (strcmp(a, "--speed-log") == 0 && more)
 			gc_cfg.speed_log = (u32)atoi(argv[++i]);
@@ -385,6 +404,8 @@ int main(int argc, char* argv[])
 		usage();
 		return 2;
 	}
+	jit_smc = smc >= 0 ? (u32)smc : test ? SMC_FULL
+	                                     : SMC_FLUSH;
 #if defined(__arm__)
 	cfg->xf_fast = xf < 0 ? !test : xf != 0;
 #else

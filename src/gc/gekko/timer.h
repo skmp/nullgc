@@ -23,9 +23,25 @@ static INLINE u64 tb_div12(u64 x)
 #endif
 }
 
+#if UINTPTR_MAX == 0xFFFFFFFFu
+//the last whole tick far enough back : a clock less than 2^32 cycles past it is one umull (the cpu thread's)
+extern u64 tb_near_cyc, tb_near_tick;
+#endif
 static INLINE u64 tb_ticks()
 {
+#if UINTPTR_MAX == 0xFFFFFFFFu
+	u64 now = sched_now(), past = now - tb_near_cyc;
+	if (__builtin_expect((u32)(past >> 32) != 0, 0))
+	{
+		//2^32 cycles on , or the clock went back
+		tb_near_tick = tb_div12(now);
+		tb_near_cyc = tb_near_tick * TB_DIV;
+		return tb_near_tick;
+	}
+	return tb_near_tick + (u32)(((u64)(u32)past * 0xAAAAAAABu) >> 35);
+#else
 	return tb_div12(sched_now());
+#endif
 }
 //64 bit tb , tbl/tbu are its halves
 u64 tb_read();

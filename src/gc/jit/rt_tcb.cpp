@@ -9,6 +9,8 @@
 
 rt_stats rt_st;
 
+u32 jit_smc = SMC_FULL;
+
 #if NGC_JIT_HOST
 #include <sys/mman.h>
 
@@ -160,6 +162,8 @@ bool rt_init()
 	rt.maxng = 1;
 	rt.rfl = 0;
 	rt.in_code = rt.flush_pend = rt.step = 0;
+	rt_dc.step = 0;
+	rt_dc_clear();
 	rt.refs = 1;
 	rt.ready = 1;
 	rt_st.tcb_used = rt.used;
@@ -231,6 +235,7 @@ void rt_flush()
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;
 	rt.nfm = 0;
 	rt.maxng = 1;
+	rt_dc_clear();
 	//the old code back to the trap
 	rt_tcb_trap(rt.stub_end, dirty);
 	rt.used = dirty = rt.stub_end;
@@ -297,8 +302,10 @@ u32 rt_step(u32* ek)
 	for (u32 i = 0; i < b->nexit; i++)
 		rt_unlink_site(rt.site[b->s0 + i]);
 	rt.step = 1;
+	rt_dc.step = 1;
 	u32 r = run(b, ek);
 	rt.step = 0;
+	rt_dc.step = 0;
 	return r;
 }
 

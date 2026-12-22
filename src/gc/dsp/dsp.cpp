@@ -103,6 +103,9 @@ static void ar_finish()
 	sched_cancel(dsp.ar_ev);
 	dsp.ar_ev = 0;
 	ar_copy(dsp.ar_job_mm, dsp.ar_job_ar, dsp.ar_job_cnt & 0x03FFFFE0, (dsp.ar_job_cnt >> 31) != 0);
+	//over translated code , maybe from a register access inside a block : out to the dispatcher , it drops the pages
+	if (gmem_dirty_pending())
+		sched_break();
 	dsp.ar_busy = 0;
 	//the count runs down to 0 , the direction bit stays
 	dsp.ar_cnt &= 0x80000000;
