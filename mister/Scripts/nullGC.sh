@@ -210,6 +210,9 @@ IDLE_OPT = Option("Idle Skip", "IdleSkip",
 SMC_OPT = Option("Code Checks", "Smc",
                  [("flush", "On Flush"), ("full", "Full"), ("none", "None")],
                  "flush")
+# the cpu's floating point (nullGC --fp)
+FP_OPT = Option("CPU Float", "Fp", [("fast", "Fast"), ("exact", "Exact")],
+                "fast")
 # times the real drive's speed (nullGC --disc-speed)
 DISC_OPT = Option("Disc Speed", "DiscSpeed",
                   [("16", "Fast"), ("1", "Real")], "16")
@@ -227,7 +230,8 @@ CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
                            [("base", "Normal"), ("oc", "Overclock")], "base")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
-ALL_OPTIONS = [CPU_OPT, IDLE_OPT, SMC_OPT, DISC_OPT, GX_OPT, PADS_OPT,
+ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, DISC_OPT, GX_OPT,
+               PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, STATS_OPT]
 
@@ -1866,7 +1870,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     game_scope = cfg._game is not None
     rows = [("launch",)] if launch else []
     rows += [("back",), ("header", "nullGC"), ("opt", CPU_OPT),
-             ("opt", IDLE_OPT), ("opt", SMC_OPT),
+             ("opt", IDLE_OPT), ("opt", FP_OPT), ("opt", SMC_OPT),
              ("opt", DISC_OPT), ("opt", GX_OPT), ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
@@ -2279,7 +2283,8 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     # interp is nullGC's default, no --cpu for it
     if CPU_OPT.current(view) != "interp":
         cmd += ["--cpu", CPU_OPT.current(view),
-                "--idle-skip", IDLE_OPT.current(view)]
+                "--idle-skip", IDLE_OPT.current(view),
+                "--fp", FP_OPT.current(view)]
     if CPU_OPT.current(view) == "jit":
         cmd += ["--smc", SMC_OPT.current(view)]
     cmd += ["--disc-speed", DISC_OPT.current(view)]

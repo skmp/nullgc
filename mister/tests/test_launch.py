@@ -31,7 +31,8 @@ class CommandLineTests(Sandbox):
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
-            "--cpu", "jit", "--idle-skip", "normal", "--smc", "flush",
+            "--cpu", "jit", "--idle-skip", "normal", "--fp", "fast",
+            "--smc", "flush",
             "--disc-speed", "16", "--speed-log", "5",
             "--disc", GAME])
 
@@ -45,6 +46,7 @@ class CommandLineTests(Sandbox):
         cmd = L.nullgc_command(self.view(SMC_OPT="none", DISC_OPT="1"), GAME,
                                "75", 1)
         self.assertEqual(cmd[cmd.index("--smc") + 1], "none")
+        self.assertEqual(cmd[cmd.index("--fp") + 1], "fast")
         self.assertEqual(cmd[cmd.index("--disc-speed") + 1], "1")
         cmd = L.nullgc_command(self.view(CPU_OPT="irint"), GAME, "75", 1)
         self.assertNotIn("--smc", cmd)
