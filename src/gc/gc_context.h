@@ -48,7 +48,8 @@ struct xer_struct
 
 //write gather pipe , 32 byte bursts + slack for the store that crosses
 #define GP_BURST 32
-#define GP_BUF_SIZE 64
+#define GP_BUF_SIZE 96//< GP_BURST held + GP_RUN_MAX more (a batch of the jit , a32_mem)
+#define GP_RUN_MAX 64
 
 //state shared w/ the gx consumer (gc/gx/gx_fifo.cpp) , own cache lines
 //atomics : wptr rptr dist status sleeping cpu_waiting park stop xrd busy kick (__atomic , see gx_fifo.cpp)
@@ -138,6 +139,11 @@ struct gc_context
 	//write gather pipe , fill + buffer stored like ram (byte reversed on le) so a burst is one memcpy
 	u32 gp_fill;
 	u32 gp_bursts;
+	//full bursts that may go to ram w/o the pi / cp hearing of each (gpipe.h gp_arm , relaxed gx sync) : how many are left ,
+	//how many there were , the ram address of the next
+	u32 gp_credit;
+	u32 gp_armed;
+	u32 gp_wptr;
 	u8 gp_buf[GP_BUF_SIZE];
 
 	//lr , ctr , .. are in here
@@ -214,4 +220,5 @@ CTX_REACH(dec_base, 0, 4095);
 static_assert(offsetof(gc_context, scyc) % 8 == 0 && offsetof(gc_context, snext) % 8 == 0, "sched u64s aligned");
 static_assert(offsetof(gc_context, tb_ofs) % 8 == 0 && offsetof(gc_context, dec_tick) % 8 == 0, "tb u64s aligned");
 CTX_REACH(gp_fill, 0, 4095);
+CTX_REACH(gp_wptr, 0, 4095);
 CTX_REACH(gp_buf, GP_BUF_SIZE - 8, 4095);

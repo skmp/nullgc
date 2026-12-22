@@ -185,6 +185,30 @@ void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr
 //the gather pipe rows' burst tail : str lr , [sp , #SAVE_LR] ; bl s_gpb ; .word rec
 void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem);
 void rt_c_gpburst(u32 idx);
+//---- batched pipe writes ---- (a32_mem) the bytes of a run go to gp_buf past gp_fill , gp_fill moves at its end . what
+//needs the pipe's real state in the middle (a slow access at a fastmem site in the run , go = the run's bytes so far) :
+//gp_mid_in makes it (the bytes counted , full bursts sent) , gp_mid_out puts what is left aside (gp_mid.pre) and marks
+//gp_fill GP_STASH : the run writes on where it was , its end comes to rt_c_gpburst (>= GP_BURST) , which joins them .
+//a run whose ea isn't the pipe (gptst's tail , rt_c_gpmiss) : gp_fill GP_MISS , the writes land in the window's
+//unmapped part and fault , each a slow store to its ea in order
+#define GP_MISS 0x10000000u
+#define GP_STASH 0x20000000u
+struct gp_midst
+{
+	u32 fill;//the run's first byte (GP_STASH) , the pipe's real fill (GP_MISS)
+	u32 from, npre;//the bytes before from are pre[npre]
+	u32 ea;//GP_MISS : the ea tested
+	u8 pre[32];//< a burst
+};
+extern gp_midst gp_mid;
+struct gc_context;
+u32 gp_mid_in(gc_context* c, u32 go);
+void gp_mid_out(gc_context* c, u32 st, u32 go);
+//gp_fill >= GP_MISS at the end of a run (the bytes added) : back to the real one
+void gp_mid_end(gc_context* c);
+//str lr , [sp , #SAVE_LR] ; bl s_gpmiss ; .word rec . ea the gpr w/ the ea
+void rt_a32_gpmiss(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem, u32 ea);
+void rt_c_gpmiss(const u8* rec, u8* frame);
 
 //---- fastmem (A32 , design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.17) ----
 //rt_fm_on : the window is there (gmem_window_size 1 or 2 gb) , the fault handler is installed , NGC_JIT_FORCECHECK isn't
@@ -194,7 +218,11 @@ extern u8 rt_fm_on;
 //the access word an fm row emits next is a fastmem site : a fault there runs the evcall record of (op , aux , ty , gi ,
 //rem) w/ ea in gpr ea (a store's value in val , a load's result into val) , n the access bytes , ld a load . call
 //it right before the access word (it records the cb offset)
-void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld);
+//fl (FMF_*) : what ea is , where val is . d , go : the h* / gpp* rows' (ops_a32_mem.def)
+#define FMF_HP 1//ea holds a host pointer (hptr) , the access d bytes past it
+#define FMF_GP 2//a batched gather pipe write , d bytes past the tested ea (only a missed run's faults , rt_c_gpmiss)
+#define FMF_S 4//val is an s register
+void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld, u32 fl = 0, s32 d = 0, u32 go = 0);
 
 //---- stats ----
 struct rt_stats
@@ -298,6 +326,7 @@ struct rt_glob
 	//---- fp ----
 	u8* s_evall;
 	u8* s_gpb;//a gather pipe row w/ a full burst
+	u8* s_gpmiss;//a run of them , another ea
 };
 extern rt_glob rt;
 
@@ -336,7 +365,9 @@ void rt_dc_clear();
 struct rt_fm
 {
 	u32 at, rec;
-	u8 ea, val, kind, rsvd;
+	u8 ea, val, kind, fl;
+	s16 d;
+	u8 go, rsvd;
 };
 #define FM_LD 0x10
 #define RT_MAXFM (1u << 19)

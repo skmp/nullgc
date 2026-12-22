@@ -50,3 +50,22 @@ void a32_sel_fp_reg(sel_reg_fn* reg);
 //---- fastmem ----
 //ld / st of insn gi go through the fm rows (rt.h rt_fm_on , no HINT_SLOWMEM at its pc)
 bool a32_fm_ok(const nfn& f, u32 gi);
+//---- a32_mem ---- (a32_opt_mem.cpp) aux of the h* / gpp* rows
+static INLINE u64 hma_mk(u32 maux, s32 d, u32 go, bool k)
+{
+	return maux | (u64)(d & 0xFFFF) << 32 | (u64)go << 48 | (u64)k << 56;
+}
+static INLINE s32 hma_d(u64 w)
+{
+	return (s16)(w >> 32);
+}
+static INLINE u32 hma_go(u64 w)
+{
+	return (u32)(w >> 48) & 0xFF;
+}
+static INLINE bool hma_k(u64 w)
+{
+	return (w >> 56) & 1;
+}
+//fld* / fst* aux : the M node's (24 bits , the ops take none) | go << 24
+#define FMA_GO_SHIFT 24

@@ -22,7 +22,7 @@ static void x64_stats_print()
 const jit_target kJitX64 = { "x64", &kX64, &kJitX64Prof, x64_emit, x64_stats_print };
 
 //P4 : the same light regions on A32 (docs/dynarec/A32.md)
-static const jit_pass* const pipe_a32[] = { &P_gdead, &P_lift, &P_ctrack, &P_dce, &P_ossa, &P_a32_legal, &P_a32_sel, &P_ra, &P_a32_peep };
+static const jit_pass* const pipe_a32[] = { &P_gdead, &P_lift, &P_ctrack, &P_dce, &P_ossa, &P_a32_legal, &P_a32_sel, &P_a32_mem, &P_ra, &P_a32_peep };
 const jit_profile kJitA32Prof = { "jit_a32", GISA_BLK_CAP, 1, false, false, false, false, 2, pipe_a32, (u8)(sizeof(pipe_a32) / sizeof(pipe_a32[0])) };
 static void a32_stats_print()
 {
