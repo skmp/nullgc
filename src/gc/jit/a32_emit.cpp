@@ -1,5 +1,5 @@
 //A32 peephole , layout , emit (a32.h) . owner : sel module
-//layout : the region's blocks in index order (block 0 the entry) , exit blocks (BF_EXIT : side exits) after them as
+//layout : block 0 , then traces (layout() : loops together , fall throughs next) , exit blocks (BF_EXIT : side exits) after them as
 //the cold part . every insn is 4 bytes and b / b<cc> reach +-32 MB (the whole tcb) , so one pass : a forward branch
 //is patched when its block is bound , a branch to the next block is dropped , b<cc> t , f w/ f next is one b<cc>
 #include "gc/mem/gmem.h"

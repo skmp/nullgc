@@ -27,6 +27,7 @@ Debug: `NGC_JIT_VALIDATE=1` validates after every pass, `NGC_JIT_DUMP=form,lift,
 | `cpu_irint.h`, `cpu_irint.cpp` | core | `--cpu irint` backend, code cache |
 | `lift_int.*`, `ops_int.def`, `ops_int.cpp` | lift_int | integer lifters, integer M ops and their evals |
 | `lift_brls.*`, `ops_brls.def`, `ops_brls.cpp` | lift_brls | branch / CR / SPR / load-store lifters, their M ops and evals |
+| `pins.*` | core | registers across a region's blocks, lazy context stores (tier 2, A32.md A.18) |
 | `ssa.*`, `passes.*`, `irint.*` | ssa/passes/irint | Braun SSA behind `l_rd`/`l_wr`, `P_gdead`/`P_ctrack`/`P_dce`/`P_ossa`, the IR interpreter |
 | `lift_fp.cpp`, `ops_fp.def`, `ops_fp.cpp`, `jit_hint.*` | lift_fp | FP/PS lifters (level B landing 1 , `acc` 2 : the interpreter's fast paths as lanes + one commit per insn), their M ops and evals ; per pc hints (`HINT_FPX` : commits that keep failing go to interp) |
 | `a32_sel.h`, `a32_emit.h`, `a32_sel_fp.cpp`, `a32_emit_fp.cpp`, `ops_a32_fp.def` | sel (fp) | A32 fp rows : native fast paths , cold tails through `s_evall` (`rt_c_evall` : the eval on the saved registers) , `fpev*` for the rest |
