@@ -505,7 +505,7 @@ void rt_host_tails(rt_bld& b)
 			}
 			a_str(b.cb, A_LR, A_SP, RT_A32_SAVE_LR);
 			a_bl(b.cb, (u64)(uintptr_t)rt.s_time);
-			cb_u32(b.cb, b.tail[i].a0);
+			cb_u32(b.cb, b.tail[i].a0 | b.rgn);//(bit 0 : a region)
 			cb_u32(b.cb, b.tail[i].a1);
 		}
 	}

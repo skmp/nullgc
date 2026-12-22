@@ -42,6 +42,7 @@
 //the host internals (rt_x64.cpp , rt_a32.cpp , rt_tcb.cpp , rt_blk.cpp)
 #include "x64_enc.h"
 #include "a32_enc.h"
+#include "gc/mem/gmem.h"
 
 #define RT_TCB_SIZE (24u << 20)
 #define RT_NSPILL 64
@@ -293,6 +294,7 @@ struct rt_glob
 #define RT_MAXRGN 8192
 	u32 nrgn;
 	u32 rgn[RT_MAXRGN];
+	u32 rgnpg[GMEM_PAGES / 32];//pages w/ words of regions
 	u8 tm_rgn;
 	//the last RT_NFL icache flushes (tcb offsets [lo , hi)) , tests check that every written word lies in one
 	u32 fl_lo[RT_NFL], fl_hi[RT_NFL];
@@ -319,6 +321,8 @@ enum : u32
 	SMC_FULL
 };
 extern u32 jit_smc;
+//hid0[icfi] checks what was written back since the last one only (a32 , --fp fast)
+bool rt_icfi_lazy();
 
 //the dispatch cache (A32 , s_dispf) : direct mapped by pc , what rt_lookup found last . filled by rt_c_disp , a
 //retired block's line and a flush clear it ; step (rt_step : no chaining) sits before it , the stub reads both

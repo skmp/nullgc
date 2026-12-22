@@ -164,7 +164,10 @@ void rt_inval(u32 pa, u32 len)
 			i = nx;
 		}
 	//regions : their other blocks may be anywhere
-	for (u32 i = 0; i < rt.nrgn; i++)
+	u32 any = 0;
+	for (u32 p = pa >> GMEM_PAGE_SHIFT; p <= (e - 1) >> GMEM_PAGE_SHIFT; p++)
+		any |= rt.rgnpg[p >> 5] & (1u << (p & 31));
+	for (u32 i = 0; i < rt.nrgn && any; i++)
 	{
 		jblock& b = rt.blk[rt.rgn[i]];
 		if (!b.dead && b.lo < e && b.hi > pa && !rt_words_same(b, 0, b.ng))
@@ -178,6 +181,14 @@ void rt_icfi()
 	//full : the entry checks keep blocks right , nothing to drop (libogc flash invalidates many times a frame)
 	if (!rt.ready || jit_smc != SMC_FLUSH)
 		return;
+	//looking at every block costs ms (their words are cold) and games come here many times a frame . code the cpu wrote
+	//has to be written back first (dcbst , dcbf : rt_inval then , lift_brls.cpp) , dma marks its pages . all of them
+	//every 64th time , for code that got there by luck
+	if (rt_icfi_lazy() && (rt_st.icfi & 63))
+	{
+		gmem_dirty_drain(rt_inval);
+		return;
+	}
 	for (u32 i = 0; i < rt.nblk; i++)
 		if (!rt.blk[i].dead && !rt_words_same(rt.blk[i], 0, rt.blk[i].ng))
 			rt_retire(i);
@@ -249,8 +260,8 @@ uintptr_t rt_c_time(const u8* rec, u8* frame)
 	gc_context* c = gc_ctx();
 	u32 gpc = rd32(rec), sm = rd32(rec + 4);
 	rt_st.timeouts++;
-	const jblock* tb = rt_find_host(rec);
-	rt.tm_rgn = tb && tb->rgn;
+	rt.tm_rgn = gpc & 1;
+	gpc &= ~3u;
 	//the dirty guest slots the smap lists (P2 : none , the context is canonical at block heads)
 	if (sm != 0xFFFFFFFF)
 	{
@@ -406,6 +417,11 @@ jblock* rt_end(rt_bld& b)
 	if (j.rgn)
 	{
 		rt.rgn[rt.nrgn++] = b.blk;
+		for (u32 i = 0; i < f.ng; i++)
+		{
+			u32 p = (u32)(rt.wd[j.w0 + i] >> (32 + GMEM_PAGE_SHIFT));
+			rt.rgnpg[p >> 5] |= 1u << (p & 31);
+		}
 		rt_st.regions++;
 	}
 	rt.nblk = b.blk + 1;

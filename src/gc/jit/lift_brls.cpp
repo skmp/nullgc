@@ -1,5 +1,6 @@
 //branch / cr / spr / load-store lifters (see lift_brls.h)
 #include "lift_brls.h"
+#include "rt.h"
 #include "gc/mem/gmem.h"
 #include "gc/mem/gpipe.h"
 #include "gc/gekko/mtag.h"
@@ -591,6 +592,13 @@ static bool l_dcbz(lctx& L)
 	return true;
 }
 
+//dcbst , dcbf : nothing to do . --fp fast's icfi looks at what was written back only (rt_icfi) : an icbi
+static bool l_icbi(lctx& L);
+static bool l_dcst(lctx& L)
+{
+	return rt_icfi_lazy() ? l_icbi(L) : l_nop(L);
+}
+
 static bool l_icbi(lctx& L)
 {
 	l_emit(L, OP_icbi, T_NONE, ea_of(L, false, true));
@@ -630,8 +638,8 @@ void lift_brls_reg(lift_tab& t)
 	t.f[gisa::GOP_isync] = l_nop;
 	t.f[gisa::GOP_sync] = l_nop;
 	t.f[gisa::GOP_eieio] = l_nop;
-	t.f[gisa::GOP_dcbst] = l_nop;
-	t.f[gisa::GOP_dcbf] = l_nop;
+	t.f[gisa::GOP_dcbst] = l_dcst;
+	t.f[gisa::GOP_dcbf] = l_dcst;
 	t.f[gisa::GOP_dcbt] = l_nop;
 	t.f[gisa::GOP_dcbtst] = l_nop;
 	t.f[gisa::GOP_dcbi] = l_snop;

@@ -2,6 +2,7 @@
 //the stubs (rt_host_stubs : rt_x64.cpp , rt_a32.cpp) are emitted at tcb offset 0 by the host's encoder (no asm file)
 //and survive flushes . translated code runs on the frame the enter stub builds
 #include "rt.h"
+#include "pass.h"
 #include "a32_enc.h"
 #include "jit_hint.h"
 #include "gc/gc_context.h"
@@ -10,6 +11,10 @@
 rt_stats rt_st;
 
 u32 jit_smc = SMC_FULL;
+bool rt_icfi_lazy()
+{
+	return NGC_JIT_A32 && jit_fp_fast && jit_smc == SMC_FLUSH;
+}
 
 #if NGC_JIT_HOST
 #include <sys/mman.h>
@@ -147,6 +152,7 @@ bool rt_init()
 	rt.fm = (rt_fm*)map_rw((u64)sizeof(rt_fm) * RT_MAXFM);
 	rt.nfm = 0;
 	rt.nrgn = 0;
+	memset(rt.rgnpg, 0, sizeof(rt.rgnpg));
 	if (!rt.tab || !rt.blk || !rt.rec || !rt.lnk || !rt.wd || !rt.site || !rt.sm || !rt.fm)
 	{
 		ngc_log("rt: no memory for the tables");
