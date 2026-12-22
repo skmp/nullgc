@@ -316,13 +316,14 @@ static u32 pick(rstate& S, u32 c, const u64* av, u32 hint, bool cross)
 			return hint;
 	}
 	u32 best = HR_NONE, bq = 9;
+	u64 low = C.nregs * C.units >= d.bank[b].nunits ? d.bank[b].low : 0;
 	for (u32 k = 0; k < C.nregs; k++)
 	{
 		u32 h = mk_hr(c, k);
 		u64 m = hr_units(d, h);
 		if ((m & ~al) || (m & busy))
 			continue;
-		u32 q = ((m & ce) != 0) == cross ? 0 : 1;
+		u32 q = (((m & ce) != 0) == cross ? 0 : 2) + ((m & low) != 0);
 		if (q < bq)
 		{
 			bq = q;

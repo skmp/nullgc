@@ -2,6 +2,7 @@
 #include "a32_emit.h"
 #include "rt.h"
 #include "gc/gekko/bits.h"
+#include "gc/mem/gmem.h"
 #include "jit.h"
 
 static INLINE u32 hreg_at(const nfn& f, opnd o)
@@ -726,11 +727,344 @@ static void e_ff(ectx& E, u32 id)
 	}
 }
 
+//---- --fp fast , f32 ----
+//operand k of a row as an s register : its own , or a half of its pair (ps0 the high one)
+static u32 so(const nfn& f, u32 id, u32 k)
+{
+	opnd o = f.n[id].a[k];
+	u32 r = hreg_of(f, o);
+	if (hcls_of(f, o) == A32C_P)
+		return 2 * r + (((f.aux[id] >> (8 + k)) & 1) ^ 1);
+	return r;
+}
+#define S15 15
+#define Q3 3
+//f32 bits of 2^e
+static u32 pow2_s(s32 e)
+{
+	return (u32)(127 + e) << 23;
+}
+static s32 q_scale(u32 s)
+{
+	return (s32)(s << 26) >> 26;
+}
+//psq ints of a pair . in : d7's low word the loaded ints , widened to d6 , * 2^-scale . out : d6 = the pair * 2^scale ,
+//toward zero , narrowed w/ saturation
+static void e_fpq(ectx& E, u32 id, bool ld)
+{
+	const nfn& f = *E.f;
+	cbuf& c = *E.c;
+	const u32 t = f.aux[id] & 7, A = ro(f, f.n[id].a[0]), R = hr_reg(rres(f, id, 0));
+	const s32 s = q_scale(f.aux[id] >> 3);
+	const bool half = t & 1, uns = t < 6;
+	if (ld)
+	{
+		a_vmov_sr(c, S14, A);
+		if (!half)
+			a_vmovl(c, Q3, D7, uns, 8);
+		a_vmovl(c, Q3, half ? D7 : D6, uns, 16);
+		a_vncvt(c, s < 0 ? D6 : R, D6, false, s > 0 ? s : 0);
+		if (s < 0)
+		{
+			e_chk(E, ap_vldr_s(c, E.pool, S15, pow2_s(-s)), "an fp constant", id);
+			a_vn3x(c, VN_MUL, R, D6, S15);
+		}
+		return;
+	}
+	u32 v = A;
+	if (s < 0)
+	{
+		e_chk(E, ap_vldr_s(c, E.pool, S15, pow2_s(s)), "an fp constant", id);
+		a_vn3x(c, VN_MUL, D6, A, S15);
+		v = D6;
+	}
+	a_vncvt(c, D6, v, true, s > 0 ? s : 0);
+	a_vqmovn(c, D6, Q3, half && uns, 16);
+	if (!half)
+		a_vqmovn(c, D6, Q3, uns, 8);
+	a_vmov_rs(c, R, 2 * D6);
+	if (!half)
+		a_uxth(c, R, R);
+}
+//r11 - pa's word aligned part in vldr's reach : its base , the offset left
+static u32 e_kea(cbuf& c, u32 pa, s32* ofs)
+{
+	u32 b = A32_BASE;
+	*ofs = -(s32)(pa & 0x3FC);
+	if (pa & 0x3FC00)
+	{
+		a_sub(c, IP, b, a_imm(pa & 0x3FC00));
+		b = IP;
+	}
+	if (pa & 0x1FC0000)
+	{
+		a_sub(c, IP, b, a_imm(pa & 0x1FC0000));
+		b = IP;
+	}
+	return b;
+}
+static void e_fmem(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	const bool ld = n.op == OP_a32_fmld || n.op == OP_a32_fmld2, two = n.op == OP_a32_fmld2 || n.op == OP_a32_fmst2;
+	//the s / d register
+	const u32 v = ld ? hr_reg(rres(f, id, 0)) : two ? hreg_of(f, n.a[1])
+	                                                : so(f, id, 1);
+	if (is_kop(n.a[0]))
+	{
+		s32 o;
+		u32 b = e_kea(c, kv(f, n.a[0]) + (two ? 4 : 0), &o);
+		bool ok = two ? (ld ? a_vldr(c, v, b, o) : a_vstr(c, v, b, o)) : (ld ? a_vldr_s(c, v, b, o) : a_vstr_s(c, v, b, o));
+		e_chk(E, ok, "a constant address", id);
+		return;
+	}
+	u32 ea = hreg_of(f, n.a[0]);
+	u16 mop = two ? (ld ? OP_fmldp : OP_fmstp) : (ld ? OP_ld32 : OP_st32);
+	u32 vh = two ? mk_hr(A32C_D, v) : ld ? (u32)IP
+	                                     : mk_hr(A32C_S, v);
+	a_bic(c, IP, ea, a_imm(E.tmode ? 0x80000000 : gmem_ea_mask()));
+	if (two || !ld)
+		a_sub(c, IP, A32_BASE, a_reg(IP));
+	if (!E.tmode)
+		rt_a32_fmsite(*E.b, mop, 0, !ld ? T_NONE : two ? T_V2F32
+		                                               : T_I32,
+		              f.gidx[id], jit_rem_at(f, id), ea, vh, two ? 8 : 4, ld);
+	if (two)
+		ld ? a_vld1(c, v, IP) : a_vst1(c, v, IP);
+	else if (ld)
+	{
+		//(the word past the site finds a slow load's value in ip too)
+		a_ldr(c, IP, A32_BASE, a_ixn(IP));
+		a_vmov_sr(c, v, IP);
+	}
+	else
+		a_vst1x(c, v, IP);
+}
+static void e_fs(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	const u32 x = f.aux[id] & 0xFF;
+	const u32 R = kOps[n.op].nr ? hr_reg(rres(f, id, 0)) : 0;
+	switch (n.op)
+	{
+	case OP_a32_ffcvs:
+		a_vcvt_ds(c, R, so(f, id, 0));
+		return;
+	case OP_a32_ffcvd:
+		a_vcvt_sd(c, R, ro(f, n.a[0]));
+		return;
+	case OP_a32_fs2:
+		a_vs3(c, VS_ADD + (x & 3), R, so(f, id, 0), so(f, id, 1));
+		return;
+	case OP_a32_fs3: {
+		//R = c : a * b + c , a * b - c , -(a * b + c) , c - a * b
+		static const u8 op[4] = { VS_MLA, VS_NMLS, VS_NMLA, VS_MLS };
+		a_vs3(c, op[x & 3], R, so(f, id, 0), so(f, id, 1));
+		return;
+	}
+	case OP_a32_fs1: {
+		u32 A = so(f, id, 0);
+		if (x == 3)
+		{
+			a_vmov_ss(c, R, A);
+			return;
+		}
+		if (x)
+			a_vs2(c, VS_ABS, R, A);
+		if (x != 1)
+			a_vs2(c, VS_NEG, R, x ? R : A);
+		return;
+	}
+	case OP_a32_fsrc: {
+		u32 A = so(f, id, 0);
+		a_vmov_si(c, S14, 0x70);
+		if (x == 4)
+		{
+			a_vs2(c, VS_SQRT, S15, A);
+			A = S15;
+		}
+		a_vs3(c, VS_DIV, R, S14, A);
+		return;
+	}
+	case OP_a32_fssel:
+		a_vcmpz_s(c, so(f, id, 0));
+		fl_flags(c);
+		a_vmov_ss(c, R, so(f, id, 1), AC_GE);
+		return;
+	case OP_a32_fcc:
+		if (hcls_of(f, n.a[0]) == A32C_D)
+			a_vcmp(c, ro(f, n.a[0]), ro(f, n.a[1]));
+		else
+			a_vs2(c, VS_CMP, so(f, id, 0), so(f, id, 1));
+		fl_flags(c);
+		return;
+	case OP_a32_fcrw:
+		//aux 1 : the nibble
+		a_mov(c, R, a_imm(x ? 2 : 0x10000));
+		a_mov(c, R, a_imm(x ? 8 : 1), AC_MI);
+		a_mov(c, R, a_imm(x ? 4 : 0x100), AC_GT);
+		a_mov(c, R, a_imm(x ? 1 : 0x1000000), AC_VS);
+		return;
+	case OP_a32_fsctiw:
+		a_vcvt_is(c, S14, so(f, id, 0), x & 1);
+		a_movk(c, IP, 0xFFF80000);
+		a_vmov_sr(c, S15, IP);
+		a_vmov_dd(c, R, D7);
+		return;
+	case OP_a32_fsbits:
+		a_vmov_rs(c, R, so(f, id, 0));
+		return;
+	case OP_a32_fsldq: {
+		const u32 t = x & 7, A = ro(f, n.a[0]);
+		const s32 s = q_scale(f.aux[id] >> 3);
+		if (t < 4)
+		{
+			//the bits of an f32
+			a_vmov_sr(c, R, A);
+			return;
+		}
+		if (t == 6)
+			a_sxtb(c, IP, A);
+		else if (t == 7)
+			a_sxth(c, IP, A);
+		a_vmov_sr(c, R, t >= 6 ? (u32)IP : A);
+		if (s > 0)
+			a_vcvt_fx(c, R, false, s);
+		else
+			a_vcvt_si(c, R, R);
+		if (s < 0)
+		{
+			e_chk(E, ap_vldr_s(c, E.pool, S14, pow2_s(-s)), "an fp constant", id);
+			a_vs3(c, VS_MUL, R, R, S14);
+		}
+		return;
+	}
+	case OP_a32_fsstq: {
+		const u32 t = x & 7, bits = (t & 1) ? 16 : 8;
+		const s32 s = q_scale(f.aux[id] >> 16);
+		u32 A = so(f, id, 0);
+		if (s < 0)
+		{
+			e_chk(E, ap_vldr_s(c, E.pool, S14, pow2_s(s)), "an fp constant", id);
+			a_vs3(c, VS_MUL, S14, S14, A);
+			A = S14;
+		}
+		else if (s > 0)
+		{
+			a_vmov_ss(c, S14, A);
+			a_vcvt_fx(c, S14, true, s);
+		}
+		if (s <= 0)
+			a_vcvt_is(c, S14, A, true);
+		a_vmov_rs(c, R, S14);
+		if (t < 6)
+			a_usat(c, R, bits, R);
+		else
+		{
+			a_ssat(c, R, bits, R);
+			(t & 1) ? a_uxth(c, R, R) : a_uxtb(c, R, R);
+		}
+		return;
+	}
+	case OP_a32_fp2: {
+		u32 A = ro(f, n.a[0]), B = ro(f, n.a[1]);
+		if (x == 3)
+			for (u32 k = 0; k < 2; k++)
+				a_vs3(c, VS_DIV, 2 * R + k, 2 * A + k, 2 * B + k);
+		else
+			a_vn3(c, VN_ADD + x, R, A, B);
+		return;
+	}
+	case OP_a32_fp2x:
+		a_vn3x(c, VN_MUL, R, ro(f, n.a[0]), so(f, id, 1));
+		return;
+	case OP_a32_fp3:
+	case OP_a32_fp3x: {
+		//R = c . aux 1 , 2 : what is left negated
+		u32 op = (x == 0 || x == 2) ? VN_MLA : VN_MLS;
+		if (n.op == OP_a32_fp3)
+			a_vn3(c, op, R, ro(f, n.a[0]), ro(f, n.a[1]));
+		else
+			a_vn3x(c, op, R, ro(f, n.a[0]), so(f, id, 1));
+		if (x == 1 || x == 2)
+			a_vn2(c, VN_NEG, R, R);
+		return;
+	}
+	case OP_a32_fp1: {
+		u32 A = ro(f, n.a[0]);
+		if (x)
+			a_vn2(c, VN_ABS, R, A);
+		if (x != 1)
+			a_vn2(c, VN_NEG, R, x ? R : A);
+		return;
+	}
+	case OP_a32_fpsel:
+		a_vn2(c, VN_GE0, D7, ro(f, n.a[0]));
+		a_vn3(c, VN_BSL, D7, ro(f, n.a[1]), ro(f, n.a[2]));
+		a_vmov_dd(c, R, D7);
+		return;
+	case OP_a32_fppk: {
+		u32 h = so(f, id, 0), l = so(f, id, 1), rh = 2 * R + 1, rl = 2 * R;
+		if (h == l)
+			a_vdup(c, R, h);
+		else if (h == rl && l == rh)
+			a_vn2(c, VN_REV, R, R);
+		else if (h == rl)
+		{
+			//the low half holds ps0
+			a_vmov_ss(c, rh, h);
+			a_vmov_ss(c, rl, l);
+		}
+		else
+		{
+			if (l != rl)
+				a_vmov_ss(c, rl, l);
+			if (h != rh)
+				a_vmov_ss(c, rh, h);
+		}
+		return;
+	}
+	case OP_a32_fppkd: {
+		u32 h = ro(f, n.a[0]), l = ro(f, n.a[1]);
+		if (h == l)
+		{
+			a_vcvt_sd(c, 2 * R, h);
+			a_vdup(c, R, 2 * R);
+		}
+		else if (l == R)
+		{
+			a_vcvt_sd(c, 2 * R, l);
+			a_vcvt_sd(c, 2 * R + 1, h);
+		}
+		else
+		{
+			a_vcvt_sd(c, 2 * R + 1, h);
+			a_vcvt_sd(c, 2 * R, l);
+		}
+		return;
+	}
+	case OP_a32_fpldq:
+	case OP_a32_fpstq:
+		e_fpq(E, id, n.op == OP_a32_fpldq);
+		return;
+	}
+	e_fmem(E, id);
+}
+
 bool a32_emit_fp(ectx& E, u32 id)
 {
 	const nfn& f = *E.f;
 	const irn& n = f.n[id];
 	cbuf& c = *E.c;
+	if (n.op >= OP_a32_ffcvs && n.op <= OP_a32_fmst2)
+	{
+		e_fs(E, id);
+		return true;
+	}
 	if (n.op >= OP_a32_ff2 && n.op <= OP_a32_ffstq)
 	{
 		e_ff(E, id);
@@ -742,7 +1076,17 @@ bool a32_emit_fp(ectx& E, u32 id)
 		//an f64 : a pool word pair
 		u64 v = f.aux[id] | (okind(n.a[0]) == K_POOL ? f.pool[pool_idx(n.a[0])] : 0);
 		u32 cls = hr_cls(f.hreg[id][0]);
-		if (cls != A32C_D)
+		if (cls == A32C_S)
+		{
+			u32 x = (u32)v, r = hr_reg(f.hreg[id][0]), e = (x >> 25) & 0x3F;
+			//vmov's imm8 : abcdefgh = a ~b bbbbb cdefgh 0..
+			if (!(x & 0x7FFFF) && (e == 0x1F || e == 0x20))
+				a_vmov_si(c, r, ((x >> 24) & 0x80) | (e == 0x1F) << 6 | ((x >> 19) & 0x3F));
+			else
+				e_chk(E, ap_vldr_s(c, E.pool, r, x), "an fp constant", id);
+			return true;
+		}
+		if (cls != A32C_D && cls != A32C_P)
 			return false;
 		e_chk(E, ap_vldr(c, E.pool, hr_reg(f.hreg[id][0]), v), "an fp constant", id);
 		return true;

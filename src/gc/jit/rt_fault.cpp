@@ -193,12 +193,11 @@ uintptr_t rt_c_fmslow(u8* frame)
 		ea = hp_ea(ea, s.d);
 	else if (s.fl & FMF_GP)
 		ea = gp_mid.ea + (u32)(s32)s.d;
-	u32& val = (s.fl & FMF_S) ? *(u32*)(frame + RT_A32_SAVE_D + 4 * s.val) : R[s.val];
 	rt_st.fm_faults++;
 	c->scyc = rt.dcref - (u64)(s64)c->dc - r.rem;
 	c->pc = r.gpc;
 	c->npc = r.gpc + 4;
-	u64 a[3] = { ea & r.am[0], (s.kind & FM_LD) ? 0 : val & r.am[1], 0 };
+	u64 a[3] = { ea & r.am[0], (s.kind & FM_LD) ? 0 : rt_host_saved(frame, s.val) & r.am[1], 0 };
 	u64 v[2] = { 0, 0 };
 	u32 gst = s.go || (s.fl & FMF_GP) ? gp_mid_in(c, s.go) : 0;
 	r.ev(v, a, r.aux);
@@ -206,7 +205,7 @@ uintptr_t rt_c_fmslow(u8* frame)
 		gp_mid_out(c, gst, s.go);
 	rt_set_end(c->scyc + r.rem);
 	if (s.kind & FM_LD)
-		val = (u32)(v[0] & r.rm);
+		rt_host_put(frame, s.val, v[0] & r.rm);
 	R[A32_DC] = (u32)c->dc;
 	if (s.fl & FMF_GP)
 	{

@@ -147,7 +147,7 @@ static bool e_opt(ectx& E, u32 id)
 		u32 p = hreg_of(f, n.a[0]), v = ld ? dreg(f, id) : hreg_of(f, n.a[1]);
 		u64 w = f.pool[f.aux[id]];
 		if (!E.tmode)
-			rt_a32_fmsite(*E.b, kFm[x].mop, (u32)w, ld ? (u32)T_I32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, v, rn[x], ld, FMF_HP | (s ? FMF_S : 0), hma_d(w), hma_go(w));
+			rt_a32_fmsite(*E.b, kFm[x].mop, (u32)w, ld ? (u32)T_I32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, s ? mk_hr(A32C_S, v) : v, rn[x], ld, FMF_HP, hma_d(w), hma_go(w));
 		e_access(c, s, v, p, 4 - (s32)rn[x] - hma_d(w), rn[x], ld, kFm[x].sx != 0);
 		return true;
 	}
@@ -319,7 +319,7 @@ bool a32_emit_mem(ectx& E, u32 id)
 	if (r->n != 4 || s)
 		a_sub(c, A32_IP, A32_BASE, a_reg(A32_IP));
 	if (!E.tmode)
-		rt_a32_fmsite(*E.b, r->mop, f.aux[id] & ((1u << FMA_GO_SHIFT) - 1), r->ld ? (s ? (u32)T_I32 : (u32)n.ty) : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), ea, v, r->n, r->ld, s ? FMF_S : 0, 0, f.aux[id] >> FMA_GO_SHIFT);
+		rt_a32_fmsite(*E.b, r->mop, f.aux[id] & ((1u << FMA_GO_SHIFT) - 1), r->ld ? (s ? (u32)T_I32 : (u32)n.ty) : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), ea, s ? mk_hr(A32C_S, v) : v, r->n, r->ld, 0, 0, f.aux[id] >> FMA_GO_SHIFT);
 	s32 o = 4 - r->n;
 	if (s)
 		e_access(c, true, v, A32_IP, 0, 4, r->ld, false);

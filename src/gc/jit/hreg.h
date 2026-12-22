@@ -40,6 +40,7 @@ struct hbank
 	u8 nunits;
 	u64 alloc;//units ra may hand out (not the fixed / reserved ones)
 	u64 callee;//callee saved (survive helper calls)
+	u64 low;//units only some classes reach : the others take them last
 };
 //a class : registers of `units` aligned units in a bank
 struct hclass

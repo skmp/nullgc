@@ -378,3 +378,170 @@ void ev_ffstq(u64* r, const u64* a, u32 aux)
 	                                                : v);
 	r[0] = (u32)i & ((t & 1) ? 0xFFFF : 0xFF);
 }
+
+//---- fast , f32 values ----
+static INLINE f32 fw(u64 w)
+{
+	u32 x = (u32)w;
+	f32 v;
+	memcpy(&v, &x, 4);
+	return v;
+}
+static INLINE u64 wf(f32 v)
+{
+	u32 x;
+	memcpy(&x, &v, 4);
+	return x;
+}
+static u64 s2(u32 k, u64 a, u64 b)
+{
+	f32 x = fw(a), y = fw(b);
+	return wf(k == 0 ? x + y : k == 1   ? x - y
+	                           : k == 2 ? x * y
+	                                    : x / y);
+}
+static u64 s3(u32 k, u64 a, u64 b, u64 c)
+{
+	f32 y = fw(c);
+	f32 p = fw(s2(2, a, b));
+	u64 v = wf((k & 1) ? p - y : p + y);
+	return (k & 2) ? v ^ 0x80000000u : v;
+}
+static u64 s1(u32 k, u64 a)
+{
+	switch (k)
+	{
+	case 0:
+		return a ^ 0x80000000u;
+	case 1:
+		return a & 0x7FFFFFFF;
+	case 2:
+		return a | 0x80000000u;
+	case 3:
+		return wf(1.0f / fw(a));
+	}
+	return wf(1.0f / sqrtf(fw(a)));
+}
+static u64 ldq(u32 v, u32 aux)
+{
+	u32 t = aux & 7;
+	s32 i = t == GQR_T_S8 ? (s32)(s8)v : t == GQR_T_S16 ? (s32)(s16)v
+	                                                    : (s32)v;
+	return wf((f32)((f64)i * ps_pow2(-gqr_scale(aux >> 3))));
+}
+static u32 stq(u64 v, u32 aux)
+{
+	u64 r[1], a[1] = { f64_bits((f64)fw(v)) };
+	ev_ffstq(r, a, aux);
+	return (u32)r[0];
+}
+#define P2(hi, lo) (((u64)(u32)(hi) << 32) | (u32)(lo))
+#define HI(x) ((x) >> 32)
+#define LO(x) ((x) & 0xFFFFFFFFu)
+void ev_fcvt_sd(u64* r, const u64* a, u32 aux)
+{
+	r[0] = f32_to_f64_bits((u32)a[0]);
+}
+void ev_fcvt_ds(u64* r, const u64* a, u32 aux)
+{
+	ev_ffsts(r, a, aux);
+}
+void ev_fs2(u64* r, const u64* a, u32 aux)
+{
+	r[0] = s2(aux, a[0], a[1]);
+}
+void ev_fs3(u64* r, const u64* a, u32 aux)
+{
+	r[0] = s3(aux, a[0], a[1], a[2]);
+}
+void ev_fs1(u64* r, const u64* a, u32 aux)
+{
+	r[0] = s1(aux, a[0]);
+}
+void ev_fssel(u64* r, const u64* a, u32 aux)
+{
+	r[0] = fw(a[0]) >= 0 ? a[1] : a[2];
+}
+void ev_fscmp(u64* r, const u64* a, u32 aux)
+{
+	r[0] = fp_cmp_cc(fw(a[0]), fw(a[1]));
+}
+void ev_fsctiw(u64* r, const u64* a, u32 aux)
+{
+	u64 b[1] = { f64_bits((f64)fw(a[0])) };
+	ev_ffctiw(r, b, aux);
+}
+void ev_fsbits(u64* r, const u64* a, u32 aux)
+{
+	r[0] = a[0];
+}
+void ev_fsldq(u64* r, const u64* a, u32 aux)
+{
+	r[0] = ldq((u32)a[0], aux);
+}
+void ev_fsstq(u64* r, const u64* a, u32 aux)
+{
+	r[0] = stq(a[0], aux);
+}
+void ev_fp2(u64* r, const u64* a, u32 aux)
+{
+	r[0] = P2(s2(aux, HI(a[0]), HI(a[1])), s2(aux, LO(a[0]), LO(a[1])));
+}
+void ev_fp2x(u64* r, const u64* a, u32 aux)
+{
+	r[0] = P2(s2(aux, HI(a[0]), a[1]), s2(aux, LO(a[0]), a[1]));
+}
+void ev_fp3(u64* r, const u64* a, u32 aux)
+{
+	r[0] = P2(s3(aux, HI(a[0]), HI(a[1]), HI(a[2])), s3(aux, LO(a[0]), LO(a[1]), LO(a[2])));
+}
+void ev_fp3x(u64* r, const u64* a, u32 aux)
+{
+	r[0] = P2(s3(aux, HI(a[0]), a[1], HI(a[2])), s3(aux, LO(a[0]), a[1], LO(a[2])));
+}
+void ev_fp1(u64* r, const u64* a, u32 aux)
+{
+	r[0] = P2(s1(aux, HI(a[0])), s1(aux, LO(a[0])));
+}
+void ev_fpsel(u64* r, const u64* a, u32 aux)
+{
+	r[0] = P2(HI(fw(HI(a[0])) >= 0 ? a[1] : a[2]), fw(LO(a[0])) >= 0 ? a[1] : a[2]);
+}
+void ev_fppk(u64* r, const u64* a, u32 aux)
+{
+	r[0] = P2(a[0], a[1]);
+}
+void ev_fplane(u64* r, const u64* a, u32 aux)
+{
+	r[0] = aux ? LO(a[0]) : HI(a[0]);
+}
+void ev_fpldq(u64* r, const u64* a, u32 aux)
+{
+	u32 p = (u32)a[0], n = (aux & 1) ? 16 : 8;
+	r[0] = P2(ldq((p >> n) & ((1u << n) - 1), aux), ldq(p & ((1u << n) - 1), aux));
+}
+void ev_fpstq(u64* r, const u64* a, u32 aux)
+{
+	r[0] = (stq(HI(a[0]), aux) << ((aux & 1) ? 16 : 8)) | stq(LO(a[0]), aux);
+}
+void ev_fmld(u64* r, const u64* a, u32 aux)
+{
+	ev_ld32(r, a, 0);
+}
+void ev_fmst(u64* r, const u64* a, u32 aux)
+{
+	ev_st32(r, a, 0);
+}
+void ev_fmldp(u64* r, const u64* a, u32 aux)
+{
+	u64 e[1] = { (u32)a[0] - 4 }, h[1], l[1];
+	ev_ld32(h, e, 0);
+	ev_ld32(l, a, 0);
+	r[0] = P2(h[0], l[0]);
+}
+void ev_fmstp(u64* r, const u64* a, u32 aux)
+{
+	u64 h[2] = { (u32)a[0] - 4, HI(a[1]) }, l[2] = { a[0], LO(a[1]) };
+	ev_st32(r, h, 0);
+	ev_st32(r, l, 0);
+}

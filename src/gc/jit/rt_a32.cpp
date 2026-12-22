@@ -633,7 +633,7 @@ const u8* rt_host_linked(u32 site)
 //r0-r12 , (sp) , lr words , then d0-d31 (s2k , s2k+1 : dk's halves)
 //---- fp ----
 //a saved register (rt_host_saved's layout) <- v
-static void saved_put(u8* frame, u32 loc, u64 v)
+void rt_host_put(u8* frame, u32 loc, u64 v)
 {
 	u32 r = hr_reg(loc);
 	switch (hr_cls(loc))
@@ -645,6 +645,7 @@ static void saved_put(u8* frame, u32 loc, u64 v)
 		memcpy(frame + RT_A32_SAVE_D + 4 * r, &v, 4);
 		break;
 	case A32C_D:
+	case A32C_P:
 		memcpy(frame + RT_A32_SAVE_D + 8 * r, &v, 8);
 		break;
 	}
@@ -705,7 +706,7 @@ void rt_c_evall(const u8* recp, u8* frame)
 	r.ev(v, a, r.aux);
 	for (u32 k = 0; k < o.nr; k++)
 		if (r.xr[k] != HR_NONE)
-			saved_put(frame, r.xr[k], ty_mask(o.rt[k], v[k]));
+			rt_host_put(frame, r.xr[k], ty_mask(o.rt[k], v[k]));
 	if (r.fl & RR_FPX)
 	{
 		rt_st.fpx++;
@@ -730,6 +731,7 @@ u64 rt_host_saved(const u8* frame, u32 loc)
 		memcpy(&v, frame + RT_A32_SAVE_D + 4 * r, 4);
 		break;
 	case A32C_D:
+	case A32C_P:
 		memcpy(&v, frame + RT_A32_SAVE_D + 8 * r, 8);
 		break;
 	default:

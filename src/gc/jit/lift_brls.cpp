@@ -524,7 +524,8 @@ static bool l_lmstmw(lctx& L)
 {
 	opnd ea = ea_of(L, false, false);
 	u32 k;
-	if (!kv(L, ea, &k) || (k & 3))
+	//(--fp fast : no alignment exceptions , ldr / str take any address)
+	if (!jit_fp_fast && (!kv(L, ea, &k) || (k & 3)))
 	{
 		l_sync(L);
 		l_emit(L, OP_al4, T_NONE, ea, 0, 0, L.op);

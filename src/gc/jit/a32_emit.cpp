@@ -222,6 +222,7 @@ static bool e_ldst(cbuf& c, bool st, u32 cls, u32 r, u32 base, s32 ofs, bool byt
 			return st ? a_strb(c, r, base, ofs) : a_ldrb(c, r, base, ofs);
 		return st ? a_str(c, r, base, ofs) : a_ldr(c, r, base, ofs);
 	case A32C_D:
+	case A32C_P:
 		return st ? a_vstr(c, r, base, ofs) : a_vldr(c, r, base, ofs);
 	case A32C_S:
 		return st ? a_vstr_s(c, r, base, ofs) : a_vldr_s(c, r, base, ofs);
@@ -462,7 +463,7 @@ static void e_node(ectx& E, u32 id)
 			return;
 		if (cls == A32C_G)
 			a_mov(c, d, a_reg(s));
-		else if (cls == A32C_D)
+		else if (cls == A32C_D || cls == A32C_P)
 			a_vmov_dd(c, d, s);
 		else if (cls == A32C_S)
 			a_vmov_ss(c, d, s);

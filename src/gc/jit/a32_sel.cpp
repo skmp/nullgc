@@ -41,7 +41,7 @@ static void legal_run(nfn& f, const jit_profile& p)
 			u32 at = n.op == OP_const || o.at[k] == T_ANY ? n.ty : o.at[k];
 			if (okind(a) == K_VAL)
 				bad |= ty_wide(res_ty(f.n[val_id(a)], val_res(a)));
-			else if (okind(a) == K_POOL && at != T_F64 && (f.pool[pool_idx(a)] >> 32))
+			else if (okind(a) == K_POOL && at != T_F64 && at != T_V2F32 && (f.pool[pool_idx(a)] >> 32))
 				bad = true;
 			if (ak == AK_VAL && okind(a) != K_NONE)
 				bad |= ty_wide(at);
@@ -155,7 +155,20 @@ opnd s_op(sctx& S, opnd o)
 		return o;
 	u32 id = val_id(o), r = val_res(o);
 	if (!S.map[id][r] && S.dfr[id])
+	{
+		opnd m0 = S.map[id][0], m1 = S.map[id][1];
 		s_mat(S, id);
+		//made in another block than its own : this one's only (it may not dominate the other uses)
+		if (S.sb[id] != S.cb)
+		{
+			opnd v = S.map[id][r];
+			//(a cr field's context word stays , it was made in its block)
+			S.map[id][0] = m0;
+			S.map[id][1] = m1;
+			S.dfr[id] = 1;
+			return v & ~(OV_KILL | OV_WEAK);
+		}
+	}
 	return S.map[id][r] & ~(OV_KILL | OV_WEAK);
 }
 //operand 1 of row op : an imm it encodes , else a register
@@ -353,6 +366,8 @@ static u32 s_cond(sctx& S, opnd c)
 				return s_cond(S, x->a[2]);
 			return s_cmpcc(S, x->a[0], x->a[1], (x->op == OP_cmp4s ? cc_s : cc_u)[k], T_I32);
 		}
+		if (x && a32_sel_isfc(x->op))
+			return a32_sel_fcc(S, *x, k);
 		if (isk(S, d->a[0]))
 			return CC_K | ((kval(S, d->a[0], T_CR4) >> (3 - k)) & 1);
 		if (opnd w = cr_word(S, d->a[0]))
@@ -461,6 +476,8 @@ static bool sel_st_slot(sctx& S, u32 id, const irn& n)
 	}
 	else if (d && (d->op == OP_cmp4s || d->op == OP_cmp4u))
 		w = s_crcmp(S, *d, true);
+	else if (d && a32_sel_isfc(d->op))
+		w = a32_sel_fcrw(S, *d);
 	else if (cr_word(S, n.a[1]))
 		w = cr_word(S, n.a[1]);
 	else
@@ -975,6 +992,8 @@ static void s_mat(sctx& S, u32 id)
 		return;
 	}
 	default:
+		if (a32_sel_fp_mat(S, id, d))
+			return;
 		if (d.op == OP_crbit)
 		{
 			u32 k = kval(S, d.a[1], T_I8) & 3;
@@ -992,7 +1011,7 @@ static void s_mat(sctx& S, u32 id)
 				s_def(S, id, 0, s_ubfx(S, T_I1, cr_word(S, d.a[0]), 8 * k, 1));
 				return;
 			}
-			if (!cmp && !isk(S, d.a[0]))
+			if (!cmp && !(x && a32_sel_isfc(x->op)) && !isk(S, d.a[0]))
 			{
 				s_def(S, id, 0, s_ubfx(S, T_I1, s_op(S, d.a[0]), 3 - k, 1));
 				return;
@@ -1215,7 +1234,7 @@ static bool sel_stspr(sctx& S, u32 id, const irn& n)
 //r2 , the result in r0) : an operand or result wider than that has no evcall
 static INLINE bool ty_word(u32 ty)
 {
-	return ty != T_I64 && ty != T_F64 && ty != T_V2F64;
+	return ty != T_I64 && ty != T_F64 && ty != T_V2F64 && ty != T_V2F32;
 }
 static bool sel_evcall(sctx& S, u32 id, const irn& n)
 {
@@ -1362,12 +1381,14 @@ static void sel_run(nfn& f, const jit_profile& p)
 	{
 		nb_at(f, (u16)b);
 		S.fok = 0;
+		S.cb = (u16)b;
 		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && !f.fail && !f.oflow; i++)
 		{
 			u32 id = f.seq[i];
 			const irn n = f.n[id];
 			const op_info& o = kOps[n.op];
 			S.gi = f.gidx[id];
+			S.sb[id] = (u16)b;
 			a32_st.sel_nodes++;
 			//dead pure nodes (dce leaves none , a pass may)
 			if ((o.fl & OF_PURE) && o.nr && !S.uses[id][0] && (o.nr < 2 || !S.uses[id][1]))

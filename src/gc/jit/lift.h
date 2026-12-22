@@ -21,6 +21,11 @@ struct lctx
 	u16 gsucc[NIR_MAXB][2];//the G blocks' succ (taken , fall through) , saved before lifting
 	void* ss;//ssa module state (in nir_scratch)
 	u32 ssa_props;//the ssa module sets P_SSA if its values cross blocks
+	//---- fp ---- the fast fp lifters' last pure nodes in block fpb (lift_fp.cpp fe : one conversion per value)
+	//(the last 16 : f64 > f32 , values from the context are few and used all over the block)
+	u16 fpc[48];
+	u16 fpb = NIR_NOBLK;
+	u8 fpn[2] = { 0, 0 };
 	lctx(nfn& f_, const jit_profile& p_) : f(f_), p(p_)
 	{
 	}

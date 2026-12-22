@@ -71,3 +71,40 @@ OP(ffsts,    L_M, "f64 > i32",             OF_PURE,                             
 OP(ffldd,    L_M, "i32 i32 > f64",         OF_PURE,                                              ev_ffldd)
 OP(ffldq,    L_M, "i32 > f64",             OF_PURE,                                              ev_ffldq)
 OP(ffstq,    L_M, "f64 > i32",             OF_PURE,                                              ev_ffstq)
+//---- fast , f32 values ---- a single's lane is an f32 , the guest slots stay f64 : a slot gets fcvt_sd(x) , a use of it
+//takes x back (lift_fp.cpp sg) . denormals may be flushed (pairs : neon) . fs2 : aux 0 a + b , 1 a - b , 2 a * b ,
+//3 a / b . fs3 : a * b +- c , aux 1 : - c , 2 : negated (two roundings) . fs1 : aux 0 -a , 1 |a| , 2 -|a| , 3 1 / a ,
+//4 1 / sqrt a . fssel : a >= 0 ? b : c . fsctiw as ffctiw
+OP(fcvt_sd,  L_M, "f32 > f64",               OF_PURE,                                        ev_fcvt_sd)
+OP(fcvt_ds,  L_M, "f64 > f32",               OF_PURE,                                        ev_fcvt_ds)
+OP(fs2,      L_M, "f32 f32 > f32",           OF_PURE,                                        ev_fs2)
+OP(fs3,      L_M, "f32 f32 f32 > f32",       OF_PURE,                                        ev_fs3)
+OP(fs1,      L_M, "f32 > f32",               OF_PURE,                                        ev_fs1)
+OP(fssel,    L_M, "f32 f32 f32 > f32",       OF_PURE,                                        ev_fssel)
+OP(fscmp,    L_M, "f32 f32 > cr4",           OF_PURE,                                        ev_fscmp)
+OP(fsctiw,   L_M, "f32 > f64",               OF_PURE,                                        ev_fsctiw)
+//the bits , psq ints of one lane (aux : gqr type | scale << 3 , the loaded int zero extended)
+OP(fsbits,   L_M, "f32 > i32",               OF_PURE,                                        ev_fsbits)
+OP(fsldq,    L_M, "i32 > f32",               OF_PURE,                                        ev_fsldq)
+OP(fsstq,    L_M, "f32 > i32",               OF_PURE,                                        ev_fsstq)
+//pairs (T_V2F32) : fp2 fp3 fp1 fpsel both lanes , aux as fs2 fs3 fs1 (0-2) , fp2x fp3x : the second operand one f32
+//(muls , madds) . fppk (ps0 , ps1) , fplane : lane aux (0 ps0 , 1 ps1) . fpldq / fpstq : two psq ints in one word (the
+//first above)
+OP(fp2,      L_M, "v2f32 v2f32 > v2f32",       OF_PURE,                                      ev_fp2)
+OP(fp2x,     L_M, "v2f32 f32 > v2f32",         OF_PURE,                                      ev_fp2x)
+OP(fp3,      L_M, "v2f32 v2f32 v2f32 > v2f32", OF_PURE,                                      ev_fp3)
+OP(fp3x,     L_M, "v2f32 f32 v2f32 > v2f32",   OF_PURE,                                      ev_fp3x)
+OP(fp1,      L_M, "v2f32 > v2f32",             OF_PURE,                                      ev_fp1)
+OP(fpsel,    L_M, "v2f32 v2f32 v2f32 > v2f32", OF_PURE,                                      ev_fpsel)
+OP(fppk,     L_M, "f32 f32 > v2f32",           OF_PURE,                                      ev_fppk)
+OP(fplane,   L_M, "v2f32 > f32",               OF_PURE,                                      ev_fplane)
+OP(fpldq,    L_M, "i32 > v2f32",               OF_PURE,                                      ev_fpldq)
+OP(fpstq,    L_M, "v2f32 > i32",               OF_PURE,                                      ev_fpstq)
+//memory , any alignment : fmld fmst one word , *p a pair , *d a double (the same 8 bytes) , their ea : the second word's
+//(the lower one below mem_base)
+OP(fmld,     L_M, "i32 > f32",               OF_MEMR | OF_TIME,                              ev_fmld)
+OP(fmst,     L_M, "i32 f32 >",               OF_MEMW | OF_TIME | OF_SIDE,                    ev_fmst)
+OP(fmldp,    L_M, "i32 > v2f32",             OF_MEMR | OF_TIME,                              ev_fmldp)
+OP(fmstp,    L_M, "i32 v2f32 >",             OF_MEMW | OF_TIME | OF_SIDE,                    ev_fmstp)
+OP(fmldd,    L_M, "i32 > f64",               OF_MEMR | OF_TIME,                              ev_fmldp)
+OP(fmstd,    L_M, "i32 f64 >",               OF_MEMW | OF_TIME | OF_SIDE,                    ev_fmstp)

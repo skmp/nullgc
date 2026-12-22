@@ -219,12 +219,11 @@ void rt_c_gpmiss(const u8* rec, u8* frame);
 //0 elsewhere (tests may set it : select / emit w/o a runtime)
 extern u8 rt_fm_on;
 //the access word an fm row emits next is a fastmem site : a fault there runs the evcall record of (op , aux , ty , gi ,
-//rem) w/ ea in gpr ea (a store's value in val , a load's result into val) , n the access bytes , ld a load . call
+//rem) w/ ea in gpr ea (a store's value in hreg val , a load's result into val : a gpr's number or an fp hreg) , n the access bytes , ld a load . call
 //it right before the access word (it records the cb offset)
-//fl (FMF_*) : what ea is , where val is . d , go : the h* / gpp* rows' (ops_a32_mem.def)
+//fl (FMF_*) : what ea is . d , go : the h* / gpp* rows' (ops_a32_mem.def)
 #define FMF_HP 1//ea holds a host pointer (hptr) , the access d bytes past it
 #define FMF_GP 2//a batched gather pipe write , d bytes past the tested ea (only a missed run's faults , rt_c_gpmiss)
-#define FMF_S 4//val is an s register
 void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld, u32 fl = 0, s32 d = 0, u32 go = 0);
 
 //---- stats ----
@@ -373,7 +372,7 @@ void rt_dc_clear();
 #define RT_MAXSITE (1u << 19)
 #define RT_MAXSM (1u << 18)
 //---- fastmem ----
-//a site : the access word's tcb offset , its record (rt_rec_ev's) , ea / val gprs , n | FM_LD
+//a site : the access word's tcb offset , its record (rt_rec_ev's) , ea a gpr , val an hreg (a gpr , or an fp register) , n | FM_LD
 struct rt_fm
 {
 	u32 at, rec;
@@ -469,6 +468,8 @@ void rt_a32_ld_dc(cbuf& c);
 //the saved register loc (hreg) of a timeout's save area (rt_c_time , smaps) . the low 8 bytes : a slot is one lane ,
 //a q / xmm reg holding ps1 too needs a lane in the smap entry first (P3 , P2 emits no smaps)
 u64 rt_host_saved(const u8* frame, u32 loc);
+//A32 : saved register loc <- v (a slow path's result)
+void rt_host_put(u8* frame, u32 loc, u64 v);
 
 //---- fp ----
 //s_evall (rt_a32.cpp) : a cold tail's `str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec` , save_all , rt_c_evall ,

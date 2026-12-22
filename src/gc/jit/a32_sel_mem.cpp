@@ -37,16 +37,21 @@ static u16 fm_row(u32 op)
 }
 
 //a store site that hit the gather pipe : the append inline (not w/ the mmio trace , it wants every access)
+static bool gst_ok(sctx& S)
+{
+	nfn& f = *S.f;
+	if (!rt_fm_on || mmio_trace || S.gi >= f.ng)
+		return false;
+	u32 pc = f.g[S.gi].gpc;
+	return hint_has(pc, HINT_GP) && !hint_has(pc, HINT_NOGP, GP_MAXMISS);
+}
 static bool sel_gst(sctx& S, u32 id, const irn& n)
 {
 	nfn& f = *S.f;
 	u16 h = n.op == OP_st8 ? OP_a32_gst8 : n.op == OP_st16   ? OP_a32_gst16
 	                                       : n.op == OP_st32 ? OP_a32_gst32
 	                                                         : 0;
-	if (!h || !rt_fm_on || mmio_trace || S.gi >= f.ng)
-		return false;
-	u32 pc = f.g[S.gi].gpc;
-	if (!hint_has(pc, HINT_GP) || hint_has(pc, HINT_NOGP, GP_MAXMISS))
+	if (!h || !gst_ok(S))
 		return false;
 	opnd ea = s_reg(S, n.a[0], T_I32);
 	s_add(S, h, T_NONE, ea, s_reg(S, n.a[1], T_I32), 0, f.aux[id]);
@@ -76,6 +81,28 @@ static bool sel_fm(sctx& S, u32 id, const irn& n)
 	else
 		s_add(S, h, T_NONE, ea, s_reg(S, n.a[1], T_I32), 0, f.aux[id]);
 	return true;
+}
+
+//an M op's eval w/ H operands (sel_evcall's row)
+static u16 sel_ev(sctx& S, u32 mop, u8 ty, opnd a0, opnd a1)
+{
+	u16 pi = nir_pool(*S.f, (u64)mop << 32);
+	return s_add(S, ty == T_NONE ? OP_a32_evcallv : OP_a32_evcall, ty, a0, a1, 0, pi);
+}
+opnd a32_sel_ld32(sctx& S, opnd ea)
+{
+	if (a32_fm_ok(*S.f, S.gi))
+		return vo(s_add(S, OP_a32_fld32, T_I32, ea, 0, 0, 0));
+	return vo(sel_ev(S, OP_ld32, T_I32, ea, 0));
+}
+void a32_sel_st32(sctx& S, opnd ea, opnd v)
+{
+	if (gst_ok(S))
+		s_add(S, OP_a32_gst32, T_NONE, ea, v, 0, 0);
+	else if (a32_fm_ok(*S.f, S.gi))
+		s_add(S, OP_a32_fst32, T_NONE, ea, v, 0, 0);
+	else
+		sel_ev(S, OP_st32, T_NONE, ea, v);
 }
 
 void a32_sel_mem_reg(sel_reg_fn* reg)
