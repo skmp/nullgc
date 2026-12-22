@@ -13,6 +13,7 @@
 #include "gc/cp/cp.h"
 #include "gc/pi/pi.h"
 #include "gc/pe/pe.h"
+#include "gc/mem/gpipe.h"
 #include "platform/plat.h"
 #include "prof/prf.h"
 
@@ -286,30 +287,40 @@ static bool gx_drain_run()
 		return false;
 	}
 	bool any = false;
-	bool stall = (ld(&sh.status) & GXS_STALL) != 0;
+	//the status bits read here are this side's own while it runs (the cpu clears them w/ the consumer parked) . the
+	//config is constant too , so per command only park / stop , wptr and a waiting cpu are looked at , w/ plain loads :
+	//each is acted on a bit later at worst , what follows them is ordered by the lock (park , stop , the wake up) or the
+	//fence below (wptr : the bytes before it)
+	u32 s0 = ld(&sh.status);
+	bool stall = (s0 & GXS_STALL) != 0;
+	if (s0 & GXS_BP)
+		return false;
+	const u32 base = sh.base, size = sh.size, top = base + size;
+	const u32 bp = (sh.cr & CP_CR_BP_EN) ? sh.bp : ~0u;
+	u32 w = ld_sc(&sh.wptr);
+	gx_src src;
+	src.base = base;
+	src.top = top;
+	src.dl = false;
 	for (;;)
 	{
-		if (ld(&sh.park) || ld(&sh.stop))
-			break;
-		if (ld(&sh.status) & GXS_BP)
+		if (__atomic_load_n(&sh.park, __ATOMIC_RELAXED) || __atomic_load_n(&sh.stop, __ATOMIC_RELAXED))
 			break;
 		//up to the write pointer , w/ nothing new a stalled command stays stalled
-		u32 w = ld_sc(&sh.wptr);
+		u32 w1 = __atomic_load_n(&sh.wptr, __ATOMIC_RELAXED);
+		if (w1 != w)
+			w = ld(&sh.wptr);
 		u32 avail = ring_to(w);
 		if (avail == ~0u || !avail || (stall && fp == w))
 			break;
 
-		gx_src src;
 		src.pos = rd;
-		src.base = sh.base;
-		src.top = sh.base + sh.size;
 		src.avail = avail;
 		src.lim = avail;
-		src.dl = false;
 		u32 tobp = ~0u;
-		if (sh.cr & CP_CR_BP_EN)
+		if (bp != ~0u)
 		{
-			tobp = ring_to(sh.bp);
+			tobp = ring_to(bp);
 			if (tobp == 0)
 			{
 				publish();
@@ -342,14 +353,14 @@ static bool gx_drain_run()
 		stall = false;
 		u32 a = ring_dist(rd, fp);
 		rd += n;
-		if (rd >= sh.base + sh.size)
-			rd -= sh.size;
+		if (rd >= top)
+			rd -= size;
 		xmoved += n;
 		//the line w/ the last byte executed is fetched
 		if (n > a)
 		{
 			u32 l = (rd + 31) & ~31u;
-			fetch_to(l >= sh.base + sh.size ? sh.base : l);
+			fetch_to(l >= top ? base : l);
 		}
 		//a command that started before the breakpoint and ran over it
 		if (tobp != ~0u && n >= tobp)
@@ -358,7 +369,7 @@ static bool gx_drain_run()
 			bp_hit();
 			break;
 		}
-		if (xmoved >= PUBLISH_BYTES || (!gx_inline && ld(&sh.cpu_waiting) == CPUW_ROOM))
+		if (xmoved >= PUBLISH_BYTES || (!gx_inline && __atomic_load_n(&sh.cpu_waiting, __ATOMIC_RELAXED) == CPUW_ROOM))
 			publish();
 	}
 	publish();
@@ -468,6 +479,7 @@ void gx_start()
 
 void gx_stop()
 {
+	gp_settle();
 	quiet = false;
 	if (!gx_running)
 		return;
@@ -527,6 +539,16 @@ void gx_fifo_reserve()
 
 static void idle_wait();
 
+//after wptr moved : a sleeping consumer is woken
+static void ring_bell()
+{
+	if (!ld_sc(&sh.sleeping))
+		return;
+	plat_mutex_lock(gx_mtx);
+	plat_cond_signal(gx_cv);
+	plat_mutex_unlock(gx_mtx);
+}
+
 void gx_fifo_written()
 {
 	quiet = false;
@@ -564,12 +586,45 @@ void gx_fifo_written()
 			gx_drain();
 		return;
 	}
-	if (ld_sc(&sh.sleeping))
-	{
-		plat_mutex_lock(gx_mtx);
-		plat_cond_signal(gx_cv);
-		plat_mutex_unlock(gx_mtx);
-	}
+	ring_bell();
+}
+
+//relaxed , threaded . the producer side is the cpu thread's alone (wptr , the config , the arming) , the consumer only
+//makes room : xrd moves away from wptr , dist goes down . so what holds here holds until the n bursts are in , they need
+//no other look . xrd is read w/ acquire : the bytes before it are free to be written over
+u32 gx_fifo_credit(u32 max)
+{
+	if (!gx_running || !gc_cfg.gx_relaxed)
+		return 0;
+	if (!(sh.cr & CP_CR_LINK))
+		return max;
+	if (!sh.size)
+		return 0;
+	u32 w = __atomic_load_n(&sh.wptr, __ATOMIC_RELAXED), x = ld(&sh.xrd), d = dist_rd();
+	if (!in_ring(w) || !in_ring(x) || w > sh.end || d > sh.hiwm)
+		return 0;
+	//the burst at end wraps , ring_room and the hi watermark's wait hold for each of the n (gx_fifo_written)
+	u32 n = max, e = (sh.end - w) / GP_BURST, r = (sh.size - 1 - ring_dist(x, w)) / GP_BURST, h = (sh.hiwm - d) / GP_BURST;
+	if (e < n)
+		n = e;
+	if (r < n)
+		n = r;
+	if (h < n)
+		n = h;
+	return n;
+}
+
+//n bursts at once (gp_settle) , all of them within gx_fifo_credit's n . no lost wake up : as for one burst , wptr moves
+//(seq_cst) before the look at sleeping , the consumer says it sleeps before its last look at wptr
+void gx_fifo_written_n(u32 n)
+{
+	quiet = false;
+	if (!(sh.cr & CP_CR_LINK))
+		return;
+	st_sc(&sh.wptr, __atomic_load_n(&sh.wptr, __ATOMIC_RELAXED) + n * GP_BURST);
+	u32 d = add_sc(&sh.dist, n * GP_BURST) + n * GP_BURST;
+	wm_update(d & FIFO_ADDR);
+	ring_bell();
 }
 
 //rd idle : rptr == wptr (not dist == 0 , measured , dist is a plain register) ; cmd idle : not inside a command (a draw
@@ -629,6 +684,7 @@ static void idle_wait()
 //it runs what it can first (the change applies after everything already sent , as inline)
 void gx_park()
 {
+	gp_settle();
 	quiet = false;
 	if (!gx_running)
 	{
@@ -711,6 +767,7 @@ void gx_cp_clear(u16 bits)
 //the draw dones done by then go to the pe (its finish latency starts here)
 void gx_poll()
 {
+	gp_settle();
 	if (!quiet)
 	{
 		if (gx_inline)
@@ -728,7 +785,11 @@ void gx_poll()
 void gx_poll_irq()
 {
 	if (gc_cfg.gx_relaxed && gx_running)
+	{
+		//what was sent so far starts now at the latest
+		gp_settle();
 		pe_sync();
+	}
 	else
 		gx_poll();
 }
@@ -743,6 +804,7 @@ void gx_sync()
 		gx_tri_flush();
 		return;
 	}
+	gp_settle();
 	idle_wait();
 	gx_tri_flush();
 	plat_mutex_unlock(gx_mtx);

@@ -2,6 +2,7 @@
 //fastmem rows (ops_a32_mem.def) : bic ip , ea , #gmem_ea_mask ; [sub ip , r11 , ip] ; the access , a fastmem site
 //record for it (rt_a32_fmsite : a fault there runs the M op's evcall record and resumes after it)
 #include "a32_emit.h"
+#include "a32_sel.h"
 #include "rt.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
@@ -96,8 +97,167 @@ static void e_gp(ectx& E, u32 id, u32 sz, bool st)
 	if (st)
 		E.cold[ci].back = c.len;
 }
+//---- a32_mem ----
+//r11 + ofs of gp_buf byte o of a run (gpopen's r11 - fill counted in)
+static s32 gpp_ofs(u32 o, u32 n)
+{
+	return CTX_OFS(gp_buf) + GP_BUF_SIZE - (s32)(o + n);
+}
+static void e_access(cbuf& c, bool s, u32 v, u32 rn, s32 o, u32 n, bool ld, bool sx)
+{
+	bool ok;
+	if (s)
+		ok = ld ? a_vldr_s(c, v, rn, o) : a_vstr_s(c, v, rn, o);
+	else if (n == 4)
+		ok = ld ? a_ldr(c, v, rn, o) : a_str(c, v, rn, o);
+	else if (n == 1)
+		ok = ld ? a_ldrb(c, v, rn, o) : a_strb(c, v, rn, o);
+	else if (!ld)
+		ok = a_strh(c, v, rn, o);
+	else
+		ok = sx ? a_ldrsh(c, v, rn, o) : a_ldrh(c, v, rn, o);
+	verify(ok);
+}
+static bool e_opt(ectx& E, u32 id)
+{
+	nfn& f = *E.f;
+	const irn& n = f.n[id];
+	cbuf& c = *E.c;
+	for (u32 k = 0; k < kOps[n.op].na; k++)
+		if (okind(n.a[k]) != K_VAL)
+			return false;
+	static const u8 rn[7] = { 1, 2, 2, 4, 1, 2, 4 };
+	switch (n.op)
+	{
+	case OP_a32_hptr: {
+		u32 r = dreg(f, id);
+		a_bic(c, r, hreg_of(f, n.a[0]), a_imm(E.tmode ? 0x80000000 : gmem_ea_mask()));
+		a_sub(c, r, A32_BASE, a_reg(r));
+		return true;
+	}
+	case OP_a32_hld8:
+	case OP_a32_hld16:
+	case OP_a32_hld16s:
+	case OP_a32_hld32:
+	case OP_a32_hst8:
+	case OP_a32_hst16:
+	case OP_a32_hst32: {
+		u32 x = n.op - OP_a32_hld8;
+		bool ld = kFm[x].ld != 0, s = (ld ? hr_cls(f.hreg[id][0]) : hcls_of(f, n.a[1])) == A32C_S;
+		u32 p = hreg_of(f, n.a[0]), v = ld ? dreg(f, id) : hreg_of(f, n.a[1]);
+		u64 w = f.pool[f.aux[id]];
+		if (!E.tmode)
+			rt_a32_fmsite(*E.b, kFm[x].mop, (u32)w, ld ? (u32)T_I32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, v, rn[x], ld, FMF_HP | (s ? FMF_S : 0), hma_d(w), hma_go(w));
+		e_access(c, s, v, p, 4 - (s32)rn[x] - hma_d(w), rn[x], ld, kFm[x].sx != 0);
+		return true;
+	}
+	case OP_a32_gptst: {
+		u32 ci = e_cold(E, ECK_GPM, id);
+		if (ci >= ECOLD_MAX)
+			return true;
+		a_eor(c, A32_IP, hreg_of(f, n.a[0]), a_imm(0xCC000000));
+		a_cmp(c, A32_IP, a_imm(0x8000));
+		e_cold_br(E, ci, AC_NE);
+		E.cold[ci].back = c.len;
+		return true;
+	}
+	case OP_a32_gpopen: {
+		u32 r = dreg(f, id);
+		a_ldr(c, r, A32_BASE, CTX_OFS(gp_fill));
+		a_sub(c, r, A32_BASE, a_reg(r));
+		return true;
+	}
+	case OP_a32_gpp8:
+	case OP_a32_gpp16:
+	case OP_a32_gpp32:
+	case OP_a32_gppf32: {
+		u32 sz = n.op == OP_a32_gpp8 ? 1 : n.op == OP_a32_gpp16 ? 2
+		                                                        : 4;
+		u32 p = hreg_of(f, n.a[0]), v = hreg_of(f, n.a[1]);
+		u64 w = f.pool[f.aux[id]];
+		s32 o = gpp_ofs(hma_go(w), sz);
+		if (sz == 2)
+		{
+			//past strh's reach
+			a_add(c, A32_IP, p, a_imm((u32)o & ~0xFFu));
+			p = A32_IP;
+			o &= 0xFF;
+		}
+		if (n.op == OP_a32_gppf32)
+		{
+			//(vstr wants the word aligned , gp_fill is any)
+			a_vmov_rs(c, A32_IP, v);
+			v = A32_IP;
+		}
+		if (!E.tmode && !hma_k(w))
+			rt_a32_fmsite(*E.b, sz == 1 ? OP_st8 : sz == 2 ? OP_st16
+			                                               : OP_st32,
+			              (u32)w, T_NONE, f.gidx[id], jit_rem_at(f, id), p, v, sz, false, FMF_GP, hma_d(w), hma_go(w));
+		e_access(c, false, v, p, o, sz, false, false);
+		return true;
+	}
+	case OP_a32_gpclose: {
+		u32 cb = e_cold(E, ECK_GPB, id);
+		if (cb >= ECOLD_MAX)
+			return true;
+		a_ldr(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
+		a_add(c, A32_IP, A32_IP, a_imm(f.aux[id]));
+		a_str(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
+		a_cmp(c, A32_IP, a_imm(GP_BURST));
+		e_cold_br(E, cb, AC_CS);
+		E.cold[cb].back = c.len;
+		return true;
+	}
+	case OP_a32_al4g: {
+		u32 ci = e_cold(E, ECK_AL4G, id);
+		if (ci >= ECOLD_MAX)
+			return true;
+		a_tst(c, hreg_of(f, n.a[0]), a_imm(3));
+		e_cold_br(E, ci, AC_NE);
+		E.cold[ci].back = c.len;
+		return true;
+	}
+	}
+	return false;
+}
+//true : it was one of these
+static bool e_opt_tail(ectx& E, u32 i)
+{
+	const nfn& f = *E.f;
+	cbuf& c = *E.c;
+	u32 id = E.cold[i].id;
+	const irn& n = f.n[id];
+	u32 gi = f.gidx[id], rem = jit_rem_at(f, id);
+	if (n.op != OP_a32_gptst && n.op != OP_a32_gpclose && n.op != OP_a32_al4g)
+		return false;
+	if (E.tmode)
+		a_udf(c, 0xA5F);
+	else if (n.op == OP_a32_gptst)
+		rt_a32_gpmiss(*E.b, OP_st32, 0, gi, rem, hreg_of(f, n.a[0]));
+	else if (n.op == OP_a32_gpclose)
+		rt_a32_gpburst(*E.b, OP_gp_w32, 0, gi, rem);
+	else
+	{
+		//the run's bytes so far count , then the exception (it leaves , the context has the state : any register is free)
+		u32 ea = hreg_of(f, n.a[0]);
+		u64 w = f.pool[f.aux[id]];
+		if (ea != A_R0)
+			a_mov(c, A_R0, a_reg(ea));
+		a_ldr(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
+		a_add(c, A32_IP, A32_IP, a_imm(hma_go(w)));
+		a_str(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
+		rt_a32_gpburst(*E.b, OP_gp_w32, 0, gi, rem);
+		rt_a32_evcall(*E.b, OP_al4, (u32)w, T_NONE, gi, rem);
+	}
+	if (!a_b(c, c.at + E.cold[i].back))
+		e_fail(E, "a cold tail out of reach", id);
+	return true;
+}
+
 void a32_emit_mem_tail(ectx& E, u32 i)
 {
+	if (e_opt_tail(E, i))
+		return;
 	const nfn& f = *E.f;
 	cbuf& c = *E.c;
 	u32 id = E.cold[i].id, n, mop;
@@ -133,6 +293,8 @@ bool a32_emit_mem(ectx& E, u32 id)
 		e_gp(E, id, gn, gs);
 		return true;
 	}
+	if (n.op >= OP_a32_hptr && n.op <= OP_a32_al4g && e_opt(E, id))
+		return true;
 	const fmrow* r = 0;
 	for (u32 i = 0; i < sizeof(kFm) / sizeof(kFm[0]); i++)
 		if (kFm[i].op == n.op)
@@ -146,18 +308,22 @@ bool a32_emit_mem(ectx& E, u32 id)
 		return true;
 	}
 	u32 ea = hreg_of(f, n.a[0]), v = r->ld ? dreg(f, id) : hreg_of(f, n.a[1]);
-	if (ea == A32_IP || v == A32_IP)
+	//a word to / from an s register (vldr / vstr : no register offset)
+	bool s = r->n == 4 && (r->ld ? hr_cls(f.hreg[id][0]) : hcls_of(f, n.a[1])) == A32C_S;
+	if (ea == A32_IP || (!s && v == A32_IP))
 	{
 		e_fail(E, "an operand in ip", id);
 		return true;
 	}
 	a_bic(c, A32_IP, ea, a_imm(E.tmode ? 0x80000000 : gmem_ea_mask()));
-	if (r->n != 4)
+	if (r->n != 4 || s)
 		a_sub(c, A32_IP, A32_BASE, a_reg(A32_IP));
 	if (!E.tmode)
-		rt_a32_fmsite(*E.b, r->mop, f.aux[id], r->ld ? (u32)n.ty : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), ea, v, r->n, r->ld);
+		rt_a32_fmsite(*E.b, r->mop, f.aux[id] & ((1u << FMA_GO_SHIFT) - 1), r->ld ? (s ? (u32)T_I32 : (u32)n.ty) : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), ea, v, r->n, r->ld, s ? FMF_S : 0, 0, f.aux[id] >> FMA_GO_SHIFT);
 	s32 o = 4 - r->n;
-	if (r->n == 4)
+	if (s)
+		e_access(c, true, v, A32_IP, 0, 4, r->ld, false);
+	else if (r->n == 4)
 	{
 		if (r->ld)
 			a_ldr(c, v, A32_BASE, a_ixn(A32_IP));

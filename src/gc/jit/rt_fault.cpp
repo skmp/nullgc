@@ -18,6 +18,59 @@
 
 u8 rt_fm_on;
 
+//---- batched pipe writes ---- (rt.h)
+gp_midst gp_mid;
+static_assert(sizeof(gp_mid.pre) == GP_BURST, "less than a burst waits");
+
+//the run's bytes [from , to) after pre : gp_buf as if they had been appended one by one
+static void gp_join(gc_context* c, u32 to)
+{
+	u8 t[GP_BUF_SIZE];
+	u32 n = to - gp_mid.from, p = gp_mid.npre;
+	verify(n <= GP_RUN_MAX && p < GP_BURST);
+	memcpy(t, gp_ptr(c, gp_mid.from, n), n);
+	memcpy(gp_ptr(c, 0, p), gp_mid.pre, p);
+	memcpy(gp_ptr(c, p, n), t, n);
+	c->gp_fill = p + n;
+}
+//(a pipe w/ GP_BURST bytes or more in the middle of a run : the bursts are late , they go now)
+u32 gp_mid_in(gc_context* c, u32 go)
+{
+	u32 st = c->gp_fill;
+	if (st == GP_MISS)
+		c->gp_fill = gp_mid.fill;
+	else if (st == GP_STASH)
+		gp_join(c, gp_mid.fill + go);
+	else
+	{
+		gp_mid.fill = st;
+		c->gp_fill = st + go;
+		st = GP_STASH;
+	}
+	if (c->gp_fill >= GP_BURST)
+		gp_burst();
+	return st;
+}
+void gp_mid_out(gc_context* c, u32 st, u32 go)
+{
+	if (st == GP_MISS)
+		gp_mid.fill = c->gp_fill;
+	else
+	{
+		gp_mid.npre = c->gp_fill;
+		gp_mid.from = gp_mid.fill + go;
+		memcpy(gp_mid.pre, gp_ptr(c, 0, c->gp_fill), c->gp_fill);
+	}
+	c->gp_fill = st;
+}
+void gp_mid_end(gc_context* c)
+{
+	if (c->gp_fill >= GP_STASH)
+		gp_join(c, gp_mid.fill + c->gp_fill - GP_STASH);
+	else
+		c->gp_fill = gp_mid.fill;
+}
+
 #if NGC_JIT_HOST && NGC_JIT_A32
 #include <signal.h>
 #include <ucontext.h>
@@ -116,6 +169,17 @@ void rt_fm_remove()
 	installed = false;
 }
 
+//the ea of an access through a host pointer : the window dropped its top bits , only one segment has anything there but
+//ram (0 / 8 / C alias) : mmio and the efb the same at 0 , the locked cache and the ipl at E / F , above the low half of
+//the 2 gb window only C and E / F
+static u32 hp_ea(u32 hp, s32 d)
+{
+	u32 m = gmem_ea_mask(), w = ((u32)(uintptr_t)mem_base - hp + (u32)d) & ~m;
+	if (m == 0x80000000u)
+		return (w & 0x40000000) ? w | m : w;
+	return (w & 0x20000000) ? w | m : w;
+}
+
 //the slow access of site rt.fm_cur w/ the registers in the frame (rt_a32_save_all's area) ; ctx.dc = r10 (the stub
 //stored it) . as rt_c_evt : sched_cyc / pc / npc exact before , the block end after (r10 in the frame)
 uintptr_t rt_c_fmslow(u8* frame)
@@ -125,17 +189,32 @@ uintptr_t rt_c_fmslow(u8* frame)
 	u32* R = (u32*)(frame + RT_SAVE_OFS);
 	gc_context* c = gc_ctx();
 	u32 ea = R[s.ea];
+	if (s.fl & FMF_HP)
+		ea = hp_ea(ea, s.d);
+	else if (s.fl & FMF_GP)
+		ea = gp_mid.ea + (u32)(s32)s.d;
+	u32& val = (s.fl & FMF_S) ? *(u32*)(frame + RT_A32_SAVE_D + 4 * s.val) : R[s.val];
 	rt_st.fm_faults++;
 	c->scyc = rt.dcref - (u64)(s64)c->dc - r.rem;
 	c->pc = r.gpc;
 	c->npc = r.gpc + 4;
-	u64 a[3] = { ea & r.am[0], (s.kind & FM_LD) ? 0 : R[s.val] & r.am[1], 0 };
+	u64 a[3] = { ea & r.am[0], (s.kind & FM_LD) ? 0 : val & r.am[1], 0 };
 	u64 v[2] = { 0, 0 };
+	u32 gst = s.go || (s.fl & FMF_GP) ? gp_mid_in(c, s.go) : 0;
 	r.ev(v, a, r.aux);
+	if (gst)
+		gp_mid_out(c, gst, s.go);
 	rt_set_end(c->scyc + r.rem);
 	if (s.kind & FM_LD)
-		R[s.val] = (u32)(v[0] & r.rm);
+		val = (u32)(v[0] & r.rm);
 	R[A32_DC] = (u32)c->dc;
+	if (s.fl & FMF_GP)
+	{
+		if (hint_bump(r.gpc, HINT_NOGP) == GP_MAXMISS)
+			rt_retire(r.blk);
+		*(u32*)(frame + RT_A32_SAVE_RET) = rt.fm_ret;
+		return 0;
+	}
 	//accesses outside ram , and 0xC / 0x4 (the 2 gb window's unmapped half) , hint (a fault in 0x0 / 0x8 ram would be a
 	//mode that protects ram , design sec. 15.3)
 	if (mem_ram_pa(ea, s.kind & 15) == 0xFFFFFFFF || (ea & 0x40000000))

@@ -48,6 +48,16 @@ static INLINE constexpr s32 a32_cofs(s32 ofs)
 extern const jit_pass P_a32_legal;
 extern const jit_pass P_a32_sel;
 extern const jit_pass P_a32_peep;
+//H , between select and ra : gather pipe runs , shared host pointers , alignment checks once (a32_opt_mem.cpp)
+extern const jit_pass P_a32_mem;
+//host pointers : 0 off , 1 on , 2 w/ --fp fast only (the default)
+extern u8 a32_mem_hp;
+//al4 dropped , pipe runs / the writes in them , pointers / the accesses off them (rows made , all compiles)
+struct a32_mem_stats
+{
+	u64 al4, runs, gpw, hptr, hacc;
+};
+extern a32_mem_stats a32_mst;
 struct rt_bld;
 bool a32_emit(nfn& f, rt_bld& b);
 

@@ -809,7 +809,7 @@ static const char* const h_cr =
 static const char* const h_spr =
 "%26 = h_br b1\n"
 "%31 = h_gblk aux=0x80004000 gi=0\n"
-"%32:i32 = a32_ldm aux=0x1380 gi=5\n"
+"%32:i32 = a32_ldm aux=0x13AC gi=5\n"
 "%39 = h_interp aux=0x7D30FBA6 gi=6\n"
 "%40 = h_exit_npc #0 gi=6\n";
 static const char* const h_rc =

@@ -34,6 +34,10 @@ bool gx_is_inline();
 //lands in ram , written publishes it (wptr , dist , doorbell ; inline : drains)
 void gx_fifo_reserve();
 void gx_fifo_written();
+//relaxed , threaded : how many bursts (<= max) can land w/o a look at the consumer in between (room , the end of the
+//ring , the high watermark) , 0 : one at a time w/ the calls above . gx_fifo_written_n publishes n of them at once
+u32 gx_fifo_credit(u32 max);
+void gx_fifo_written_n(u32 n);
 
 //cpu side , CP mmio (cp.cpp)
 //sr bits from the live state (CP_SR_*) , pointers , distance

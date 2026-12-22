@@ -2,6 +2,7 @@
 #include "gc/gc.h"
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
+#include "gc/mem/gpipe.h"
 #include "gc/gekko/exceptions.h"
 #include "gc/gx/gx.h"
 #include "gc/cp/cp.h"
@@ -68,6 +69,7 @@ static u32 pi_r32(u32 off)
 	case PI_FIFO_END:
 		return pi.fifo_end;
 	case PI_FIFO_WPTR:
+		gp_settle();
 		return pi.fifo_wptr;
 	case PI_FIFO_RESET:
 		return pi.fifo_reset;

@@ -12,6 +12,8 @@ struct rt_bld;
 #define ECK_MEM 64
 #define ECK_GP 64//gst* , another ea
 #define ECK_GPB 65//a full burst in gp_buf
+#define ECK_GPM 66//gptst , another ea
+#define ECK_AL4G 67//al4g , not aligned
 struct ectx
 {
 	nfn* f;

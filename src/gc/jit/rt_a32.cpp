@@ -183,7 +183,7 @@ void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
 }
 
 //---- fastmem ----
-void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld)
+void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld, u32 fl, s32 d, u32 go)
 {
 	if (rt.nfm >= RT_MAXFM)
 	{
@@ -199,6 +199,9 @@ void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, 
 	s.ea = (u8)ea;
 	s.val = (u8)val;
 	s.kind = (u8)(n | (ld ? FM_LD : 0));
+	s.fl = (u8)fl;
+	s.d = (s16)d;
+	s.go = (u8)go;
 	s.rsvd = 0;
 	rt_st.fm_emitted++;
 }
@@ -300,6 +303,33 @@ void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem)
 	cb_u32(b.cb, idx);
 }
 
+void rt_a32_gpmiss(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem, u32 ea)
+{
+	u8 ha[3] = { (u8)ea, HR_NONE, HR_NONE };
+	static const u8 no[2] = { HR_NONE, HR_NONE };
+	rt_rec* r = rt_rec_evall(b, op, aux, gi, ha, no, false);
+	if (!r)
+		return;
+	r->rem = (u16)rem;
+	u32 idx = rt.nrec++;
+	a_str(b.cb, A_LR, A_SP, RT_A32_SAVE_LR);
+	a_bl(b.cb, (u64)(uintptr_t)rt.s_gpmiss);
+	cb_u32(b.cb, idx);
+}
+
+//a stub after a_bl : [lr] the record . every register kept , fn(rec , frame) , on past the record
+static void stub_all(cbuf& c, const void* fn)
+{
+	rt_a32_save_all(c, false);
+	a_add(c, A_R0, A_LR, a_imm(4));
+	a_str(c, A_R0, A_SP, RT_A32_SAVE_RET);
+	a_mov(c, A_R0, a_reg(A_LR));
+	a_mov(c, A_R1, a_reg(A_SP));
+	rt_a32_call_c(c, fn);
+	rt_a32_restore_all(c, true);
+	a_ldr(c, A_PC, A_SP, RT_A32_SAVE_RET);
+}
+
 void rt_host_stubs()
 {
 	cbuf c;
@@ -384,17 +414,71 @@ void rt_host_stubs()
 	//fp cold tails : str lr,[sp,#SAVE_LR] ; bl s_evall ; record . every register saved , rt_c_evall (no time , no exits) ,
 	//restored , on past the record
 	rt.s_evall = here(c);
-	rt_a32_save_all(c, false);
-	a_add(c, A_R0, A_LR, a_imm(4));
-	a_str(c, A_R0, A_SP, RT_A32_SAVE_RET);
-	a_mov(c, A_R0, a_reg(A_LR));
-	a_mov(c, A_R1, a_reg(A_SP));
-	rt_a32_call_c(c, (const void*)rt_c_evall);
-	rt_a32_restore_all(c, true);
-	a_ldr(c, A_PC, A_SP, RT_A32_SAVE_RET);
-	//s_gpb : r0-r3 , d0-d7 , d16-d31 (the row writes the flags and ip) , fpscr too when the fp is exact (its flags) ,
-	//rt_c_gpburst , on past the record
+	stub_all(c, (const void*)rt_c_evall);
+	rt.s_gpmiss = here(c);
+	stub_all(c, (const void*)rt_c_gpmiss);
+	//s_gpb , ip = gp_fill : while there is credit (gpipe.h gp_arm) a burst is a copy here : gp_buf's first 32 bytes to ram
+	//[gp_wptr] , the rest down , ip bytes left . r0-r5 and lr on the stack , lr / r5 the two pointers
+	static_assert(GP_BUF_SIZE == 3 * GP_BURST, "the moves below");
+	const s32 bt = CX(gp_buf) + GP_BUF_SIZE;//gp_buf byte 0 is right below it (le)
 	rt.s_gpb = here(c);
+	a_cmp(c, A32_IP, a_imm(GP_BUF_SIZE));
+	u32 slow0 = a_b_fwd(c, AC_CS);
+	a_push(c, 0x3F | 1u << A_LR);
+	u32 top = c.len;
+	a_cmp(c, A32_IP, a_imm(GP_BURST));
+	u32 done0 = a_b_fwd(c, AC_CC);
+	a_ldr(c, A_R4, A32_BASE, CX(gp_credit));
+	a_subs(c, A_R4, A_R4, a_imm(1));
+	u32 slow1 = a_b_fwd(c, AC_CC);
+	a_str(c, A_R4, A32_BASE, CX(gp_credit));
+	a_ldr(c, A_R5, A32_BASE, CX(gp_wptr));
+	a_add(c, A_LR, A32_BASE, a_imm((u32)(bt - 32) & ~0xFFu));
+	a_add(c, A_LR, A_LR, a_imm((u32)(bt - 32) & 0xFFu));
+	a_add(c, A_R4, A_R5, a_imm(GP_BURST));
+	a_str(c, A_R4, A32_BASE, CX(gp_wptr));
+	//gptr(wptr , 32)
+	a_sub(c, A_R5, A32_BASE, a_reg(A_R5));
+	a_sub(c, A_R5, A_R5, a_imm(GP_BURST - 4));
+	for (u32 i = 0; i < 2; i++)
+	{
+		a_ldm(c, A_LR, AM_IA, true, 0x0F);
+		a_stm(c, A_R5, AM_IA, true, 0x0F);
+	}
+	//lr = bt . 16 bytes at a time : [bt - 32 - k , 16) to [bt - k , 16) below
+	a_subs(c, A32_IP, A32_IP, a_imm(GP_BURST));
+	u32 done1 = a_b_fwd(c, AC_EQ);
+	u32 dn[3];
+	for (u32 k = 0; k < 4; k++)
+	{
+		a_sub(c, A_R5, A_LR, a_imm(48 + 16 * k));
+		a_ldm(c, A_R5, AM_IA, false, 0x0F);
+		a_add(c, A_R5, A_R5, a_imm(32));
+		a_stm(c, A_R5, AM_IA, false, 0x0F);
+		if (k == 0 || k == 1)
+		{
+			a_cmp(c, A32_IP, a_imm(16 * (k + 1)));
+			dn[k] = a_b_fwd(c, AC_LS);
+		}
+	}
+	a_b(c, c.at + top);
+	a_bind(c, dn[0]);
+	a_bind(c, dn[1]);
+	a_bind(c, done1);
+	a_cmp(c, A32_IP, a_imm(GP_BURST));
+	a_b(c, c.at + top, AC_CS);
+	a_bind(c, done0);
+	a_str(c, A32_IP, A32_BASE, CX(gp_fill));
+	a_pop(c, 0x3F | 1u << A_LR);
+	a_add(c, A32_IP, A_LR, a_imm(4));
+	a_ldr(c, A_LR, A_SP, RT_A32_SAVE_LR);
+	a_bx(c, A32_IP);
+	a_bind(c, slow1);
+	a_str(c, A32_IP, A32_BASE, CX(gp_fill));
+	a_pop(c, 0x3F | 1u << A_LR);
+	a_bind(c, slow0);
+	//the rest in C : r0-r3 , d0-d7 , d16-d31 (the row writes the flags and ip) , fpscr too when the fp is exact (its flags) ,
+	//rt_c_gpburst , on past the record
 	a_push(c, 0x0F);
 	a_ldr(c, A_R0, A_LR, 0);
 	a_add(c, A_R2, A_LR, a_imm(4));
@@ -574,8 +658,22 @@ void rt_c_gpburst(u32 idx)
 	c->scyc = rt.dcref - (u64)(s64)c->dc - r.rem;
 	c->pc = r.gpc;
 	c->npc = r.gpc + 4;
+	if (c->gp_fill >= GP_MISS)
+		gp_mid_end(c);
 	gp_burst();
 	rt_set_end(c->scyc + r.rem);
+}
+//the first write of a run isn't to the pipe : the run's writes fault (GP_MISS) and go to their eas one by one . too many
+//and the block is compiled again w/ plain stores (each site counts its own , rt_c_fmslow)
+void rt_c_gpmiss(const u8* recp, u8* frame)
+{
+	u32 idx;
+	memcpy(&idx, recp, 4);
+	const rt_rec& r = rt.rec[idx];
+	gc_context* c = gc_ctx();
+	gp_mid.fill = c->gp_fill;
+	gp_mid.ea = (u32)rt_host_saved(frame, r.xa[0]);
+	c->gp_fill = GP_MISS;
 }
 void rt_c_evall(const u8* recp, u8* frame)
 {
@@ -673,7 +771,7 @@ void rt_a32_interp(rt_bld& b, u32 gi, u32 rem)
 	b.bad = 1;
 }
 
-void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld)
+void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld, u32 fl, s32 d, u32 go)
 {
 	b.bad = 1;
 }
@@ -684,6 +782,11 @@ void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr
 }
 
 void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem)
+{
+	b.bad = 1;
+}
+
+void rt_a32_gpmiss(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem, u32 ea)
 {
 	b.bad = 1;
 }
