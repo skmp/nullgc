@@ -10,6 +10,7 @@
 #include "gc/gekko/mtag.h"
 #include "gc/jit/region.h"
 #include "gc/jit/irint.h"
+#include "gc/jit/jit_hint.h"
 #include "gc/jit/jit.h"
 #include "gc/jit/rt.h"
 #include <cfenv>
@@ -249,6 +250,8 @@ static bool run_jit(u32 n, char* err, u32 errcap)
 	t.prof = &p;
 	gc_context* x = gc_ctx();
 	rt_inval(x->pc & 0x1FFFFFFF, n * 4);
+	//all cases share FZ_PC : w/o this the fp rows are off after FPX_MAXFAIL fallbacks
+	hint_clear();
 	if (!jit_compile(t, x->pc, 0, err, errcap))
 		return false;
 	u32 ek = 0;

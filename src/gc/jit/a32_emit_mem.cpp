@@ -1,9 +1,10 @@
 //A32 emit , memory rows and their cold tails (a32_emit.h) . owner : sel module
-//fastmem rows (ops_a32_mem.def) : bic ip , ea , #0xC0000000 ; [sub ip , r11 , ip] ; the access , a fastmem site
+//fastmem rows (ops_a32_mem.def) : bic ip , ea , #gmem_ea_mask ; [sub ip , r11 , ip] ; the access , a fastmem site
 //record for it (rt_a32_fmsite : a fault there runs the M op's evcall record and resumes after it)
 #include "a32_emit.h"
 #include "rt.h"
 #include "gc/gc_context.h"
+#include "gc/mem/gmem.h"
 
 struct fmrow
 {
@@ -42,7 +43,7 @@ bool a32_emit_mem(ectx& E, u32 id)
 		e_fail(E, "an operand in ip", id);
 		return true;
 	}
-	a_bic(c, A32_IP, ea, a_imm(0xC0000000));
+	a_bic(c, A32_IP, ea, a_imm(E.tmode ? 0x80000000 : gmem_ea_mask()));
 	if (r->n != 4)
 		a_sub(c, A32_IP, A32_BASE, a_reg(A32_IP));
 	if (!E.tmode)

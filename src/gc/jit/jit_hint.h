@@ -1,7 +1,7 @@
 #pragma once
 //per guest pc hints (the compile side's memory of what a site did at run time) , core . they survive rt_flush and the
 //irint cache drop , cpu reset / init clears them (hint_clear) . cpu thread only . an open addressed table of
-//(pc , kind) -> count , full : bumps are dropped (a hint is a speed choice , never a correctness one)
+//(pc , kind) -> count , full : cleared , the bump then goes in (a hint is a speed choice , never a correctness one)
 //HINT_SLOWMEM : a fastmem site that took the slow path (fastmem) . HINT_FPX : an fp commit that fell back to the
 //interpreter (lift_fp.cpp , FPX_MAXFAIL of them and the insn is lifted as interp)
 #include "types.h"

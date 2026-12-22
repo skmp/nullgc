@@ -5,7 +5,8 @@ u8* mem_base;
 
 static u8* gmem_block;
 static size_t gmem_block_size;
-static bool gmem_window;
+//its size , 0 : none
+static u32 gmem_window;
 
 //context pages , GC_CTX_SIZE rounded to host pages
 static size_t ctx_span()
@@ -19,33 +20,33 @@ static size_t ctx_span()
 bool gmem_init()
 {
 	size_t ctx = ctx_span();
-	gmem_window = false;
+	gmem_window = 0;
 
 #if NGC_FASTMEM_WINDOW
-	//whole physical space (GMEM_WINDOW_SIZE) + a guard below it , only ram + context are committed , the rest stays
-	//PROT_NONE
-	gmem_block_size = GMEM_GUARD + (size_t)GMEM_WINDOW_SIZE + ctx;
-	gmem_block = (u8*)plat_vmem_reserve(gmem_block_size);
-	if (gmem_block)
+	//whole physical space (GMEM_WINDOW_SIZE , down to GMEM_WINDOW_MIN) + a guard below it , only ram + context are
+	//committed , the rest stays PROT_NONE
+	for (u32 win = GMEM_WINDOW_SIZE; win >= GMEM_WINDOW_MIN; win >>= 1)
 	{
+		gmem_block_size = GMEM_GUARD + (size_t)win + ctx;
+		gmem_block = (u8*)plat_vmem_reserve(gmem_block_size);
+		if (!gmem_block)
+			continue;
 #if HOST_BIG_ENDIAN
 		u8* commit = gmem_block;
 		mem_base = gmem_block + ctx;
 #else
-		u8* ram_top = gmem_block + GMEM_GUARD + GMEM_WINDOW_SIZE;
+		u8* ram_top = gmem_block + GMEM_GUARD + win;
 		u8* commit = ram_top - RAM_SIZE;
 		mem_base = ram_top - 4;
 #endif
 		if (plat_vmem_commit(commit, RAM_SIZE + ctx))
 		{
-			gmem_window = true;
+			gmem_window = win;
 			return true;
 		}
-		EMUWARN("gmem: commit failed , no fastmem window");
 		plat_vmem_release(gmem_block, gmem_block_size);
 	}
-	else
-		EMUWARN("gmem: can't reserve the fastmem window");
+	EMUWARN("gmem: can't reserve the fastmem window");
 #endif
 
 	//just ram + context , same base arithmetic
@@ -71,18 +72,23 @@ void gmem_term()
 			plat_page_free(gmem_block, gmem_block_size);
 	}
 	gmem_block = 0;
-	gmem_window = false;
+	gmem_window = 0;
 	mem_base = 0;
 }
 
 bool gmem_has_window()
 {
-	return gmem_window;
+	return gmem_window != 0;
 }
 
 u32 gmem_window_size()
 {
-	return gmem_window ? (u32)GMEM_WINDOW_SIZE : 0;
+	return gmem_window;
+}
+
+u32 gmem_ea_mask()
+{
+	return gmem_window >= 0x80000000u ? 0x80000000u : 0xC0000000u;
 }
 
 //code pages (cpu thread writes , any thread reads) , dirty code pages (any thread sets , cpu thread drains)

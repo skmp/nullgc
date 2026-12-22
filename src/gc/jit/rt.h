@@ -181,7 +181,7 @@ void rt_a32_interp(rt_bld& b, u32 gi, u32 rem);
 void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx);
 
 //---- fastmem (A32 , design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.17) ----
-//rt_fm_on : the window is there (gmem_window_size 1 gb) , the fault handler is installed , NGC_JIT_FORCECHECK isn't
+//rt_fm_on : the window is there (gmem_window_size 1 or 2 gb) , the fault handler is installed , NGC_JIT_FORCECHECK isn't
 //set : a32_sel lowers ld8 / ld16 / ld16s / ld32 / st8 / st16 / st32 to the fm rows (bic + one access below r11) .
 //0 elsewhere (tests may set it : select / emit w/o a runtime)
 extern u8 rt_fm_on;
