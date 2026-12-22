@@ -256,6 +256,7 @@ static const ecase ecases[] = {
 	{ "vdiv.f64 d17, d2, d29", [](cbuf& c) { a_vdiv(c, 17, 2, 29); }, "2d 1b c2 ee" },
 	{ "vabs.f64 d3, d4", [](cbuf& c) { a_vabs(c, 3, 4); }, "c4 3b b0 ee" },
 	{ "vabs.f64 d19, d20", [](cbuf& c) { a_vabs(c, 19, 20); }, "e4 3b f0 ee" },
+	{ "vsqrt.f64 d2, d30", [](cbuf& c) { a_vsqrt(c, 2, 30); }, "ee 2b b1 ee" },
 	{ "vneg.f64 d2, d30", [](cbuf& c) { a_vneg(c, 2, 30); }, "6e 2b b1 ee" },
 	{ "vcmp.f64 d1, d2", [](cbuf& c) { a_vcmp(c, 1, 2); }, "42 1b b4 ee" },
 	{ "vcmpeq.f64 d17, d18", [](cbuf& c) { a_vcmp(c, 17, 18, AC_EQ); }, "62 1b f4 0e" },
@@ -892,7 +893,7 @@ static void t_desc()
 static void t_rows()
 {
 	//after every x64 row (their ids don't move) , the last rows of the table (the fp rows last)
-	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_fpev1 == OP_COUNT - 1);
+	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_ffstq == OP_COUNT - 1);
 	u32 n = 0;
 	for (u32 op = OP_H_FIRST; op < OP_COUNT; op++)
 	{

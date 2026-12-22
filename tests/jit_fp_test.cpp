@@ -5,6 +5,7 @@
 #include "jit_fuzz.h"
 #include "gc/gc.h"
 #include "gc/gc_context.h"
+#include "gc/mem/gmem.h"
 #include "gc/gekko/mtag.h"
 #include "gc/gekko/bits.h"
 #include "gc/jit/lift.h"
@@ -64,6 +65,10 @@ static void tw_fp(u32 gop, u32* word, u32 it)
 		f |= FPSCR_XX;
 	if (fz_rnd() & 1)
 		f &= ~FPSCR_RN;
+	//ni on and off w/ native code (no enables) half of the time
+	if (fz_rnd() & 1)
+		f &= ~(FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE);
+	f = (fz_rnd() & 1) ? f | FPSCR_NI : f & ~FPSCR_NI;
 	c->fpscr = f;
 	//the host rounds as fpscr[rn] says (fpscr_sync_host)
 	static const int rm[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
@@ -72,6 +77,55 @@ static void tw_fp(u32 gop, u32* word, u32 it)
 	if (gisa::desc(gop).flags & gisa::F_FPU && !(gisa::desc(gop).flags & (gisa::F_LOAD | gisa::F_STORE)) && (fz_rnd() & 3))
 		*word &= ~1u;
 	mtag_update();
+}
+
+//--fp fast : values where one rounding or two make no difference (small , 2 bits of fraction ; ints for fctiw : no -0) ,
+//so the interpreter's results , without the fpscr's
+static void tw_fast(u32 gop, u32* word, u32 it)
+{
+	gc_context* c = gc_ctx();
+	bool in = gop == gisa::GOP_fctiwx || gop == gisa::GOP_fctiwzx;
+	for (u32 i = 0; i < 64; i++)
+	{
+		s32 k = (s32)(fz_rnd() & 0xFFF) - 2048;
+		f64 v = in ? (k ? k : 1) : k / 4.0;
+		memcpy((i & 1) ? &c->fpr[i >> 1].ps1 : &c->fpr[i >> 1].ps0, &v, 8);
+	}
+	//no nans , big ones , in what lfs / psq_l read
+	for (u32 a = FZ_WIN & 0x1FFFFFFF; a < (FZ_WIN & 0x1FFFFFFF) + FZ_WIN_SIZE; a += 4)
+		g_w32(a, g_r32(a) & 0xBFFFFFFF);
+	c->fpden[0] = c->fpden[1] = 0;
+	c->fpscr &= ~(FPSCR_RN | FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE);
+	fesetround(FE_TONEAREST);
+	if (!(gisa::desc(gop).flags & (gisa::F_LOAD | gisa::F_STORE)))
+		*word &= ~1u;
+	mtag_update();
+}
+static bool fast_op(u32 g)
+{
+	using namespace gisa;
+	//estimates : not the hw's
+	return lift_table.f[g] && (desc(g).flags & F_FPU) && g != GOP_fresx && g != GOP_frsqrtex && g != GOP_ps_res && g != GOP_ps_rsqrte;
+}
+static u32 fast_run(fz_cfg c)
+{
+	c.tweak = tw_fast;
+	c.nofpscr = true;
+	c.iters = 40;
+	jit_fp_fast = true;
+	u32 bad = 0, n = 0;
+	for (u32 g = 0; g < gisa::GOP_COUNT; g++)
+		if (fast_op(g) && (!getenv("NGC_FP_ONLY") || !strcmp(getenv("NGC_FP_ONLY"), gisa::desc(g).name)))
+		{
+			u32 b = fz_op(g, c);
+			if (b)
+				printf("  jit_fp fast : %s %u mismatches\n", gisa::desc(g).name, b);
+			bad += b;
+			n++;
+		}
+	jit_fp_fast = false;
+	printf("  jit_fp fast%s : %u ops , %u mismatches\n", c.jit ? " , jit" : "", n, bad);
+	return bad;
 }
 
 //NGC_FP_ONLY=<name> : that op only (and verbose)
@@ -118,6 +172,8 @@ static int t_jit_fp()
 	for (u32 len = 2; len <= 16; len *= 2)
 		bad += fz_seq(ops, sizeof(ops) / 4, len, c);
 	CHECK(bad == 0);
+	bad += fast_run(c);
+	CHECK(bad == 0);
 	//the jit (A32 hosts w/ a runtime)
 	bool a32 = jit_host().hd == &kA32;
 	bool own = a32 && !rt_ready();
@@ -134,6 +190,7 @@ static int t_jit_fp()
 				jb += fz_op(g, c);
 		for (u32 len = 2; len <= 16; len *= 2)
 			jb += fz_seq(ops, sizeof(ops) / 4, len, c);
+		jb += fast_run(c);
 		printf("  jit_fp jit : %llu runs , %llu skipped , %u mismatches\n", (unsigned long long)(fz_jit_runs - r0), (unsigned long long)(fz_jit_skips - s0), jb);
 		CHECK(jb == 0);
 		CHECK(fz_jit_skips == s0);

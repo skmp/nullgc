@@ -29,6 +29,8 @@ struct fz_cfg
 	bool jit;
 	//fz_seq : the operands from r3 .. r3 + pool - 1 (0 : r0-r26) , so values chain between insns
 	u32 pool;
+	//fpscr and the denormal marks not compared (--fp fast doesn't keep them)
+	bool nofpscr;
 };
 extern u64 fz_jit_runs, fz_jit_skips;
 //iters 200 , seed 1 , irint_noopt + irint , verbose 1 , report 4

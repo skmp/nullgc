@@ -168,6 +168,7 @@ static u64 fval(const u8* p, u32 size)
 	return v;
 }
 
+static bool no_fpscr;//fz_cfg.nofpscr
 //prints the differences , returns their count
 static u32 diff(const snap& a, const snap& b, bool print)
 {
@@ -175,6 +176,8 @@ static u32 diff(const snap& a, const snap& b, bool print)
 	for (u32 i = 0; i < sizeof(cfields) / sizeof(cfields[0]); i++)
 	{
 		const cfield& f = cfields[i];
+		if (no_fpscr && (f.ofs == offsetof(gc_context, fpscr) || f.ofs == offsetof(gc_context, fpden)))
+			continue;
 		for (u32 k = 0; k < f.n; k++)
 		{
 			u32 o = f.ofs + k * f.size;
@@ -432,6 +435,7 @@ static void put_words(const u32* w, u32 n)
 
 u32 fz_op(u32 gop, const fz_cfg& c)
 {
+	no_fpscr = c.nofpscr;
 	rs = c.seed * 2654435761u + gop * 40503u + 1;
 	fz_run r = { 0, 0 };
 	jit_dbg o = jit_debug;
@@ -490,6 +494,7 @@ static u32 seq_word(u32 gop, u32 pool)
 
 u32 fz_seq(const u32* ops, u32 nops, u32 len, const fz_cfg& c)
 {
+	no_fpscr = c.nofpscr;
 	rs = c.seed * 2654435761u + len * 97u + 7;
 	fz_run r = { 0, 0 };
 	jit_dbg o = jit_debug;
@@ -532,6 +537,7 @@ u32 fz_seq(const u32* ops, u32 nops, u32 len, const fz_cfg& c)
 
 u32 fz_fixed(const u32* w, u32 n, void (*set)(u32 it), const fz_cfg& c)
 {
+	no_fpscr = c.nofpscr;
 	rs = c.seed * 2654435761u + n * 131u + 3;
 	fz_run r = { 0, 0 };
 	jit_dbg o = jit_debug;

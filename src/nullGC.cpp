@@ -12,6 +12,8 @@
 #include "gc/host/pad_evdev.h"
 #include "gc/jit/idle.h"
 #include "gc/jit/rt.h"
+#include "gc/jit/cpu_jit.h"
+#include "gc/jit/pass.h"
 #ifndef __PSL1GHT__
 #include <signal.h>
 #endif
@@ -51,6 +53,8 @@ static void usage()
 	printf("  --smc none|flush|full  jit : when a block checks that its guest code didn't change : never (icbi and disc\n");
 	printf("                      loads still drop the blocks they change) , after an icache flash invalidate (default , as\n");
 	printf("                      the hw) , at every entry (default w/ --test)\n");
+	printf("  --fp fast|exact     jit , irint : the cpu's floating point : the host's plain ops (default on 32 bit arm) , or\n");
+	printf("                      the hw's results and flags to the bit (default elsewhere , w/ --test and lockstep)\n");
 	printf("  --disc-speed N      the disc drive N times faster than the real one (1 , default , .. 1000)\n");
 	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped\n");
 	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted) ,\n");
@@ -202,6 +206,8 @@ int main(int argc, char* argv[])
 	s32 xf = -1;
 	//--smc , -1 : not given
 	s32 smc = -1;
+	//--fp , -1 : not given
+	s32 fpf = -1;
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -234,6 +240,8 @@ int main(int argc, char* argv[])
 			smc = strcmp(argv[i], "none") == 0 ? SMC_NONE : strcmp(argv[i], "flush") == 0 ? SMC_FLUSH
 			                                                                              : SMC_FULL;
 		}
+		else if (strcmp(a, "--fp") == 0 && more && (strcmp(argv[i + 1], "fast") == 0 || strcmp(argv[i + 1], "exact") == 0))
+			fpf = strcmp(argv[++i], "fast") == 0;
 		else if (strcmp(a, "--disc-speed") == 0 && more)
 		{
 			long n = atol(argv[++i]);
@@ -404,6 +412,11 @@ int main(int argc, char* argv[])
 		usage();
 		return 2;
 	}
+#if defined(__arm__)
+	jit_fp_fast = fpf < 0 ? !test && !jit_lockstep : fpf != 0;
+#else
+	jit_fp_fast = fpf > 0;
+#endif
 	jit_smc = smc >= 0 ? (u32)smc : test ? SMC_FULL
 	                                     : SMC_FLUSH;
 #if defined(__arm__)

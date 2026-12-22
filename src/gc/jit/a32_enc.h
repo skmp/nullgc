@@ -413,6 +413,7 @@ void a_vmul(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
 void a_vdiv(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
 void a_vabs(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
 void a_vneg(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
+void a_vsqrt(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
 void a_vcmp(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
 void a_vcmpz(cbuf& c, u32 dd, u32 cc = AC_AL);
 //conversions : sd = f32(dm) , dd = f64(sm) (exact) , dd = f64(int sm) , sd = int(dm) (sgn : s32 , rz : toward zero ,

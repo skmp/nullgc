@@ -117,8 +117,17 @@ static bool sel_al4(sctx& S, u32 id, const irn& n)
 	return true;
 }
 
+//the ff* ops : their rows in the same order
+static bool sel_ff(sctx& S, u32 id, const irn& n)
+{
+	sel_row(S, id, n, (u16)(OP_a32_ff2 + (n.op - OP_ff2)), false, S.f->aux[id]);
+	return true;
+}
+
 void a32_sel_fp_reg(sel_reg_fn* reg)
 {
+	for (u32 op = OP_ff2; op <= OP_ffstq; op++)
+		reg(op, sel_ff);
 	reg(OP_al4, sel_al4);
 	reg(OP_fl_dadd, sel_fld);
 	reg(OP_fl_dsub, sel_fld);

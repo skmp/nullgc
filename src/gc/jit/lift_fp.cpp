@@ -9,6 +9,10 @@
 #include "gc/mem/gmem.h"
 #include "gc/mem/gpipe.h"
 #include "gc/gekko/mtag.h"
+#include "gc/gekko/bits.h"
+#include "pass.h"
+
+bool jit_fp_fast;
 
 //insn fields
 #define I_D(op) (((op) >> 21) & 31)
@@ -36,7 +40,7 @@ static bool fp_ok(lctx& L, bool ps)
 	u32 m = L.f.mtag;
 	if (L.p.acc < 2 || !(m & MT_FP) || !(m & MT_FPX0) || (ps && !(m & MT_PSE)))
 		return false;
-	return !hint_has(L.gpc, HINT_FPX, FPX_MAXFAIL);
+	return jit_fp_fast || !hint_has(L.gpc, HINT_FPX, FPX_MAXFAIL);
 }
 //Rc = 1 : interp (cr1)
 static bool fp_okrc(lctx& L, bool ps)
@@ -89,6 +93,32 @@ static void fields(u16 k, bool* ua, bool* ub, bool* uc)
 	*uc = k == OP_fl_mul || k == OP_fl_madd || k == OP_fl_msub;
 }
 
+//---- fast ---- one lane of k , single
+static opnd ff(lctx& L, u16 k, bool n, opnd a, opnd b, opnd c, u32 dbl = 0)
+{
+	switch (k)
+	{
+	case OP_fl_madd:
+	case OP_fl_dmadd:
+	case OP_fl_msub:
+	case OP_fl_dmsub:
+		return l_emit(L, OP_ff3, T_F64, a, c, b, (k == OP_fl_msub || k == OP_fl_dmsub ? 1 : 0) | (n ? 2 : 0) | dbl);
+	case OP_fl_mul:
+	case OP_fl_dmul:
+		return l_emit(L, OP_ff2, T_F64, a, c, 0, 2 | dbl);
+	case OP_fl_rsp:
+		return l_emit(L, OP_ff1, T_F64, b, 0, 0, 0);
+	case OP_fl_div:
+		return l_emit(L, OP_ff2, T_F64, a, b, 0, 3 | dbl);
+	}
+	return l_emit(L, OP_ff2, T_F64, a, b, 0, (k == OP_fl_sub || k == OP_fl_dsub ? 1 : 0) | dbl);
+}
+static void wr2(lctx& L, u32 D, opnd v0, opnd v1)
+{
+	l_wr(L, s_ps0(D), v0);
+	l_wr(L, s_ps1(D), v1);
+}
+
 //scalar singles : one lane , both lanes of frD get it (single valued operands) , n : negated
 static bool l_fs(lctx& L, u16 k, bool n)
 {
@@ -97,6 +127,12 @@ static bool l_fs(lctx& L, u16 k, bool n)
 	bool ua, ub, uc;
 	fields(k, &ua, &ub, &uc);
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
+	if (jit_fp_fast)
+	{
+		opnd x = ff(L, k, n, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, uc ? ps0(L, C) : 0);
+		wr2(L, D, x, x);
+		return true;
+	}
 	opnd st;
 	opnd v = lane(L, k, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, uc ? ps0(L, C) : 0, &st);
 	if (n)
@@ -166,6 +202,13 @@ static bool l_ps(lctx& L, u16 k, bool n, u32 cs)
 	{
 		c0 = cs == 2 ? ps1(L, C) : ps0(L, C);
 		c1 = cs == 1 ? ps0(L, C) : ps1(L, C);
+	}
+	if (jit_fp_fast)
+	{
+		opnd x0 = ff(L, k, n, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, c0);
+		opnd x1 = ff(L, k, n, ua ? ps1(L, A) : 0, ub ? ps1(L, B) : 0, c1);
+		wr2(L, D, x0, x1);
+		return true;
 	}
 	opnd s0, s1;
 	opnd v0 = lane(L, k, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, c0, &s0);
@@ -237,6 +280,15 @@ static bool l_ps_sum(lctx& L, bool one)
 	if (!fp_okrc(L, true))
 		return false;
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
+	if (jit_fp_fast)
+	{
+		opnd x = ff(L, OP_fl_add, false, ps0(L, A), ps1(L, B), 0);
+		if (one)
+			wr2(L, D, ps0(L, C), x);
+		else
+			wr2(L, D, x, ps1(L, C));
+		return true;
+	}
 	opnd s;
 	opnd v = lane(L, OP_fl_add, ps0(L, A), ps1(L, B), 0, &s);
 	opnd c = one ? ps0(L, C) : ps1(L, C);
@@ -262,6 +314,11 @@ static bool l_fd(lctx& L, u16 k, bool n)
 	if (!fp_okrc(L, false))
 		return false;
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
+	if (jit_fp_fast)
+	{
+		l_wr(L, s_ps0(D), ff(L, k, n, ps0(L, A), k != OP_fl_dmul ? ps0(L, B) : 0, k != OP_fl_dadd && k != OP_fl_dsub ? ps0(L, C) : 0, 4));
+		return true;
+	}
 	opnd v;
 	bool ub = k != OP_fl_dmul, uc = k != OP_fl_dadd && k != OP_fl_dsub;
 	if (k == OP_fl_dmul)
@@ -314,6 +371,11 @@ static bool l_fmove(lctx& L, u16 k)
 		return false;
 	u32 B = I_B(L.op), D = I_D(L.op);
 	opnd b = ps0(L, B);
+	if (jit_fp_fast)
+	{
+		l_wr(L, s_ps0(D), k ? l_emit(L, k, T_F64, b) : b);
+		return true;
+	}
 	opnd st = l_emit(L, OP_fl_den, T_I32, b);
 	opnd v = k ? l_emit(L, k, T_F64, b) : b;
 	flush3(L, B, NOR, NOR, false);
@@ -358,6 +420,11 @@ static bool l_psmove(lctx& L, bool merge, u32 x, u32 y, u16 k)
 			v0 = l_emit(L, k, T_F64, v0);
 			v1 = l_emit(L, k, T_F64, v1);
 		}
+	}
+	if (jit_fp_fast)
+	{
+		wr2(L, D, v0, v1);
+		return true;
 	}
 	opnd st = or32(L, l_emit(L, OP_fl_plain, T_I32, v0), l_emit(L, OP_fl_plain, T_I32, v1));
 	flush3(L, merge ? A : NOR, B, NOR, true);
@@ -408,6 +475,11 @@ static bool l_fcmp(lctx& L, u32 ps)
 	u32 A = I_A(L.op), B = I_B(L.op), F = (L.op >> 23) & 7;
 	opnd a = ps == 2 ? ps1(L, A) : ps0(L, A);
 	opnd b = ps == 2 ? ps1(L, B) : ps0(L, B);
+	if (jit_fp_fast)
+	{
+		l_wr(L, s_cr(F), l_emit(L, OP_ffcmp, T_CR4, a, b));
+		return true;
+	}
 	opnd cc = l_emit(L, OP_fl_cmp, T_CR4, a, b, 0, ps ? 1 : 0);
 	flush3(L, A, B, NOR, ps != 0);
 	l_wr(L, s_cr(F), l_emit(L, OP_fpxc, T_CR4, l_res1(cc), cc, 0, L.op));
@@ -431,6 +503,11 @@ static bool l_fctiw(lctx& L, u32 z)
 	if (!fp_okrc(L, false))
 		return false;
 	u32 B = I_B(L.op), D = I_D(L.op);
+	if (jit_fp_fast)
+	{
+		l_wr(L, s_ps0(D), l_emit(L, OP_ffctiw, T_F64, ps0(L, B), 0, 0, z));
+		return true;
+	}
 	opnd v = l_emit(L, OP_fl_ctiw, T_F64, ps0(L, B), 0, 0, z);
 	flush3(L, B, NOR, NOR, false);
 	l_wr(L, s_ps0(D), l_emit(L, OP_fpx1i, T_F64, l_res1(v), v, 0, L.op));
@@ -513,8 +590,8 @@ static bool l_fls(lctx& L)
 		return false;
 	const gisa::op_desc& o = gisa::desc(L.gop);
 	u32 m = o.mem;
-	bool upd = (m & gisa::MF_UPD) != 0, sgl = (m & gisa::MF_FS) != 0;
-	if (m & (gisa::MF_FIW | gisa::MF_PSQ))
+	bool upd = (m & gisa::MF_UPD) != 0, fiw = (m & gisa::MF_FIW) != 0, sgl = fiw || (m & gisa::MF_FS) != 0;
+	if ((m & gisa::MF_PSQ) || (fiw && !jit_fp_fast))
 		return false;
 	u32 k = 0;
 	bool kn;
@@ -532,7 +609,8 @@ static bool l_fls(lctx& L)
 		al4(L, ea, kn, k);
 		if (sgl)
 		{
-			opnd v = l_emit(L, OP_ld_s, T_F64, l_emit(L, OP_ld32, T_I32, ea), 0, 0, D | (3 << 5));
+			opnd w = l_emit(L, OP_ld32, T_I32, ea);
+			opnd v = jit_fp_fast ? l_emit(L, OP_fflds, T_F64, w) : l_emit(L, OP_ld_s, T_F64, w, 0, 0, D | (3 << 5));
 			l_wr(L, s_ps0(D), v);
 			l_wr(L, s_ps1(D), v);
 		}
@@ -540,7 +618,7 @@ static bool l_fls(lctx& L)
 		{
 			opnd hi = l_emit(L, OP_ld32, T_I32, ea);
 			opnd lo = l_emit(L, OP_ld32, T_I32, add_k(L, ea, 4));
-			l_wr(L, s_ps0(D), l_emit(L, OP_ld_d, T_F64, hi, lo, 0, D));
+			l_wr(L, s_ps0(D), jit_fp_fast ? l_emit(L, OP_ffldd, T_F64, hi, lo) : l_emit(L, OP_ld_d, T_F64, hi, lo, 0, D));
 		}
 	}
 	else
@@ -552,7 +630,7 @@ static bool l_fls(lctx& L)
 		opnd s = ps0(L, D);
 		if (sgl)
 		{
-			opnd w = l_emit(L, OP_st_s, T_I32, s);
+			opnd w = fiw ? l_emit(L, OP_f64lo, T_I32, s) : l_emit(L, jit_fp_fast ? OP_ffsts : OP_st_s, T_I32, s);
 			if (gp)
 				l_emit(L, OP_gp_w32, T_NONE, w, 0, 0, k);
 			else
@@ -579,9 +657,169 @@ static bool l_fls(lctx& L)
 	return true;
 }
 
+//---- fast only ---- fdiv , the estimates (a real 1 / x , 1 / sqrt x : closer than the hw's) , fsel , psq_l / psq_st
+static bool l_fdiv(lctx& L)
+{
+	if (!jit_fp_fast || !fp_okrc(L, false))
+		return false;
+	l_wr(L, s_ps0(I_D(L.op)), ff(L, OP_fl_div, false, ps0(L, I_A(L.op)), ps0(L, I_B(L.op)), 0, 4));
+	return true;
+}
+//k : ff1's aux . fres : both lanes , frsqrte : ps0 (double)
+static bool l_fest(lctx& L, u32 k, bool ps)
+{
+	if (!jit_fp_fast || !fp_okrc(L, ps))
+		return false;
+	u32 B = I_B(L.op), D = I_D(L.op);
+	opnd v = l_emit(L, OP_ff1, T_F64, ps0(L, B), 0, 0, k);
+	if (k == 2)
+		l_wr(L, s_ps0(D), v);
+	else
+		wr2(L, D, v, ps ? l_emit(L, OP_ff1, T_F64, ps1(L, B), 0, 0, k) : v);
+	return true;
+}
+static bool l_fres(lctx& L)
+{
+	return l_fest(L, 1, false);
+}
+static bool l_frsqrte(lctx& L)
+{
+	return l_fest(L, 2, false);
+}
+static bool l_ps_res(lctx& L)
+{
+	return l_fest(L, 1, true);
+}
+static bool l_ps_rsqrte(lctx& L)
+{
+	return l_fest(L, 3, true);
+}
+static bool l_fselx(lctx& L, bool ps)
+{
+	if (!jit_fp_fast || !fp_okrc(L, ps))
+		return false;
+	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
+	opnd v0 = l_emit(L, OP_ffsel, T_F64, ps0(L, A), ps0(L, C), ps0(L, B));
+	if (ps)
+		wr2(L, D, v0, l_emit(L, OP_ffsel, T_F64, ps1(L, A), ps1(L, C), ps1(L, B)));
+	else
+		l_wr(L, s_ps0(D), v0);
+	return true;
+}
+static bool l_fsel(lctx& L)
+{
+	return l_fselx(L, false);
+}
+static bool l_ps_sel(lctx& L)
+{
+	return l_fselx(L, true);
+}
+static bool l_psq(lctx& L)
+{
+	u32 m = gisa::desc(L.gop).mem, op = L.op;
+	bool x = (m & gisa::MF_X) != 0, upd = (m & gisa::MF_UPD) != 0, ld = (gisa::desc(L.gop).flags & gisa::F_LOAD) != 0;
+	if (!jit_fp_fast || !fp_ok(L, true) || (!x && !(L.f.mtag & MT_LSQE)) || (upd && !I_A(op)))
+		return false;
+	const u32* gq = mtag_qid_gqrs(L.f.mtag >> MT_QID_SHIFT);
+	if (!gq)
+		return false;
+	u32 g = gq[x ? (op >> 7) & 7 : (op >> 12) & 7], w = x ? (op >> 10) & 1 : (op >> 15) & 1, D = I_D(op);
+	u32 t = ld ? (g & GQR_LD_TYPE) >> GQR_LD_TYPE_SHIFT : g & GQR_ST_TYPE;
+	u32 s = ld ? (g & GQR_LD_SCALE) >> GQR_LD_SCALE_SHIFT : (g & GQR_ST_SCALE) >> GQR_ST_SCALE_SHIFT;
+	bool flt = !(t & 4), half = (t & 1) != 0, sg = t >= GQR_T_S8;
+	opnd b = upd || I_A(op) ? l_rd(L, s_gpr(I_A(op))) : mk_imm(0), ea;
+	u32 k = 0, kb;
+	if (x)
+	{
+		opnd i = l_rd(L, s_gpr(I_B(op)));
+		ea = upd || I_A(op) ? l_emit(L, OP_add, T_I32, b, i) : i;
+	}
+	else
+	{
+		u32 dd = (u32)((s32)(op << 20) >> 20);
+		ea = kv(L, b, &kb) ? l_k32(L, kb + dd) : add_k(L, b, dd);
+	}
+	ea = pin(L, ea);
+	bool kn = kv(L, ea, &k);
+	u32 n = (flt ? 4 : half ? 2
+	                        : 1)
+	        << (w ? 0 : 1);
+	bool gp = false;
+	if (kn && mem_ram_pa(k, n) == 0xFFFFFFFF)
+	{
+		gp = !ld && flt && gp_hit(k);
+		if (!gp)
+			return false;
+	}
+	if (flt)
+		al4(L, ea, kn, k);
+	if (ld)
+	{
+		opnd v0, v1;
+		if (flt)
+		{
+			opnd w0 = l_emit(L, OP_ld32, T_I32, ea), w1 = 0;
+			if (!w)
+				w1 = l_emit(L, OP_ld32, T_I32, add_k(L, ea, 4));
+			v0 = l_emit(L, OP_fflds, T_F64, w0);
+			v1 = w ? 0 : l_emit(L, OP_fflds, T_F64, w1);
+		}
+		else
+		{
+			//both lanes in one access , the first one above
+			u32 bits = half ? 16 : 8;
+			u16 lop = w ? (half ? OP_ld16 : OP_ld8) : (half ? OP_ld32 : OP_ld16);
+			opnd p = l_emit(L, lop, T_I32, ea);
+			u32 up = 32 - bits, hi = w ? up : 32 - 2 * bits;
+			u16 sr = sg ? OP_sraw : OP_srw;
+			opnd h = hi ? l_emit(L, OP_slw, T_I32, p, mk_imm((s32)hi)) : p;
+			v0 = l_emit(L, OP_ffldq, T_F64, l_emit(L, sr, T_I32, h, mk_imm((s32)up)), 0, 0, t | (s << 3));
+			v1 = w ? 0 : l_emit(L, OP_ffldq, T_F64, l_emit(L, sr, T_I32, l_emit(L, OP_slw, T_I32, p, mk_imm((s32)up)), mk_imm((s32)up)), 0, 0, t | (s << 3));
+		}
+		wr2(L, D, v0, w ? l_k64(L, T_F64, 0x3FF0000000000000ull) : v1);
+	}
+	else
+	{
+		opnd q0, q1 = 0;
+		u32 a = t | (s << 3);
+		q0 = flt ? l_emit(L, OP_ffsts, T_I32, ps0(L, D)) : l_emit(L, OP_ffstq, T_I32, ps0(L, D), 0, 0, a);
+		if (!w)
+			q1 = flt ? l_emit(L, OP_ffsts, T_I32, ps1(L, D)) : l_emit(L, OP_ffstq, T_I32, ps1(L, D), 0, 0, a);
+		if (gp)
+		{
+			l_emit(L, OP_gp_w32, T_NONE, q0, 0, 0, k);
+			if (!w)
+				l_emit(L, OP_gp_w32, T_NONE, q1, 0, 0, k);
+		}
+		else if (flt)
+		{
+			l_emit(L, OP_st32, T_NONE, ea, q0);
+			if (!w)
+				l_emit(L, OP_st32, T_NONE, add_k(L, ea, 4), q1);
+		}
+		else if (w)
+			l_emit(L, half ? OP_st16 : OP_st8, T_NONE, ea, q0);
+		else
+			l_emit(L, half ? OP_st32 : OP_st16, T_NONE, ea, or32(L, l_emit(L, OP_slw, T_I32, q0, mk_imm(half ? 16 : 8)), q1));
+	}
+	if (upd)
+		l_wr(L, s_gpr(I_A(op)), ea);
+	return true;
+}
+
 void lift_fp_reg(lift_tab& t)
 {
 	using namespace gisa;
+	t.f[GOP_fdivx] = l_fdiv;
+	t.f[GOP_fresx] = l_fres;
+	t.f[GOP_frsqrtex] = l_frsqrte;
+	t.f[GOP_ps_res] = l_ps_res;
+	t.f[GOP_ps_rsqrte] = l_ps_rsqrte;
+	t.f[GOP_fselx] = l_fsel;
+	t.f[GOP_ps_sel] = l_ps_sel;
+	t.f[GOP_stfiwx] = l_fls;
+	t.f[GOP_psq_l] = t.f[GOP_psq_lu] = t.f[GOP_psq_lx] = t.f[GOP_psq_lux] = l_psq;
+	t.f[GOP_psq_st] = t.f[GOP_psq_stu] = t.f[GOP_psq_stx] = t.f[GOP_psq_stux] = l_psq;
 	t.f[GOP_faddsx] = l_fadds;
 	t.f[GOP_fsubsx] = l_fsubs;
 	t.f[GOP_fmulsx] = l_fmuls;

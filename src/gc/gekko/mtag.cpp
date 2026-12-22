@@ -41,7 +41,9 @@ u32 mtag_calc()
 		t |= MT_LCE;
 	//---- fp ----
 	//and rn = nearest : the native fp code (jit lift_fp) is the interpreter's fast path w/ rn = 0
-	if (!(fpscr & (FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE | FPSCR_NI | FPSCR_RN)))
+	//. ni isn't in it (most games and libogc set it) : it only makes a tiny result 0 , the fast paths leave every result
+	//under 2^-125 that isn't an exact zero to the interpreter
+	if (!(fpscr & (FPSCR_VE | FPSCR_OE | FPSCR_UE | FPSCR_ZE | FPSCR_XE | FPSCR_RN)))
 		t |= MT_FPX0;
 	return t;
 }
