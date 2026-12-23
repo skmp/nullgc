@@ -284,15 +284,12 @@ static void t_rate(dsp_dut& d)
 		d.load(true);
 		d.hlt(false);
 		d.v->eval();
-		u64 c0 = d.t.clk, cyc = 0;
+		u64 c0 = d.t.clk, y0 = d.ref_cyc;
 		for (u32 i = 0; i < 40000 && !d.fails && !d.P(u_hw__DOT__hlt); i++)
 		{
-			u64 n = d.steps;
 			d.tick();
-			if (n != d.steps)
-				cyc += d.ref_cost;
 		}
-		double c = (double)(d.t.clk - c0) / 100 - 1, q = (double)cyc / 100 - 1;
+		double c = (double)(d.t.clk - c0) / 100 - 1, q = (double)(d.ref_cyc - y0) / 100 - 1;
 		d.drain();
 		d.compare(true);
 		fprintf(out, "%-44s %8.2f %8.2f\n", t.name, q, c);

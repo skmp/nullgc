@@ -4,7 +4,7 @@
 // its first when there is a sample. Writes come from W, one a clock. busy: hold every access back; the caller also keeps an access
 // behind a write of YN2, DSBL or ACDRAW until that is through W.
 module crl_dsp_io #(
-  parameter int          SETS = 32,
+  parameter int          SETS = 16,
   parameter logic [31:0] GUEST_TOP = 32'h35800000,
   parameter logic [31:0] ARAM_BASE = 32'h33000000
 ) (
@@ -32,6 +32,7 @@ module crl_dsp_io #(
   output logic [15:0] rd_d,
   output logic        samp_ok, // ACDSAMP's: earlier
   output logic [15:0] samp,
+  output logic        acc_end, // a sample read may raise an exception
   input  logic        w_v,
   input  logic [7:0]  w_a,
   input  logic [15:0] w_d,
@@ -51,7 +52,7 @@ module crl_dsp_io #(
   // aram lines that others wrote go out of the cache (crl_dsp_cache)
   input  logic        iv,
   output logic        iv_rdy,
-  input  logic [18:0] iv_a,
+  input  logic [17:0] iv_a,
   input  logic [7:0]  iv_n,
   // memory (crl_dsp_port)
   output logic [31:3] mem_a,
@@ -140,7 +141,7 @@ module crl_dsp_io #(
   end
   assign take = rd_go && rd_a == 8'hFF;
 
-  crl_dsp_acc #(.SETS(SETS)) u_acc (.clk, .rst(rst || bs == B_CLR), .w_v, .w_a, .w_d, .g_samp(g_s), .g_raw(g_r), .samp_ok, .samp, .raw_ok(a_ok), .raw(a_d), .busy(a_busy),
+  crl_dsp_acc #(.SETS(SETS)) u_acc (.clk, .rst(rst || bs == B_CLR), .w_v, .w_a, .w_d, .g_samp(g_s), .g_raw(g_r), .samp_ok, .samp, .at_end(acc_end), .raw_ok(a_ok), .raw(a_d), .busy(a_busy),
     .x(ax), .acca(ca), .yn1(y1), .yn2(y2), .ps, .s_re(a_re), .s_a(a_a), .s_q, .iv, .iv_rdy, .iv_a, .iv_n, .c_rd, .c_rdy,
     .c_a, .c_rv, .rq(mem_q), .ar_v, .ar_rdy, .ar_a, .ar_d, .ar_idle(a_idle));
   assign x_set = {hw_csr && h_d[1] && !h_d[0] && bs == B_RUN && !h_d[2], 1'b0, ax & {3{ie}}, 3'b000};
@@ -148,7 +149,7 @@ module crl_dsp_io #(
   logic        start, m_boot, d_rd, d_wr, d_ar, d_rdy, d_last, d_rv, c_rd, c_rdy, c_rv, ar_v, ar_rdy;
   logic [25:3] d_a;
   logic [7:0]  d_n;
-  logic [18:0] c_a;
+  logic [17:0] c_a;
   logic [22:0] ar_a;
   logic [15:0] ar_d;
   assign start  = w_v && w_a == 8'hCB;

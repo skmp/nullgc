@@ -289,7 +289,7 @@ int dsp_replay(dsp_dut& d, const char* name, u32 check)
 					memcpy(dspif_aram_rw() + r.e.a, r.d.data(), r.d.size());
 					memcpy(d.aram.data() + r.e.a, r.d.data(), r.d.size());
 					{
-						u32 n = (u32)(((r.e.a & 31) + r.d.size() + 31) >> 5);
+						u32 n = (u32)(((r.e.a & 63) + r.d.size() + 63) >> 6);
 						d.inval(r.e.a, n > 255 ? 0 : n);
 					}
 					break;

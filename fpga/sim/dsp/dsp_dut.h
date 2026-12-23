@@ -55,6 +55,7 @@ struct dsp_dut
 	u32 took7 = 0, posted7 = 0;
 	std::vector<u16> dut_wr;
 	u64 last_fin = 0;//clock
+	u64 ref_cyc = 0;
 	u32 cost = 0, ref_cost = 0;//of the last instruction , both
 	bool halt_dsp = false;//its halt instruction
 	//the memory port , as an F2SDRAM one : guest ram from its top down , aram
@@ -94,7 +95,7 @@ struct dsp_dut
 	void inval(u32 a, u32 n)
 	{
 		v->iv = 1;
-		v->iv_a = a >> 5;
+		v->iv_a = a >> 6;
 		v->iv_n = n;
 		bool g = false;
 		for (u32 i = 0; i < 20000 && !g; i++)
@@ -164,6 +165,7 @@ struct dsp_dut
 		ref_cost = dsp_exec(s);
 		eq("pc", dsp_op_pc, pend_pc);
 		ref_cost += s.stall;
+		ref_cyc += ref_cost;
 		s.stall = 0;
 		if (halt_dsp != ((CPU_DSP.csr & DSP_CSR_HALT) != 0))
 			fail("halt", !halt_dsp, halt_dsp);
@@ -229,7 +231,7 @@ struct dsp_dut
 		if (P(io_ok) && P(r_v))
 		{
 			//of the one still in D (a move that waits for its end) : not of the last fin's
-			if (P(u_seq__DOT__ph) && !io_late)
+			if (tag_r && !io_late)
 			{
 				if (lockstep)
 					ref_run();
@@ -237,6 +239,14 @@ struct dsp_dut
 			}
 			io_a[io_n & 3] = P(r_ioa);
 			io_d[io_n++ & 3] = P(io_d);
+			if (owed)
+			{
+				owed = false;
+				ref_run();
+				pend = true;
+				pend_pc = next_pc;
+				halt_dsp = next_halt;
+			}
 		}
 		if (P(u_seq__DOT__xt))
 		{
@@ -256,17 +266,33 @@ struct dsp_dut
 		if (fin)
 		{
 			fins++;
-			if (lockstep)
-				ref_run();
+			//the one before it is still at its register read : the c++ core runs it when that is over
+			owed = lockstep && pend && ((P(a_v) && P(a_ior)) || (P(r_v) && P(r_ior) && !P(io_ok)));
 			io_late = false;
-			pend = true;
-			pend_pc = P(u_seq__DOT__ir_pc);
-			halt_dsp = P(c_halt);
+			if (owed)
+				next_pc = P(u_seq__DOT__ir_pc), next_halt = P(c_halt);
+			else
+			{
+				if (lockstep)
+					ref_run();
+				pend = true;
+				pend_pc = P(u_seq__DOT__ir_pc);
+				halt_dsp = P(c_halt);
+			}
 			cost = (u32)(t.clk - last_fin);
 			last_fin = t.clk;
 		}
+		//is what is in A and R of the instruction that is still in D
+		if (P(a_go))
+			tag_r = tag_a;
+		if (P(d_go))
+			tag_a = true;
+		if (fin)
+			tag_a = tag_r = false;
 		t.tick();
 	}
+	bool tag_a = false, tag_r = false, owed = false, next_halt = false;
+	u16 next_pc = 0;
 	bool dma_was = false, io_late = false, fin = false;
 	u64 xt_n = 0;
 	bool empty()

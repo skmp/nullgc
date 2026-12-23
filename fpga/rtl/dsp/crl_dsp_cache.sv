@@ -1,12 +1,12 @@
-// crl_dsp_cache: the accelerator's cache of ARAM (docs/fpga/DSP.md 4): SETS sets of 2 lines of 32 bytes (32 sets: 2 M10K of
+// crl_dsp_cache: the accelerator's cache of ARAM (docs/fpga/DSP.md 4): SETS sets of 2 lines of 64 bytes (16 sets: 2 M10K of
 // data, 2 of tags). The 8 bytes at a are in q once ok, 2 clocks after they are asked for, and stay till others are. After
 // each lookup the line after a's is looked up too and read when it isn't there. One line is read at a time, lookups go on
 // meanwhile; it takes the place of either in its set, in turns. iv: lines that others wrote go out (iv_n of them from iv_a,
 // 0: all), wi: the one at a that the accelerator writes; both are taken (rdy) between two lines' reads.
 module crl_dsp_cache #(
-  parameter  int SETS = 32,
+  parameter  int SETS = 16,
   localparam int L = $clog2(SETS),
-  localparam int T = 19 - L
+  localparam int T = 18 - L
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -18,12 +18,12 @@ module crl_dsp_cache #(
   output logic        wi_rdy,
   input  logic        iv,
   output logic        iv_rdy,
-  input  logic [18:0] iv_a,
+  input  logic [17:0] iv_a,
   input  logic [7:0]  iv_n,
-  // a line, 4 beats
+  // a line, 8 beats
   output logic        rd,      // held till rd_rdy
   input  logic        rd_rdy,
-  output logic [18:0] rd_a,
+  output logic [17:0] rd_a,
   input  logic        rv,
   input  logic [63:0] rq,
   output logic        idle
@@ -34,15 +34,15 @@ module crl_dsp_cache #(
   logic         qv /*verilator public_flat_rw*/, lk, pc, pd, way, nw, tv, hit, miss, one, last;
   logic [1:0]   tw, h;
   logic [23:3]  qa;
-  logic [18:0]  f, la, ln;
+  logic [17:0]  f, la, ln;
   logic [7:0]   n;
-  logic [1:0]   bt;
-  assign la   = a[23:5];
+  logic [2:0]   bt;
+  assign la   = a[23:6];
   assign ln   = f + 1'b1;
   assign ok   = qv && qa == a;
   assign rd   = s == F_REQ;
   assign rd_a = f;
-  assign last = s == F_GET && rv && bt == 2'd3;
+  assign last = s == F_GET && rv && bt == 3'd7;
   assign idle = s == F_IDLE;
 
   // the tags: read for a lookup when there is one, else for f
@@ -51,18 +51,18 @@ module crl_dsp_cache #(
   logic         go;
   assign go  = need && !ok && !lk && tw == 2'b00 && s != F_CLR && s != F_IV && s != F_IVC && !(s == F_IDLE && (wi || iv));
   assign ra  = go ? la[L-1:0] : f[L-1:0];
-  assign cmp = lk ? la[18:L] : f[18:L];
+  assign cmp = lk ? la[17:L] : f[17:L];
   assign tv  = s == F_GET;
   for (genvar i = 0; i < 2; i++) begin : g_w
     logic [T:0] t;
-    crl_dsp_ram #(.W(T + 1), .D(SETS)) u_t (.clk, .we(tw[i]), .wa(f[L-1:0]), .wd({tv, f[18:L]}), .re(1'b1), .ra, .rd(t));
+    crl_dsp_ram #(.W(T + 1), .D(SETS)) u_t (.clk, .we(tw[i]), .wa(f[L-1:0]), .wd({tv, f[17:L]}), .re(1'b1), .ra, .rd(t));
     assign h[i]  = t == {1'b1, cmp};
     assign tw[i] = s == F_CLR || (s == F_IVC && h[i]) || ((s == F_OUT || last) && way == 1'(i));
   end
   assign hit  = lk && h != 2'b00;
   assign miss = lk && h == 2'b00;
-  crl_dsp_ram #(.W(64), .D(SETS * 8)) u_d (.clk, .we(s == F_GET && rv), .wa({f[L-1:0], way, bt}), .wd(rq), .re(hit),
-    .ra({la[L-1:0], h[1], a[4:3]}), .rd(q));
+  crl_dsp_ram #(.W(64), .D(SETS * 16)) u_d (.clk, .we(s == F_GET && rv), .wa({f[L-1:0], way, bt}), .wd(rq), .re(hit),
+    .ra({la[L-1:0], h[1], a[5:3]}), .rd(q));
 
   assign wi_rdy = s == F_IDLE && !lk;
   assign iv_rdy = s == F_IDLE && !lk && !wi;

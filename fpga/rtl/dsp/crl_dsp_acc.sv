@@ -3,7 +3,7 @@
 // clocks after that. The coefficients, GAIN, ACIN and ACSA are in the registers' RAM (s_*); the first three are kept here
 // till a register is written or a frame's header takes others (cv). ARAM comes through crl_dsp_cache. busy: the registers may still be read, no access till it is over.
 module crl_dsp_acc #(
-  parameter int SETS = 32
+  parameter int SETS = 16
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -16,6 +16,7 @@ module crl_dsp_acc #(
   input  logic        g_raw,
   output logic        samp_ok,
   output logic [15:0] samp,
+  output logic        at_end,
   output logic        raw_ok,
   output logic [15:0] raw,
   output logic        busy,
@@ -30,11 +31,11 @@ module crl_dsp_acc #(
   // aram: lines for the cache, a 16 bit write (ar_v held till ar_rdy) at ar_a in words. iv: crl_dsp_cache
   input  logic        iv,
   output logic        iv_rdy,
-  input  logic [18:0] iv_a,
+  input  logic [17:0] iv_a,
   input  logic [7:0]  iv_n,
   output logic        c_rd,
   input  logic        c_rdy,
-  output logic [18:0] c_a,
+  output logic [17:0] c_a,
   input  logic        c_rv,
   input  logic [63:0] rq,
   output logic        ar_v,
@@ -126,6 +127,7 @@ module crl_dsp_acc #(
   assign t_end   = ca[26:0] == ea;
   assign samp_ok = (s == S_SAMP || (s == S_IDLE && g_samp)) && (rdy || stop);
   assign samp    = val;
+  assign at_end  = end_q;
   assign take    = samp_ok && !stop;
   assign raw_ok  = (s == S_RAW || (s == S_IDLE && g_raw)) && got;
   assign raw     = smp;

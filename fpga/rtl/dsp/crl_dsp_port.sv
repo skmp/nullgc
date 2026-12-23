@@ -18,7 +18,7 @@ module crl_dsp_port #(
   output logic        d_rv,
   input  logic        c_rd,
   output logic        c_rdy,
-  input  logic [18:0] c_a,
+  input  logic [17:0] c_a,
   output logic        c_rv,
   output logic [31:3] mem_a,
   output logic [7:0]  mem_n,
@@ -28,17 +28,17 @@ module crl_dsp_port #(
   input  logic        mem_rv
 );
   logic       sc, lc, ld, od, oc, fc, fl;
-  logic [1:0] cb;
+  logic [2:0] cb;
   assign sc     = lc || (c_rd && !ld);
   assign mem_rd = sc ? c_rd : d_rd;
   assign mem_wr = !sc && d_wr;
-  assign mem_n  = sc ? 8'd4 : d_n;
-  assign mem_a  = sc ? {ARAM_BASE[31:24], c_a, 2'b00} : d_ar ? {ARAM_BASE[31:24], d_aa} : {GUEST_TOP[31:23] + {6'h3F, d_a[25:23]}, d_a[22:3]};
+  assign mem_n  = sc ? 8'd8 : d_n;
+  assign mem_a  = sc ? {ARAM_BASE[31:24], c_a, 3'b000} : d_ar ? {ARAM_BASE[31:24], d_aa} : {GUEST_TOP[31:23] + {6'h3F, d_a[25:23]}, d_a[22:3]};
   assign d_rdy  = !sc && !mem_wait;
   assign c_rdy  = sc && !mem_wait;
   assign d_rv   = mem_rv && !fc;
   assign c_rv   = mem_rv && fc;
-  assign fl     = mem_rv && (fc ? cb == 2'd3 : d_last);
+  assign fl     = mem_rv && (fc ? cb == 3'd7 : d_last);
   always_ff @(posedge clk) begin
     lc <= sc && c_rd && mem_wait;
     ld <= !sc && (d_rd || d_wr) && (mem_wait || (d_wr && !d_last));
