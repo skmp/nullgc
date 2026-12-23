@@ -27,6 +27,7 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Setting | Values | nullGC |
 |---|---|---|
 | CPU Core | JIT (default) / Interpreter / IR Interpreter | `--cpu jit` / none / `--cpu irint` (a store written before the JIT keeps its `Cpu = interp`) |
+| GX Backend | FPGA (default) / Null | Null: `--gx-backend null`, nothing is drawn and the core and `mem_wc.ko` aren't loaded (the speed is in the log, Last Run); the Clipper settings and Show Stats do nothing then |
 | GX Thread | Threaded / Inline | `--gx-inline` for the latter |
 | Controllers | Auto (up to the highest mapped port) / 1-4 | `--pads N` |
 | Pad Mapping Source (games) | Use Global / Per Game | which `[inputN]` sections go to `--pad-map` |

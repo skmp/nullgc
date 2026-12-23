@@ -226,6 +226,9 @@ CYC_OPT = Option("Cycle Checks", "CycleChecks",
 # --jit-irq-regs)
 IRQ_OPT = Option("IRQ Registers", "JitIrqRegs",
                  [("drop", "Fast"), ("keep", "Exact")], "drop")
+# null : nothing is drawn, the core isn't loaded (what the cpu side alone does)
+GXB_OPT = Option("GX Backend", "GxBackend",
+                 [("fpga", "FPGA"), ("null", "Null (no picture)")], "fpga")
 GX_OPT = Option("GX Thread", "GxThread",
                 [("threaded", "Threaded"), ("inline", "Inline")], "threaded")
 # threaded : the interrupt checks wait for the gx thread or not (nullGC --gx-sync)
@@ -245,7 +248,7 @@ STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
 ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                IRQ_OPT,
-               DISC_OPT, GX_OPT,
+               DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, STATS_OPT]
@@ -1888,7 +1891,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", IDLE_OPT), ("opt", FP_OPT), ("opt", SMC_OPT),
              ("opt", RGN_OPT), ("opt", CYC_OPT), ("opt", IRQ_OPT),
              ("opt", DISC_OPT),
-             ("opt", GX_OPT), ("opt", GXS_OPT),
+             ("opt", GXB_OPT), ("opt", GX_OPT), ("opt", GXS_OPT),
              ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
@@ -2288,11 +2291,15 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     """nullGC_headless's command line (DE10.md 6). No --pad-map when no
     device is mapped (an empty map is an error to nullGC: exit 2). No
     --clipper-mhz: nullGC reads the clock off the bitstream (CLK_KHZ), mhz
-    (clipper.mhz) is the payload's note only."""
-    cmd = [nullgc_bin(), "--gx-backend", "clipper", "--clipper-io", "hw",
-           "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]
-    if STATS_OPT.current(view) == "on":
-        cmd.append("--stats-band")
+    (clipper.mhz) is the payload's note only. The core's options only when
+    it draws (GX Backend FPGA)."""
+    fpga = GXB_OPT.current(view) == "fpga"
+    cmd = [nullgc_bin(), "--gx-backend", "clipper" if fpga else "null"]
+    if fpga:
+        cmd += ["--clipper-io", "hw",
+                "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]
+        if STATS_OPT.current(view) == "on":
+            cmd.append("--stats-band")
     if pad_map:
         cmd += ["--pad-map", pads_cfg_path()]
     cmd += ["--pads", str(pads), "--sram", sram_path()]
@@ -2313,7 +2320,7 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd += ["--gx-sync", GXS_OPT.current(view)]
     # window is nullGC's default on the board when mem_wc.ko can (else it
     # says why and mirrors)
-    if GRAM_OPT.current(view) == "mirror":
+    if fpga and GRAM_OPT.current(view) == "mirror":
         cmd += ["--clipper-mem", "mirror"]
     # a speed line every 5 s in the log (Last Run)
     cmd += ["--speed-log", "5"]
@@ -2435,6 +2442,24 @@ def load_mem_wc():
             % (ko, status))
 
 
+def load_core():
+    """mem_wc.ko and the clipper bitstream in, the core answering: 0, or
+    the failed launch's status."""
+    load_mem_wc()
+    status = run([clipper_load(), clipper_rbf()], timeout=LOAD_TIMEOUT,
+                 cwd=NULLGC_DIR)
+    if status:
+        return launch_failed(status, "ERROR: clipper-load %s failed (%d)"
+                             % (clipper_rbf(), status))
+    status = run([clipper_load(), "--post"], timeout=POST_TIMEOUT,
+                 cwd=NULLGC_DIR)
+    if status:
+        return launch_failed(status, "ERROR: clipper-load --post failed "
+                             "(%d): not the clipper bitstream, or the "
+                             "core does not answer" % status)
+    return 0
+
+
 def launch(store, game):
     say("\n=== %s ===" % TITLE)
     say("Launching: %s\n" % game)
@@ -2471,18 +2496,13 @@ def launch(store, game):
     overclock = OVERCLOCK_OPT.current(view) == "on"
     prev = overclock_on() if overclock else None
     try:
-        load_mem_wc()
-        status = run([clipper_load(), clipper_rbf()], timeout=LOAD_TIMEOUT,
-                     cwd=NULLGC_DIR)
-        if status:
-            return launch_failed(status, "ERROR: clipper-load %s failed (%d)"
-                                 % (clipper_rbf(), status))
-        status = run([clipper_load(), "--post"], timeout=POST_TIMEOUT,
-                     cwd=NULLGC_DIR)
-        if status:
-            return launch_failed(status, "ERROR: clipper-load --post failed "
-                                 "(%d): not the clipper bitstream, or the "
-                                 "core does not answer" % status)
+        if GXB_OPT.current(view) == "fpga":
+            status = load_core()
+            if status:
+                return status
+        else:
+            say("GX Backend is Null: no picture, the speed is in the log "
+                "(Last Run)")
         say("log: %s" % log_path())
         with open(log_path(), "w") as log:
             status = run(cmd, cwd=NULLGC_DIR, stdout=log,
