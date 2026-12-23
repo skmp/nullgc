@@ -10,7 +10,7 @@ module crl_copy_rf (
   input  logic              rst,
   input  logic              go,
   input  logic              lr_v,
-  input  logic [33:0]       lr_d,     // {wait_v, wait 8, set, slot 2, nb 3, fb 8, xs 11}
+  input  logic [34:0]       lr_d,     // {wait_v, wait 8, set, slot 2, nb 3, fb 8, xs - 2 (12, signed)}
   output logic              lr_pop,
   input  logic [1:0][95:0]  sets,     // {VB, MB, VA, MA}
   input  logic              fq_v,
@@ -27,8 +27,8 @@ module crl_copy_rf (
   logic [1:0]  sl;
   logic [2:0]  nb;
   logic [7:0]  fb;
-  logic [10:0] xs;
-  assign {wv, wt, st, sl, nb, fb, xs} = lr_d;
+  logic [11:0] xm;
+  assign {wv, wt, st, sl, nb, fb, xm} = lr_d;
 
   logic [3:0]  m;
   logic [2:0]  hb;
@@ -38,7 +38,7 @@ module crl_copy_rf (
   logic [1:0][23:0] pr;
   logic [95:0] s;
   always_comb begin
-    x  = 13'(xs) - 13'd2 + {8'd0, m, 1'b0};
+    x  = 13'(signed'(xm)) + {8'd0, m, 1'b0};  // the - 2 in the fetcher: this sum ends in the FIFO's count
     hi = $signed(x) > 13'sd639;
     lo = $signed(x) < 0;
     if (hi) bi = nb - 3'd1;
