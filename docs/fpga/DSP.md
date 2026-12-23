@@ -67,7 +67,7 @@ memory ready 75% of the time, read latency at random from the number given to 1.
 | Game | C++ core | 20 clocks | 100 clocks |
 |---|---|---|---|
 | Burnout 2 | 371,435 | 405,256 | 423,950 |
-| Super Monkey Ball | 415,496 | 529,052 | 547,748 |
+| Super Mario Sunshine | 415,496 | 529,052 | 547,748 |
 | Crazy Taxi | 65,082 | 81,213 | 94,362 |
 | Animal Crossing | 95,955 | 143,409 | 188,517 |
 
@@ -107,7 +107,7 @@ found their line, "waits" the clocks all of them took, 2 or 3 each at least.
 | Burnout 2, 9,327 lookups | 256 bytes | 1,511 | 97.5% / 94.2% | 27.1K / 58.1K | 405,256 / 423,950 |
 | | **2 KB (2 M10K)** | 1,511 | 97.5% / 94.2% | 27.1K / 58.1K | 405,256 / 423,950 |
 | | 8 KB (8 M10K) | 1,491 | 97.6% / 94.6% | 26.6K / 55.9K | 405,137 / 423,042 |
-| Super Monkey Ball, 1,955 | 256 bytes | 772 | 84.8% / 83.1% | 15.2K / 47.0K | 530,828 / 555,313 |
+| Super Mario Sunshine, 1,955 | 256 bytes | 772 | 84.8% / 83.1% | 15.2K / 47.0K | 530,828 / 555,313 |
 | | **2 KB** | 512 | 91.5% / 90.3% | 10.1K / 28.2K | 529,052 / 547,748 |
 | | 8 KB | 252 | 98.1% / 97.7% | 5.3K / 9.8K | 527,153 / 541,118 |
 | Crazy Taxi, 327 | 256 bytes | 141 | 82.6% / 82.3% | 2.8K / 8.7K | 81,137 / 94,726 |
@@ -118,7 +118,7 @@ found their line, "waits" the clocks all of them took, 2 or 3 each at least.
   after 317 or more others. 4 KB gives the same as 2 KB. What helps is the read ahead and the length of a line: with 32
   byte lines the same buffer took 16,000 clocks more at 20 and 28,000 more at 100 (an earlier version of the RTL, both
   sizes of line measured on it).
-- 2 M10K are enough. 8 would save Super Monkey Ball half its waits, but it is at 11% load.
+- 2 M10K are enough. 8 would save Super Mario Sunshine half its waits, but it is at 11% load.
 - At a loop's end the line of the start address isn't read ahead: that is one miss a turn of a voice's loop.
 
 ## 5. The memory port
