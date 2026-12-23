@@ -219,6 +219,10 @@ DISC_OPT = Option("Disc Speed", "DiscSpeed",
 # hot code as regions of several blocks (nullGC --jit-regions)
 RGN_OPT = Option("JIT Regions", "JitRegions",
                  [("on", "On"), ("off", "Off")], "on")
+# registers the game overwrites unread : right at interrupts or not (nullGC
+# --jit-irq-regs)
+IRQ_OPT = Option("IRQ Registers", "JitIrqRegs",
+                 [("drop", "Fast"), ("keep", "Exact")], "drop")
 GX_OPT = Option("GX Thread", "GxThread",
                 [("threaded", "Threaded"), ("inline", "Inline")], "threaded")
 # threaded : the interrupt checks wait for the gx thread or not (nullGC --gx-sync)
@@ -236,7 +240,8 @@ CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
                            [("base", "Normal"), ("oc", "Overclock")], "base")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
-ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, DISC_OPT, GX_OPT,
+ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, IRQ_OPT,
+               DISC_OPT, GX_OPT,
                GXS_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, STATS_OPT]
@@ -1877,7 +1882,8 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     rows = [("launch",)] if launch else []
     rows += [("back",), ("header", "nullGC"), ("opt", CPU_OPT),
              ("opt", IDLE_OPT), ("opt", FP_OPT), ("opt", SMC_OPT),
-             ("opt", RGN_OPT), ("opt", DISC_OPT), ("opt", GX_OPT), ("opt", GXS_OPT),
+             ("opt", RGN_OPT), ("opt", IRQ_OPT), ("opt", DISC_OPT),
+             ("opt", GX_OPT), ("opt", GXS_OPT),
              ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
@@ -2295,6 +2301,7 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if CPU_OPT.current(view) == "jit":
         cmd += ["--smc", SMC_OPT.current(view)]
         cmd += ["--jit-regions", RGN_OPT.current(view)]
+        cmd += ["--jit-irq-regs", IRQ_OPT.current(view)]
     cmd += ["--disc-speed", DISC_OPT.current(view)]
     if GX_OPT.current(view) == "threaded":
         cmd += ["--gx-sync", GXS_OPT.current(view)]

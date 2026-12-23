@@ -33,6 +33,7 @@ class CommandLineTests(Sandbox):
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
             "--cpu", "jit", "--idle-skip", "normal", "--fp", "fast",
             "--smc", "flush", "--jit-regions", "on",
+            "--jit-irq-regs", "drop",
             "--disc-speed", "16", "--gx-sync", "relaxed",
             "--speed-log", "5",
             "--disc", GAME])
@@ -58,6 +59,8 @@ class CommandLineTests(Sandbox):
         self.assertNotIn("--jit-regions", cmd)
         cmd = L.nullgc_command(self.view(RGN_OPT="off"), GAME, "75", 1)
         self.assertEqual(cmd[cmd.index("--jit-regions") + 1], "off")
+        cmd = L.nullgc_command(self.view(IRQ_OPT="keep"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--jit-irq-regs") + 1], "keep")
 
     def test_inline_and_irint(self):
         cmd = L.nullgc_command(self.view(GX_OPT="inline", CPU_OPT="irint"),
