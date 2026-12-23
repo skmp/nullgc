@@ -186,7 +186,8 @@ static void t_fields()
 	ntsc480i();
 	u64 t0 = sched_now();
 	WriteMem32(VI(VI_TFBL), 0x10000000 | (0x00300000 >> 5) | (6 << 24));
-	WriteMem32(VI(VI_BFBL), 0x10000000 | ((0x00300000 + 1280) >> 5));
+	//(poff and xof in TFBL alone : both fields')
+	WriteMem32(VI(VI_BFBL), (0x00300000 + 1280) >> 5);
 	WriteMem16(VI(VI_HSW), (40 << 8) | 80);
 	hook_n = 0;
 	u32 n0 = vo_field_count();
@@ -199,8 +200,8 @@ static void t_fields()
 	if (f)
 	{
 		CHECK(f->f.field == 1 && f->f.interlaced == 1);
-		CHECK(f->f.xfb == 0x00300000 + 1280 && f->f.stride == 2560);
-		CHECK(f->f.width == 640 && f->f.height == 240 && f->f.rate_mhz == 59940);
+		CHECK(f->f.xfb == 0x00300000 + 1280 + 12 && f->f.stride == 2560);
+		CHECK(f->f.width == 634 && f->f.height == 240 && f->f.rate_mhz == 59940);
 	}
 	run_to(t0 + 2 * 1050 * NTSC_HL);
 	f = vo_take();
@@ -221,6 +222,41 @@ static void t_fields()
 	f = vo_take();
 	CHECK(f && f->f.width == 0 && f->f.height == 0);
 	vi_set_field_hook(0);
+	vo_enable(false);
+}
+
+//the xfb of each field , two buffers flipped every frame , the ways software writes TFBL / BFBL
+static void t_xfb()
+{
+	static const struct
+	{
+		u32 t, b, top, bot, w;
+	} v[] = {
+		//past 16 MB : addr>>5 , poff in TFBL only
+		{ 0x10000000 | (0x01510000 >> 5), 0x01510500 >> 5, 0x01510000, 0x01510500, 640 },
+		{ 0x10000000 | (0x01480000 >> 5), 0x01480500 >> 5, 0x01480000, 0x01480500, 640 },
+		//in both
+		{ 0x10000000 | (0x01510000 >> 5), 0x10000000 | (0x01510500 >> 5), 0x01510000, 0x01510500, 640 },
+		//below : byte addresses , xof in TFBL only
+		{ 0x00200000, 0x00200500, 0x00200000, 0x00200500, 640 },
+		{ 0x04200000, 0x00200500, 0x00200008, 0x00200508, 636 },
+	};
+	gc_reset(0x80003100);
+	vo_enable(true);
+	ntsc480i();
+	u64 t0 = sched_now();
+	WriteMem16(VI(VI_HSW), (40 << 8) | 80);
+	for (u32 i = 0; i < sizeof(v) / sizeof(v[0]); i++)
+	{
+		WriteMem32(VI(VI_TFBL), v[i].t);
+		WriteMem32(VI(VI_BFBL), v[i].b);
+		for (u32 k = 0; k < 2; k++)
+		{
+			run_to(t0 + (i * 1050 + (k + 1) * 525) * NTSC_HL);
+			const vo_frame* f = vo_take();
+			CHECK(f && f->f.field == (k ^ 1) && f->f.xfb == (k ? v[i].top : v[i].bot) && f->f.width == v[i].w);
+		}
+	}
 	vo_enable(false);
 }
 
@@ -269,6 +305,7 @@ static int vi_tests()
 	t_beam();
 	t_di();
 	t_fields();
+	t_xfb();
 	t_yuv();
 	gc_reset(0x80003100);
 	return fails;
