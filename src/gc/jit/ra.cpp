@@ -198,7 +198,7 @@ bool ra_gwrite(u32 op)
 	u32 fl = kOps[op].fl;
 	if (fl & OF_CALL)
 		return true;
-	return (fl & OF_SIDE) && !(hopi(op).hf & HF_MEM) && op != OP_h_gblk && op != OP_h_spill && op != OP_h_stctx && op != OP_h_pinwr;
+	return (fl & OF_SIDE) && !(hopi(op).hf & HF_MEM) && op != OP_h_gblk && op != OP_h_gchg && op != OP_h_spill && op != OP_h_stctx && op != OP_h_pinwr;
 }
 
 //rows w/o side effects that can go when their value has no use left

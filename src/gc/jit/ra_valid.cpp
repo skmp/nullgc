@@ -83,7 +83,7 @@ static u16 c_canon(vstate& V, const nfn& f, u32 id, u16 st)
 //ra_gwrite (a slip there shows here) . calls and every row w/ a side effect but the frame's spill and the block head
 static bool v_gwrite(u32 op)
 {
-	if (op == OP_h_spill || op == OP_h_gblk || op == OP_h_pinwr || (hopi(op).hf & HF_MEM))
+	if (op == OP_h_spill || op == OP_h_gblk || op == OP_h_gchg || op == OP_h_pinwr || (hopi(op).hf & HF_MEM))
 		return false;
 	return (kOps[op].fl & (OF_CALL | OF_SIDE)) != 0;
 }

@@ -37,6 +37,9 @@ static u64 rs64(const gisa::regset& r)
 //live after the G block b : everything if it may leave the region , else its in region succs' live ins
 static u64 gd_out(const nfn& f, u32 b, const u64* lin)
 {
+	//(b . : as gd_regs)
+	if (f.b[b].succ[0] == b && f.b[b].succ[1] == NIR_NOBLK)
+		return ~0ull;
 	const irb& x = f.b[b];
 	bool ex = (x.fl & BF_OUT) || (!x.tpc && !x.fpc) || (x.tpc && x.succ[0] == NIR_NOBLK) || (x.fpc && x.succ[1] == NIR_NOBLK);
 	if (ex)
@@ -1121,5 +1124,53 @@ static void ossa_run(nfn& f, const jit_profile& p)
 const jit_pass P_gdead = { "gdead", gdead_run, P_GIR, P_DEADF, 0 };
 const jit_pass P_ctrack = { "ctrack", ctrack_run, P_MIR, 0, P_USES | P_CFG };
 const jit_pass P_dce = { "dce", dce_run, P_MIR, P_USES, P_CFG };
+//---- P_gchk ----
+bool jit_cycle_full = false;
+static void gchk_run(nfn& f, const jit_profile& p)
+{
+	cfg_build(f);
+	if (!p.pins || jit_cycle_full || f.oflow)
+		return;
+	//every way around goes over an edge back in the rpo : the head it leads to looks , and the region's own
+	static u8 look[NIR_MAXB];
+	static u16 first[NIR_MAXB];
+	bool ent = false;
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		look[b] = 0;
+		first[b] = NIR_NOBLK;
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && first[b] == NIR_NOBLK; i++)
+			if (f.n[f.seq[i]].op == OP_gblk)
+				first[b] = f.seq[i];
+	}
+	for (u32 r = 0; r < f.nrpo; r++)
+		for (u32 b = f.rpo[r], s = 0; s < 2; s++)
+		{
+			u32 t = f.b[b].succ[s];
+			if (t == NIR_NOBLK || f.rpoi[t] > r)
+				continue;
+			if (first[t] == NIR_NOBLK)
+				return;
+			look[t] = 1;
+		}
+	for (u32 r = 0; r < f.nrpo; r++)
+		for (u32 b = f.rpo[r], i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			ent |= f.n[f.seq[i]].op == OP_gblk && f.aux[f.seq[i]] == f.pc0;
+	if (!ent)
+		return;
+	for (u32 r = 0; r < f.nrpo; r++)
+		for (u32 b = f.rpo[r], i = blk_beg(f, b); i < blk_lim(f, b); i++)
+		{
+			u32 id = f.seq[i];
+			if (f.n[id].op != OP_gblk)
+				continue;
+			pass_st.heads++;
+			if (f.aux[id] == f.pc0 || (look[b] && first[b] == id))
+				continue;
+			f.n[id].op = OP_gchg;
+			pass_st.unchecked++;
+		}
+}
+const jit_pass P_gchk = { "gchk", gchk_run, P_MIR | P_SSA, 0, 0 };
 const jit_pass P_join = { "join", join_run, P_MIR | P_SSA, 0, P_USES | P_CFG };
 const jit_pass P_ossa = { "ossa", ossa_run, P_MIR | P_SSA, 0, P_SSA | P_USES | P_CFG };

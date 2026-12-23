@@ -854,6 +854,10 @@ static u32 later(bool fast, bool print)
 		for (u32 r = 0; r < 32; r++)
 			if (x->gpr[r] == xa->gpr[r] && y->gpr[r] == ya->gpr[r])
 				y->gpr[r] = x->gpr[r];
+		if (x->spr_lr == xa->spr_lr && y->spr_lr == ya->spr_lr)
+			y->spr_lr = x->spr_lr;
+		if (x->spr_ctr == xa->spr_ctr && y->spr_ctr == ya->spr_ctr)
+			y->spr_ctr = x->spr_ctr;
 		for (u32 r = 0; r < 64; r++)
 		{
 			u64 *p = (u64*)x->fpr + r, *q = (u64*)y->fpr + r;
@@ -896,6 +900,10 @@ static bool rg_run(bool fast, bool ran, bool print)
 	take(s2);
 	put(s0);
 	rt_flush();
+	//(the region may have gone on past the event , --cycle-checks reduced : up to where it stopped)
+	const u64 sn = C()->snext;
+	if (end > sn)
+		C()->snext = end;
 	if (!fast)
 		interp_to(end);
 	else if (!tier1_to(end))
@@ -904,6 +912,8 @@ static bool rg_run(bool fast, bool ran, bool print)
 			printf("  jit_region : tier 1 : %s\n", err);
 		return false;
 	}
+	if (C()->snext == end)
+		C()->snext = sn;
 	take(s1);
 	//(fast : nor at an alignment exception)
 	const bool ev = why == RT_TIME && !gdead_strict;
@@ -1086,6 +1096,34 @@ static void rg_al4g()
 		c->gp_fill = 0;
 	}
 	gc_cfg.gx_relaxed = was;
+}
+//--cycle-checks : the region's head , a loop's and the b . look for events , the ways forward don't . the same time either way
+static void rg_gchk()
+{
+	//loop: beq cr1,+8 ; addi r3,r3,1 ; addi r5,r5,1 ; bdnz loop ; b .
+	static const u32 code[] = { bc_w(12, 6, 8, 0), 0x38630001, 0x38A50001, bc_w(16, 0, -12, 0), I_B_SELF };
+	const bool was = jit_cycle_full;
+	gc_context* c = C();
+	u64 cyc[2] = {};
+	for (u32 ev = 0; ev < 12; ev++)
+		for (u32 k = 0; k < 2; k++)
+		{
+			jit_cycle_full = k;
+			rg_begin(code, 5);
+			set_cr1(ev & 1);
+			c->spr_ctr = 40;
+			c->gpr[3] = c->gpr[5] = 0;
+			const u64 t = c->scyc;
+			const u32 h = pass_st.heads, un = pass_st.unchecked;
+			CHECK(jit_compile(kJitA32Rgn, PC0, 0, err, sizeof(err)));
+			const u32 dh = pass_st.heads - h, du = pass_st.unchecked - un;
+			CHECK(k ? !dh && !du : dh > 2 && du == dh - 2);
+			CHECK(rg_go(kJitA32Rgn, 0, ev / 2));
+			CHECK(c->gpr[3] == (ev & 1 ? 0u : 40u) && c->gpr[5] == 40 && !c->spr_ctr);
+			cyc[k] = c->scyc - t;
+			CHECK(!k || ev / 2 || cyc[0] == cyc[1]);
+		}
+	jit_cycle_full = was;
 }
 //loads P_cse must not answer : a register on a way that never ran , ram a gather pipe store wrote after all
 static void rg_cse_io()
@@ -1407,6 +1445,7 @@ static u32 rg_fuzz(u32 iters, bool fast)
 		//(the hints of the program before : the pcs are the same)
 		if (it % 3)
 			hint_clear();
+		jit_cycle_full = it % 3 == 1;
 		bool ok = rg_lower(rep < 3);
 #if NGC_JIT_A32
 		if (ok && rt_ready())
@@ -1452,8 +1491,11 @@ static int t_jit_region()
 	{
 		rg_smc();
 		rg_al4g();
+		rg_gchk();
 		jit_fp_fast = true;
 		rg_f32_ev();
+		//(its 1.0 is made in d7 before the other lane is read)
+		CHECK((hopi(OP_a32_fppk).hf & HF_SCR) != 0);
 		rg_cse_io();
 		rg_noram();
 		rg_dcst();
@@ -1469,6 +1511,7 @@ static int t_jit_region()
 	bad += rg_fuzz(it / 3, false);
 	bad += rg_fuzz(it / 3, true);
 	jit_alias_guard = ag;
+	jit_cycle_full = false;
 	jit_debug = o;
 	jit_fp_fast = of;
 	printf("jit_region : %llu regions , %llu pins , %llu loads , %llu stores , %llu moves , %llu joined , %llu copies", (unsigned long long)pin_st.regions, (unsigned long long)pin_st.pins, (unsigned long long)pin_st.loads, (unsigned long long)pin_st.flushes, (unsigned long long)pin_st.moves, (unsigned long long)pin_st.joined, (unsigned long long)pin_st.copies);
