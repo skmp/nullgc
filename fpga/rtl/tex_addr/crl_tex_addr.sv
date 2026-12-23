@@ -26,7 +26,8 @@ module crl_tex_addr
 #(
   parameter int PIPES   = 2,
   parameter int CREDITS = 32,
-  parameter int RAM_SZ  = 24 * 1024 * 1024
+  parameter int RAM_SZ  = 24 * 1024 * 1024,
+  parameter int TAGS    = 16  // tags in flight, at most 16 (a bench makes it less than the stages hold)
 ) (
   input  logic                  clk,
   input  logic                  rst,
@@ -141,12 +142,16 @@ module crl_tex_addr
   logic        diag;
   logic [4:0]  mr_a;
   logic [3:0]  tg_w;
+  // the tags in flight: taken and gone counted a clock late, from registers (tex_l1's ready to the counter through ren
+  // and acc was the 100 MHz fit's critical path). The take not counted yet is one at most: the limit is one lower, a <
+  // (tg_n steps over the limit when that take lands), and idle looks at it; a late gone only keeps the tag longer
   logic [4:0]  tg_n;
-  assign idle = pl_idle && tg_n == 5'd0;
+  logic        acc_q, fr_q;
+  assign idle = pl_idle && tg_n == 5'd0 && !acc_q;
   assign mr_a    = rq_v ? {rq_slot, rq_mi} : 5'd0;
   // the request's map is dirty, being built or its record written a clock ago (diag is a clock behind)
   assign busy0   = dirty[mr_a] || ((b_busy || rcw) && b_idx == mr_a);
-  assign acc     = rq_v && ren && !busy0 && tg_n != 5'd16;
+  assign acc     = rq_v && ren && !busy0 && tg_n < 5'(TAGS - 1);
   assign rq_take = acc;
   always_ff @(posedge clk) begin
     diag <= rc_dg[rq_nx];   // registered: it picks the rho operands of 100 bits
@@ -251,7 +256,9 @@ module crl_tex_addr
 
   always_ff @(posedge clk) begin
     if (acc) tg_w <= tg_w + 4'd1;
-    tg_n <= tg_n + 5'(acc) - 5'(fr);
+    acc_q <= acc;
+    fr_q  <= fr;
+    tg_n  <= tg_n + 5'(acc_q) - 5'(fr_q);
     if (ren) begin
       v1      <= acc;
       q1.slot <= rq_slot;
@@ -296,6 +303,8 @@ module crl_tex_addr
     if (rst) begin
       tg_w <= '0;
       tg_n <= '0;
+      acc_q <= 1'b0;
+      fr_q <= 1'b0;
       v1   <= 1'b0;
       v2   <= 1'b0;
       v3   <= 1'b0;
