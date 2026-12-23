@@ -10,6 +10,7 @@
 #include "gc/cpu_if.h"
 #include "gc/gc_context.h"
 #include "gc/mem/mem.h"
+#include "gc/mem/l2cache.h"
 #include "gc/gekko/regs.h"
 #include <vector>
 #ifdef __linux__
@@ -261,6 +262,57 @@ static void t_nc(cpu_if* core, const char* name)
 	got.clear();
 }
 
+//a dma's writes , then the emulated gp's read through the cached view (gptr) w/o a dcbi : the new bytes ; what the cpu
+//has dirty in the first and the last line outside of the dma stays
+static bool all(const u8* p, u8 v, u32 n)
+{
+	for (u32 i = 0; i < n; i++)
+		if (p[i] != v)
+			return false;
+	return true;
+}
+
+static void t_dma()
+{
+	cpu_if* old = cpu;
+	cpu = GetInterpreter();
+	gc_reset(P0);
+	g_w32(P0 & 0x01FFFFFF, 0x48000000);//b .
+	nc = true;
+	u8 b[0x50];
+	memset(b, 0x22, sizeof(b));
+	memset(gptr(0x200000, 0x80), 0x11, 0x80);
+	memset(gptr_uc(0x200000, 0x80), 0, 0x80);
+	gmem_dma_pre(0x200010, 0x50);
+	g_copy_in(0x200010, b, 0x50);
+	gmem_dma_post(0x200010, 0x50);
+	CHECK(all(gptr(0x200010, 0x50), 0x22, 0x50));
+	CHECK(all(gptr(0x200000, 0x10), 0x11, 0x10) && all(gptr(0x200060, 0x20), 0x11, 0x20));
+	CHECK(all(gptr_uc(0x200000, 0x10), 0x11, 0x10) && gmem_cm_n == 0 && gmem_fast == 0x11);
+
+	//the locked cache's
+	HID2 |= HID2_LCE;
+	for (u32 i = 0; i < 64; i += 4)
+		WriteMem32(0xE0000000 + i, 0x33333333);
+	memset(gptr(0x210000, 96), 0x11, 96);
+	l2c_dma(0x00210000, 0xE0000000 | (2 << 2) | 2);
+	CHECK(all(gptr(0x210000, 64), 0x33, 64) && all(gptr(0x210040, 32), 0x11, 32));
+	HID2 &= ~HID2_LCE;
+
+	//aram's : 0s from there
+	memset(gptr(0x220000, 96), 0x11, 96);
+	WriteMem32(0xCC005020, 0x00220000);
+	WriteMem32(0xCC005024, 0x00400000);
+	WriteMem32(0xCC005028, 0x80000040);
+	gc_set_test_mode(false, 1000000);
+	cpu->run();
+	gc_set_test_mode(false, 0);
+	CHECK(all(gptr(0x220000, 64), 0, 64) && all(gptr(0x220040, 32), 0x11, 32));
+	nc = false;
+	cpu = old;
+	got.clear();
+}
+
 static int gmem_views_tests()
 {
 	fails = 0;
@@ -271,6 +323,7 @@ static int gmem_views_tests()
 	CHECK(gmem_uc && gmem_fast == 0x11);
 	t_queue();
 	t_views();
+	t_dma();
 	t_prog(GetInterpreter(), "interp");
 	t_nc(GetInterpreter(), "interp");
 	cpu_if* ir = GetIrint();

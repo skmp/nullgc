@@ -176,6 +176,26 @@ static INLINE void gmem_cm_flush()
 	if (__atomic_load_n(&gmem_cm_n, __ATOMIC_RELAXED))
 		gmem_cm_run();
 }
+//a dma's writes to ram (di , aram , exi , the locked cache's) for the emulated gp , that reads through the cached view :
+//on hw it reads memory , a game doesn't dcbi what only the gp reads . before : the lines flushed (one the dma has a
+//part of keeps the cpu's bytes , none is written back over the dma's later) , after : dropped . one view , the ipl's
+//stores : nothing
+static INLINE void gmem_dma_pre(u32 pa, u32 n)
+{
+	if (gmem_uc)
+	{
+		gmem_cm_add(pa, n, GMEM_CM_FLUSH);
+		gmem_cm_flush();
+	}
+}
+static INLINE void gmem_dma_post(u32 pa, u32 n)
+{
+	if (gmem_uc)
+	{
+		gmem_cm_add(pa, n, GMEM_CM_INV);
+		gmem_cm_flush();
+	}
+}
 //stats : lines queued , ranges run , batches
 struct gmem_cm_stats
 {

@@ -72,6 +72,9 @@ const u8* dspif_aram()
 //aram past the internal 16 mb (no expansion) the same
 static void ar_copy(u32 mm, u32 ar, u32 len, bool to_mram)
 {
+	u32 m0 = mm & 0x03FFFFE0;
+	if (to_mram)
+		gmem_dma_pre(m0, len);
 	for (u32 i = 0; i < len; i += 32)
 	{
 		u32 m = (mm + i) & 0x03FFFFE0;
@@ -95,6 +98,8 @@ static void ar_copy(u32 mm, u32 ar, u32 len, bool to_mram)
 				memset(aram + a, 0, 32);
 		}
 	}
+	if (to_mram)
+		gmem_dma_post(m0, len);
 }
 
 static void ar_finish()

@@ -120,6 +120,9 @@ void l2c_dma(u32 dmau, u32 dmal)
 	bool ld = (dmal & DMAL_LD) != 0;
 
 	gmem_cm_flush();
+	u32 pa0 = mem_ram_pa(ma, 32);
+	if (!ld && pa0 != 0xFFFFFFFF)
+		gmem_dma_pre(pa0, lines * 32);
 	for (u32 i = 0; i < lines; i++)
 	{
 		u32 pa = mem_ram_pa(ma, 32);
@@ -139,4 +142,6 @@ void l2c_dma(u32 dmau, u32 dmal)
 	}
 	if (gmem_uc && !ld)
 		gmem_uc_barrier();
+	if (!ld && pa0 != 0xFFFFFFFF)
+		gmem_dma_post(pa0, lines * 32);
 }

@@ -136,6 +136,8 @@ static void xfer_start(u32 ch)
 		if (mode == EXI_READ || mode == EXI_WRITE)
 		{
 			u8 b[512];
+			if (mode == EXI_READ)
+				gmem_dma_pre(pa, n);
 			for (u32 o = 0; o < n; o += sizeof(b))
 			{
 				u32 k = n - o < sizeof(b) ? n - o : (u32)sizeof(b);
@@ -145,6 +147,8 @@ static void xfer_start(u32 ch)
 				if (mode == EXI_READ)
 					g_copy_in(pa + o, b, k);
 			}
+			if (mode == EXI_READ)
+				gmem_dma_post(pa, n);
 		}
 		else
 			mmio_unknown(MMIO_EXI, ch * EXI_CHAN_SIZE + EXI_CR, 4, true, c.cr);
