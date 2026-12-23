@@ -368,6 +368,10 @@ static u32 state_hdr(const gx_snap* st)
 	{
 		for (u32 i = 0; i < GV_TEVK_WORDS; i++)
 			w[i] = raw(gv_tevk_reg(i), i < 16 ? st->tevreg[i >> 3][i & 7] : bp[gv_tevk_reg(i) & 0xFF]);
+		//the core tells a konst write from a color one by bit 23 : a konst reg the game never wrote is 0 , w/o it it would
+		//clear the color reg
+		for (u32 i = 8; i < 16; i++)
+			w[i] |= 0x800000;
 		h[4] = group(2, w, GV_TEVK_WORDS);
 	}
 	if (same & 8)
