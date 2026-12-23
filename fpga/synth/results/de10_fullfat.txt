@@ -1,0 +1,58 @@
+the renderer (crl_su , crl_tev at LANES 2) and the audio dsp , mapped for area (4598ee1 ; the rtl of 484707c): seed 1 , closes 100 MHz and the dsp's 90 MHz ; not loaded on a board
+clk: 100.0 MHz , seed 1
+overclock: 140.000000 MHz (vco 700.000 MHz (50 * 14 / 1) , c 7 / 5 ; CLK_KHZ0 100000 , CLK_KHZ1 140000 ; not signed off)
+tools: Quartus 25.1std.0 Build 1129 10/21/2025 SC Lite Edition , sv2v v0.0.13
+alm: 38,385 / 41,910 ( 92 % )
+registers: 46989
+m10k: 464 / 553 ( 84 % )
+dsp: 38 / 112 ( 34 % )
+pins: 145 / 314 ( 46 % )
+plls: 4 / 6 ( 67 % )
+worst slack, all corners (ns): setup 0.079 , hold 0.038 , recovery  , removal
+fmax (slowest corner per clock):
+  u_pll_aud|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 97.67 MHz
+  u_pll_dsp|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 91.84 MHz
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 101.36 MHz
+  clk50_2 134.72 MHz
+  clk50_1 135.7 MHz
+  u_pll_hdmi|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 180.67 MHz
+critical warnings: 0 , latches: 0
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.724 hold 0.165 ; 7_slow_1100mv_0c setup -2.452 hold 0.150 ; MIN_fast_1100mv_100c setup 1.340 hold 0.131 ; MIN_fast_1100mv_0c setup 2.061 hold 0.109 ;
+rbf: 4463124 bytes
+compile: 01:05:19
+seed 3 (closes):
+alm: 38,364 / 41,910 ( 92 % )
+registers: 46928
+m10k: 464 / 553 ( 84 % )
+worst slack, all corners (ns): setup 0.088 , hold 0.007 , recovery  , removal
+  u_pll_dsp|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 92.57 MHz
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 103.47 MHz
+critical warnings: 0 , latches: 0
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.523 hold 0.011 ; 7_slow_1100mv_0c setup -2.468 hold 0.007 ; MIN_fast_1100mv_100c setup 0.877 hold 0.071 ; MIN_fast_1100mv_0c setup 1.975 hold 0.058 ;
+seed 2 (setup , the dsp's accumulator - shifter - accumulator):
+alm: 38,341 / 41,910 ( 91 % )
+registers: 46710
+m10k: 464 / 553 ( 84 % )
+worst slack, all corners (ns): setup -0.257 , hold 0.025 , recovery  , removal
+  u_pll_dsp|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 87.97 MHz
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 101.35 MHz
+critical warnings: 2 , latches: 0
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.721 hold 0.139 ; 7_slow_1100mv_0c setup -2.725 hold 0.025 ; MIN_fast_1100mv_100c setup 0.763 hold 0.132 ; MIN_fast_1100mv_0c setup 1.777 hold 0.098 ;
+seed 1 , balanced (closes):
+alm: 39,330 / 41,910 ( 94 % )
+registers: 49439
+m10k: 436 / 553 ( 79 % )
+worst slack, all corners (ns): setup 0.090 , hold 0.050 , recovery  , removal
+  u_pll_dsp|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 92.38 MHz
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 100.91 MHz
+critical warnings: 0 , latches: 0
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.768 hold 0.138 ; 7_slow_1100mv_0c setup -2.231 hold 0.105 ; MIN_fast_1100mv_100c setup 0.585 hold 0.102 ; MIN_fast_1100mv_0c setup 1.702 hold 0.066 ;
+seed 1 , for speed (setup of the dsp , hold):
+alm: 39,134 / 41,910 ( 93 % )
+registers: 49477
+m10k: 436 / 553 ( 79 % )
+worst slack, all corners (ns): setup -0.733 , hold -0.080 , recovery  , removal
+  u_pll_dsp|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 84.43 MHz
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 100.25 MHz
+critical warnings: 2 , latches: 0
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.833 hold -0.064 ; 7_slow_1100mv_0c setup -2.585 hold -0.080 ; MIN_fast_1100mv_100c setup 1.422 hold 0.024 ; MIN_fast_1100mv_0c setup 2.274 hold 0.005 ;
