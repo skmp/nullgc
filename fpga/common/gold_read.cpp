@@ -196,6 +196,9 @@ static bool group(const gold_ddr* d, const gold_seg* s, uint32_t k, uint32_t u, 
 			return false;
 		if (a == GV_PAD)
 			continue;
+		//color regs then konst regs : bit 23 is all the core has to tell them apart
+		if (k == 2 && i < 16 && (v >> 23 & 1) != i >> 3)
+			return false;
 		if (k == 2 && i < 16)
 			st->tevreg[i >> 3][i & 7] = v & 0xFFFFFF;
 		else
@@ -216,7 +219,7 @@ const char* gold_state_get(const gold_ddr* d, const gold_seg* s, uint32_t hdr, g
 	{
 		o->grp[k] = gold_ddr_r32(d, a + 8 + k * 4);
 		if (!group(d, s, k, o->grp[k], &o->snap))
-			return "bad state group (address byte / outside the arena)";
+			return "bad state group (address byte / konst bit / outside the arena)";
 	}
 	//BP_TEV_REG (0xE0-0xE7) : the last write is one of the two sets , the tev reads only tevreg
 	for (uint32_t i = 0; i < 8; i++)
