@@ -1122,6 +1122,9 @@ static void e_fs(ectx& E, u32 id)
 	case OP_a32_fppk:
 		if (is_kop(n.a[1]))
 		{
+			//(HF_SCR keeps it out of there)
+			if (so(f, id, 0) >> 1 == D7)
+				e_fail(E, "the lane is in the scratch", id);
 			a_vone(c, D7);
 			e_pair(c, R, so(f, id, 0), 2 * D7 + 1);
 			return;

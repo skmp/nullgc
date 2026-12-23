@@ -77,7 +77,7 @@ HA(fp3,     "unk unk unk > *",       OF_PURE,                "r r r > =2",      
 HA(fp3x,    "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      8)
 HA(fp1,     "unk > *",               OF_PURE,                "r > r",                    0,      8)
 HA(fpsel,   "unk unk unk > *",       OF_PURE,                "r r r > r ! d7",           HF_SCR, 12)
-HA(fppk,    "unk unk > *",           OF_PURE,                "r r > r ! d7",             0,      12)
+HA(fppk,    "unk unk > *",           OF_PURE,                "r r > r ! d7",             HF_SCR, 12)
 HA(fppkd,   "unk unk > *",           OF_PURE,                "r r > r",                  0,      8)
 HA(fpldq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",            HF_SCR, 24)
 HA(fpstq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",            HF_SCR, 28)
