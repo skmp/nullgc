@@ -166,8 +166,8 @@ static void t_init_boot()
 	CHECK(!mail_from(&m));
 }
 
-//rom boot of a (generic hle) ucode up to D001
-static void boot_ucode()
+//rom boot of the ucode image at 0x1000 up to D001
+static void boot_image(u32 len)
 {
 	WriteMem16(DSPR(DSP_CSR), DSP_CSR_BOOTROM | DSP_CSR_HALT | DSP_CSR_RES);
 	run(DSP_RES_CYC);
@@ -175,10 +175,9 @@ static void boot_ucode()
 	run(20000);
 	u32 m = 0;
 	CHECK(mail_from(&m) && m == 0x8071FEED);
-	g_fill(0x1000, 0x5A, 256);
-	static const u32 boot[] = {
+	const u32 boot[] = {
 		0x80F3A001, 0x80001000,
-		0x80F3A002, 256,
+		0x80F3A002, len,
 		0x80F3C002, 0,
 		0x80F3B002, 0,
 		0x80F3D001, 0
@@ -190,6 +189,13 @@ static void boot_ucode()
 		while ((ReadMem16(DSPR(DSP_CMB_HI)) & 0x8000) && n++ < 100)
 			run(100);
 	}
+}
+
+//a ucode nobody knows (generic hle)
+static void boot_ucode()
+{
+	g_fill(0x1000, 0x5A, 256);
+	boot_image(256);
 }
 
 //a driver that polls : boots the ucode and spins on the dsp mailbox w/ no dsp handler yet ,
@@ -251,6 +257,183 @@ static void t_poll_boot()
 		CHECK(!mail_from(&m));
 		run(100);
 	}
+}
+
+//the f355 ucode's hle (dsp_f355.cpp) , driven like a game does : DSPINT , then the pair of mails
+#define F355_CRC 0xAFBD7E95
+#define F355_VOX 0x10000//voice blocks
+#define F355_OUT_L 0x20000
+#define F355_OUT_R 0x21000
+
+//4 bytes at pa that give the len bytes at mm (pa the last 4) the crc32 we want
+static void crc_force(u32 mm, u32 len, u32 want)
+{
+	u8 b[256];
+	g_copy_out(b, mm, len);
+	//the register before the last 4 bytes , and back from the wanted end over 4 zero bytes
+	u32 c = ~vo_crc32(0, b, len - 4);
+	u32 e = ~want;
+	for (u32 i = 0; i < 32; i++)
+		e = (e >> 31) ? ((e ^ 0xEDB88320) << 1) | 1 : e << 1;
+	u32 x = c ^ e;
+	u8 t[4] = { (u8)x, (u8)(x >> 8), (u8)(x >> 16), (u8)(x >> 24) };
+	g_copy_in(mm + len - 4, t, 4);
+}
+
+//waits for DSPINT and acks it , then takes a mail , false after ~4 ms
+static bool f355_int(u32* m)
+{
+	for (u32 n = 0; n < 4000; n++)
+	{
+		if (csr() & DSP_CSR_DSPINT)
+		{
+			WriteMem16(DSPR(DSP_CSR), (u16)((csr() & ~(DSP_CSR_W1C | DSP_CSR_RES)) | DSP_CSR_DSPINT));
+			return mail_from(m);
+		}
+		run(500);
+	}
+	return false;
+}
+
+//the second mail of a pair , no DSPINT
+static u32 f355_second()
+{
+	u32 m = 0;
+	for (u32 n = 0; n < 100 && !mail_from(&m); n++)
+		run(100);
+	CHECK(!(csr() & DSP_CSR_DSPINT));
+	return m;
+}
+
+static bool f355_pair(u32 task, u32 second)
+{
+	u32 m = 0;
+	return f355_int(&m) && m == task && f355_second() == second;
+}
+
+//count , words , each taken soon , w/ a subframe mixed or not
+static void f355_send(u32 count, const u32* w, u32 n)
+{
+	for (u32 i = 0; i <= n; i++)
+	{
+		mail_to(i ? w[i - 1] : count);
+		run(2000);
+		CHECK(!(ReadMem16(DSPR(DSP_CMB_HI)) & 0x8000));
+	}
+}
+
+static void f355_go(u32 hi, u32 lo)
+{
+	const u32 w[2] = { hi, lo };
+	f355_send(0, w, 2);
+}
+
+static u32 vox(u32 v, u32 o)
+{
+	return ReadMem16(0x80000000 | (F355_VOX + v * 0x180 + o));
+}
+
+static void vox_set(u32 v, u32 o, u32 d)
+{
+	WriteMem16(0x80000000 | (F355_VOX + v * 0x180 + o), (u16)d);
+}
+
+static void t_f355()
+{
+	gc_reset(0x80003100);
+	g_fill(0x1000, 0x5A, 256);
+	crc_force(0x1000, 256, F355_CRC);
+	boot_image(256);
+	u32 m = 0;
+	CHECK(f355_pair(0xDCD10000, 0xF3551111));
+
+	//setup : 64 voices , answered w/ its word 0
+	g_fill(F355_VOX, 0, 64 * 0x180);
+	const u32 setup[5] = { 0x81000040, 0x80000000 | F355_VOX, 0x80030000, 0x80031000, 0x80032000 };
+	f355_send(5, setup, 5);
+	CHECK(f355_pair(0xDCD10004, 0xF3558100));
+
+	//voice 0 : pcm , 200 samples at 1:1 , once ; 1 : the same , looped from 100 ; 63 : 2:1 , not in the go ;
+	//2 : a stop , volume 5 to a bus ; 3 : paused ; 4 : a stream , 100 samples left in a ring of 96 ;
+	//5 : a stop w/ the one volume set , it counts down over two subframes
+	static const u32 on[] = { 0, 1, 2, 3, 4, 5, 63 };
+	for (u32 i = 0; i < 7; i++)
+	{
+		vox_set(on[i], 0x00, 1);
+		vox_set(on[i], 0x04, 0x1000);
+		vox_set(on[i], 0x08, 1);
+		vox_set(on[i], 0x100, 16);
+		vox_set(on[i], 0x116, 200);
+	}
+	vox_set(1, 0x102, 1);
+	vox_set(1, 0x112, 100);
+	vox_set(2, 0x10A, 1);
+	vox_set(2, 0x10, 0xD00);
+	vox_set(2, 0x14, 5);
+	vox_set(3, 0x0C, 1);
+	vox_set(4, 0x100, 32);
+	vox_set(4, 0x114, 96);
+	vox_set(4, 0x76, 100);
+	vox_set(5, 0x10A, 1);
+	vox_set(5, 0x58, 1);
+	vox_set(5, 0x54, 3);
+	g_fill(F355_OUT_L, 0x55, 0x1000);
+	g_fill(F355_OUT_R, 0x55, 0x1000);
+
+	//a frame of 4 subframes , nothing happens before the go
+	const u32 mix[3] = { 0x82044000, 0x80000000 | F355_OUT_L, 0x80000000 | F355_OUT_R };
+	f355_send(3, mix, 3);
+	CHECK(!f355_int(&m));
+	f355_go(0xFC000000, 0);
+	//not done yet , the voices as they were , mails taken meanwhile (f355_send checks)
+	CHECK(!(csr() & DSP_CSR_DSPINT) && vox(0, 0x08) == 1);
+	CHECK(f355_pair(0xDCD10004, 0xF355FF01));
+	CHECK(vox(0, 0x08) == 0 && vox(0, 0x6A) == 80 && vox(0, 0x02) == 0);
+	CHECK(vox(63, 0x08) == 1);
+	CHECK(vox(3, 0x08) == 1 && vox(3, 0x6A) == 0);
+	CHECK(vox(2, 0x14) == 2 && vox(2, 0x02) == 0);
+	CHECK(vox(5, 0x54) == 1 && vox(5, 0x02) == 0);
+	CHECK(vox(4, 0x68) == 80 && vox(4, 0x76) == 20);
+	//80 samples of silence , not one more
+	CHECK(ReadMem16(0x80000000 | (F355_OUT_L + 158)) == 0 && ReadMem16(0x80000000 | (F355_OUT_L + 160)) == 0x5555);
+	CHECK(ReadMem16(0x80000000 | (F355_OUT_R + 158)) == 0 && ReadMem16(0x80000000 | (F355_OUT_R + 160)) == 0x5555);
+	//waits for the next go
+	CHECK(!f355_int(&m));
+	f355_go(0xFC000000, 0);
+	CHECK(f355_pair(0xDCD10004, 0xF355FF02));
+	CHECK(vox(2, 0x14) == 1 && vox(2, 0x02) == 0);
+	CHECK(vox(5, 0x02) == 1);
+	CHECK(vox(4, 0x02) == 1);
+	f355_go(0xFC000000, 1);
+	CHECK(f355_pair(0xDCD10004, 0xF355FF03));
+	//the 200 samples are over , the loop is at 100 + 40
+	CHECK(vox(0, 0x02) == 1);
+	CHECK(vox(1, 0x02) == 0 && vox(1, 0x6A) == 140);
+	CHECK(vox(2, 0x02) == 1);
+	CHECK(vox(63, 0x08) == 0 && vox(63, 0x6A) == 80);
+
+	//a command while the last subframe is mixed waits for the frame's end
+	mail_to(0);
+	run(2000);
+	mail_to(0);
+	run(2000);
+	mail_to(0);
+	run(2000);
+	f355_send(3, mix, 3);
+	CHECK(f355_pair(0xDCD10004, 0xF355FF04));
+	CHECK(ReadMem16(0x80000000 | (F355_OUT_L + 638)) == 0 && ReadMem16(0x80000000 | (F355_OUT_L + 640)) == 0x5555);
+	//the yield , alone , nothing goes on before its answer
+	CHECK(f355_int(&m) && m == 0xDCD10005);
+	f355_go(0, 0);
+	CHECK(!f355_int(&m));
+	mail_to(0xCDD10003);
+	CHECK(f355_pair(0xDCD10004, 0xF355FF01));
+
+	//a loop w/ nothing in it ends the voice
+	vox_set(1, 0x112, 200);
+	f355_go(0xC0000000, 0);
+	CHECK(f355_pair(0xDCD10004, 0xF355FF02));
+	CHECK(vox(1, 0x02) == 1);
 }
 
 static void ar_dma(u32 mm, u32 ar, u32 len, bool to_mram)
@@ -396,6 +579,7 @@ static int dsp_tests()
 	t_rom_boot();
 	t_init_boot();
 	t_poll_boot();
+	t_f355();
 	t_aram();
 	t_aid();
 	gc_reset(0x80003100);

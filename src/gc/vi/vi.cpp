@@ -166,6 +166,8 @@ static void vi_field_sched(u64 from)
 }
 
 //xfb of a field , blank (0 size) when the address is 0 (nothing set up yet)
+//poff and xof are TFBL's for both fields : games set them there only , for an xfb past 16 MB (BFBL is addr>>5 too , w/o
+//the flag) or one w/ skipped pixels
 static void vi_field_desc(vo_field* f, u32 field)
 {
 	memset(f, 0, sizeof(*f));
@@ -173,11 +175,11 @@ static void vi_field_desc(vo_field* f, u32 field)
 	f->field = f->interlaced ? field : 0;
 	u32 hl = field ? vi.hl_even : vi.hl_odd;
 	f->rate_mhz = (u32)((u64)GEKKO_CLOCK * 1000 / ((u64)hl * vi.hl_cyc));
-	u32 fb = R32(f->field ? VI_BFBL : VI_TFBL);
-	u32 base = fb & 0xFFFFFF;
-	if (fb & 0x10000000)
+	u32 top = R32(VI_TFBL);
+	u32 base = (f->field ? R32(VI_BFBL) : top) & 0xFFFFFF;
+	if (top & 0x10000000)
 		base <<= 5;
-	u32 xof = (fb >> 24) & 0xF;
+	u32 xof = (top >> 24) & 0xF;
 	u16 hsw = R(VI_HSW);
 	u32 wpl = (hsw >> 8) & 0x7F;
 	if (base == 0 || wpl * 16 <= xof)
