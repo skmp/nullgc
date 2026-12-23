@@ -13,16 +13,26 @@ enum
 };
 static const u8* xc_ptr[XC_WIN + 4];//XM_PTR
 
+//where a step's elements are , a copy : its loop's stores could be to the step for all the compiler knows (no strict aliasing)
+struct rd_q
+{
+	const u8* a;
+	u32 stride, ofs, sub;
+	rd_q(const xc_st* q)
+	    : a(q->a), stride(q->stride), ofs(q->ofs), sub(q->sub)
+	{
+	}
+};
 template<u32 M>
-static INLINE const u8* rd_at(const xc_st* q, const u8* const* s, u32 i)
+static INLINE const u8* rd_at(const rd_q& q, const u8* const* s, u32 i)
 {
 	if (M == XM_PTR)
-		return xc_ptr[i] - q->sub;
-	const u8* p = s[i] - q->ofs;
+		return xc_ptr[i] - q.sub;
+	const u8* p = s[i] - q.ofs;
 	if (M == XM_DIR)
 		return p;
-	//(q->a has the sub in it)
-	return q->a - (M == XM_I8 ? p[-1] : xc_u16(p - 2)) * q->stride;
+	//(q.a has the sub in it)
+	return q.a - (M == XM_I8 ? p[-1] : xc_u16(p - 2)) * q.stride;
 }
 
 static INLINE v43 rd_cvt(vs4 x, vs4 y, vs4 z, f32 k)
@@ -104,8 +114,9 @@ XC_FN xr_vec(const xc_st* q, const u8* const* s, u32 n, u8*)
 {
 	xc_v3* o = (xc_v3*)q->out;
 	const f32 k = q->k, z = q->z;
+	const rd_q c(q);
 	for (u32 i = 0; i < n; i += 4, o++)
-		xc_sv3(o, rd_vec<F, N>(rd_at<M>(q, s, i), rd_at<M>(q, s, i + 1), rd_at<M>(q, s, i + 2), rd_at<M>(q, s, i + 3), k, z));
+		xc_sv3(o, rd_vec<F, N>(rd_at<M>(c, s, i), rd_at<M>(c, s, i + 1), rd_at<M>(c, s, i + 2), rd_at<M>(c, s, i + 3), k, z));
 }
 
 //4 colors of format F (GX_C_*)
@@ -148,8 +159,9 @@ template<u32 M, u32 F>
 XC_FN xr_clr(const xc_st* q, const u8* const* s, u32 n, u8*)
 {
 	u32* o = (u32*)q->out;
+	const rd_q c(q);
 	for (u32 i = 0; i < n; i += 4)
-		vst1q_u32(o + i, rd_clr4<F>(rd_at<M>(q, s, i), rd_at<M>(q, s, i + 1), rd_at<M>(q, s, i + 2), rd_at<M>(q, s, i + 3)));
+		vst1q_u32(o + i, rd_clr4<F>(rd_at<M>(c, s, i), rd_at<M>(c, s, i + 1), rd_at<M>(c, s, i + 2), rd_at<M>(c, s, i + 3)));
 }
 
 //what isn't in the vertex : the same for all of a draw (xf.cpp : stale)

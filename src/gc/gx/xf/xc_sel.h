@@ -1007,22 +1007,24 @@ static u32 xc_open(u32 prim, const vtx_plan* p)
 static u32 xc_skip(u32 n)
 {
 	const u8** s = &xw.s[XC_FIRST];
-	const u32 of = xo.pofs;
-	u32 o = 0;
-	if (xo.pm == GX_VA_INDEX8)
+	const s32 of = -(s32)xo.pofs;
+	u32 o = 0, x = 0;
+	const bool i8 = xo.pm == GX_VA_INDEX8;
+	//(there is none , mostly)
+	if (i8)
 		for (u32 i = 0; i < n; i++)
-		{
-			const u8* p = s[i];
-			s[o] = p;
-			o += p[-(s32)of - 1] != 0xFF;
-		}
+			x |= (s[i][of - 1] + 1u) >> 8;
 	else
 		for (u32 i = 0; i < n; i++)
-		{
-			const u8* p = s[i];
-			s[o] = p;
-			o += xc_u16(p - of - 2) != 0xFFFF;
-		}
+			x |= (xc_u16(s[i] + of - 2) + 1) >> 16;
+	if (!x)
+		return n;
+	for (u32 i = 0; i < n; i++)
+	{
+		const u8* p = s[i];
+		s[o] = p;
+		o += i8 ? p[of - 1] != 0xFF : xc_u16(p + of - 2) != 0xFFFF;
+	}
 	vtx_stats.skipped += n - o;
 	return o;
 }
@@ -1080,7 +1082,11 @@ static void xc_piece(const gx_stream* st, u32 n, bool last)
 		u32 m = n < XF_CHUNK ? n : XF_CHUNK, kn = xw_d.kn;
 		n -= m;
 		for (u32 i = 0; i < m; i++, p -= sz)
+		{
+			//(the stream comes from the other core)
+			__builtin_prefetch(p - sz * 8);
 			xw.s[XC_FIRST + i] = p;
+		}
 		if (xo.pm > GX_VA_DIRECT)
 			m = xc_skip(m);
 		const bool end = last && !n;

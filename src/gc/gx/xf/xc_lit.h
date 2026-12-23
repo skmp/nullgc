@@ -103,6 +103,8 @@ XC_FN xl_light(const xc_st* q, const u8* const*, u32 n, u8*)
 	const vf4 lx = vdupq_n_f32(lt->pos[0]), ly = vdupq_n_f32(lt->pos[1]), lz = vdupq_n_f32(lt->pos[2]);
 	const vf4 dv = vld1q_f32(lt->dir - 1);//- x y z
 	const vf4 lc = vld1q_f32(q->lc);
+	const f32 av[4] = { lt->a[0], lt->a[1], lt->a[2], 0 }, kv[4] = { lt->k[0], lt->k[1], lt->k[2], 0 };
+	const float32x2_t al = vld1_f32(av), ah = vld1_f32(av + 2), kl = vld1_f32(kv), kh = vld1_f32(kv + 2);
 	const int16x8_t hi = vdupq_n_s16(255), lo = vdupq_n_s16(-255), l1 = vdupq_n_s16(-256);
 	for (u32 i = 0; i < n; i += 4, ep++, en++)
 	{
@@ -140,12 +142,11 @@ XC_FN xl_light(const xc_st* q, const u8* const*, u32 n, u8*)
 				on = vbicq_u32(on, vcltq_f32(nl, f0));
 			p = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(p), on));
 			vf4 c = vmulq_f32(p, spot ? rl : rn), c2 = vmulq_f32(c, c);
-			const f32 *a = lt->a, *k = lt->k;
-			vf4 num = vmlaq_n_f32(vmlaq_n_f32(vdupq_n_f32(a[0]), c, a[1]), c2, a[2]), den;
+			vf4 num = vmlaq_lane_f32(vmlaq_lane_f32(vdupq_lane_f32(al, 0), c, al, 1), c2, ah, 0), den;
 			if (spot)
-				den = vmlaq_n_f32(vmlaq_n_f32(vdupq_n_f32(k[0]), l2, k[2]), vmulq_f32(l2, rl), k[1]);
+				den = vmlaq_lane_f32(vmlaq_lane_f32(vdupq_lane_f32(kl, 0), l2, kh, 0), vmulq_f32(l2, rl), kl, 1);
 			else
-				den = vmlaq_n_f32(vmlaq_n_f32(vdupq_n_f32(k[0]), c, k[1]), c2, k[2]);
+				den = vmlaq_lane_f32(vmlaq_lane_f32(vdupq_lane_f32(kl, 0), c, kl, 1), c2, kh, 0);
 			f = vmulq_f32(vmulq_f32(f, vmaxq_f32(num, f0)), v_rcp(den));
 		}
 		//a nan adds nothing (vcvt : 0)

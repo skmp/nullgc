@@ -225,20 +225,43 @@ static INLINE void xc_run(const xc_st* st, const u8* const* s, u32 n, u8* o)
 	}
 }
 
-//the bytes of two vertices in the stream
+//the bytes of two vertices in the stream (they end at a and b)
 static INLINE bool xc_same(const u8* a, const u8* b, u32 sz)
 {
-	u32 x = 0, k = 4;
-	for (; k <= sz && !x; k += 4)
-		x = xc_u32(a - k) ^ xc_u32(b - k);
-	if (x)
+	if (sz < 4)
+		return !sz || !((xc_u32(a - 4) ^ xc_u32(b - 4)) >> (32 - sz * 8));
+	//what isn't whole words , w/ some of the last one
+	if (sz & 3 && xc_u32(a - 4) != xc_u32(b - 4))
 		return false;
-	//what's left (and up to 3 bytes before it : the same when there are 4 , cut off when not)
-	k = sz & 3;
-	if (!k)
-		return true;
-	x = xc_u32(a - sz) ^ xc_u32(b - sz);
-	return !(sz > 4 ? x : x << (32 - k * 8));
+	a -= sz;
+	b -= sz;
+	u32 n = sz / 4;
+#define XC_W(k)                                       \
+	case (k) + 1:                                 \
+		if (xc_u32(a + (k) * 4) != xc_u32(b + (k) * 4)) \
+			return false;                 \
+		__attribute__((fallthrough));
+	for (;; n -= 12, a += 48, b += 48)
+		switch (n)
+		{
+		default:
+			XC_W(11)
+			XC_W(10)
+			XC_W(9)
+			XC_W(8)
+			XC_W(7)
+			XC_W(6)
+			XC_W(5)
+			XC_W(4)
+			XC_W(3)
+			XC_W(2)
+			XC_W(1)
+			XC_W(0)
+		case 0:
+			if (n <= 12)
+				return true;
+		}
+#undef XC_W
 }
 
 //vertex i isn't in the segment : a place for it , or another one w/ the same bytes

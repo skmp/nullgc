@@ -530,7 +530,7 @@ static u32 dir_begin_draw(u32 prim, const vtx_plan* p)
 }
 
 //xf_piece_raw
-static void dir_raw(const gx_stream* s, u32 n, bool last)
+static __attribute__((noinline)) void dir_raw(const gx_stream* s, u32 n, bool last)
 {
 	const rvtx* v = (const rvtx*)s->p;
 	//stale_n

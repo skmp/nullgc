@@ -34,19 +34,16 @@ XC_FN xc_pos(const u8* const* s, u32 n, const xc_v3* in, u32 i0)
 	const f32* mm = (const f32*)&gx_xf.mem[XF_POS_MTX + (d.midx_a & 63) * 4];
 	const vf4 m0 = vld1q_f32(mm), m1 = vld1q_f32(mm + 4), m2 = vld1q_f32(mm + 8);
 	const f32 *pj = d.proj, *vp = xf_st.vp;
+	const float32x2_t vp0 = vld1_f32(vp), vp2 = vld1_f32(vp + 2), vp4 = vld1_f32(vp + 4);
 	const float32x4_t pj0 = vld1q_f32(pj);
 	const float32x2_t pj1 = vld1_f32(pj + 4);
 	const vs4 lim = vdupq_n_s32(GX_SU_MAX), zero = vdupq_n_s32(0);
-	const u32 po = xc_pofs;
+	const s32 po = -(s32)xc_pofs;
 	for (u32 i = 0; i < n; i += 4, s += 4)
 	{
 		v43 p;
 		if (RAW)
-		{
-			//the stream comes from the other core
-			__builtin_prefetch(s[0] - po - 160);
-			p = rd_vec<GX_F_F32, 3>(s[0] - po, s[1] - po, s[2] - po, s[3] - po, 1, 0);
-		}
+			p = rd_vec<GX_F_F32, 3>(s[0] + po, s[1] + po, s[2] + po, s[3] + po, 1, 0);
 		else
 			p = xc_ld3(in + i / 4);
 		vf4 ex, ey, ez;
@@ -110,9 +107,9 @@ XC_FN xc_pos(const u8* const* s, u32 n, const xc_v3* in, u32 i0)
 			y = vmulq_f32(y, iw);
 			z = vmulq_f32(z, iw);
 		}
-		x = vaddq_f32(vmulq_n_f32(x, vp[0]), vdupq_n_f32(vp[3]));
-		y = vaddq_f32(vmulq_n_f32(y, vp[1]), vdupq_n_f32(vp[4]));
-		z = vaddq_f32(vmulq_n_f32(z, vp[2]), vdupq_n_f32(vp[5]));
+		x = vaddq_f32(vmulq_lane_f32(x, vp0, 0), vdupq_lane_f32(vp2, 1));
+		y = vaddq_f32(vmulq_lane_f32(y, vp0, 1), vdupq_lane_f32(vp4, 0));
+		z = vaddq_f32(vmulq_lane_f32(z, vp2, 0), vdupq_lane_f32(vp4, 1));
 		vf4 k12 = vdupq_n_f32(12);
 		vs4 sx = vmaxq_s32(vminq_s32(vcvtq_s32_f32(vmulq_f32(x, k12)), lim), zero);
 		vs4 sy = vmaxq_s32(vminq_s32(vcvtq_s32_f32(vmulq_f32(y, k12)), lim), zero);

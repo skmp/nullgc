@@ -239,40 +239,52 @@ static xc_fn* const xt_tzero[2] = { xc_tzero<0>, xc_tzero<1> };
 template<bool RC, u32 NT, bool RT, bool ID>
 XC_FN xc_fuse(const xc_st* q, const u8* const* s, u32 n, u8* o)
 {
-	const u32 vb = q->vb, co = q->sub + 4;
+	const u32 vb = q->vb;
+	const s32 co = -(s32)q->sub - 4;
 	const u32* ci = (const u32*)q->in;
 	const vu4 m = vdupq_n_u32(q->m), c = vdupq_n_u32(q->c);
+	const vf4 one = vdupq_n_f32(1);
+	//(copies , as rd_q)
+	s32 w[NT];
+	const xc_v3* p[NT];
+	vf4 m0[NT], m1[NT];
+	float32x2_t ts[NT];
+	for (u32 k = 0; k < NT; k++)
+	{
+		w[k] = -(s32)q[k].ofs - 8;
+		p[k] = (const xc_v3*)q[k].a;
+		m0[k] = vld1q_f32(q[k].tm);
+		m1[k] = vld1q_f32(q[k].tm + 4);
+		ts[k] = vld1_f32(q[k].n);
+	}
 	u8 *oc = o + 8, *ot = o + 16;
 	for (u32 i = 0; i < n; i += 4, s += 4)
 	{
-		vu4 v = RC ? vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_s32(rd_4w(s[0] - co, s[1] - co, s[2] - co, s[3] - co)))) : vld1q_u32(ci + i);
+		vu4 v = RC ? vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_s32(rd_4w(s[0] + co, s[1] + co, s[2] + co, s[3] + co)))) : vld1q_u32(ci + i);
 		xc_st1(oc, vb, vorrq_u32(vandq_u32(v, m), c));
 		for (u32 k = 0; k < NT; k++)
 		{
-			const xc_st* t = q + k;
 			vf4 x, y;
 			if (RT)
 			{
-				const u32 w = t->ofs + 8;
-				float32x4x2_t u = vuzpq_f32(vcombine_f32(vld1_f32((const f32*)(s[0] - w)), vld1_f32((const f32*)(s[1] - w))), vcombine_f32(vld1_f32((const f32*)(s[2] - w)), vld1_f32((const f32*)(s[3] - w))));
+				float32x4x2_t u = vuzpq_f32(vcombine_f32(vld1_f32((const f32*)(s[0] + w[k])), vld1_f32((const f32*)(s[1] + w[k]))), vcombine_f32(vld1_f32((const f32*)(s[2] + w[k])), vld1_f32((const f32*)(s[3] + w[k]))));
 				x = u.val[1];
 				y = u.val[0];
 			}
 			else
 			{
-				const xc_v3* p = (const xc_v3*)t->a + i / 4;
-				x = vld1q_f32((*p)[0]);
-				y = vld1q_f32((*p)[1]);
+				x = vld1q_f32((*p[k])[0]);
+				y = vld1q_f32((*p[k])[1]);
+				p[k]++;
 			}
 			if (!ID)
 			{
-				const v43 in = { x, y, vdupq_n_f32(1) };
-				x = xc_row(vld1q_f32(t->tm), in);
-				y = xc_row(vld1q_f32(t->tm + 4), in);
+				const v43 in = { x, y, one };
+				x = xc_row(m0[k], in);
+				y = xc_row(m1[k], in);
 			}
-			u8* p = ot + k * 8;
-			const float32x2_t ts = vld1_f32(t->n);
-			xc_st2(p, vb, xc_tc(x, ts, 0), xc_tc(y, ts, 1));
+			u8* t = ot + k * 8;
+			xc_st2(t, vb, xc_tc(x, ts[k], 0), xc_tc(y, ts[k], 1));
 		}
 		ot += vb * 4;
 	}
