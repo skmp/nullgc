@@ -5,7 +5,7 @@
 //   a 8: the ROMs' load: d 15:0 the word, 27:16 its address, 28 set: the coefficients'
 //   a 9: ARAM written: lines of 64 bytes out of the cache: d 17:0 the first (address / 64), 31:24 how many, 0 all of them
 //   a 6: the counters' deadline, d 9:0 (crl_dsp_cnt). a 7: a read: counter d 4:0, 32 bits; a write: all of them back to 0
-//   a 10, 11 read: the DSP's mail as 2, 3, but it isn't taken
+//   a 10, 11 read: the DSP's mail as 2, 3, but it isn't taken. a 3 written: its interrupt taken back, HALT as it is
 // st: levels: they are here before the answer (h_ack) of the request that changed them (bits 0-3; the others a clock of clk later).
 module crl_dsp_cdc (
   input  logic        h_clk,

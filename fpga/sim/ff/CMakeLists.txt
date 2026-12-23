@@ -36,3 +36,53 @@ foreach(c "unit|--jobs 20" "unit_slow|--jobs 20 --seed 2 --ddr-lat 100:200 --ddr
 endforeach()
 set_tests_properties(${ff_tests} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
 	PASS_REGULAR_EXPRESSION "ff_sim: .* , 0 failures" FAIL_REGULAR_EXPRESSION "FAIL")
+
+#--dsp fpga (src/gc/dsp/dsp_fpga.cpp) w/o a board . ff_emu_sim : against --dsp lle , a ucode and a boot loader of ours
+crl_bench(ff_emu_sim TOP crl_ff RTL ${ff_rtl} SRCS ff_emu_tb.cpp ff_io.cpp ff_io.h VARGS -O3 -GCORE_STUB=1)
+#nullGC on it : the dsp alone ; the renderer too
+crl_bench(nullGC_dspsim TOP crl_ff RTL ${ff_rtl} SRCS ${CMAKE_SOURCE_DIR}/src/nullGC.cpp ff_null.cpp ff_io.cpp ff_io.h VARGS -O3 -GCORE_STUB=1)
+target_compile_definitions(nullGC_dspsim PRIVATE FF_STUB=1)
+crl_bench(nullGC_ffsim TOP crl_ff RTL ${ff_rtl} SRCS ${CMAKE_SOURCE_DIR}/src/nullGC.cpp ff_null.cpp ff_io.cpp ff_io.h VARGS -O3 --threads ${CORE_THREADS})
+target_compile_definitions(nullGC_ffsim PRIVATE NGC_CLIPPER_SIM=1)
+foreach(t ff_emu_sim nullGC_dspsim nullGC_ffsim)
+	target_link_libraries(${t} PRIVATE clipper ngc_core)
+endforeach()
+set(ff_boot ${CMAKE_CURRENT_SOURCE_DIR}/boot.s)
+set(ff_emu)
+foreach(c "1|20:40" "2|60:200" "3|5:10")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 s)
+	list(GET c 1 l)
+	add_test(NAME ff_emu_${s} COMMAND ff_emu_sim ${ff_boot} --iters 1500 --seed ${s} --dsp-lat ${l})
+	list(APPEND ff_emu ff_emu_${s})
+endforeach()
+set_tests_properties(${ff_emu} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "ff_emu_sim: .* , 0 failures" FAIL_REGULAR_EXPRESSION "FAIL")
+
+#what is missing is said , the hle core goes on : no board , no roms , a bitstream (the plain core's sim) w/o a dsp
+if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
+	set(ct ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
+	add_test(NAME dsp_fpga_none COMMAND nullGC_headless --gx-inline --frames 3 --dsp fpga ${ct})
+	set_tests_properties(dsp_fpga_none PROPERTIES PASS_REGULAR_EXPRESSION "needs --gx-backend clipper on the board ; the hle core")
+	add_test(NAME dsp_fpga_no_rom COMMAND nullGC_dspsim --gx-inline --frames 3 --dsp fpga ${ct})
+	set_tests_properties(dsp_fpga_no_rom PROPERTIES PASS_REGULAR_EXPRESSION "--dsp-rom and --dsp-coef , both ; the hle core")
+	add_test(NAME dsp_fpga_no_dsp COMMAND nullGC_clipsim --gx-inline --frames 1 --gx-backend clipper --clipper-io sim --clipper-mem window --dsp fpga ${ct})
+	set_tests_properties(dsp_fpga_no_dsp PROPERTIES PASS_REGULAR_EXPRESSION "has no audio dsp .* ; the hle core")
+	set_tests_properties(dsp_fpga_none dsp_fpga_no_rom dsp_fpga_no_dsp PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300)
+	#all of it at once : the frames of the renderer w/ --dsp fpga are the sw backend's
+	add_test(NAME ff_nullgc_smoke COMMAND sh -c "\"$1\" --roms \"$2\" ff_smoke && \"$3\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames 8 --gx-backend clipper --clipper-io sim --clipper-mem window --dsp fpga --dsp-rom ff_smoke.rom --dsp-coef ff_smoke.coef \"$5\" > ff_smoke.txt; \"$4\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames 8 \"$5\" | grep 'vi: field' > ff_smoke.ref; grep 'vi: field' ff_smoke.txt | cmp - ff_smoke.ref && grep '^dsp: fpga : all of it' ff_smoke.txt && test $(wc -l < ff_smoke.ref) = 8 && grep ', 0 errors on the ports' ff_smoke.txt" sh
+		$<TARGET_FILE:ff_emu_sim> ${ff_boot} $<TARGET_FILE:nullGC_ffsim> $<TARGET_FILE:nullGC_headless> ${ct})
+	set_tests_properties(ff_nullgc_smoke PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900 PASS_REGULAR_EXPRESSION ", 0 errors on the ports")
+endif()
+#the hw-tests' dsp programs , a cpu that runs (interp and jit) next to it
+foreach(t dsp_mail_aram dsp_aidma)
+	if(EXISTS ${CMAKE_SOURCE_DIR}/hw-tests/bins/${t}.dol)
+		foreach(cpu interp jit)
+			if(cpu STREQUAL "interp" OR NGC_JIT_RT)
+				add_test(NAME hw_${t}_fpga_${cpu} COMMAND sh -c "\"$1\" --roms \"$2\" ff_$5 && \"$3\" --test --gx-inline --cpu $6 --dsp fpga --dsp-rom ff_$5.rom --dsp-coef ff_$5.coef \"$4\" && echo passed" sh
+					$<TARGET_FILE:ff_emu_sim> ${ff_boot} $<TARGET_FILE:nullGC_dspsim> ${CMAKE_SOURCE_DIR}/hw-tests/bins/${t}.dol ${t}_${cpu} ${cpu})
+				set_tests_properties(hw_${t}_fpga_${cpu} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "aram at 0x33000000.*passed")
+			endif()
+		endforeach()
+	endif()
+endforeach()

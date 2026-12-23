@@ -188,6 +188,7 @@ module crl_dsp_io #(
       bootrom <= h_d[11];
       if (h_d[7]) di <= 1'b0;
     end
+    if (h_we && h_a == 3'd3) di <= 1'b0;   // the interrupt alone: a CSR write sets HALT too
     if (w_v && w_a == 8'hFB && w_d[0]) di <= 1'b1;
     // reset: what is on its way to and from memory comes to its end first
     bc <= bs == B_CLR ? bc + 1'b1 : 8'd0;
