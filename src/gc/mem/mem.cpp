@@ -341,6 +341,8 @@ static void uc_w(u32 pa, T v)
 {
 	memcpy(gptr_uc(pa, sizeof(T)), &v, sizeof(T));
 	gmem_uc_barrier();
+	//code written here needs no dcbst , the lazy icfi (rt_icfi) hears of it this way
+	gmem_dirty(pa, sizeof(T));
 }
 
 u8 mem_slow_r8(u32 ea)
