@@ -4,9 +4,10 @@
 #virtual pin , clk 10 ns , quartus_sh --flow compile ; the fit summary , the slow models' setup slack (fmax =
 #1000 / (10 - slack)) and the alms the virtual pins take (the real top has none of them : the board's ports are
 #pins and the hps' atoms)
-#  quartus.sh [--board] [--save] [--report] [-o dir]
+#  quartus.sh [--board | --su] [--seed n] [--save] [--report] [-o dir]
 #--board : crl_board (SYNTH_1CLK 1 , CORE_STUB 0) around the core , key quartus_board ; else crl_core , key
-#quartus_core . --save : fpga/synth/results/<key>.txt . QUARTUS_SH : quartus_sh (else PATH , else ~/altera_lite/*/
+#quartus_core . --su : the setup unit alone (docs/fpga/SETUP.md , not in the core) w/ registers at its ports ,
+#key quartus_su . --seed : the fitter's (default 1) . --save : fpga/synth/results/<key>.txt . QUARTUS_SH : quartus_sh (else PATH , else ~/altera_lite/*/
 #quartus/bin , ~/intelFPGA_lite/*/quartus/bin) . one of synth.sh's 2 slots (flock NGC_SYNTH_LOCK) , nice .
 #--report : the result of the compile already in the dir , again . also : each unit's alms (the fit's entity
 #table) and the units of the 100 worst setup paths' ends (quartus_sta)
@@ -14,16 +15,20 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 board=0
+su=0
+seed=1
 save=0
 report=0
 out=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--board) board=1; shift ;;
+	--su) su=1; shift ;;
+	--seed) seed=$2; shift 2 ;;
 	--save) save=1; shift ;;
 	--report) report=1; shift ;;
 	-o) out=$2; shift 2 ;;
-	*) sed -n '2,10p' "$0" >&2; exit 2 ;;
+	*) sed -n '2,12p' "$0" >&2; exit 2 ;;
 	esac
 done
 cd "$root"
@@ -35,6 +40,12 @@ if [ $board = 1 ]; then
 	key=quartus_board
 	top=crl_board
 	files="$files $(for f in aud yuv lbuf vi vif lw cstub; do echo fpga/rtl/board/crl_board_$f.sv; done) fpga/rtl/board/crl_board.sv"
+fi
+if [ $su = 1 ]; then
+	key=quartus_su
+	top=crl_su_fit
+	files="$(sed -n '/^set(su_rtl/,/)$/p' fpga/sim/su/CMakeLists.txt | sed 's/^set(su_rtl//; s/)$//' | tr -s ' \t' '\n' |
+		awk 'NF { print "fpga/rtl/" $0 }') fpga/synth/fit/crl_su_fit.sv"
 fi
 qsh=${QUARTUS_SH:-$(command -v quartus_sh || ls -d "$HOME"/altera_lite/*/quartus/bin/quartus_sh "$HOME"/intelFPGA_lite/*/quartus/bin/quartus_sh 2> /dev/null | tail -1)}
 [ -x "$qsh" ] || { echo "quartus.sh: no quartus_sh (QUARTUS_SH)" >&2; exit 2; }
@@ -66,6 +77,7 @@ nice -n 10 "$sv2v" -DSYNTHESIS $abs > dut.v
 	echo "set_global_assignment -name VERILOG_FILE dut.v"
 	echo "set_global_assignment -name SDC_FILE q.sdc"
 	echo "set_global_assignment -name NUM_PARALLEL_PROCESSORS 4"
+	echo "set_global_assignment -name SEED $seed"
 	echo "set_instance_assignment -name VIRTUAL_PIN ON -to *"
 	echo "set_instance_assignment -name VIRTUAL_PIN OFF -to clk"
 	if [ $board = 1 ]; then
@@ -106,6 +118,7 @@ fmax=$(awk -v s="$slack" 'BEGIN { printf "%.1f", 1000 / (10 - s) }')
 	echo "files: $files" | tr '\n' ' '
 	echo
 	echo "tools: Quartus $(sed -n 's/^Quartus Prime Version : //p' $fs | head -1) , $("$sv2v" --version)"
+	[ $su = 1 ] && echo "seed: $seed"
 	echo "alm: $alm${vp:+ (virtual pins in $vp)}"
 	echo "registers: $(v 'Total registers')"
 	echo "m10k: $(v 'Total RAM Blocks')"
