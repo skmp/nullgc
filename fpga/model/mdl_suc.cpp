@@ -1,131 +1,7 @@
-//the setup unit's model (mdl_suc.h , docs/fpga/SETUP.md) : the steps and widths of fpga/rtl/su , and the arm's side of it
+//the setup unit's model (mdl_suc.h , docs/fpga/SETUP.md) : the steps and widths of fpga/rtl/su
 #include "mdl_suc.h"
 #include "gc/gx/setup/rcp.h"
-#include "gc/gx/xf/xf_fp.h"
 
-static INLINE u32 bits(f32 v)
-{
-	u32 b;
-	memcpy(&b, &v, 4);
-	return b;
-}
-
-void suc_pack(const suc_prim* p, u32 w[4])
-{
-	u64 a = (u64)p->x0 | (u64)p->y0 << 10 | (u64)p->x1 << 20 | (u64)p->y1 << 30 | (u64)p->st << 40;
-	u64 b = (u64)p->v[0] | (u64)p->v[1] << 21 | (u64)p->v[2] << 42;
-	w[0] = (u32)a, w[1] = (u32)(a >> 32), w[2] = (u32)b, w[3] = (u32)(b >> 32);
-}
-
-void suc_unpack(const u32 w[4], suc_prim* p)
-{
-	u64 a = w[0] | (u64)w[1] << 32, b = w[2] | (u64)w[3] << 32;
-	p->x0 = a & 1023, p->y0 = a >> 10 & 1023, p->x1 = a >> 20 & 1023, p->y1 = a >> 30 & 1023, p->st = a >> 40 & 0x7FFF;
-	for (u32 i = 0; i < 3; i++)
-		p->v[i] = b >> (i * 21) & 0x1FFFFF;
-}
-
-//---- the arm's side
-void suc_draw_get(const gx_rs* rs, const gx_tri* t, u32 n, suc_draw* d)
-{
-	d->ncol = rs->ncol, d->ntex = rs->ntex, d->flags = 0;
-	d->ofs_x = rs->ofs_x, d->ofs_y = rs->ofs_y;
-	for (u32 i = 0; i < n * 3; i++)
-		for (u32 k = 0; k < rs->ntex; k++)
-			if (bits(t[i / 3].v[i % 3].tex[k][2]) != 0x3F800000)
-				d->flags |= SUC_QO;
-}
-
-static u32 qint(f32 v, s32 m)
-{
-	return v >= (f32)m ? (u32)m : v > 0 ? (u32)(s32)v
-	                                    : 0;
-}
-
-//an f32 the unit takes : 0 for what setup.cpp's fdec says is 0
-static u32 fcan(f32 v)
-{
-	u32 b = bits(v), x = b >> 23 & 0xFF;
-	return !x || (x == 255 && b << 9) ? 0 : b;
-}
-
-//s or t (texels / n) : setup.cpp's tc_fix and tc_st up to the triangle's K
-static u32 tcoord(f32 v, u32 n)
-{
-	u32 b = fcan(v);
-	s32 k = (s32)(b >> 23 & 0xFF) - 130;
-	if (!b || k < -24 || k >= 36)
-		return 0;
-	s64 a = (b & 0x7FFFFF) | 0x800000;
-	a = b >> 31 ? ~a : a;
-	a = mdl_sx(k < 0 ? (u64)(a >> -k) : (u64)a << k, 36);
-	a = mdl_sx((u64)a * n, 38);
-	u64 m = (u64)(a ^ a >> 63) >> 30;
-	u32 g = m ? 64 - (u32)__builtin_clzll(m) : 0;
-	g = g > 7 ? 7 : g;
-	return ((u32)(a >> (g > 1 ? 4 + g : 5)) & 0x7FFFFFF) | g << 28;
-}
-
-void suc_vtx(const gx_rs* rs, const suc_draw* d, const gx_svtx* v, u32* w)
-{
-	u32 n = 4;
-	f32 iw = xf_rcp(v->w);
-	w[0] = ((u32)v->x & 0xFFFF) | (u32)v->y << 16;
-	w[1] = qint(v->z, 0xFFFFFF) << 1;
-	w[2] = 0;
-	w[3] = fcan(iw);
-	for (u32 c = 0; c < d->ncol; c++)
-	{
-		u32 q = 0;
-		for (u32 j = 0; j < 4; j++)
-			q |= qint(v->clr[c][j], 255) << (j * 8);
-		w[c ? 4 : 2] = q;
-		if (c)
-			w[5] = 0, n = 6;
-	}
-	for (u32 i = 0; i < d->ntex; i++)
-		for (u32 j = 0; j < 2; j++)
-			w[n++] = tcoord(v->tex[i][j], rs->tcs[i][j]);
-	if (d->flags & SUC_QO)
-	{
-		for (u32 i = 0; i < d->ntex; i++)
-			w[n++] = bits(v->tex[i][2]) == 0x3F800000 ? w[3] : fcan(xf_mul(iw, v->tex[i][2]));
-		if (n & 1)
-			w[n] = 0;
-	}
-}
-
-static INLINE s32 fdiv12(s32 v)
-{
-	return (s32)((u32)(v + 12 * 1024) / 12) - 1024;
-}
-
-bool suc_box(const gx_rs* rs, const gx_tri* t, suc_prim* p)
-{
-	const gx_svtx* v = t->v;
-	s32 x[3] = { v[0].x, v[1].x, v[2].x }, y[3] = { v[0].y, v[1].y, v[2].y };
-	if (!((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) || gx_su_lost(rs, x, y))
-		return false;
-	s32 l[2], h[2];
-	for (u32 a = 0; a < 2; a++)
-	{
-		const s32* c = a ? y : x;
-		l[a] = c[0] < c[1] ? c[0] : c[1], l[a] = c[2] < l[a] ? c[2] : l[a];
-		h[a] = c[0] > c[1] ? c[0] : c[1], h[a] = c[2] > h[a] ? c[2] : h[a];
-		l[a] = fdiv12(l[a] + 5) - (a ? rs->ofs_y : rs->ofs_x) - rs->aa;
-		h[a] = fdiv12(h[a] - 6) - (a ? rs->ofs_y : rs->ofs_x) + rs->aa;
-	}
-	l[0] = l[0] > rs->sc_x0 ? l[0] : rs->sc_x0;
-	l[1] = l[1] > rs->sc_y0 ? l[1] : rs->sc_y0;
-	h[0] = h[0] < rs->sc_x1 ? h[0] : rs->sc_x1;
-	h[1] = h[1] < rs->sc_y1 ? h[1] : rs->sc_y1;
-	if (l[0] > h[0] || l[1] > h[1])
-		return false;
-	p->x0 = (u32)l[0], p->y0 = (u32)l[1], p->x1 = (u32)h[0], p->y1 = (u32)h[1];
-	return true;
-}
-
-//---- the unit
 static void put64(u32 o[2], s64 v)
 {
 	o[0] = (u32)v;
@@ -180,7 +56,8 @@ void suc_setup(const suc_draw* d, const suc_prim* p, const u32* const v[3], gx_p
 	u32 A = (u32)(sg ? -area : area);
 	suc_su s;
 	s.ex = 31 - __builtin_clz(A | 1);
-	s64 m = mdl_rcp25((u32)((u64)A << 24 >> s.ex), true);
+	//(the arm culls area 0 : the unit's planes are anything then)
+	s64 m = mdl_rcp25((u32)((u64)(A | !A) << 24 >> s.ex), true);
 	m = sg ? -m : m;
 	for (u32 i = 0; i < 4; i++)
 	{

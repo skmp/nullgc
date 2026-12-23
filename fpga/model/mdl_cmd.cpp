@@ -5,6 +5,8 @@
 //timing : one sdram timeline for tile loads / stores , ping-pong tile buffers (tile k + 1 loads while k renders ,
 //into the buffer tile k - 1 stored from) , the isp starts a tile once its load is in
 #include "mdl.h"
+#include "mdl_suc.h"
+#include "mdl_suc.h"
 
 const char* mdl_perf_name[P_N] = {
 	"busy clocks", "segments", "tiles run", "prim refs", "prims w/o pixels", "batches", "ordered prims", "spans",
@@ -117,6 +119,7 @@ bool mdl_init(mdl* m, const mdl_cfg* c, u32 ram_bytes)
 {
 	m->c = *c;
 	m->hk = 0;
+	gold_su = suc_setup;
 	if (m->c.tex_ways < 1)
 		m->c.tex_ways = 1;
 	if (m->c.batch_max < 1)
@@ -393,6 +396,8 @@ static void run_segment(mdl* m, const u32* w, u32 n)
 		ld[0] = sd_xfer(m, t0, b);
 	}
 	std::vector<u32> refs;
+	u32 vc[8], vn = 0;//compact prims : the unit's vertex cache , in ring order (crl_su_vc)
+	memset(vc, 0xFF, sizeof(vc));
 	for (u32 k = 0; k < sg->ntiles && !m->err; k++)
 	{
 		u32 t = tl[k].t;
@@ -434,20 +439,38 @@ static void run_segment(mdl* m, const u32* w, u32 n)
 				return;
 			}
 			u32 ncol = (pr.p.flags >> GX_PF_NCOL_SH) & 3, ntex = pr.p.flags & GX_PF_NTEX;
-			m->perf[P_PRIM_BYTES] += 21 * 4;
+			u32 pb = (sg->compact ? 4 : 21) * 4;
+			for (u32 i = 0; i < 3 && sg->compact; i++)
+			{
+				u32 w[4] = {};
+				w[2] = gold_ddr_r32(&m->ddr, sg->prim_base + (r + 2) * 4), w[3] = gold_ddr_r32(&m->ddr, sg->prim_base + (r + 3) * 4);
+				suc_prim c;
+				suc_unpack(w, &c);
+				u32 h[2] = { gold_ddr_r32(&m->ddr, sg->state_base + pr.p.st * 32 + 24), 0 }, j = 0;
+				suc_draw d;
+				suc_hdr_get(h, &d);
+				while (j < 8 && vc[j] != c.v[i])
+					j++;
+				if (j < 8)
+					continue;
+				vc[vn++ & 7] = c.v[i];
+				//whole 16 byte beats
+				pb += ((c.v[i] * 8 + suc_vwords(&d) * 4 + 15) & ~15u) - ((c.v[i] * 8) & ~15u);
+			}
+			m->perf[P_PRIM_BYTES] += pb;
 			pr.s = state_get(m, pr.p.st);
 			if (!pr.s)
 				return;
 			m->prims.push_back(pr);
 			u64 a0 = m->perf[P_ISP_PX];
 			mdl_isp_prim(m, (u32)m->prims.size() - 1);
-			//attributes are fetched only for prims w/ pixels through the isp
-			if (m->perf[P_ISP_PX] > a0)
+			//a record's attributes are fetched only for prims w/ pixels through the isp
+			if (m->perf[P_ISP_PX] > a0 && !sg->compact)
 			{
 				m->perf[P_PRIM_BYTES] += (12 * ncol + 18 * ntex) * 4;
 				m->perf[P_DDR_RD] += (12 * ncol + 18 * ntex) * 4;
 			}
-			m->perf[P_DDR_RD] += 21 * 4;
+			m->perf[P_DDR_RD] += pb;
 		}
 		mdl_isp_tile_end(m);
 		double end = m->now > m->isp_t ? m->now : m->isp_t;

@@ -8,6 +8,7 @@
 //not a model : no lazy clears , no batching , whole efb in memory (the c model in fpga/model/ does those)
 //exit 0 : every comparable check matched ; GV_SI_INEXACT / GV_SI_SPLIT segments are reported , not failed
 #include "gold_read.h"
+#include "mdl_suc.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
 #include "gc/gx/sw/sw_int.h"
@@ -107,6 +108,7 @@ static void run_segment(const gold_ddr* d, const u32* w, u32 n, u32 si_flags)
 int main(int argc, char** argv)
 {
 	const char* path = 0;
+	gold_su = suc_setup;
 	for (int i = 1; i < argc; i++)
 	{
 		if (!strcmp(argv[i], "-v"))

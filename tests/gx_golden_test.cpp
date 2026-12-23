@@ -5,10 +5,12 @@
 //box filter / gamma / y scale / filter saturation , a partial clear in rgba6 , the fog's range clamp , a
 //saturating blend) , then reads the vectors back (fpga/common/gold_read) and checks the arm side choices : what got hoisted ,
 //what closed a segment , the flags . the ctest gold_unit replays the same file w/ gold_replay (bit exactness)
+//$NGC_GOLD_COMPACT : the vectors w/ compact prims (COMMANDS.md 5.4)
 //output : $NGC_GOLD_OUT , or gx_golden_unit_<pid>.ngv removed after the read back
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gc.h"
+#include "gc/gc_config.h"
 #include "gc/gx/gx.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/sw/sw_int.h"
@@ -280,7 +282,10 @@ static int t_golden()
 	fill(CI, 256);
 	fill(PAL, 512);
 	fill(PRE, 256);
+	bool cp0 = gc_cfg.gx_compact;
+	gc_cfg.gx_compact = getenv("NGC_GOLD_COMPACT") != 0;
 	sw_gold_open(out, 0, 0);
+	gc_cfg.gx_compact = cp0;
 	CHECK(sw_gold);
 	st_default();
 	//clear (z far) w/ an xfb copy

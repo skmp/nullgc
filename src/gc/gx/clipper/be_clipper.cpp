@@ -60,6 +60,8 @@ struct cb_io
 	virtual void mapped(u32, u32)
 	{
 	}
+	//the prims it takes : compact (GV_SEG_COMPACT) or records
+	virtual bool compact() = 0;
 	//commands queued since the last idle
 	virtual bool busy() = 0;
 	//every command retired
@@ -161,6 +163,10 @@ struct tape_io : cb_io
 		n += nb;
 #endif
 	}
+	bool compact() override
+	{
+		return gc_cfg.gx_compact;
+	}
 	//the prim arenas (mapped) : host memory , like the window's
 	u32* arena[2] = { 0, 0 };
 	u32* map(u32 phys, u32 nb) override
@@ -260,7 +266,12 @@ struct drv_io : cb_io
 	bool dead = false;
 	f64 mhz = 75;
 	bool oc = false;
+	bool cp = false;//VERSION : compact prims
 	u32 vc = 0, bnd = 0;//VI_CTRL's scan out bits , the band's
+	bool compact() override
+	{
+		return cp;
+	}
 	clipper_io* c()
 	{
 		return d.io;
@@ -468,6 +479,15 @@ static cb_io* drv_open(clipper_io* io)
 		delete r;
 		return 0;
 	}
+	u32 ver = io->rd(CLIPPER_VERSION);
+	if (ver != GV_VERSION_RECORDS && ver != GV_VERSION_COMPACT)
+	{
+		printf("gx: clipper : the core's VERSION is %u , this build knows %u (prim records) and %u (compact prims)\n", ver,
+		       GV_VERSION_RECORDS, GV_VERSION_COMPACT);
+		delete r;
+		return 0;
+	}
+	r->cp = ver == GV_VERSION_COMPACT;
 	//the core clock (--clipper-clock , CLK : a switch resets crl_core , before the start) , its MHz from CLK_KHZ unless
 	//--clipper-mhz
 	int cur = clipper_get_clock(&r->d);
@@ -744,6 +764,7 @@ static void k_mapped(u32 phys, u32 n)
 	io->mapped(phys, n);
 }
 
+static gx_psink* cb_pbegin(const gx_snap* st);
 static const crl_sink cb_sink = { k_seginfo, k_ddr, k_cmd, 0, 0, 0, k_map, k_mapped };
 
 //the stats band : a second's fields , copies , PERF 0 (busy clocks) , the most busy clocks in a field
@@ -947,7 +968,10 @@ static bool cb_init()
 		io = 0;
 		return false;
 	}
-	crl_enc_init(&cb_sink);
+	//the core's word for it (a tape's : --gx-prims) . compact prims come from triangles only : no records from the xf
+	bool cp = io->compact();
+	crl_enc_init(&cb_sink, cp);
+	gx_be_clipper.pbegin = cp ? 0 : cb_pbegin;
 	st_ok = false;
 	ep = ep_n = ow_n = n_xfb = 0;
 	sb = {};

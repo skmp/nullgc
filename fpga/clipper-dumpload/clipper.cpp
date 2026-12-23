@@ -232,6 +232,7 @@ int clipper_pass(clipper_run* r, const char* path)
 	//start (COMMANDS.md 12.1) : the registers , the reset's tile state pass , INIT , RUN
 	clipper_start(r);
 	gold_rec rc;
+	const u32 ver = io->rd(CLIPPER_VERSION);
 	u32 si_flags = 0, fence = 0;
 	bool init = false, fenced = false, end = false, cut = false;//cut : --frames / --max-clk ended the run
 	r->n_rec = 0;
@@ -318,6 +319,14 @@ int clipper_pass(clipper_run* r, const char* path)
 			{
 				fence = rc.w[1];
 				fenced = true;
+			}
+			if (op == GV_OP_SEGMENT && ((rc.w[0] >> 16) & GV_SEG_COMPACT) != (ver == GV_VERSION_COMPACT))
+			{
+				clipper_mis(r, "the vector has %s , the core (VERSION %u) doesn't take them : record it again w/ --gx-prims %s",
+				            ver == GV_VERSION_COMPACT ? "prim records" : "compact prims", ver,
+				            ver == GV_VERSION_COMPACT ? "compact" : "records");
+				r->stop = true;
+				break;
 			}
 			hk->cmd(rc.w, rc.n);
 			clipper_ring_cmd(r, rc.w, rc.n);
