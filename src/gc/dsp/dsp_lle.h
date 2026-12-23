@@ -59,6 +59,7 @@ void dsp_lle_term();
 //statistics , not part of the state
 struct dsp_lle_stats
 {
+	u64 dma_wait;//of idle_cyc , loops that waited for a dma
 	u64 n;//instructions , those of skipped idle loops too
 	u64 cyc;//cycles
 	u64 idle_n, idle_cyc;//of these in loops that only waited (nothing changed from one turn to the next)

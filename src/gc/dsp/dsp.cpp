@@ -182,6 +182,7 @@ static void aid_latch()
 	dsp.aid_addr = dsp.aid_start & 0x03FFFFE0;
 	dsp.aid_left = dsp.aid_ctl & 0x7FFF;
 	dsp.csr |= DSP_CSR_AIDINT;
+	dsp_lle_stats_aid();
 	dsp_update_irq();
 }
 

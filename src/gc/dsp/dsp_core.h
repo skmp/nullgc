@@ -48,5 +48,7 @@ void dspif_raise_int();
 bool dspif_running();
 //aram , for the init code boot
 const u8* dspif_aram();
+//an ai dma buffer starts , for --dsp-stats only
+void dsp_lle_stats_aid();
 //the accelerator's writes
 u8* dspif_aram_rw();

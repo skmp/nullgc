@@ -693,12 +693,16 @@ static bool lle_run(dsp_lle_state& s, u64 end)
 			u64 to = busy ? std::min(std::max(s.dma_end, s.cyc), end) : end;
 			dsp_stats.idle_n += dn;
 			dsp_stats.idle_cyc += dc;
+			if (busy)
+				dsp_stats.dma_wait += dc;
 			if (to > s.cyc)
 			{
 				u64 k = (to - s.cyc) / dc;
 				s.cyc += k * dc;
 				dsp_stats.cyc += k * dc;
 				dsp_stats.idle_cyc += k * dc;
+				if (busy)
+					dsp_stats.dma_wait += k * dc;
 				dsp_stats.n += k * dn;
 				dsp_stats.idle_n += k * dn;
 			}
@@ -712,6 +716,35 @@ static bool lle_run(dsp_lle_state& s, u64 end)
 		have = true;
 	}
 	return false;
+}
+
+//what the dsp did from one ai dma buffer's start to the next : the audio frame , its deadline is the buffer's length
+//top : the ones w/ the most cycles of work and dma waits
+struct aid_frame
+{
+	u64 at, len, work, wait, n;
+};
+static aid_frame aid_top[4];
+static u32 aid_frames;
+static u64 aid_work_sum;
+
+void dsp_lle_stats_aid()
+{
+	static aid_frame was;
+	if (!gc_cfg.dsp_lle || !gc_cfg.dsp_stats)
+		return;
+	const dsp_lle_stats& t = dsp_stats;
+	aid_frame now = { sched_now() / DSP_CYC, 0, t.cyc - t.idle_cyc, t.dma_wait, t.n - t.idle_n };
+	aid_frame f = { was.at, now.at - was.at, now.work - was.work, now.wait - was.wait, now.n - was.n };
+	bool first = was.at == 0;
+	was = now;
+	if (first)
+		return;
+	aid_frames++;
+	aid_work_sum += f.work + f.wait;
+	for (u32 i = 0; i < 4; i++)
+		if (f.work + f.wait > aid_top[i].work + aid_top[i].wait)
+			std::swap(f, aid_top[i]);
 }
 
 static void lle_event(u32 param, u32 late);
@@ -862,6 +895,13 @@ void dsp_lle_term()
 	f64 sec = (f64)t.cyc / DSP_CLOCK;
 	printf("dsp-stats: %.3f s running , %llu instructions (%.2f M/s) , %.2f%% of the time in idle loops , busy %.2f M/s\n", sec, (unsigned long long)t.n,
 	       sec ? t.n / sec / 1e6 : 0, t.cyc ? 100.0 * t.idle_cyc / t.cyc : 0, sec ? (t.n - t.idle_n) / sec / 1e6 : 0);
+	printf("dsp-stats: %u ai dma buffers , %.0f cycles of work and dma waits on average\n", aid_frames, aid_frames ? (double)aid_work_sum / aid_frames : 0);
+	for (const aid_frame& f : aid_top)
+	{
+		if (f.len)
+			printf("dsp-stats: busiest buffer : at %.3f s , %llu instructions , %llu cycles , dma waits %llu , of %llu (%.1f%%)\n", f.at / 81e6, (unsigned long long)f.n,
+			       (unsigned long long)f.work, (unsigned long long)f.wait, (unsigned long long)f.len, 100.0 * (f.work + f.wait) / f.len);
+	}
 	printf("dsp-stats: iram loaded %u ran %u , dram read %u written %u dma %u , coef rom read %u (words)\n", count(t.iram, DSP_IRAM_N, 2),
 	       count(t.iram, DSP_IRAM_N, 1), count(t.dram, DSP_DRAM_N, 1), count(t.dram, DSP_DRAM_N, 2), count(t.dram, DSP_DRAM_N, 4), count(t.coef, DSP_COEF_N, 1));
 	for (const auto& c : coef_by)
