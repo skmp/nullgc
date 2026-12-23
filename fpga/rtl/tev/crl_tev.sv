@@ -491,6 +491,17 @@ module crl_tev #(
     ka_c = !s2_ka[4] && !s2_ka[3] ? kfix(s2_ka[2:0]) : !s2_ka[4] ? 8'd0 : kav[s2_ka[3:2]];
   end
 
+  // the written bits of the context as t3 has them: with the write of the stage in t6 (nothing clears them meanwhile: a
+  // quad enters a context only after its last stage left). Selected here: in t3 they were in front of the register file
+  logic [7:0] wr2;
+  always_comb begin
+    wr2 = c_wr[s2_ctx];
+    if (s6_w && s6_ctx == s2_ctx) begin
+      wr2[{1'b0, s6_dc}] = 1'b1;
+      wr2[{1'b1, s6_da}] = 1'b1;
+    end
+  end
+
   logic [LANES-1:0][3:0][7:0] s3_tex, s3_ras;
   logic [LANES-1:0][23:0]     s3_zt;
   logic [3:0][2:0][7:0]       s3_cst;
@@ -499,6 +510,7 @@ module crl_tev #(
   logic [3:0][3:0]            s3_asel;
   logic [3:0][1:0]            s3_creg, s3_areg;
   logic [3:0]                 s3_hc, s3_hac, s3_haa;
+  logic [3:0]                 s3_wc, s3_wac, s3_waa;  // the context has written the operand's register
   logic                       s3_v, s3_last, s3_h;
   logic [1:0]                 s3_ctx, s3_slot;
   logic [5:0]                 s3_opc, s3_opa;
@@ -555,6 +567,9 @@ module crl_tev #(
         s3_hc[k]   <= s6_w && s6_dc == q[2:1];
         s3_hac[k]  <= s6_w && s6_da == q[2:1];
         s3_haa[k]  <= s6_w && s6_da == qa[1:0];
+        s3_wc[k]   <= wr2[{1'b0, q[2:1]}];
+        s3_wac[k]  <= wr2[{1'b1, q[2:1]}];
+        s3_waa[k]  <= wr2[{1'b1, qa[1:0]}];
       end
     end
   end
@@ -565,8 +580,6 @@ module crl_tev #(
   // long route) , so t3 takes the context's stage before from them (the bypass) ; the state port's colour registers
   // write the init half the same way
   localparam int LW = LANES * 8, HW = LANES * 3;
-  logic [7:0] s3_wr;
-  assign s3_wr = c_wr[s3_ctx];
   function automatic logic [4:0] radr(input logic w, input logic [1:0] ctx, input logic [1:0] slot,
                                       input logic [1:0] r);
     return w ? {1'b0, ctx, r} : {1'b1, slot, r};
@@ -574,9 +587,9 @@ module crl_tev #(
   logic [3:0][4:0] rf_ra_c, rf_ra_ac, rf_ra_aa;
   always_comb begin
     for (int k = 0; k < 4; k++) begin
-      rf_ra_c[k]  = radr(s3_wr[{1'b0, s3_creg[k]}], s3_ctx, s3_slot, s3_creg[k]);
-      rf_ra_ac[k] = radr(s3_wr[{1'b1, s3_creg[k]}], s3_ctx, s3_slot, s3_creg[k]);
-      rf_ra_aa[k] = radr(s3_wr[{1'b1, s3_areg[k]}], s3_ctx, s3_slot, s3_areg[k]);
+      rf_ra_c[k]  = radr(s3_wc[k], s3_ctx, s3_slot, s3_creg[k]);
+      rf_ra_ac[k] = radr(s3_wac[k], s3_ctx, s3_slot, s3_creg[k]);
+      rf_ra_aa[k] = radr(s3_waa[k], s3_ctx, s3_slot, s3_areg[k]);
     end
   end
   logic          rf_we [4], w_we [4];
@@ -938,4 +951,14 @@ module crl_tev #(
   // the pipe moves when the out word is free or taken , and not when a colour register word takes the write port from
   // a stage's result
   assign en = (!o_v || o_rdy) && !(w_creg && s6_w);
+
+`ifndef SYNTHESIS
+  // the written bits selected in t2 are those of t3
+  always_ff @(posedge clk)
+    if (!rst && en && s3_v)
+      for (int k = 0; k < 4; k++)
+        if (s3_wc[k] != c_wr[s3_ctx][{1'b0, s3_creg[k]}] || s3_wac[k] != c_wr[s3_ctx][{1'b1, s3_creg[k]}] ||
+            s3_waa[k] != c_wr[s3_ctx][{1'b1, s3_areg[k]}])
+          $error("crl_tev: a context's written bits changed between t2 and t3");
+`endif
 endmodule

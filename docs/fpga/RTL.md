@@ -847,9 +847,10 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
 - **Out:** the z port to isp_hsr (4.5) and `pez_rn`; the other buffer's load / store port (4.9).
 - **How:** 4 lanes (a quad a clock), split into at least 3 stages (decode / factors, products, sums and encode);
   a read-modify-write of the colour (and z for PEZ) with forwarding over every stage in flight (polly2 r8 P10),
-  so back-to-back quads on one pixel never stall. **r0 deviation (crl_pe4):** no forward. The blend takes 4
-  stages at 100 MHz (crl_pe's one stage is 27 LUT levels), so a forward cannot hide it; a quad with a pixel that
-  a quad in flight writes waits in A, and a hot pixel takes a quad every 5 clocks. Measured back to back (a quad
+  so back-to-back quads on one pixel never stall. **r0 deviation (crl_pe4):** no forward. The blend takes 5
+  stages at 100 MHz (crl_pe's one stage is 27 LUT levels; the colour word read is a stage of its own since the
+  full core's fit, whose worst path was the tile buffer's M10K through the factors' add), so a forward cannot hide it; a quad with a pixel that
+  a quad in flight writes waits in A, and a hot pixel takes a quad every 6 clocks. Measured (with 5) back to back (a quad
   offered every clock, `pe_sim`'s summary): `sim_unit` 0.03% of the clocks wait, 3D_Light1 0.84%, cube_tex, fbo,
   240p_menu 0; the fuzz's hot spots 35%. It binds only for ordered (blended) prims of fewer than 4 quads stacked
   on one quad (batch winners are one a pixel), and such prims cost at least 6 clocks of ISP start each (12).
@@ -858,7 +859,7 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
   word of every bank: (x & 1, y & 1) banks would put a beat in 2 banks and halve the load / store rate. z in 8
   banks by (x & 3, y & 1) (4.5). Clears at bank width. Products in logic; the fog blend as one product a channel
   (`s + ((c - s) f + 128 >> 8)`, the same bits as `crl_pe`'s two).
-- **Params:** `LANES` 4 (the quad of the PE input: no other value is built). **Latency:** 6 stages; a quad a
+- **Params:** `LANES` 4 (the quad of the PE input: no other value is built). **Latency:** 7 stages; a quad a
   clock.
 - **Budget:** 5,800 ALM, 24 M10K, 0 DSP.
 - **Tests:** the existing `crl_sim` flow with this DUT behind the hooks (`tile_begin`, `pe_px`, `tile_end`, and
