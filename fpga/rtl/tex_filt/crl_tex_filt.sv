@@ -96,7 +96,7 @@ module crl_tex_filt
     if (bp_v && ba[7:6] == 2'b10 && ba[4:2] == 3'b110) tst[{bp_slot, ba[5], ba[1:0]}] <= bp_d[11:0];
 
   // S0
-  logic               s0_v, s0_tm, s0_hi, s0_ok, s0_lin, s0_k, s0_last, s0_ind;
+  logic               s0_v, s0_tm, s0_rv, s0_hi, s0_ok, s0_lin, s0_k, s0_last, s0_ind;
   logic [1:0]         s0_slot;
   logic [2:0]         s0_map;
   logic [3:0]         s0_fmt;
@@ -158,6 +158,7 @@ module crl_tex_filt
       s0_map  <= i_map;
       s0_fmt  <= i_fmt;
       s0_tm   <= i_tm;
+      s0_rv   <= !guest_fwd && !i_tm;  // here, not at S1: the cp's register to the TLUT's address was critical
       s0_hi   <= i_hi;
       s0_ok   <= i_ok;
       s0_lin  <= i_lin;
@@ -183,11 +184,10 @@ module crl_tex_filt
   logic [11:0]  ta [T];
   logic [R*12-1:0] ra;
   logic [R*16-1:0] rd;
-  logic         rv, c8, pass;
+  logic         c8, pass;
 
-  assign rv = !guest_fwd && !s0_tm;
   for (genvar t = 0; t < T; t++) begin : g_dec
-    crl_tex_filt_dec u_d (.fmt(s0_fmt), .tm(s0_tm), .rv, .g(s0_g[64*t +: 64]), .n(s0_n[6*t +: 6]), .v(dv[t]),
+    crl_tex_filt_dec u_d (.fmt(s0_fmt), .tm(s0_tm), .rv(s0_rv), .g(s0_g[64*t +: 64]), .n(s0_n[6*t +: 6]), .v(dv[t]),
       .v2(dv2[t]), .cix(dcix[t]), .cg(dcg[t]), .cs(dcs[t]));
   end
 

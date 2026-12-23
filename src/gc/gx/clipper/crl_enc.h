@@ -38,7 +38,8 @@ struct crl_tot
 	u32 segments, prims, refs, inexact, copies, fences;
 };
 
-void crl_enc_init(const crl_sink* s);
+//compact : the segments have compact prims (GV_SEG_COMPACT , setup/compact.h) , no crl_enc_pbegin then ; else records
+void crl_enc_init(const crl_sink* s, bool compact);
 void crl_enc_term();
 //drops the open segment (reset) , no command
 void crl_enc_drop();
@@ -54,7 +55,7 @@ bool crl_enc_unfenced();
 //a draw : n triangles w/ st , tu the maps it samples (GV_SI_RAMTEX / GV_SI_TMEMTEX , crl_tex_use) . may close the
 //segment for room first
 void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu);
-//the same as records from the xf (backend.h) , 0 : nothing is drawn w/ st
+//the same as records from the xf (backend.h) , 0 : nothing is drawn w/ st . not w/ compact prims
 gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu);
 void crl_enc_pend();
 //closes the open segment , zr : the ZDEAD rect (x0 y0 x1 y1 , efb clamped) or 0

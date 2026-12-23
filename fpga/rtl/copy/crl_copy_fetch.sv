@@ -23,7 +23,7 @@ module crl_copy_fetch
   input  logic [7:0]   w_tile,
   // load records to the row file writer
   output logic         lr_v,
-  output logic [33:0]  lr_d,       // {wait_v, wait 8, set, slot 2, nb 3, fb 8, xs 11}
+  output logic [34:0]  lr_d,       // {wait_v, wait 8, set, slot 2, nb 3, fb 8, xs - 2 (12, signed)}
   input  logic         lr_pop,
   input  logic [7:0]   rf_lseq,
   // tile state sets (the writer's merge)
@@ -59,7 +59,7 @@ module crl_copy_fetch
   logic             mru;
 
   // the strip's span , registered (g moves in F_NXT , the span is read from F_CHK's second clock on)
-  logic [11:0] xs;
+  logic [11:0] xm;                 // its pair 0: x - 2 (-2 .. 2045)
   logic [9:0]  fb0;
   logic [4:0]  ca, cb;
   logic [2:0]  nb, n1;
@@ -73,7 +73,7 @@ module crl_copy_fetch
     else if (xm2 > 13'd639) b = 10'd636;
     else b = {xm2[9:2], 2'b00};
     e   = (x + 12'd15 > 12'd639) ? 10'd639 : {x[9:2] + 8'(x[1:0] == 2'd0 ? 3 : 4), 2'b11};
-    xs  <= x;
+    xm  <= 12'(xm2);
     fb0 <= b;
     ca  <= b[9:5];
     cb  <= e[9:5];
@@ -136,14 +136,14 @@ module crl_copy_fetch
   // decision and load record FIFOs
   logic        dpush, dfull, lpush, lfull;
   logic [15:0] dd;
-  logic [33:0] ld;
+  logic [34:0] ld;
   crl_fifo #(.W(16), .LG(2)) u_dq (.clk(clk), .rst(rst || go), .push(dpush), .d(dd), .full(dfull), .pop(dq_pop),
     .v(dq_v), .q(dq_d));
-  crl_fifo #(.W(34), .LG(3)) u_lr (.clk(clk), .rst(rst || go), .push(lpush), .d(ld), .full(lfull), .pop(lr_pop),
+  crl_fifo #(.W(35), .LG(3)) u_lr (.clk(clk), .rst(rst || go), .push(lpush), .d(ld), .full(lfull), .pop(lr_pop),
     .v(lr_v), .q(lr_d));
   always_comb begin
     dd = {lseq, slot[3], slot[2], slot[1], slot[0]};
-    ld = {lastv[nxt], lastd[nxt], sk, nxt, nb, fb0[9:2], xs[10:0]};
+    ld = {lastv[nxt], lastd[nxt], sk, nxt, nb, fb0[9:2], xm};
   end
 
   logic        scmp, cmp, gate, tile_end;

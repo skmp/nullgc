@@ -70,7 +70,7 @@ BOARD.md section 3). The core offset under the MiSTer framework is [U]. All regi
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
 | 0x000 | ID | RO | 0x4E475831 ("NGX1") |
-| 0x004 | VERSION | RO | spec version, major << 16 \| minor; this document is 0x00000001 |
+| 0x004 | VERSION | RO | spec version, major << 16 \| minor, and with it the prims the core takes: 0x00000001 prim records (5.4), 0x00000002 compact prims (5.4.1). This document has both. The ARM reads it at start and writes that kind; another value: it does not start the core |
 | 0x008 | CTRL | RW | bit 0 RUN (fetch commands); bit 1 SOFT_RESET (self-clearing, aborts everything, see 11.4); bit 2 GUEST_FWD (guest RAM stored forward, see 3.3); bit 3 TEXINV_STRICT (see 7.5, informational for the ARM, the FPGA ignores it); bit 4 IRQ_EN; bits 8-9 GUEST_PORT (0 f2sdram, 1 ACP through the FPGA-to-HPS bridge, see 10.1) |
 | 0x00C | STATUS | RO | bit 0 BUSY (a command is executing); bit 1 IDLE (RING_RPTR == RING_WPTR, nothing executing, all writes acknowledged); bit 2 ERROR (halted); bits 8-15 error code (11.5) |
 | 0x010 | RING_BASE | RW | phys, 4 KB aligned; write only while RUN = 0 |
@@ -259,6 +259,10 @@ Unknown OP: error 0x01.
 
 ZDEAD: see 9.4. When ZDEAD_VALID is 0, w6/w7 are ignored.
 
+The command header's flags (bits 16-23, 4.2): bit 0 `GV_SEG_COMPACT`, the prim arena has compact prims and vertices (5.4.1), not
+records; the others 0. A core takes only the kind its VERSION says and raises 0x04 for the other, so a stream never runs as what it is
+not.
+
 A SEGMENT runs the tiles of the table in table order. For each tile: load it (or synthesise it from a pending
 clear, 9.2), run its list (section 6), store what changed (9.3). The SEGMENT retires when the last tile has
 been stored.
@@ -291,7 +295,7 @@ A tile list is a chain of 64-byte chunks (one 8-beat burst on the 64-bit port):
 | w15 | phys of the next chunk (64-byte aligned), 0 = none |
 
 The count in the tile table says how many references are valid; the last chunk may be partly filled. A prim
-reference is: bits 0-27 the prim record's word offset from PRIM_BASE; bits 28-31 reserved (0).
+reference is: bits 0-27 the prim's word offset from PRIM_BASE; bits 28-31 reserved (0).
 
 The ARM appends to chunk chains while it bins (incrementally, per draw), so the lists are ready when the
 segment closes. A prim is referenced by every tile its scissored bounding box touches
@@ -333,9 +337,49 @@ wraps to 25 bits and does not saturate. Golden files with these rules are GV_VER
 
 All values are exactly the fields `gx_prim_setup()` produced. The ARM packs; it does not change any value.
 
-**A state with texture requests needs a coordinate.** The core starts a quad's requests with the quad's last coordinate. A prim with
-ntex 0 whose state has a TEV stage with a texture (or an indirect stage) would stop the core for good: no request is made and the TEV
-waits for the texels. The ARM gives such a record one coordinate with GX_PF_TC0 (18 words of 0), which reads as 0 like the missing one.
+**A state with texture requests needs a coordinate** (records, VERSION 1; compact prims: 5.4.1). The core starts a quad's requests
+with the quad's last coordinate. A prim with ntex 0 whose state has a TEV stage with a texture (or an indirect stage) would stop the
+core for good: no request is made and the TEV waits for the texels. The ARM gives such a record one coordinate with GX_PF_TC0 (18
+words of 0), which reads as 0 like the missing one.
+
+#### 5.4.1 Compact primitive (VERSION 2)
+
+The core sets the triangle up itself (`fpga/rtl/su`, SETUP.md), with the bits of `gx_prim_setup()`. The prim arena has 16-byte prims
+and the vertices they share (`setup/compact.h`; the encoder is `clipper/crl_enc.cpp`).
+
+A prim, 4 words on a 16-byte boundary. A list reference (5.3) is still a word offset, here a multiple of 4:
+
+| Bits | Field |
+|---|---|
+| 0-9, 10-19 | x0, y0: bbox, efb pixels, scissored, inclusive |
+| 20-29, 30-39 | x1, y1 |
+| 40-54 | st: offset of the prim's state header from STATE_BASE, in 32-byte units |
+| 55-63 | reserved |
+| 64-84, 85-105, 106-126 | v0, v1, v2: the vertices, in 8-byte units from PRIM_BASE |
+| 127 | reserved |
+
+A vertex, pairs of words on an 8-byte boundary. Its size follows from the draw words of the prim's state header (5.5):
+
+| Pair | Low word | High word |
+|---|---|---|
+| 0 | x bits 0-15, y bits 16-31: su (1/12 px), s16 | bits 1-24 floor(z), clamped; the others 0 |
+| 1 | colour 0: r g b a, 8 bits each, r lowest | iw = rcp(w), f32 |
+| with 2 colours | colour 1 | 0 |
+| one for each texture coordinate | s | t: bits 0-26 signed, bits 28-30 its exponent (SETUP.md 2.2) |
+| with QO, (ntex + 1) / 2 | rcp(w) q of an even coordinate, f32 | of the next one, or 0 |
+
+- The ARM culls: a triangle with no area, an empty bbox or dropped by the scissor limit (6.8) is not sent. The core does not check
+  the area; its planes are then anything.
+- ntex 0 with a state that makes texture requests (a TEV stage below the stage count with its texture enabled, or an indirect stage count
+  other than 0): the core gives the prim one coordinate, 0 everywhere (`GX_PF_TC0`), as a missing one reads. The vertices stay as they are and the
+  ARM has nothing to do. (tex_addr starts a quad's requests with its last coordinate: without any the TEV would wait forever.)
+- A vertex may be used by any prim of the segment whose state header gives it the same size. Nothing lasts past the segment: the core
+  forgets its vertices at every SEGMENT.
+- Checks, error 0x04 with the reference in ERR_DATA: the prim not on 4 words or past PRIM_SIZE, the tile outside its bbox, ncol 3 or
+  ntex > 8 in its header, a vertex that ends past PRIM_SIZE.
+- The encoder writes a draw's vertices as they come, then its prims (at most 64 at a time), so that the arena is written in order. When
+  the segment fills up in the middle of a draw, the prims that wait are written, the segment closes with `GV_SI_SPLIT`, and the
+  next one starts with no vertices: what the rest of the draw uses is written again.
 
 ### 5.5 State records
 
@@ -353,7 +397,8 @@ State header (8 words):
 | 3 | TEVC group pointer |
 | 4 | TEVK group pointer |
 | 5 | TEX group pointer |
-| 6-7 | reserved |
+| 6 | compact prims (5.4.1): bits 0-3 ntex, bits 4-5 ncol, bit 8 QO (a q other than 1: each texture coordinate has its own rcp(w) q); the others 0. Records: 0 |
+| 7 | compact prims: the scissor offset in efb pixels (2 x BP_SCISSOR_OFS), x bits 0-10, y bits 16-26; the others 0. Records: 0 |
 
 ISP word (all derived by the ARM from the BP state, exactly as defined here):
 
@@ -691,7 +736,7 @@ bit-equal to `gx_prim_setup` in the fuzz, so that the cost is known:
 | twice the area | 29 |
 | 1/area | 25 unsigned |
 | weights | 25, lines 26 |
-| slope sums: z, colour, texture coordinate | 49, 33, 50 |
+| slope sums: z, colour, texture coordinate | 50, 34, 51: the most is the range of the values (2^24, 255, 2^25) x 2^10 x the longest edge, 16893 (a widened line's), 2^48.04, 2^32.04 and 2^49.04. One bit less fails (`gx_model --fuzz`: `mdl_fuzz_ext`) |
 | slope fraction | 2^-15, the colour constant 2^-31: exact, more bits differ from the Wii too |
 
 ### 6.9 All units: widths, tables, products
@@ -1072,7 +1117,7 @@ ERR_DATA, and IRQ_STATUS bit 1. Only SOFT_RESET clears it. Codes:
 | 0x01 | unknown OP |
 | 0x02 | NW wrong for the OP |
 | 0x03 | raw BP word with an unexpected address byte (command payload or state group) |
-| 0x04 | pointer or offset outside its arena / not aligned (prim reference >= PRIM_SIZE, state pointer >= STATE_SIZE, chunk or table misaligned) |
+| 0x04 | pointer or offset outside its arena / not aligned (prim reference or vertex >= PRIM_SIZE, the wrong kind of prims, state pointer >= STATE_SIZE, chunk or table misaligned) |
 | 0x05 | ZDEAD set but the next command is not a matching COPY (9.4) |
 | 0x06 | tile index >= 340, or a tile listed twice in one segment |
 | 0x07 | memory port error response |

@@ -161,6 +161,10 @@ module crl_isp_raster #(
     logic [65:0] o;                   // o3 , o1 , c0 , c2
   } kst_t;
   kst_t r_k [NE];
+  // x1l's block and y1l's quad row again , registers: the walk's last block / last row compares (kc's M10K to the
+  // edges' adders through them was a critical path)
+  logic [2:0]  r_x1 [NE];
+  logic [3:0]  r_y1 [NE];
   kst_t kw, kc;
 
   // ============================================================================================ start
@@ -288,6 +292,8 @@ module crl_isp_raster #(
     if (tv[A+7]) begin
       px <= {zxl[42:27] + zxh, zxl[26:0]};
       py <= {zyl[42:27] + zyh, zyl[26:0]};
+      r_x1[te[A+7]] <= kw.bb[14:12];
+      r_y1[te[A+7]] <= kw.bb[4:1];
       r_k[te[A+7]] <= kst_t'{bb: kw.bb, dx0: kw.dx0, dx1: kw.dx1, dx2: l0[17:0], dy0: kw.dy0, dy1: kw.dy1,
                                      dy2: l1[17:0], zdx: zdx, zdy: zdy, o: {os[34:3], od[34:3], os[2:0] == 3'd0,
                                      od[2:0] == 3'd0}};
@@ -329,7 +335,8 @@ module crl_isp_raster #(
 
   logic [6:0]    s0;
   logic [1:0]    fl;
-  logic          stp, re;
+  logic          stp;
+  logic          re, rl;             // bx , r at the bbox's last block / quad row
   logic [25:0]   ea [3], eb [3], es [3];
   logic [42:0]   va0, vb0, vs;
   assign adv = !rb_v || rb_rdy;
@@ -340,14 +347,13 @@ module crl_isp_raster #(
   always_ff @(posedge clk) kc <= r_k[fr ? rp + 2'd1 : rp];
   assign s0  = r_s0[ip];
   assign fl  = {r_emp[ip], r_eot[ip]};
-  assign lastp = ceot || cemp || (bx == kc.bb[14:12] && r == kc.bb[4:1]);
+  assign lastp = ceot || cemp || (re && rl);
   assign ld    = wk ? adv && lastp && done[ip] : done[ip];
   assign fr    = wk && adv && lastp;
 
   // one adder an edge (and z) for the three moves: load (the record's + 0) , next quad row (the row start's + 2 dy) ,
   // next block (+ 4 dx) ; the row start takes the sum on a load or a new row
   assign stp = wk && adv && !lastp;
-  assign re  = bx == kc.bb[14:12];
   always_comb begin
     for (int k = 0; k < 3; k++) begin
       ea[k] = ld ? (k == 0 ? r_e0[ip] : k == 1 ? r_e1[ip] : r_e2[ip]) : re ? er[k] : ec[k];
@@ -366,6 +372,13 @@ module crl_isp_raster #(
     if (ld || (stp && re)) begin
       er <= es;
       vr <= vs;
+    end
+    if (ld) begin
+      re <= (fl != 2'd0 ? 3'd0 : s0[6:4]) == r_x1[ip];
+      rl <= (fl != 2'd0 ? 4'd0 : s0[3:0]) == r_y1[ip];
+    end else if (stp) begin
+      re <= (re ? kc.bb[19:17] : bx + 3'd1) == r_x1[rp];
+      if (re) rl <= r + 4'd1 == r_y1[rp];
     end
     if (stp) begin
       if (re) begin
@@ -498,4 +511,10 @@ module crl_isp_raster #(
       sent <= 1'b0;
     end
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk)
+    if (!rst && wk && !cemp && !ceot && (re != (bx == kc.bb[14:12]) || rl != (r == kc.bb[4:1])))
+      $error("crl_isp_raster: the last block / row registers");
+`endif
 endmodule

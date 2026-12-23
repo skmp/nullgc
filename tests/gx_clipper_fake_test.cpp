@@ -39,6 +39,7 @@ struct fk_io : clipper_io
 	int arm = 0;//doorbells until an error
 	u32 nsoft = 0, nbusy = 0, nfault = 0, njump = 0, nnop = 0, nseg = 0, nzd = 0, ncopy = 0;
 	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0, vi_band = 0;
+	u32 ver = GV_VERSION_RECORDS;//VERSION : a segment w/ the other kind of prims is a fault
 	u32 rev = 0, clk_ask = 0, clk_cur = 0, clk_sw = 0, nclkw = 0;//crl_board's CLK (BOARD_REV 2) : reads switching a while
 	double mhz = 0;
 	u32 wlo = 0, whi = 0, nwatch = 0;//ddr3 writes into [wlo , whi)
@@ -92,6 +93,8 @@ struct fk_io : clipper_io
 			else if (op == GV_OP_SEGMENT)
 			{
 				nseg++;
+				if (((h >> 16) & 0xFF) != (ver == GV_VERSION_COMPACT ? GV_SEG_COMPACT : 0u))
+					fault("a SEGMENT w/ prims this core doesn't take");
 				if (nw == 8 && w32(rptr + 28) >> 31)
 				{
 					zd = true;
@@ -110,6 +113,8 @@ struct fk_io : clipper_io
 		c += 4;
 		if (r == CLIPPER_ID)
 			return CLIPPER_ID_VAL;
+		if (r == CLIPPER_VERSION)
+			return ver;
 		if (r == CLIPPER_STATUS)
 		{
 			if (err)
@@ -422,15 +427,17 @@ static bool open_fake()
 	return gx_be_clipper.init();
 }
 
-static int t_fake()
+static int t_fake_v(u32 ver)
 {
-	fails = 0;
 	const char* io0 = gc_cfg.clipper_io;
 	bool fl0 = gx_be_failed;
 	fk_io* io = new fk_io;
 	F = io;
+	io->ver = ver;
 	bool ok = open_fake();
 	CHECK(ok);
+	//compact prims come from triangles only
+	CHECK((gx_be_clipper.pbegin != 0) == (ver == GV_VERSION_RECORDS));
 	if (!ok)
 	{
 		gx_be_clipper.term();
@@ -580,6 +587,27 @@ static int t_fake()
 	gx_be_failed = fl0;
 	F = 0;
 	delete io;
+	return fails;
+}
+
+//both kinds of core , from its VERSION ; another VERSION : the backend doesn't start
+static int t_fake()
+{
+	fails = 0;
+	t_fake_v(GV_VERSION_RECORDS);
+	t_fake_v(GV_VERSION_COMPACT);
+	const char* io0 = gc_cfg.clipper_io;
+	for (u32 v : { 0u, 3u })
+	{
+		F = new fk_io;
+		F->ver = v;
+		CHECK(!open_fake());
+		gx_be_clipper.term();
+		delete F;
+		F = 0;
+	}
+	gc_cfg.clipper_io = io0;
+	gx_clipper_sim_open = 0;
 	return fails;
 }
 UNIT_TEST(gx_clipper_fake, t_fake);
