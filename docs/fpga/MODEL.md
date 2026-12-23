@@ -202,7 +202,7 @@ All clocks are core clocks (default 100 MHz). These parameters are first guesses
 | (fixed) `isp_row_clk` | 1 | ISP clocks per pixel row of the prim's bbox inside the tile (32 lanes) |
 | (fixed) `cut_clk` | 1 | cutter clocks per span of a closed batch |
 | `--spanq` | 512 | span queue pixel credits |
-| `--tev-par` | 4 | TEV stages per clock; a quad takes ceil(stages / tev_par) clocks in the TEV |
+| `--tev-par` | 4 | TEV stages per clock; a quad takes ceil(stages / tev_par) clocks in the TEV. The RTL is 1 (`LANES` 4: a quad a stage a clock, RTL.md 6.7) |
 | (fixed) `tsp_pipe` | 8 | front end (attributes, addresses) to TEV latency |
 | (fixed) `pe_lat` | 6 | PE latency (the late-z drain waits for it) |
 | `--tex-kb`, `--tex-ways` | 32, 1 | texture cache, 32-byte lines (polly2 `main`: 32 KB direct-mapped) |

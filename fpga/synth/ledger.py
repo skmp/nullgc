@@ -70,17 +70,17 @@ def main():
 		o.append('- %s: %d of %d, %.1f%% (limit %d%%)' % (k.upper(), tot[k], DEV[k], 100.0 * tot[k] / DEV[k], LIM * 100))
 	o.append('- ALM with half an ALM an MLAB cell (the plain estimate): %d, %.1f%%' % (thalf, 100.0 * thalf / DEV['alm']))
 	o.append('')
-	# the quartus fits (RTL.md 9.4 , 9.5) : results/quartus_*.txt (quartus.sh --save) and de10.txt (the board's build.sh)
+	# the quartus fits (RTL.md 9.4 , 9.5) : results/quartus_*.txt (quartus.sh --save) and de10*.txt (the board's build.sh)
 	q = []
 	for f in sorted(os.listdir(os.path.join(here, 'results'))):
-		if not (f.startswith('quartus_') or f == 'de10.txt'):
+		if not (f.startswith('quartus_') or f.startswith('de10')):
 			continue
 		r = {}
 		for ln in open(os.path.join(here, 'results', f)):
 			k, _, v = ln.partition(':')
 			r.setdefault(k.strip(), v.strip())
 		fm = r.get('fmax', '')
-		if f == 'de10.txt':
+		if f.startswith('de10'):
 			fm = ' '.join(re.findall(r'u_pll\|\S+ ([\d.]+ MHz)', open(os.path.join(here, 'results', f)).read())[:1])
 		q.append('| %s | %s | %s | %s | %s | %s | %s |' % (f[:-4], r.get('top', r.get('clk', '-')), r.get('alm', '-').split(' (')[0],
 		         r.get('registers', '-'), r.get('m10k', '-').split(' (')[0], r.get('dsp', '-').split(' (')[0], fm or '-'))
@@ -88,7 +88,7 @@ def main():
 		o += ['## Quartus', '',
 		      'The Quartus fits (RTL.md 9.4 , 9.5): `quartus.sh --save` (every port a virtual pin , fmax from the slow',
 		      'models\' worst setup slack at 10 ns) and `de10` (the bitstream , build.sh : the core clock\'s fmax , slowest',
-		      'corner).', '',
+		      'corner; `de10_tev4`: w/ crl_tev at LANES 4).', '',
 		      '| Fit | Top / clock | ALM | Registers | M10K | DSP | fmax |', '|---|---|---|---|---|---|---|']
 		o += q
 		o.append('')

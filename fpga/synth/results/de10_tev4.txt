@@ -1,0 +1,23 @@
+crl_tev at LANES 4 (skmp/fpga-tev4): setup misses 100 MHz by 0.181 ns, not loaded on a board
+clk: 100.0 MHz , seed 1
+overclock: 140.000000 MHz (vco 700.000 MHz (50 * 14 / 1) , c 7 / 5 ; CLK_KHZ0 100000 , CLK_KHZ1 140000 ; not signed off)
+tools: Quartus 25.1std.0 Build 1129 10/21/2025 SC Lite Edition , sv2v v0.0.13
+alm: 34,987 / 41,910 ( 83 % )
+registers: 45472
+m10k: 376 / 553 ( 68 % )
+dsp: 20 / 112 ( 18 % )
+pins: 145 / 314 ( 46 % )
+plls: 3 / 6 ( 50 % )
+worst slack, all corners (ns): setup -0.181 , hold 0.081 , recovery  , removal 
+fmax (slowest corner per clock):
+  u_pll_aud|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 127.47 MHz
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 98.22 MHz
+  clk50_2 139.0 MHz
+  clk50_1 145.26 MHz
+  u_pll_hdmi|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 175.93 MHz
+critical warnings: 2 , latches: 0
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -3.039 hold 0.152 ; 7_slow_1100mv_0c setup -2.950 hold 0.081 ; MIN_fast_1100mv_100c setup 1.470 hold 0.136 ; MIN_fast_1100mv_0c setup 2.264 hold 0.105 ; 
+rbf: 4164196 bytes
+compile: 01:00:45
+alm by unit: tev 5105 (LANES 2 in de10.txt's fit: 3156)
+setup slack by unit, slow 100 C / slow 0 C (ns): u_cp 0.211 / 0.583 , u_isp_raster 0.484 / 0.209 , u_isp_hsr 0.708 / 0.925 , u_tsp_att 1.114 / 1.328 , u_tex_addr -0.181 / -0.092 , u_tex_l1 0.303 / 0.562 , u_tex_filt -0.017 / 0.211 , u_tev 0.504 / 0.805 , u_fog 1.212 / 1.012 , u_pe 0.383 / 0.352 , u_copy 0.005 / -0.046 , u_mem 0.989 / 1.165

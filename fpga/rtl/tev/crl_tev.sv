@@ -10,7 +10,7 @@
 //
 // How: a barrel of 4 contexts, each issuing one stage every 4 clocks, so one stage a clock for LANES pixels
 // (crl_tev_alu x LANES). LANES 4 (the default): a context is a quad, a quad of n stages takes n issue clocks. LANES 2
-// (about 1,400 ALMs less): a context is half a quad (pixels 0 1, then 2 3, both halves read the quad's texel
+// (about 1,900 ALMs less): a context is half a quad (pixels 0 1, then 2 3, both halves read the quad's texel
 // words), a quad takes 2n, the quad FIFO takes a quad every 2 clocks (a half a row), half 0's results wait for half 1
 // in t7. A stage is t0 issue, t1 stage words, t2 texel / colours / konst / swaps / bump, t3 register file and
 // operands, t4-t6 crl_tev_alu, t7 the register write (from registers: the write data's fanout to the MLAB copies is
