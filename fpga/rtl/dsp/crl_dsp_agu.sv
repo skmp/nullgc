@@ -1,5 +1,5 @@
 // crl_dsp_agu: ar, ix, wr, cr and the A stage's addresses. D: d_en w/ the instruction's uop, the step's constants are made
-// from ix and wr as they are now. A: two steps (ar[a0], ar3), an immediate, or a register for rn. g_*: R's move to
+// from ix and wr as they are now. A: two steps (ar[a0], ar3), an immediate to ar, or a register for rn. g_*: R's move to
 // a register, ra has it at once. ea0 = ar[a0] or the absolute address, ea3 = ar3, both live in A.
 module crl_dsp_agu
   import crl_dsp_pkg::*;
@@ -24,8 +24,10 @@ module crl_dsp_agu
   input  logic [15:0] g_d
 );
   logic [15:0] ar [4] /*verilator public_flat_rw*/;
-  logic [15:0] ix [4] /*verilator public_flat_rw*/;
-  logic [15:0] wr [4] /*verilator public_flat_rw*/;
+  // ix, wr: 3 copies {wr, n}, and ix3, wr3, which the step of ar3 uses
+  logic [15:0] ix3 /*verilator public_flat_rw*/, wr3 /*verilator public_flat_rw*/, ixi, wri, rx, xd;
+  logic [2:0]  rc, xa;
+  logic        xw;
   logic [7:0]  cr_q /*verilator public_flat_rw*/;
   assign cr = cr_q;
 
@@ -36,25 +38,20 @@ module crl_dsp_agu
     unique case (d.k0)
       S_INC: i0 = 16'h0;
       S_DEC: i0 = 16'hFFFF;
-      S_IX:  i0 = ix[d.i0];
-      S_SUB: i0 = ~ix[d.i0];
+      S_IX:  i0 = ixi;
+      S_SUB: i0 = ~ixi;
     endcase
-    i1 = d.k1 ? ix[3] : 16'h0;
+    i1 = d.k1 ? ix3 : 16'h0;
   end
-  crl_dsp_step u_s0 (.ix(i0), .wr(wr[d.a0]), .p_s(ds0), .p_t(dt0), .p_hot(dh0), .p_c(dc0),
+  crl_dsp_step u_s0 (.ix(i0), .wr(wri), .p_s(ds0), .p_t(dt0), .p_hot(dh0), .p_c(dc0),
     .s(s0), .c(c0), .t(t0), .hot(h0), .tc(tc0), .ar(a0), .nx(n0));
-  crl_dsp_step u_s1 (.ix(i1), .wr(wr[3]), .p_s(ds1), .p_t(dt1), .p_hot(dh1), .p_c(dc1),
+  crl_dsp_step u_s1 (.ix(i1), .wr(wr3), .p_s(ds1), .p_t(dt1), .p_hot(dh1), .p_c(dc1),
     .s(s1), .c(c1), .t(t1), .hot(h1), .tc(tc1), .ar(ar[3]), .nx(n1));
 
   assign a0  = ar[a.a0];
   assign ea0 = a.ear ? a0 : ab;
   assign ea3 = ar[3];
-  always_comb
-    unique case (a.sr[3:2])
-      2'd0: rf = ar[a.sr[1:0]];
-      2'd1: rf = ix[a.sr[1:0]];
-      default: rf = wr[a.sr[1:0]];
-    endcase
+  assign rf  = a.sr[3:2] == 2'd0 ? ar[a.sr[1:0]] : rx;
   assign ra = g_we && !g_dr[4] && g_dr[3:0] == a.sr[3:0] ? g_d : rf;
 
   // of each register by itself: this is late
@@ -69,6 +66,12 @@ module crl_dsp_agu
   logic iw, ew;
   assign iw = a_go && a.agw;
   assign ew = g_we && !g_dr[4];
+  assign xw = rst || (ew && (g_dr[3] ^ g_dr[2]));
+  assign xa = rst ? rc : {g_dr[3], g_dr[1:0]};
+  assign xd = rst ? {16{rc[2]}} : g_d;
+  crl_mlab #(.W(16), .D(8)) u_xi (.clk, .we(xw), .wa(xa), .wd(xd), .ra({1'b0, d.i0}), .rd(ixi));
+  crl_mlab #(.W(16), .D(8)) u_xw (.clk, .we(xw), .wa(xa), .wd(xd), .ra({1'b1, d.a0}), .rd(wri));
+  crl_mlab #(.W(16), .D(8)) u_xr (.clk, .we(xw), .wa(xa), .wd(xd), .ra({a.sr[3], a.sr[1:0]}), .rd(rx));
   always_ff @(posedge clk) begin
     if (d_en) begin
       s0  <= ds0;
@@ -85,23 +88,17 @@ module crl_dsp_agu
       fab <= d_abs[15:8] == 8'hFF;
     end
     for (int i = 0; i < 4; i++) begin
-      if (iw && a.dr == 5'(i)) ar[i] <= a_imm;
+      if (iw && a.dr[1:0] == 2'(i)) ar[i] <= a_imm;
       else if (ew && g_dr[3:0] == 4'(i)) ar[i] <= g_d;
       else if (a_go && a.s0 && a.a0 == 2'(i)) ar[i] <= n0;
       else if (a_go && a.s1 && i == 3) ar[i] <= n1;
-      if (iw && a.dr == 5'(4 + i)) ix[i] <= a_imm;
-      else if (ew && g_dr[3:0] == 4'(4 + i)) ix[i] <= g_d;
-      if (iw && a.dr == 5'(8 + i)) wr[i] <= a_imm;
-      else if (ew && g_dr[3:0] == 4'(8 + i)) wr[i] <= g_d;
     end
-    if (iw && a.dr[4]) cr_q <= a_imm[7:0];
-    else if (g_we && g_dr == 5'h12) cr_q <= g_d[7:0];
+    if (xw && xa == 3'd3) ix3 <= xd;
+    if (xw && xa == 3'd7) wr3 <= xd;
+    rc <= rst ? rc + 1'b1 : 3'd0;
+    if (g_we && g_dr == 5'h12) cr_q <= g_d[7:0];
     if (rst) begin
-      for (int i = 0; i < 4; i++) begin
-        ar[i] <= '0;
-        ix[i] <= '0;
-        wr[i] <= '1;
-      end
+      for (int i = 0; i < 4; i++) ar[i] <= '0;
       cr_q <= '1;
     end
   end

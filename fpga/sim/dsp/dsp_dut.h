@@ -358,17 +358,12 @@ struct dsp_dut
 	}
 	u16& dram(u32 a)
 	{
-#define BANK(b) (a & 1 ? P(u_mem__DOT__g_b__BRA__##b##__KET____DOT__u_l__DOT__mem)[a >> 1 & 511] : P(u_mem__DOT__g_b__BRA__##b##__KET____DOT__u_h__DOT__mem)[a >> 1 & 511])
-		switch (a >> 10 & 3)
-		{
-		case 0:
-			return BANK(0);
-		case 1:
-			return BANK(1);
-		case 2:
-			return BANK(2);
-		}
-		return BANK(3);
+		return a & 1 ? P(u_mem__DOT__u_p1__DOT__mem)[a >> 1 & 2047] : P(u_mem__DOT__u_p0__DOT__mem)[a >> 1 & 2047];
+	}
+	void dram_wr(u32 a, u16 d)
+	{
+		dram(a) = d;
+		(a & 1 ? P(u_mem__DOT__u_q1__DOT__mem)[a >> 1 & 2047] : P(u_mem__DOT__u_q0__DOT__mem)[a >> 1 & 2047]) = d;
 	}
 	u16& iram(u32 a)
 	{
@@ -395,8 +390,9 @@ struct dsp_dut
 		for (u32 i = 0; i < 4; i++)
 		{
 			P(u_agu__DOT__ar)[i] = s.ar[i];
-			P(u_agu__DOT__ix)[i] = s.ix[i];
-			P(u_agu__DOT__wr)[i] = s.wr[i];
+#define X(c) P(u_agu__DOT__u_##c##__DOT__mem)[i] = s.ix[i], P(u_agu__DOT__u_##c##__DOT__mem)[i + 4] = s.wr[i];
+			X(xi) X(xw) X(xr)
+#undef X
 			P(u_alu__DOT__ax)[i] = (u16)(i & 2 ? s.ax[i & 1] >> 16 : s.ax[i & 1]);
 			for (u32 k = 0; k < (i ? 4 : 8); k++)
 				ring(i, k) = s.stk[i][k];
@@ -404,6 +400,8 @@ struct dsp_dut
 #define X(i) P(u_seq__DOT__u_st##i##__DOT__t) = s.st[i], P(u_seq__DOT__u_st##i##__DOT__p) = s.pt[i], P(u_seq__DOT__u_st##i##__DOT__n) = s.sp[i];
 		ST_ALL(X)
 #undef X
+		P(u_agu__DOT__ix3) = s.ix[3];
+		P(u_agu__DOT__wr3) = s.wr[3];
 		P(u_agu__DOT__cr_q) = (u8)s.cr;
 		P(u_alu__DOT__ac)[0] = (u64)s.ac[0] & 0xFFFFFFFFFFull;
 		P(u_alu__DOT__ac)[1] = (u64)s.ac[1] & 0xFFFFFFFFFFull;
@@ -435,16 +433,18 @@ struct dsp_dut
 		ACC(u_c__DOT__qv) = 0;
 		for (u32 i = 0; i < 256; i++)
 			P(u_hw__DOT__u_sh__DOT__mem)[i] = i == 0xFD ? (u16)CPU_DSP.dmb : s.ifx[i];
-		P(u_hw__DOT__cm) = CPU_DSP.cmb;
+		P(u_hw__DOT__u_cc__DOT__mem)[0] = P(u_hw__DOT__u_cd__DOT__mem)[0] = (u16)(CPU_DSP.cmb >> 16);
+		P(u_hw__DOT__u_cc__DOT__mem)[1] = P(u_hw__DOT__u_cd__DOT__mem)[1] = (u16)CPU_DSP.cmb;
 		P(u_hw__DOT__c_v) = CPU_DSP.cmb_valid != 0;
-		P(u_hw__DOT__dmb) = CPU_DSP.dmb;
+		P(u_hw__DOT__u_dc__DOT__mem)[0] = (u16)(CPU_DSP.dmb >> 16);
+		P(u_hw__DOT__u_dc__DOT__mem)[1] = (u16)CPU_DSP.dmb;
 		P(u_hw__DOT__d_v) = CPU_DSP.dmb_valid != 0;
 		P(u_hw__DOT__di) = (CPU_DSP.csr & DSP_CSR_DSPINT) != 0;
 		if (mem)
 		{
 			for (u32 i = 0; i < 0x1000; i++)
 			{
-				dram(i) = dsp_dram[i];
+				dram_wr(i, dsp_dram[i]);
 				iram(i) = dsp_iram[i];
 			}
 		}
@@ -465,8 +465,8 @@ struct dsp_dut
 		for (u32 i = 0; i < 4; i++)
 		{
 			eq(NM("ar%u", i), s.ar[i], P(u_agu__DOT__ar)[i]);
-			eq(NM("ix%u", i), s.ix[i], P(u_agu__DOT__ix)[i]);
-			eq(NM("wr%u", i), s.wr[i], P(u_agu__DOT__wr)[i]);
+			eq(NM("ix%u", i), s.ix[i], P(u_agu__DOT__u_xr__DOT__mem)[i]);
+			eq(NM("wr%u", i), s.wr[i], P(u_agu__DOT__u_xr__DOT__mem)[i + 4]);
 			eq(NM("ax%u.%c", i & 1, i & 2 ? 'h' : 'l'), (u16)(i & 2 ? s.ax[i & 1] >> 16 : s.ax[i & 1]), P(u_alu__DOT__ax)[i]);
 			for (u32 k = 0; k < (i ? 4 : 8); k++)
 				eq(NM("stack %u word %u", i, k), s.stk[i][k], ring(i, k));
@@ -503,7 +503,7 @@ struct dsp_dut
 				continue;
 			eq(NM("register FF%02X", i), s.ifx[i], P(u_hw__DOT__u_sh__DOT__mem)[i]);
 		}
-		eq("mail out , low", CPU_DSP.dmb & 0xFFFF, P(u_hw__DOT__dmb) & 0xFFFF);
+		eq("mail out , low", CPU_DSP.dmb & 0xFFFF, P(u_hw__DOT__u_dc__DOT__mem)[1]);
 		eq("interrupt to the cpu", (CPU_DSP.csr & DSP_CSR_DSPINT) != 0, P(u_hw__DOT__di));
 		for (const std::vector<u16>* l : { &dut_wr, &ref_wr })
 			for (u16 a : *l)
@@ -545,6 +545,7 @@ struct dsp_dut
 	u16 cpu_r(u32 a)
 	{
 		v->h_a = a;
+		tick();
 		v->h_re = 1;
 		v->eval();
 		u16 d = v->h_q;

@@ -443,7 +443,7 @@ int dsp_vectors(dsp_dut& d, const char* name)
 		u16 q[48], p[4];
 		memcpy(q, res, sizeof(q));
 		for (u32 i = 0; i < 4; i++)
-			q[i] = d.P(u_agu__DOT__ar)[i], q[4 + i] = d.P(u_agu__DOT__ix)[i], q[8 + i] = d.P(u_agu__DOT__wr)[i];
+			q[i] = d.P(u_agu__DOT__ar)[i], q[4 + i] = d.P(u_agu__DOT__u_xr__DOT__mem)[i], q[8 + i] = d.P(u_agu__DOT__u_xr__DOT__mem)[i + 4];
 		for (u32 i = 0; i < 2; i++)
 		{
 			u64 a = d.P(u_alu__DOT__ac)[i];

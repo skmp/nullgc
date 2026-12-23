@@ -1,8 +1,8 @@
-// crl_dsp_mem: data memory: DRAM, 4 banks of 1K words (the hardware's), each 512 x 32 so that a DMA moves 32 bits a clock,
-// and the coefficient ROM, 2 banks of 1K. Two loads in the same 1K are one, at the first's address (docs/hw/DSP.md). A
+// crl_dsp_mem: data memory: DRAM, 4K words, even and odd ones apart so that a DMA moves 32 bits a clock, and the
+// coefficient ROM, 2K. Each is there twice, once for each load: M10Ks for the muxes of the hardware's 1K banks. Two loads in the same 1K are one, at the first's address (docs/hw/DSP.md). A
 // reads: the data is there in R. The store writes in E; loads that read in the clocks before that are forwarded: from w
 // (the store is in E while the load is in R) or from wq (it was a clock before). DMA goes through the stores' port when
-// there is no store in its bank; what it hasn't moved yet can't be touched (programs run behind a DMA, at the original's
+// there is no store; what it hasn't moved yet can't be touched (programs run behind a DMA, at the original's
 // speed: 32 bits a clock).
 module crl_dsp_mem (
   input  logic        clk,
@@ -32,11 +32,12 @@ module crl_dsp_mem (
   input  logic [15:0] e_sta,
   input  logic [15:0] w,
   input  logic [15:0] wq,
-  // a dma that isn't over: 32 bytes of DRAM each, from dp_a on, dp_n + 1 of them, its own still to come. a_dma: A's
-  // instruction touches one
+  // a dma that isn't over: what is still to come is in DRAM's blocks of 32 bytes dp_a to dp_e (dp_w: past the end of
+  // DRAM and round). a_dma: A's instruction touches one
   input  logic        dp_v,
   input  logic [7:0]  dp_a,
-  input  logic [7:0]  dp_n,
+  input  logic [7:0]  dp_e,
+  input  logic        dp_w,
   output logic        a_dma,
   // dma: a word pair, dm_q a clock after a read
   input  logic        dm_v,
@@ -60,68 +61,80 @@ module crl_dsp_mem (
 
   assign a_ioa = a_io0 ? l0[7:0] : ea3[7:0];
 
-  logic       u0, u3;
-  logic [7:0] o0, o3;
-  assign o0    = ea0[11:4] - dp_a;
-  assign o3    = ea3[11:4] - dp_a;
+  logic u0, u3, g0, g3, s0, s3;
+  assign g0    = ea0[11:4] >= dp_a;
+  assign g3    = ea3[11:4] >= dp_a;
+  assign s0    = ea0[11:4] <= dp_e;
+  assign s3    = ea3[11:4] <= dp_e;
   assign u0    = (ld0 && !lsw) || (st && !ssw);
   assign u3    = ld1 || (ld0 && lsw) || (st && ssw);
-  assign a_dma = dp_v && ((u0 && ea0[15:12] == 4'd0 && o0 <= dp_n) || (u3 && ea3[15:12] == 4'd0 && o3 <= dp_n));
+  assign a_dma = dp_v && ((u0 && ea0[15:12] == 4'd0 && (dp_w ? g0 || s0 : g0 && s0)) || (u3 && ea3[15:12] == 4'd0 && (dp_w ? g3 || s3 : g3 && s3)));
 
   // stores
   logic e_dram /*verilator public_flat_rd*/;
   assign e_dram = e_st && e_sta[15:12] == 4'd0;
-  assign dm_rdy = !(e_dram && e_sta[11:10] == dm_a[10:9]);
+  assign dm_rdy = !e_dram;
+  logic        we0, we1;
+  logic [10:0] wa;
+  logic [15:0] wh, wl, p0, p1, q0, q1, cp, cq;
+  assign we0 = e_dram ? !e_sta[0] : dm_v && dm_we;
+  assign we1 = e_dram ? e_sta[0] : dm_v && dm_we;
+  assign wa  = e_dram ? e_sta[11:1] : dm_a;
+  assign wh  = e_dram ? w : dm_d[31:16];
+  assign wl  = e_dram ? w : dm_d[15:0];
+  crl_dsp_dp #(.D(2048)) u_p0 (.clk, .we(we0), .wa, .wd(wh), .wq(dm_q[31:16]), .re(!r_hold), .ra(l0[11:1]), .rd(p0));
+  crl_dsp_dp #(.D(2048)) u_p1 (.clk, .we(we1), .wa, .wd(wl), .wq(dm_q[15:0]), .re(!r_hold), .ra(l0[11:1]), .rd(p1));
+  crl_dsp_ram #(.W(16), .D(2048)) u_q0 (.clk, .we(we0), .wa, .wd(wh), .re(!r_hold), .ra(ea3[11:1]), .rd(q0));
+  crl_dsp_ram #(.W(16), .D(2048)) u_q1 (.clk, .we(we1), .wa, .wd(wl), .re(!r_hold), .ra(ea3[11:1]), .rd(q1));
+  crl_dsp_ram #(.W(16), .D(2048)) u_cp (.clk, .we(cf_we), .wa(cf_a), .wd(cf_d), .re(!r_hold), .ra(l0[10:0]), .rd(cp));
+  crl_dsp_ram #(.W(16), .D(2048)) u_cq (.clk, .we(cf_we), .wa(cf_a), .wd(cf_d), .re(!r_hold), .ra(ea3[10:0]), .rd(cq));
 
-  logic [31:0] bq [4];
-  logic [31:0] dq [4];
-  logic [1:0]  dmb;
-  for (genvar b = 0; b < 4; b++) begin : g_b
-    logic        hit, dwe;
-    logic [8:0]  ra, wa;
-    assign ra  = ld0 && l0[15:12] == 4'd0 && l0[11:10] == 2'(b) ? l0[9:1] : ea3[9:1];
-    assign hit = e_dram && e_sta[11:10] == 2'(b);
-    assign dwe = dm_v && dm_we && dm_a[10:9] == 2'(b);
-    assign wa  = hit ? e_sta[9:1] : dm_a[8:0];
-    crl_dsp_dp #(.D(512)) u_h (.clk, .we(hit ? !e_sta[0] : dwe), .wa, .wd(hit ? w : dm_d[31:16]), .wq(dq[b][31:16]),
-      .re(!r_hold), .ra, .rd(bq[b][31:16]));
-    crl_dsp_dp #(.D(512)) u_l (.clk, .we(hit ? e_sta[0] : dwe), .wa, .wd(hit ? w : dm_d[15:0]), .wq(dq[b][15:0]),
-      .re(!r_hold), .ra, .rd(bq[b][15:0]));
-  end
-  always_ff @(posedge clk) dmb <= dm_a[10:9];
-  assign dm_q = dq[dmb];
-
-  logic [15:0] cq [2];
-  for (genvar b = 0; b < 2; b++) begin : g_c
-    crl_dsp_ram #(.W(16), .D(1024)) u_c (.clk, .we(cf_we && cf_a[10] == 1'(b)), .wa(cf_a[9:0]), .wd(cf_d), .re(!r_hold),
-      .ra(ld0 && l0[15:11] == 5'h02 && l0[10] == 1'(b) ? l0[9:0] : ea3[9:0]), .rd(cq[b]));
-  end
-
-  // R: where each load's word is
-  logic [2:0]  b0, b1;     // {half, bank}
-  logic        c0, c1, d0, d1, e0, e1, f0, f1, one, io1, io2;
+  // R: where each load's word is: memory (even, odd), the coefficients, a register; or a store's, or nowhere
+  typedef enum logic [1:0] { F_M, F_W, F_WQ, F_0 } fw_t;
+  function automatic logic [1:0] src(input logic [15:0] a);
+    return a[15:12] == 4'd0 ? {1'b0, a[0]} : a[15:11] == 5'h02 ? 2'd2 : 2'd3;
+  endfunction
+  logic [1:0]  s0q, s3q;
+  fw_t         f0, f3;
+  logic        one;
   logic [15:0] v0, v1;
   always_ff @(posedge clk)
     if (!r_hold) begin
-      b0    <= {l0[0], l0[11:10]};
-      b1    <= {ea3[0], ea3[11:10]};
-      d0    <= l0[15:12] == 4'd0;
-      d1    <= ea3[15:12] == 4'd0;
-      c0    <= l0[15:11] == 5'h02;
-      c1    <= ea3[15:11] == 5'h02;
-      io1   <= a_io0;
-      io2   <= a_io1;
+      s0q   <= src(l0);
+      s3q   <= src(ea3);
       r_ioa <= a_ioa;
       one   <= ea0[15:10] == ea3[15:10];
       // the store in R now is in E then, the one in E now in wq
-      e0    <= r_st && l0 == r_sta;
-      f0    <= e_st && l0 == e_sta;
-      e1    <= r_st && ea3 == r_sta;
-      f1    <= e_st && ea3 == e_sta;
+      if (l0[15:12] == 4'd0) f0 <= r_st && l0[11:0] == r_sta[11:0] && r_sta[15:12] == 4'd0 ? F_W : e_dram && l0[11:0] == e_sta[11:0] ? F_WQ : F_M;
+      else f0 <= l0[15:11] == 5'h02 || a_io0 ? F_M : F_0;
+      if (ea3[15:12] == 4'd0) f3 <= r_st && ea3[11:0] == r_sta[11:0] && r_sta[15:12] == 4'd0 ? F_W : e_dram && ea3[11:0] == e_sta[11:0] ? F_WQ : F_M;
+      else f3 <= ea3[15:11] == 5'h02 || a_io1 ? F_M : F_0;
       r_sta <= sa;
     end
-  assign v0 = d0 ? (b0[2] ? bq[b0[1:0]][15:0] : bq[b0[1:0]][31:16]) : c0 ? cq[b0[0]] : io1 ? io : 16'h0;
-  assign v1 = d1 ? (b1[2] ? bq[b1[1:0]][15:0] : bq[b1[1:0]][31:16]) : c1 ? cq[b1[0]] : io2 ? io : 16'h0;
-  assign m1 = d0 && e0 ? w : d0 && f0 ? wq : v0;
-  assign m2 = one ? m1 : d1 && e1 ? w : d1 && f1 ? wq : v1;
+  always_comb begin
+    unique case (s0q)
+      2'd0: v0 = p0;
+      2'd1: v0 = p1;
+      2'd2: v0 = cp;
+      2'd3: v0 = io;
+    endcase
+    unique case (s3q)
+      2'd0: v1 = q0;
+      2'd1: v1 = q1;
+      2'd2: v1 = cq;
+      2'd3: v1 = io;
+    endcase
+    unique case (f0)
+      F_M:  m1 = v0;
+      F_W:  m1 = w;
+      F_WQ: m1 = wq;
+      F_0:  m1 = 16'h0;
+    endcase
+    unique case (one ? f0 : f3)
+      F_M:  m2 = one ? v0 : v1;
+      F_W:  m2 = w;
+      F_WQ: m2 = wq;
+      F_0:  m2 = 16'h0;
+    endcase
+  end
 endmodule

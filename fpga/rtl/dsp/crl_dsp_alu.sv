@@ -68,8 +68,7 @@ module crl_dsp_alu
   logic [16:0] a, b;
   logic [17:0] ma, mb;
   logic [6:0]  n;
-  logic [5:0]  e_n;
-  logic        e_r, e_sxm, e_am;
+  logic        e_sxm;
   logic [15:0] rv;
   assign bx = ax[r.bx];
   always_comb begin
@@ -121,8 +120,6 @@ module crl_dsp_alu
       eb    <= rb;
       ma    <= am && r.mb != MB_M2 ? {a[16], a} : {a, 1'b0};
       mb    <= {b[16], b};
-      e_r   <= n[6];
-      e_n   <= n[6] ? -n[5:0] : n[5:0];
       e_sxm <= sxm;
     end
     if (rst) begin
@@ -162,7 +159,7 @@ module crl_dsp_alu
   // the low 2 bits carry cn into the sum
   assign s  = {2'b00, xv, {2{cn != 0}}} + {2'b00, yv ^ {40{yn}}, cn[1], cn != 0} + {2'b00, zv, cn[1], 1'b0};
   assign tie = s[17:2] == 16'h0;
-  crl_dsp_sh u_sh (.v(e.x[0] ? ac[1] : ac[0]), .r(e_r), .ar(e.ar), .n(e_n), .q(sh));
+  crl_dsp_sh u_sh (.clk, .en(r_go), .n, .v(e.x[0] ? ac[1] : ac[0]), .ar(e.ar), .q(sh));
   always_comb begin
     unique case (e.lg)
       L_AND: lg = xv[31:16] & (yv[31:16] ^ {16{yn}});

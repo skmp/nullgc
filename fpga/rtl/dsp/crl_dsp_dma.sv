@@ -17,7 +17,8 @@ module crl_dsp_dma (
   // DRAM that is still to be moved: crl_dsp_mem
   output logic        dp_v,
   output logic [7:0]  dp_a,
-  output logic [7:0]  dp_n,
+  output logic [7:0]  dp_e,
+  output logic        dp_w,
   // the DSP's memories, a pair of words; dm_q a clock after
   output logic        dm_v,
   input  logic        dm_rdy,
@@ -94,7 +95,6 @@ module crl_dsp_dma (
   always_ff @(posedge clk) begin
     if (s == M_S3 || s == M_S4 || s == M_NEXT || s == M_SUB || rv || (wr && rdy)) x <= x + xo + 1'b1;
     if (mv) at <= at + 1'b1;
-    dp_n <= left[13:11] != '0 ? 8'hFF : left[10:3] + 1'b1;
     if (mv) left <= left - 1'b1;
     p  <= pn;
     k  <= kn;
@@ -125,6 +125,7 @@ module crl_dsp_dma (
       M_S4: begin
         {im, dir} <= {su_q[1] || boot, su_q[0]};
         act <= !(su_q[1] || boot);
+        {dp_w, dp_e} <= {1'b0, at[10:3]} + {left[13:11] != '0, left[10:3]} + 9'd1;
         s   <= M_SET;
       end
       M_NEXT: begin

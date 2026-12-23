@@ -53,7 +53,7 @@ package crl_dsp_pkg;
     logic        lsw;   // the load is at ar3
     logic        st;
     logic        ssw;   // the store is at ar3
-    logic        agw;   // the immediate to register dr
+    logic        agw;   // the immediate to ar[dr]
     logic        agr;   // rn is register sr
     logic        ilr;   // reads instruction memory at ar[a0]
     // R

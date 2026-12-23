@@ -82,19 +82,20 @@ module crl_dsp
   assign g_we = r_go && r_u.we;
 
   // hardware registers. a read waits in A till the stores to them before it are done (all, when it is half of a pair). what
-  // comes after one that can raise an exception waits in D (xr: ACDRAW, ACDSAMP at the end; ACDRAW's write). behind a
+  // comes after one that can raise an exception waits in D (ACDRAW, ACDSAMP at the end; ACDRAW's write; late to know: a
+  // few others too). behind a
   // write that starts something (YN2, DSBL, ACDRAW) the next access waits
   logic        a_io0, a_io1, a_ios, a_ior /*verilator public_flat_rd*/, a_iow, a_raw, a_xr, r_xr, acc_end, w_ioq, r_ior /*verilator public_flat_rd*/, r_ios, r_sp, r_raw, e_ios, e_sp, e_raw, w_io, w_sp, w_raw, io_go, io_ok /*verilator public_flat_rd*/, io_bz;
   logic [7:0]  a_ioa, r_ioa, w_ioa;
-  logic        io_q, samp_ok, r_smp, m_busy, dp_v, a_dma;
-  logic [7:0]  dp_a, dp_n;
+  logic        io_q, samp_ok, r_smp, m_busy, dp_v, dp_w, a_dma;
+  logic [7:0]  dp_a, dp_e;
   logic [15:0] io_d /*verilator public_flat_rd*/, io_dq, samp;
   assign io_ok = io_q || samp_ok;
   assign io_d  = r_smp ? samp : io_dq;
   assign a_ior  = a_v && (a_io0 || a_io1);
   assign a_iow  = a_v && a_u.st && a_ios;
-  assign a_raw  = a_iow && sa[7:0] == 8'hD3;
-  assign a_xr   = a_ior && a_ioa[7:4] == 4'hD && (a_ioa[3:0] == 4'h3 || (a_ioa[3:0] == 4'hD && (acc_end || w_ioq)));
+  assign a_raw  = a_iow && sa[6] && sa[3:0] == 4'h3;
+  assign a_xr   = a_ior && (acc_end || w_ioq || a_ioa[3:0] == 4'h3);
   assign a_hold = r_hold || ((a_ior || a_iow) && r_v && r_ior) || (a_v && a_dma) || (a_iow && sa[3:0] == 4'hB && m_busy) || (a_ior && ((r_v && r_ios) || e_ios || w_io || io_bz || (a_u.ld1 && ((r_v && r_u.st) || (e_v && e_u.st))))) || (a_iow && ((r_v && r_sp) || e_sp || w_sp || io_bz));
   assign a_blk  = a_xr || a_raw || (r_v && r_xr) || r_raw || e_raw || w_raw;
   assign r_hold = r_v && ((r_ior && !io_ok) || (r_u.ilr && !il_ok));
@@ -158,7 +159,7 @@ module crl_dsp
     end
   end
 
-  crl_dsp_mem u_mem (.clk, .ld0(a_u.ld0), .ld1(a_u.ld1), .lsw(a_u.lsw), .ssw(a_u.ssw), .st(a_u.st), .dp_v, .dp_a, .dp_n, .a_dma, .ea0, .ea3, .ea0_io, .ea3_io, .r_hold, .m1, .m2, .io(io_d),
+  crl_dsp_mem u_mem (.clk, .ld0(a_u.ld0), .ld1(a_u.ld1), .lsw(a_u.lsw), .ssw(a_u.ssw), .st(a_u.st), .dp_v, .dp_a, .dp_e, .dp_w, .a_dma, .ea0, .ea3, .ea0_io, .ea3_io, .r_hold, .m1, .m2, .io(io_d),
     .a_io0, .a_io1, .a_ios, .sa, .a_ioa, .r_ioa, .r_sta, .r_st(r_v && r_u.st), .e_st(e_v && e_u.st), .e_sta, .w, .wq,
     .dm_v(dm_v && !dm_i), .dm_rdy(dm_rdyd), .dm_we, .dm_a, .dm_d, .dm_q(dm_qd), .cf_we(ld_we && ld_c), .cf_a(ld_a[10:0]), .cf_d(ld_d));
   assign dm_rdy = dm_i || dm_rdyd;
@@ -166,7 +167,7 @@ module crl_dsp
   crl_dsp_alu u_alu (.clk, .rst(c_rst), .r_go, .r(r_u), .r_a, .m1, .m2, .e_v, .e(e_u), .w, .wq, .rn, .sr_we, .sr_d, .sr, .p_sel, .p_q);
 
   crl_dsp_io #(.SETS(SETS), .GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_hw (.clk, .rst, .h_we, .h_re, .h_a, .h_d, .h_q, .h_irq, .c_rst, .c_boot, .c_run, .c_halt, .ie(sr[9]), .x_set,
-    .rd_go(io_go), .rd_n(a_ioa), .rd_a(r_ioa), .rd_ok(io_q), .rd_d(io_dq), .samp_ok, .samp, .acc_end, .w_v(w_io), .w_a(w_ioa), .w_d(wq), .busy(io_bz), .m_busy, .dp_v, .dp_a, .dp_n, .dm_v, .dm_rdy, .dm_we,
+    .rd_go(io_go), .rd_n(a_ioa), .rd_a(r_ioa), .rd_ok(io_q), .rd_d(io_dq), .samp_ok, .samp, .acc_end, .w_v(w_io), .w_a(w_ioa), .w_d(wq), .busy(io_bz), .m_busy, .dp_v, .dp_a, .dp_e, .dp_w, .dm_v, .dm_rdy, .dm_we,
     .dm_i, .dm_a, .dm_d, .dm_q(dm_iq ? dm_qi : dm_qd), .iv, .iv_rdy, .iv_a, .iv_n, .mem_a, .mem_n, .mem_rd, .mem_wr,
     .mem_wd, .mem_be, .mem_wait, .mem_rv, .mem_q);
 endmodule

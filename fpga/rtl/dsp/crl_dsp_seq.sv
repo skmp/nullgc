@@ -130,13 +130,14 @@ module crl_dsp_seq
   assign h_p  = (a_v && (a.mul || (a.we && a.dr[4:2] == 3'b101))) || (pd.prd && ((r_v && (r.mul || (r.we && r.dr[4:2] == 3'b101))) ||
                 (e_v && (e.mul || (e.we && e.dr[4:2] == 3'b101)))));
   assign pcn  = ir_pc + (seq2 ? 16'd2 : 16'd1);
+  // for fin's clock
+  assign skip = pd.k == K_IF ? !tk : (pd.k == K_LOOP || pd.k == K_LOOPI) && bn;
   assign seq2 = pd.two || skip;
   assign sbm  = 16'h0040 << ir[2:0];
   always_comb begin
     fin   = 1'b0;
     iss   = 1'b0;
     jmp   = 1'b0;
-    skip  = 1'b0;
     ph_n  = ph;
     d     = u;
     push  = '0;
@@ -154,7 +155,7 @@ module crl_dsp_seq
     if (ok)
       unique case (pd.k)
         K_OP: if (!hz) begin iss = 1'b1; fin = 1'b1; end
-        K_IF: if (!(pd.cc && h_fl) && (tk || q_v)) begin fin = 1'b1; skip = !tk; end
+        K_IF: if (!(pd.cc && h_fl) && (tk || q_v)) fin = 1'b1;
         K_J, K_CALL: if (!(pd.cc && h_fl) && q2) begin
           fin = 1'b1;
           jmp = tk;
@@ -205,7 +206,6 @@ module crl_dsp_seq
           end else if (dr3 || pd.k == K_LOOPI || pd.k == K_BLOOPI) begin
             if (isb ? q2 : (q_v || !bn)) begin
               fin = 1'b1;
-              skip = !isb && bn;
               if (isb && !bn) begin
                 push[0] = 1'b1;
                 push[2] = 1'b1;

@@ -448,7 +448,7 @@ module crl_dsp_dec
       if (r_d[4:2] == 3'b110 && !(mv_s && u.wac)) begin
         u.xw1 = 1'b1;
         u.xd1 = r_d[1:0];
-      end else if (op[15:5] == 11'h004 && ((!r_d[4] && r_d[3:2] != 2'd3) || r_d == 5'h12)) u.agw = 1'b1;
+      end else if (op[15:5] == 11'h004 && r_d[4:2] == 3'd0) u.agw = 1'b1;
       else u.we = 1'b1;
     end
   end

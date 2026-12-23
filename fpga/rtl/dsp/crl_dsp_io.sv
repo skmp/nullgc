@@ -15,7 +15,7 @@ module crl_dsp_io #(
   input  logic        h_re,
   input  logic [2:0]  h_a,
   input  logic [15:0] h_d,
-  output logic [15:0] h_q,      // combinational
+  output logic [15:0] h_q,      // h_a's, a clock later
   output logic        h_irq,    // the DSP's interrupt, enabled
   // the core
   output logic        c_rst,
@@ -40,7 +40,8 @@ module crl_dsp_io #(
   output logic        m_busy,  // a DMA
   output logic        dp_v,
   output logic [7:0]  dp_a,
-  output logic [7:0]  dp_n,
+  output logic [7:0]  dp_e,
+  output logic        dp_w,
   // data and instruction memory, a pair of words
   output logic        dm_v,
   input  logic        dm_rdy,
@@ -67,7 +68,13 @@ module crl_dsp_io #(
 );
   // CPU side
   logic        c_v /*verilator public_flat_rw*/, d_v /*verilator public_flat_rw*/, hlt /*verilator public_flat_rw*/, bootrom, di /*verilator public_flat_rw*/, dimsk, res, hw_csr;
-  logic [31:0] cm /*verilator public_flat_rw*/, dmb /*verilator public_flat_rw*/;
+  // the mails: the CPU's w/ a copy for each reader, the DSP's
+  logic [15:0] cq, cd, dq;
+  logic [2:0]  hq;
+  crl_dsp_ram #(.W(16), .D(256)) u_cc (.clk, .we(h_we && h_a[2:1] == 2'd0), .wa({7'h0, h_a[0]}), .wd(h_d), .re(1'b1), .ra({7'h0, h_a[0]}), .rd(cq));
+  crl_dsp_ram #(.W(16), .D(256)) u_cd (.clk, .we(h_we && h_a[2:1] == 2'd0), .wa({7'h0, h_a[0]}), .wd(h_d), .re(1'b1), .ra({7'h0, rd_n[0]}), .rd(cd));
+  crl_dsp_ram #(.W(16), .D(256)) u_dc (.clk, .we(w_v && w_a[7:1] == 7'h7E), .wa({7'h0, w_a[0]}), .wd(w_d), .re(1'b1), .ra({7'h0, h_a[0]}), .rd(dq));
+  always_ff @(posedge clk) hq <= h_a;
   logic        take;
   typedef enum logic [2:0] { B_WAIT, B_CLR, B_HALT, B_DMA, B_DMAW, B_RUN } b_t;
   b_t          bs /*verilator public_flat_rw*/;
@@ -76,11 +83,11 @@ module crl_dsp_io #(
   assign res    = hw_csr && h_d[0];
   assign h_irq  = di && dimsk;
   always_comb
-    unique case (h_a)
-      3'd0: h_q = {c_v, cm[30:16]};
-      3'd1: h_q = cm[15:0];
-      3'd2: h_q = {d_v, dmb[30:16]};
-      3'd3: h_q = dmb[15:0];
+    unique case (hq)
+      3'd0: h_q = {c_v, cq[14:0]};
+      3'd1: h_q = cq;
+      3'd2: h_q = {d_v, dq[14:0]};
+      3'd3: h_q = dq;
       default: h_q = {4'h0, bootrom, 2'b00, dimsk, di, 4'h0, hlt, 1'b0, bs == B_WAIT || bs == B_CLR};
     endcase
   assign c_rst  = bs != B_RUN;
@@ -131,8 +138,8 @@ module crl_dsp_io #(
         8'hDB: rd_d <= y1;
         8'hDC: rd_d <= y2;
         8'hFC: rd_d <= {d_v, s_q[14:0]};
-        8'hFE: rd_d <= {c_v, cm[30:16]};
-        8'hFF: rd_d <= cm[15:0];
+        8'hFE: rd_d <= {c_v, cd[14:0]};
+        8'hFF: rd_d <= cd;
         default: rd_d <= s_q;
       endcase
     if (rst) begin
@@ -156,18 +163,14 @@ module crl_dsp_io #(
   assign m_boot = bs == B_DMA || bs == B_DMAW;
   assign busy   = a_busy || m_re || start;
   crl_dsp_dma u_dma (.clk, .rst, .go(start || bs == B_DMA), .boot(m_boot), .len(m_boot ? 14'd256 : w_d[15:2]), .su(m_re), .su_a(m_a), .su_q(s_q),
-    .busy(m_busy), .dp_v, .dp_a, .dp_n, .dm_v, .dm_rdy, .dm_we, .dm_i, .dm_a, .dm_d, .dm_q, .aw(ar_v), .aw_a(ar_a[1:0]), .aw_d(ar_d), .aw_rdy(ar_rdy), .rd(d_rd),
+    .busy(m_busy), .dp_v, .dp_a, .dp_e, .dp_w, .dm_v, .dm_rdy, .dm_we, .dm_i, .dm_a, .dm_d, .dm_q, .aw(ar_v), .aw_a(ar_a[1:0]), .aw_d(ar_d), .aw_rdy(ar_rdy), .rd(d_rd),
     .wr(d_wr), .ar(d_ar), .rdy(d_rdy), .a(d_a), .n(d_n), .wd(mem_wd), .be(mem_be), .rv(d_rv), .rq(mem_q), .last(d_last));
   crl_dsp_port #(.GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_port (.clk, .rst, .d_rd, .d_wr, .d_ar, .d_rdy, .d_a, .d_aa(ar_a[22:2]), .d_n,
     .d_last, .d_rv, .c_rd, .c_rdy, .c_a, .c_rv, .mem_a, .mem_n, .mem_rd, .mem_wr, .mem_wait, .mem_rv);
 
   always_ff @(posedge clk) begin
-    if (h_we && h_a == 3'd0) cm[31:16] <= h_d;
-    if (h_we && h_a == 3'd1) cm[15:0] <= h_d;
     if (h_we && h_a == 3'd1) c_v <= 1'b1;
     else if (take) c_v <= 1'b0;
-    if (w_v && w_a == 8'hFC) dmb[31:16] <= w_d;
-    if (w_v && w_a == 8'hFD) dmb[15:0] <= w_d;
     if (w_v && w_a == 8'hFD) d_v <= 1'b1;
     else if (h_re && h_a == 3'd3) d_v <= 1'b0;
     if (c_halt) hlt <= 1'b1;
@@ -195,8 +198,6 @@ module crl_dsp_io #(
     end
     if (rst) begin
       bs      <= B_WAIT;
-      cm      <= '0;
-      dmb     <= '0;
       c_v     <= 1'b0;
       d_v     <= 1'b0;
       di      <= 1'b0;

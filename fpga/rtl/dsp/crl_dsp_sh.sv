@@ -1,25 +1,43 @@
-// crl_dsp_sh: the 40 bit shifter: left, or right w/ zeros or the sign, by 0..63. A right shift w/ the bits turned around
-// for left.
+// crl_dsp_sh: the 40 bit shifter: left by n, or right by -n w/ zeros or the sign (n 7 bits, signed). Two DSP blocks: v
+// times 2^k's low part, k = n, or 40 + n and the upper half of 80 bits; the rest of k picks 40 bits of the product. n is
+// taken in R (en), v and q are E's.
 module crl_dsp_sh (
+  input  logic        clk,
+  input  logic        en,
+  input  logic [6:0]  n,
   input  logic [39:0] v,
-  input  logic        r,
   input  logic        ar,
-  input  logic [5:0]  n,
   output logic [39:0] q
 );
-  logic        f;
-  logic [39:0] i, a, b, c;
-  assign f = r && ar && v[39];
-  always_comb begin
-    for (int k = 0; k < 40; k++) i[k] = r ? v[k] : v[39-k];
-    a = 40'({{3{f}}, i} >> n[1:0]);
-    b = 40'({{12{f}}, a} >> {n[3:2], 2'b00});
-    unique case (n[5:4])
-      2'd0: c = b;
-      2'd1: c = {{16{f}}, b[39:16]};
-      2'd2: c = {{32{f}}, b[39:32]};
-      2'd3: c = {40{f}};
+  logic [5:0]  k;
+  logic        big;
+  logic        r;
+  logic [1:0]  c;
+  logic [15:0] m;
+  assign k   = {n[5:3] + (n[6] ? 3'd5 : 3'd0), n[2:0]};
+  assign big = k[5] && (k[4] || (k[3] && (k[2:0] != 3'd0 || !n[6])));
+  always_ff @(posedge clk)
+    if (en) begin
+      r <= n[6];
+      c <= big ? 2'd0 : k[5:4];
+      m <= big ? {15'h0, n[6]} : 16'h1 << k[3:0];
+    end
+
+  logic               s;
+  logic [39:0]        lo;
+  logic signed [33:0] hi;
+  logic [79:0]        p;
+  assign s  = r && ar && v[39];
+  assign lo = v[23:0] * m;
+  assign hi = $signed({s, v[39:24]}) * $signed({1'b0, m});
+  assign p  = {{23{hi[32]}}, hi[32:16], lo[39:24] | hi[15:0], lo[23:0]};
+  always_comb
+    unique case ({r, c})
+      3'b000, 3'b011: q = p[39:0];
+      3'b001:         q = {p[23:0], 16'h0};
+      3'b010:         q = {p[7:0], 32'h0};
+      3'b100, 3'b111: q = p[79:40];
+      3'b101:         q = p[63:24];
+      3'b110:         q = p[47:8];
     endcase
-    for (int k = 0; k < 40; k++) q[k] = r ? c[k] : c[39-k];
-  end
 endmodule

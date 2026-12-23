@@ -94,6 +94,7 @@ nice -n 10 "$sv2v" -DSYNTHESIS $abs > dut.v
 	echo "set_global_assignment -name MLAB_ADD_TIMING_CONSTRAINTS_FOR_MIXED_PORT_FEED_THROUGH_MODE_SETTING_DONT_CARE ON"
 	echo "set_instance_assignment -name VIRTUAL_PIN ON -to *"
 	echo "set_instance_assignment -name VIRTUAL_PIN OFF -to clk"
+	[ $dsp = 1 ] && echo "set_instance_assignment -name VIRTUAL_PIN OFF -to h_clk"
 	[ $dsp = 1 ] && echo "set_global_assignment -name OPTIMIZATION_TECHNIQUE ${NGC_DSP_OPT:-AREA}"
 	if [ $board = 1 ]; then
 		echo "set_parameter -name SYNTH_1CLK 1"
@@ -103,6 +104,14 @@ nice -n 10 "$sv2v" -DSYNTHESIS $abs > dut.v
 period=10
 [ $dsp = 1 ] && period=11.111
 echo "create_clock -period $period [get_ports clk]" > q.sdc
+#the cpu side's clock : the crossing's registers have a clock to settle
+[ $dsp = 1 ] && cat >> q.sdc << 'EOF'
+create_clock -name h_clk -period 10 [get_ports h_clk]
+set_max_delay -from [get_clocks h_clk] -to [get_clocks clk] 10
+set_max_delay -from [get_clocks clk] -to [get_clocks h_clk] 10
+set_min_delay -from [get_clocks h_clk] -to [get_clocks clk] -10
+set_min_delay -from [get_clocks clk] -to [get_clocks h_clk] -10
+EOF
 nice -n 10 "$qsh" --flow compile q > q.log 2>&1 || { tail -20 q.log >&2; echo "quartus.sh: the compile failed ($out/q.log)" >&2; exit 1; }
 }
 #each unit's worst setup slack (the paths that end in it ; quartus_sta's default model) and the 100 worst paths
@@ -128,7 +137,7 @@ v() { sed -n "s/^$1 : //p" $fs | head -1; }
 alm=$(v 'Logic utilization (in ALMs)')
 vp=$(sed -n 's/^ *\* ALMs containing virtual pins : //p' $fs | head -1)
 slack=$(awk '/^Type *: Slow .* Setup/ { s = 1; next } s && /^Slack/ { print $3; s = 0 }' q.sta.summary | sort -g | head -1)
-period=$(sed -n 's/^create_clock -period \([0-9.]*\).*/\1/p' q.sdc)
+period=$(sed -n 's/^create_clock -period \([0-9.]*\) .*/\1/p' q.sdc)
 fmax=$(awk -v s="$slack" -v p="$period" 'BEGIN { printf "%.1f", 1000 / (p - s) }')
 {
 	echo "key: $key"

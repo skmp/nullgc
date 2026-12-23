@@ -22,14 +22,12 @@ static std::vector<u16> asm_(const char* src)
 
 static bool wait(dsp_dut& d, u32 a, u16 mask, u16 v, u32 n = 20000)
 {
-	d.v->h_a = a;
 	for (; n; n--)
 	{
-		d.v->eval();
-		if ((d.v->h_q & mask) == v)
-			return true;
-		d.tick();
 		d.v->h_a = a;
+		d.tick();
+		if ((d.v->eval(), d.v->h_q & mask) == v)
+			return true;
 	}
 	d.fail("the cpu waits forever", v, d.v->h_q);
 	return false;

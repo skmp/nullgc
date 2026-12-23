@@ -1,23 +1,31 @@
-// crl_dsp_fit: crl_dsp w/ a register at every port, for a fit of the unit alone (quartus.sh --dsp): the paths from and to
-// its ports count. Not a working unit: the handshakes are a clock late.
+// crl_dsp_fit: crl_dsp_top w/ a register at every port, for a fit of the unit alone (quartus.sh --dsp): the paths from and
+// to its ports count. Not a working unit: the handshakes are a clock late.
 module crl_dsp_fit (
   input  logic         clk,
+  input  logic         h_clk,
   input  logic         rst,
-  input  logic [120:0] i,
-  output logic [121:0] o
+  input  logic         h_rst,
+  input  logic [37:0]  h,
+  output logic [17:0]  ho,
+  input  logic [65:0]  i,
+  output logic [110:0] o
 );
-  logic         r;
-  logic [120:0] ir;
-  logic [121:0] od;
+  logic         r, hr;
+  logic [37:0]  hi;
+  logic [17:0]  hd;
+  logic [65:0]  ir;
+  logic [110:0] od;
+  always_ff @(posedge h_clk) begin
+    hr <= h_rst;
+    hi <= h;
+    ho <= hd;
+  end
   always_ff @(posedge clk) begin
     r  <= rst;
     ir <= i;
     o  <= od;
   end
-  crl_dsp u_dsp (.clk, .rst(r),
-    .h_we(ir[0]), .h_re(ir[1]), .h_a(ir[4:2]), .h_d(ir[20:5]), .ld_we(ir[21]), .ld_c(ir[22]), .ld_a(ir[34:23]), .ld_d(ir[50:35]),
-    .mm_rdy(ir[51]), .mm_wrdy(ir[52]), .mm_rv(ir[53]), .mm_rd(ir[85:54]), .ar_inv(ir[86]), .ar_rdy(ir[87]), .ar_rv(ir[88]),
-    .ar_q(ir[120:89]),
-    .h_q(od[15:0]), .h_irq(od[16]), .mm_v(od[17]), .mm_we(od[18]), .mm_a(od[42:19]), .mm_n(od[46:43]), .mm_wv(od[47]), .mm_wd(od[79:48]),
-    .mm_rrdy(od[80]), .ar_v(od[81]), .ar_we(od[82]), .ar_a(od[105:83]), .ar_d(od[121:106]));
+  crl_dsp_top u_dsp (.h_clk, .h_rst(hr), .h_v(hi[0]), .h_we(hi[1]), .h_a(hi[5:2]), .h_d(hi[37:6]), .h_ack(hd[0]), .h_irq(hd[1]), .h_q(hd[17:2]),
+    .clk, .rst(r), .mem_wait(ir[0]), .mem_rv(ir[1]), .mem_q(ir[65:2]), .mem_a(od[28:0]), .mem_n(od[36:29]), .mem_rd(od[37]),
+    .mem_wr(od[38]), .mem_wd(od[102:39]), .mem_be(od[110:103]));
 endmodule
