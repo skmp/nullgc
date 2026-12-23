@@ -174,12 +174,15 @@ static double plc(const gx_plc* a, const gx_prim* p, int32_t x, int32_t y)
 }
 static const char* record_near(const gx_prim* p, const gx_prim* q)
 {
-	if ((p->flags & 0xFFFF) != (q->flags & 0xFFFF))
+	//(GX_PF_TC0 : the scalar way sees that a texcoord is 0 at all 3 vertices , the xf only what its registers say)
+	if ((p->flags ^ q->flags) & 0xFF)
 		return "the counts";
 	int32_t x, y;
 	if (!cover(p, &x, &y))
 		return 0;
-	if (top(&nr.z, fabs(pl(&p->z, p, x, y) - pl(&q->z, q, x, y))) > 64)
+	//(a sliver : what the vertices' z are off by , over its little area)
+	const double zs = (fabs((double)gx_s64(p->z.sx)) + fabs((double)gx_s64(p->z.sy))) * 24 / 32768;
+	if (top(&nr.z, fabs(pl(&p->z, p, x, y) - pl(&q->z, q, x, y))) > 64 + zs * 1e-3)
 		return "z";
 	const uint32_t nc = p->flags >> GX_PF_NCOL_SH & 3, nt = p->flags & GX_PF_NTEX;
 	for (uint32_t c = 0; c < nc * 4; c++)
@@ -187,6 +190,14 @@ static const char* record_near(const gx_prim* p, const gx_prim* q)
 			return "a color";
 	for (uint32_t i = 0; i < nt; i++)
 	{
+		const uint32_t z0 = p->flags >> i & GX_PF_TC0, z1 = q->flags >> i & GX_PF_TC0;
+		if (z0 | z1)
+		{
+			const gx_prim* o = z0 ? q : p;
+			if (!(z0 && z1) && (fabs(pl(&o->t[i][0], o, x, y)) >= 1 || fabs(pl(&o->t[i][1], o, x, y)) >= 1))
+				return "a texcoord of 0";
+			continue;
+		}
 		double a = pl(&p->t[i][2], p, x, y), b = pl(&q->t[i][2], q, x, y);
 		if (fabs(a) < 65536 || fabs(b) < 65536)
 			continue;
