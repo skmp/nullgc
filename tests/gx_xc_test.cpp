@@ -161,8 +161,17 @@ static void q_chunk(gx_csink* s, gx_tlist* l)
 	l->e = l->p + 15;
 }
 static suc_draw q_d;
+//the counts of a draw are genmode's , not what the xf says they are
+static u32 cnt_bad;
+static void cnt_look(u32 cnt)
+{
+	const u32 g = gx_bp.bp[BP_GENMODE], t = g & 15, c = g >> 4 & 7;
+	if (cnt != ((t < 8 ? t : 8) | (c < 2 ? c : 2) << 4) && !cnt_bad++)
+		printf("gx_xc : counts %02X , genmode %06X\n", cnt, g);
+}
 static gx_csink* q_begin(const gx_snap*, u32 cnt, u32 flags)
 {
+	cnt_look(cnt);
 	const suc_draw d = { cnt >> 4, cnt & 15, flags, 0, 0 };
 	q.begins++;
 	//(others' prims in between)
@@ -268,6 +277,7 @@ static void e_closed(const u16*, const u8*, u32)
 static const crl_sink e_sink = { e_seginfo, e_ddr, e_cmd, e_closed, 0, 0, e_map, e_mapped };
 static gx_csink* e_begin(const gx_snap* st, u32 cnt, u32 flags)
 {
+	cnt_look(cnt);
 	q_d = { cnt >> 4, cnt & 15, flags, (s32)(st->bp[BP_SCISSOR_OFS] & 0x3FF) * 2, (s32)(st->bp[BP_SCISSOR_OFS] >> 10 & 0x3FF) * 2 };
 	q.vw = suc_vwords(&q_d);
 	return crl_enc_cbegin(st, cnt, flags, 0);
@@ -890,7 +900,11 @@ static void small(u32 k, bool easy, attr a[13], u32* lo, u32* hi, u32 vat[3])
 		                             << 18);
 		break;
 	case 18:
-		gxt_bp(BP_GENMODE, (gx_bp.bp[BP_GENMODE] & ~(3u << 14)) | fn(4) << 14);
+		//the cull mode , or the counts alone (the xf's stay)
+		if (c)
+			gxt_bp(BP_GENMODE, (gx_bp.bp[BP_GENMODE] & ~(3u << 14)) | fn(4) << 14);
+		else
+			gxt_bp(BP_GENMODE, (gx_bp.bp[BP_GENMODE] & ~0x7Fu) | fn(9) | fn(3) << 4);
 		break;
 	case 19:
 		gxt_bp(BP_SCISSOR_TL, (342 + fn(100)) | (342 + fn(100)) << 12);
@@ -971,6 +985,8 @@ static void t_small(gx_backend* be)
 //long draws through crl_enc_cbegin w/ small arenas : segments end in the middle , by words or by chunks
 static void t_enc(gx_backend* be)
 {
+	//(its limits are by this sequence , whatever ran before)
+	rs_ = 0x1234567;
 	real = true;
 	crl_enc_init(&e_sink, true);
 	for (u32 n = 0; n < 60; n++)
@@ -1021,6 +1037,7 @@ static void t_enc(gx_backend* be)
 	CHECK_EQ(e.bad, 0);
 	CHECK(e.split - e.csplit > 100);
 	CHECK(e.csplit > 10);
+	CHECK_EQ(cnt_bad, 0);
 }
 
 static int gx_xc_tests()
