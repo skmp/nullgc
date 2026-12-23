@@ -1590,12 +1590,14 @@ enum
 	X_FLAGS,
 	X_PALIGN,
 	X_VTX,
+	X_VTXST,
 	X_N
 };
 static const char* x_name[X_N] = { "none", "tile 340", "tile twice", "chunk misaligned", "n 0", "next pointer 0",
                                    "prim past PRIM_SIZE", "ncol 3", "ntex 9", "bbox misses the tile", "header past STATE_SIZE",
                                    "group address byte", "group past STATE_SIZE", "PRIM_BASE misaligned", "ntiles 0",
-                                   "SEGMENT flags", "prim not on 4 words", "vertex past PRIM_SIZE" };
+                                   "SEGMENT flags", "prim not on 4 words", "vertex past PRIM_SIZE",
+                                   "vertex past PRIM_SIZE and a bad state" };
 struct gprim
 {
 	u32 ref, x0, y0, x1, y1;
@@ -1690,6 +1692,11 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		put32(SB + su * 32 + 28, dw[1]);
 		su++;
 	}
+	//a prim w/ a bad vertex and a bad state (the vertex's error is the one) ; x_rep's bit 0 : a good prim of that state
+	//before it (the state's)
+	u32 bst = su;
+	if (brk == X_VTXST)
+		su += 1 + GV_TEVC_WORDS / 8;
 	u32 ssize = su * 32 + (R.pct(50) ? 0 : R.u32n(64));
 	//a group past STATE_SIZE whose words are good (only the bound catches it) : a copy of a tex group after the arena ,
 	//or a good one's pointer w/ a bit 23-31 set (x_rep's bit 0)
@@ -1836,11 +1843,26 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 	u32 psize = cur * 4 + (R.pct(50) ? 0 : R.u32n(32));
 	if (brk == X_PSIZE)
 		psize = lp * 4 + 12, x_ref = lp;
-	if (brk == X_VTX || (brk == X_NONE && R.pct(30)))
+	if (brk == X_VTX || brk == X_VTXST || (brk == X_NONE && R.pct(30)))
 	{
 		//the last prim's last vertex ends at PRIM_SIZE ; or a word past it
 		u32 v, o[2] = { D->r32(PB + (lp + 2) * 4) & 0x1FFFFF, 0 };
 		o[1] = (u32)((D->r32(PB + (lp + 2) * 4) | (u64)D->r32(PB + (lp + 3) * 4) << 32) >> 21) & 0x1FFFFF;
+		if (brk == X_VTXST)
+		{
+			//the good prim : the last one's copy , both of the new header
+			u32 a = PB + (lp + 1) * 4;
+			put32(a, (D->r32(a) & ~0x7FFF00u) | bst << 8);
+			u32 gp0 = cur = (cur + 3) & ~3u;
+			for (u32 k = 0; k < 4; k++)
+				put32(PB + (cur + k) * 4, D->r32(PB + (lp + k) * 4));
+			cur += 4;
+			for (std::vector<u32>& l : refs)
+				if (x_rep & 1)
+					for (size_t k = 0; k < l.size(); k++)
+						if (l[k] == lp)
+							l.insert(l.begin() + (long)k++, gp0);
+		}
 		for (;;)
 		{
 			v = vput(lh);
@@ -1853,9 +1875,17 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		q |= (u64)v << 42;
 		put32(PB + (lp + 2) * 4, (u32)q);
 		put32(PB + (lp + 3) * 4, (u32)(q >> 32));
-		psize = cur * 4 - (brk == X_VTX ? 4 : 0);
+		psize = cur * 4 - (brk == X_VTX || brk == X_VTXST ? 4 : 0);
 		if (brk == X_VTX)
 			x_ref = lp;
+		if (brk == X_VTXST)
+		{
+			u32 h = SB + hst[lh] * 32;
+			for (u32 i = 0; i < 8; i++)
+				put32(SB + bst * 32 + i * 4, i == 3 ? bst + 1 : D->r32(h + i * 4) + (i == 6));//ntex 1 : the good prim doesn't wait for the load
+			for (u32 i = 0; i < GV_TEVC_WORDS; i++)
+				put32(SB + (bst + 1) * 32 + i * 4, D->r32(SB + (D->r32(h + 12) & 0x7FFFFF) * 32 + i * 4) ^ (i == 40 ? 0x01000000 : 0));
+		}
 	}
 	//chunks , the table
 	u32 ca = CH;
@@ -2131,7 +2161,7 @@ static int directed_t()
 				fail("SEGMENT , %s : error 0x%02X (ERR_INFO %X , ERR_DATA %08X) , model 0x%02X (%s)", x_name[b], c, ei, reg_rd(R_EDATA), ec,
 				     MX->errs);
 			mdl_term(MX);
-			if ((b != X_GPTR && b != X_VTX) || rep)//both kinds
+			if ((b != X_GPTR && b != X_VTX && b != X_VTXST) || rep)//both kinds
 				break;
 		}
 	}

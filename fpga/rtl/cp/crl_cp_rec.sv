@@ -10,8 +10,8 @@
 // header goes to the resolver before its job and waits, the header's entry then keeps the answer.
 // Checks (error 0x04, ERR_DATA the ref): the prim not on 4 words or past PRIM_SIZE, the tile outside its bbox tiles,
 // ncol > 2, ntex > 8, a vertex past PRIM_SIZE. All before the job: the unit runs only good prims. A bad ref is the last one
-// dispatched; the resolver raises its error in ref order (after its state's, but for the first two checks). A header past
-// STATE_SIZE is crl_cp_st's error.
+// dispatched; the resolver raises its error once the states of the refs before it are loaded (their errors come first, as in
+// the model), without its own state. A header past STATE_SIZE is crl_cp_st's error.
 module crl_cp_rec #(
   parameter  int SETUP_SLOTS = 64,
   parameter  int PRIM_OUT    = 8,   // phase 1 reads in flight (<= 8)
@@ -222,15 +222,15 @@ module crl_cp_rec #(
   // a ref in it holds a setup slot (but a bad one , the last) : it never fills
   logic        q_v, q_pop;
   logic [7:0]  q_n;
-  logic [37:0] qd;
-  logic [1:0]  q_b;       // the ref failed the vertices' checks , the first ones
+  logic [36:0] qd;
+  logic        q_b;       // the ref failed a check
   logic [6:0]  rk;
   typedef enum logic [1:0] {S_REQ, S_PUSH, S_ERR, S_STOP} ss_t;
   ss_t         ss;
-  crl_cp_bfifo #(.W(38), .LG(6)) u_rq (.clk, .rst, .clr(1'b0), .push(qp), .d({{c_bad, d_bad}, dst, d_xy,
+  crl_cp_bfifo #(.W(37), .LG(6)) u_rq (.clk, .rst, .clr(1'b0), .push(qp), .d({d_bad || c_bad, dst, d_xy,
     d_k, d_lr, d_lt}), .o_v(q_v), .o_d(qd), .pop(q_pop), .cnt(q_n));
-  assign q_b    = qd[37:36];
-  assign sr_v   = go && ss == S_REQ && q_v && !q_b[0];
+  assign q_b    = qd[36];
+  assign sr_v   = go && ss == S_REQ && q_v && !q_b;
   assign sr_st  = {17'd0, qd[35:21]};
   assign iq_v   = go && ss == S_PUSH && !iq_full;
   assign iq_d   = {6'(rk[5:0] & 6'(SETUP_SLOTS - 1)), dss, qd[20:2], qd[1:0], 1'b0};
@@ -246,10 +246,10 @@ module crl_cp_rec #(
     end else
       case (ss)
         S_REQ:
-          if (q_v && go && q_b[0]) ss <= S_ERR;
+          if (q_v && go && q_b) ss <= S_ERR;
           else if (sr_v && sr_done) begin
             dss <= sr_slot;
-            ss  <= q_b != 2'd0 ? S_ERR : S_PUSH;
+            ss  <= S_PUSH;
           end
         S_PUSH:
           if (iq_v) begin
@@ -257,7 +257,7 @@ module crl_cp_rec #(
             ss <= S_REQ;
           end
         S_ERR:
-          if (go && (q_b[0] || !loading[dss])) begin
+          if (go && loading == 0) begin
             err_v <= 1'b1;
             ss    <= S_STOP;
           end
