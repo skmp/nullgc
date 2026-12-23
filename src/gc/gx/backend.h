@@ -24,6 +24,7 @@ struct gx_psink
 	u32 hdr;//its state header's offset
 	//the record at w (nw words , its first two : the pixels x0 | y0 << 16 , x1 | y1 << 16) is there ; w and hdr of the next one
 	void (*put)(gx_psink* s, u32 nw, u32 p0, u32 p1);
+	bool cont;//the caller's , after pbegin : the draw had records before (it comes in pieces , a pbegin .. pend each)
 };
 
 struct gx_backend
@@ -59,10 +60,13 @@ struct gx_backend
 	//draw's first one , 0 : nothing is drawn w/ this state (then no pend) ; pend : after its last
 	gx_psink* (*pbegin)(const gx_snap* st);
 	void (*pend)();
+
+	bool nodraw;//draws end at the cp : their vertices are stepped over , no loader , no xf
 };
 
 //the backends , gc_cfg.gx_backend picks one (--gx-backend name) , default sw
-extern gx_backend gx_be_null;
+extern gx_backend gx_be_null;//the xf runs , its triangles are dropped
+extern gx_backend gx_be_nodraw;
 extern gx_backend gx_be_sw;
 extern gx_backend gx_be_clipper;//clipper/ : clipper-rtl-lite , the de10-nano's fpga (--clipper-io)
 #ifdef NGC_GX_WEBGPU

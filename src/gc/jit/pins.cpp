@@ -1,6 +1,7 @@
 //pins (pins.h) , core
 #include "pins.h"
 #include "ra.h"
+#include "passes.h"
 #include "a32_regs.h"
 #include "rt.h"
 
@@ -675,9 +676,11 @@ static void load(pn_st& P, nfn& f, u64 m, u32 gi)
 		}
 }
 //wr : as flush's
-static u16 state_map(pn_st& P, nfn& f, u64 m, u64 wr)
+//lz : what P_dse left for the head (done last)
+static u16 state_map(pn_st& P, nfn& f, u64 m, u64 wr, u16 lz)
 {
-	u32 n = 0;
+	u32 n = lz == NIR_NOSMAP ? 0 : (u32)f.pool[lz];
+	const u32 nz = n;
 	for (u32 c = 0; c < P.nc; c++)
 		n += ((m >> c) & 1) + ((m & P.tw) >> c & 1);
 	u16 p = nir_pool(f, n);
@@ -691,6 +694,8 @@ static u16 state_map(pn_st& P, nfn& f, u64 m, u64 wr)
 		}
 		else if ((m >> c) & 1)
 			nir_pool(f, sm_ent(P.cs[c], P.cs[c] >= S_CR && P.cs[c] < S_CR + 8 ? SMK_WORD : SMK_REG, P.creg[c]));
+	for (u32 k = 0; k < nz; k++)
+		nir_pool(f, f.pool[lz + 1 + k]);
 	return p;
 }
 
@@ -830,7 +835,7 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 				break;
 			case PK_HEAD:
 				if (dm)
-					f.smap[id] = state_map(P, f, dm, s_mat[i]);
+					f.smap[id] = state_map(P, f, dm, s_mat[i], f.smap[id]);
 				break;
 			case PK_SYNC:
 			case PK_INTERP:
@@ -935,7 +940,7 @@ static void contents(pn_st& P, nfn& f)
 						est[p] = (s32)i;
 					}
 			if (f.smap[id] != NIR_NOSMAP)
-				for (u32 j = 0; j < f.pool[f.smap[id]]; j++)
+				for (u32 j = 0; j < f.pool[f.smap[id]] && sm_kind(f.pool[f.smap[id] + 1 + j]) != SMK_CMP; j++)
 					lsite[pin_of(f, sm_slot(f.pool[f.smap[id] + 1 + j]))] = (s32)i;
 			if (n.op == OP_h_pinrd)
 			{
@@ -1060,6 +1065,10 @@ static void pins_run(nfn& f, const jit_profile& p)
 			nir_fail(f, "pins: too many blocks , or no preheader");
 		return;
 	}
+	//(P_dse's compares , w/ or w/o pins)
+	for (u32 i = 0; i < f.nseq; i++)
+		if (f.n[f.seq[i]].op == OP_h_gblk)
+			f.smap[f.seq[i]] = dse_lazy(f.gidx[f.seq[i]]);
 	pn_st& P = *(pn_st*)nir_scratch(f);
 	same_st(f);
 	weights(P, f);

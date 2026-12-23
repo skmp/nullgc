@@ -156,6 +156,10 @@ static u32 diff(const snap& a, const snap& b, bool print, bool noflags = false)
 				memcpy(&y, b.ctx + o, 8);
 				if ((x > y ? x - y : y - x) <= 2ull << 29)
 					continue;
+				//(fctiwz : the high word is undefined , a32_fsctiw's is all ones)
+				u32 xh = (u32)(x >> 32), yh = (u32)(y >> 32);
+				if ((u32)x == (u32)y && (xh == 0xFFF80000 || xh == 0xFFFFFFFF) && (yh == 0xFFF80000 || yh == 0xFFFFFFFF))
+					continue;
 			}
 			if (print && n < 8)
 			{
@@ -801,7 +805,7 @@ static bool rg_lower(bool print)
 }
 
 #if NGC_JIT_A32
-static u32 rg_ev, rg_done;
+static u32 rg_ev, rg_done, rg_stale;
 //tier 1 blocks while scyc < lim
 static bool tier1_to(u64 lim)
 {
@@ -825,6 +829,44 @@ static bool tier1_to(u64 lim)
 			return false;
 	}
 	return true;
+}
+//s1 , s2 at an event (or where the runs stop) : what differs has to be written again before it is read , both go on to the
+//program's end and are the same there . one that doesn't get there : what neither wrote is left out
+static u32 later(bool fast, bool print)
+{
+	static snap a, b;
+	u32 d = diff(s1, s2, false, true);
+	u64 end = ((gc_context*)s1.ctx)->scyc;
+	bool over = true;
+	a = s1;
+	b = s2;
+	for (u32 k = 0; k < 2; k++)
+	{
+		put(k ? a : b);
+		C()->snext = end + 100000;
+		interp_to(end + 1024);
+		over &= g_fetch32(C()->pc) == I_B_SELF;
+		take(k ? s1 : s2);
+	}
+	gc_context *x = (gc_context*)s1.ctx, *y = (gc_context*)s2.ctx, *xa = (gc_context*)a.ctx, *ya = (gc_context*)b.ctx;
+	if (!over)
+	{
+		for (u32 r = 0; r < 32; r++)
+			if (x->gpr[r] == xa->gpr[r] && y->gpr[r] == ya->gpr[r])
+				y->gpr[r] = x->gpr[r];
+		if (x->spr_lr == xa->spr_lr && y->spr_lr == ya->spr_lr)
+			y->spr_lr = x->spr_lr;
+		if (x->spr_ctr == xa->spr_ctr && y->spr_ctr == ya->spr_ctr)
+			y->spr_ctr = x->spr_ctr;
+		for (u32 r = 0; r < 64; r++)
+		{
+			u64 *p = (u64*)x->fpr + r, *q = (u64*)y->fpr + r;
+			if (*p == ((u64*)xa->fpr)[r] && *q == ((u64*)ya->fpr)[r])
+				*q = *p;
+		}
+	}
+	rg_stale += d != 0;
+	return diff(s1, s2, print, fast || !over);
 }
 //ran : its blocks ran on their own before (what they hit is hinted , P_cse's loads)
 static bool rg_run(bool fast, bool ran, bool print)
@@ -858,6 +900,10 @@ static bool rg_run(bool fast, bool ran, bool print)
 	take(s2);
 	put(s0);
 	rt_flush();
+	//(the region may have gone on past the event , --cycle-checks reduced : up to where it stopped)
+	const u64 sn = C()->snext;
+	if (end > sn)
+		C()->snext = end;
 	if (!fast)
 		interp_to(end);
 	else if (!tier1_to(end))
@@ -866,20 +912,12 @@ static bool rg_run(bool fast, bool ran, bool print)
 			printf("  jit_region : tier 1 : %s\n", err);
 		return false;
 	}
+	if (C()->snext == end)
+		C()->snext = sn;
 	take(s1);
 	//(fast : nor at an alignment exception)
-	u32 d = diff(s1, s2, print, !gdead_strict && (fast || why == RT_TIME));
-	//an event : a flag that is stale there must be one nothing reads later on
-	if (!d && why == RT_TIME && !gdead_strict)
-	{
-		put(s2);
-		interp_to(end + 256);
-		take(s2);
-		put(s1);
-		interp_to(end + 256);
-		take(s1);
-		d = diff(s1, s2, print, true);
-	}
+	const bool ev = why == RT_TIME && !gdead_strict;
+	u32 d = ev ? later(fast, print) : diff(s1, s2, print, !gdead_strict && fast);
 	put(s0);
 	return d == 0;
 }
@@ -915,7 +953,7 @@ static bool rg_chain(bool fast, bool print)
 		return false;
 	c->snext = ((gc_context*)s2.ctx)->snext;
 	take(s1);
-	bool ok = diff(s1, s2, print, !gdead_strict) == 0;
+	bool ok = (gdead_strict ? diff(s1, s2, print) : later(fast, print)) == 0;
 	if (!ok && print)
 		printf("  chain , an event every %u\n", k);
 	put(s0);
@@ -1059,6 +1097,34 @@ static void rg_al4g()
 	}
 	gc_cfg.gx_relaxed = was;
 }
+//--cycle-checks : the region's head , a loop's and the b . look for events , the ways forward don't . the same time either way
+static void rg_gchk()
+{
+	//loop: beq cr1,+8 ; addi r3,r3,1 ; addi r5,r5,1 ; bdnz loop ; b .
+	static const u32 code[] = { bc_w(12, 6, 8, 0), 0x38630001, 0x38A50001, bc_w(16, 0, -12, 0), I_B_SELF };
+	const bool was = jit_cycle_full;
+	gc_context* c = C();
+	u64 cyc[2] = {};
+	for (u32 ev = 0; ev < 12; ev++)
+		for (u32 k = 0; k < 2; k++)
+		{
+			jit_cycle_full = k;
+			rg_begin(code, 5);
+			set_cr1(ev & 1);
+			c->spr_ctr = 40;
+			c->gpr[3] = c->gpr[5] = 0;
+			const u64 t = c->scyc;
+			const u32 h = pass_st.heads, un = pass_st.unchecked;
+			CHECK(jit_compile(kJitA32Rgn, PC0, 0, err, sizeof(err)));
+			const u32 dh = pass_st.heads - h, du = pass_st.unchecked - un;
+			CHECK(k ? !dh && !du : dh > 2 && du == dh - 2);
+			CHECK(rg_go(kJitA32Rgn, 0, ev / 2));
+			CHECK(c->gpr[3] == (ev & 1 ? 0u : 40u) && c->gpr[5] == 40 && !c->spr_ctr);
+			cyc[k] = c->scyc - t;
+			CHECK(!k || ev / 2 || cyc[0] == cyc[1]);
+		}
+	jit_cycle_full = was;
+}
 //loads P_cse must not answer : a register on a way that never ran , ram a gather pipe store wrote after all
 static void rg_cse_io()
 {
@@ -1136,6 +1202,94 @@ static u32 rg_overlap(u32 iters)
 		}
 	}
 	CHECK(cse_st.mem > m0);
+	return bad;
+}
+//--jit-alias-guard : loads off two pointers , stores to a constant place and off a third , apart and over each other by any
+//number of bytes . a guard that fails leaves w/ nothing done , the region after it has none
+static u32 rg_guard(u32 iters)
+{
+	u32 w[40], bad = 0, held = 0, failed = 0;
+	bool was = jit_alias_guard;
+	const u32 T = FZ_WIN + 0x400, HI = (T + 0x8000) >> 16;
+	u64 g0 = cse_st.guards;
+	for (u32 it = 0; it < iters; it++)
+	{
+		fz_prog_state();
+		C()->fpscr = 0;
+		C()->snext = C()->scyc + 100000;
+		//apart , touching , over each other , the same place through the other segment
+		for (u32 k = 28; k < 31; k++)
+		{
+			C()->gpr[k] = T + (fz_rnd() % 2 ? 0x200 * (k - 26) : 4 * (fz_rnd() % 33) - 64);
+			if (fz_rnd() % 8 == 0)
+				C()->gpr[k] ^= 0x40000000;
+		}
+		for (u32 i = 0; i < 0x300; i++)//(no nans : an lfs quiets them)
+			g_w32((T & 0x01FFFFFF) - 0x100 + 4 * i, 0x40000000 | (fz_rnd() & 0x00FFFFFF));
+		for (u32 i = 0; i < 4; i++)
+			set_fpr(i, (f64)(s32)fz_rnd());
+		u32 n = 0, k = 20 + fz_rnd() % 19;
+		w[n++] = 0x3C000000 | 9 << 21 | HI;//lis r9
+		while (n < k)
+		{
+			static const u32 ld[] = { 32, 48, 48, 48, 48, 32, 48, 50, 40, 34 }, sto[] = { 36, 52, 52, 54, 44, 38 };
+			bool st = fz_rnd() % 4 == 0;
+			u32 o = st ? sto[fz_rnd() % 6] : ld[fz_rnd() % 10], d = 4 * (fz_rnd() % (st ? 8 : 4));
+			u32 b = st ? (fz_rnd() % 3 ? 9 : 30) : 28 + fz_rnd() % 2;
+			if (b == 9)
+				d = (d + T - (HI << 16)) & 0xFFFF;
+			w[n++] = o << 26 | (o >= 48 ? fz_rnd() % 4 : fz_rnd() % 8) << 21 | b << 16 | d;
+		}
+		w[n++] = I_B_SELF;
+		put_code(PC0, w, n);
+		take(s0);
+		hint_clear();
+		rt_flush();
+		u64 end = C()->scyc + n - 1;
+		jit_alias_guard = false;
+		bool ok = tier1_to(end);
+		take(s1);
+		put(s0);
+		rt_flush();
+		jit_alias_guard = true;
+		u64 g = cse_st.guards;
+		ok = ok && jit_compile(kJitA32Rgn, PC0, RF_RAN, err, sizeof(err));
+		g = cse_st.guards - g;
+		u32 ek = 0, why = ok ? rt_step(&ek) : 0;
+		if (ok && why == RT_EXIT && ek == EK_PRECOND)
+		{
+			C()->npc = ((gc_context*)s0.ctx)->npc;//(any way out sets it)
+			take(s2);
+			ok = g && !diff(s0, s2, bad < 3, false) && cse_guard_failed(PC0) && !cse_guard_failed(PC0);
+			rt_flush();
+			g = cse_st.guards;
+			ok = ok && jit_compile(kJitA32Rgn, PC0, RF_RAN, err, sizeof(err)) && g == cse_st.guards;
+			why = ok ? rt_step(&ek) : 0;
+			ok = ok && !(why == RT_EXIT && ek == EK_PRECOND);
+			failed++;
+		}
+		else
+			held += g != 0;
+		if (ok)
+		{
+			interp_to(end);
+			take(s2);
+			ok = !diff(s1, s2, bad < 3, false);
+		}
+		put(s0);
+		if (ok)
+			continue;
+		if (bad++ < 3)
+		{
+			printf("  jit_region guard (r28 %08X r29 %08X r30 %08X , step %u %u) :", C()->gpr[28], C()->gpr[29], C()->gpr[30], why, ek);
+			for (u32 i = 0; i < n; i++)
+				printf(" %08X", w[i]);
+			printf("\n");
+		}
+	}
+	jit_alias_guard = was;
+	printf("  jit_region guard : %u held , %u failed , %llu ranges , %u mismatches\n", held, failed, (unsigned long long)(cse_st.guards - g0), bad);
+	CHECK(held > iters / 20 && failed > iters / 60);
 	return bad;
 }
 //a way out to no ram isn't looked at , the region is made
@@ -1291,6 +1445,7 @@ static u32 rg_fuzz(u32 iters, bool fast)
 		//(the hints of the program before : the pcs are the same)
 		if (it % 3)
 			hint_clear();
+		jit_cycle_full = it % 3 == 1;
 		bool ok = rg_lower(rep < 3);
 #if NGC_JIT_A32
 		if (ok && rt_ready())
@@ -1325,6 +1480,8 @@ static int t_jit_region()
 	bool of = jit_fp_fast;
 	jit_dbg o = jit_debug;
 	jit_debug.validate = true;
+	//(the fuzz w/ it too , off in the tests before)
+	bool ag = jit_alias_guard;
 	bool mine = !rt_ready() && rt_init();
 	memset(&pin_st, 0, sizeof(pin_st));
 	const char* e = getenv("NGC_FUZZ_ITERS");
@@ -1334,25 +1491,33 @@ static int t_jit_region()
 	{
 		rg_smc();
 		rg_al4g();
+		rg_gchk();
 		jit_fp_fast = true;
 		rg_f32_ev();
+		//(its 1.0 is made in d7 before the other lane is read)
+		CHECK((hopi(OP_a32_fppk).hf & HF_SCR) != 0);
 		rg_cse_io();
 		rg_noram();
 		rg_dcst();
 		fails += rg_overlap(2 * it);
+		fails += rg_guard(2 * it);
 	}
 #endif
+	jit_alias_guard = true;
 	gdead_strict = true;
 	u32 bad = rg_fuzz(it, false);
 	bad += rg_fuzz(it, true);
 	gdead_strict = false;
 	bad += rg_fuzz(it / 3, false);
 	bad += rg_fuzz(it / 3, true);
+	jit_alias_guard = ag;
+	jit_cycle_full = false;
 	jit_debug = o;
 	jit_fp_fast = of;
 	printf("jit_region : %llu regions , %llu pins , %llu loads , %llu stores , %llu moves , %llu joined , %llu copies", (unsigned long long)pin_st.regions, (unsigned long long)pin_st.pins, (unsigned long long)pin_st.loads, (unsigned long long)pin_st.flushes, (unsigned long long)pin_st.moves, (unsigned long long)pin_st.joined, (unsigned long long)pin_st.copies);
 #if NGC_JIT_A32
-	printf(" , %u left , %u events , %llu slow accesses", rg_done, rg_ev, (unsigned long long)rt_st.fm_faults);
+	printf(" , %u left , %u events (%u stale) , %llu slow accesses", rg_done, rg_ev, rg_stale, (unsigned long long)rt_st.fm_faults);
+	printf(" , dse %llu regs %llu flags %llu compares %llu heads %llu made %llu again", (unsigned long long)dse_st.regs, (unsigned long long)dse_st.flags, (unsigned long long)dse_st.cmp, (unsigned long long)dse_st.lazy, (unsigned long long)dse_st.made, (unsigned long long)dse_st.again);
 #endif
 	printf(" , %u mismatches\n", bad);
 	fails += bad;

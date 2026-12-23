@@ -21,6 +21,7 @@
 //gx thread , peek/poke on the cpu thread , the vi hook on the emulation thread)
 #include "clipper.h"
 #include "cb_stats.h"
+#include "gc/gx/gx_act.h"
 #include "crl_enc.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/gx_cp.h"
@@ -335,7 +336,9 @@ struct drv_io : cb_io
 		if (dead)
 			return;
 		u64 t = gc_cfg.stats_band ? clipper_ns() : 0;
+		gx_act_set(&gx_act.core, 1);
 		clipper_ring_cmd(&d, w, n);
+		gx_act_set(&gx_act.core, 0);
 		if (t && clipper_ns() - t > st_wmax)
 			st_wmax = clipper_ns() - t;
 		check();
@@ -349,7 +352,9 @@ struct drv_io : cb_io
 		if (!d.pend || dead)
 			return;
 		u64 t = gc_cfg.stats_band ? clipper_ns() : 0;
+		gx_act_set(&gx_act.core, 1);
 		clipper_wait_idle(&d);
+		gx_act_set(&gx_act.core, 0);
 		if (t && clipper_ns() - t > st_wmax)
 			st_wmax = clipper_ns() - t;
 		check();
@@ -746,6 +751,7 @@ static struct
 {
 	u64 t0;
 	u32 fields, x0, p0, pf, fmax;
+	gx_act_cnt act;
 } sb;
 
 static void stats_field(const vo_field* f)
@@ -758,7 +764,7 @@ static void stats_field(const vo_field* f)
 	s.oc = io->clk_oc();
 	s.cpu = gc_cfg.cpu_name ? gc_cfg.cpu_name : "interp";
 	static u8 b[CB_BAND_W * CB_BAND_H * 2];
-	char l0[96], l1[96];
+	char l0[96], l1[96], l2[96];
 	//the first field : the band up w/ zeros , the second starts
 	if (!sb.t0 || now < sb.t0)
 	{
@@ -766,9 +772,10 @@ static void stats_field(const vo_field* f)
 		sb.t0 = now;
 		sb.x0 = n_xfb;
 		sb.p0 = sb.pf = p;
+		gx_act_since(&sb.act);
 		st_wmax = 0;
-		cb_stats_lines(&s, l0, l1, sizeof(l0));
-		cb_stats_band(l0, l1, b);
+		cb_stats_lines(&s, l0, l1, l2, sizeof(l0));
+		cb_stats_band(l0, l1, l2, b);
 		io->band(b);
 		return;
 	}
@@ -787,9 +794,16 @@ static void stats_field(const vo_field* f)
 	s.copies = (n_xfb - sb.x0) / dt;
 	s.busy = mhz > 0 ? (p - sb.p0) * 100.0 / (dt * mhz * 1e6) : 0;
 	s.wait_ms = st_wmax * 1e-6;
+	gx_act_cnt a = gx_act_since(&sb.act);
+	if (a.n)
+	{
+		s.cpu_wait = (a.room + a.sync) * 100.0 / a.n;
+		s.gx_idle = a.idle * 100.0 / a.n;
+		s.gx_core = a.core * 100.0 / a.n;
+	}
 	s.frame_ms = mhz > 0 ? sb.fmax / (mhz * 1000.0) : 0;
-	cb_stats_lines(&s, l0, l1, sizeof(l0));
-	cb_stats_band(l0, l1, b);
+	cb_stats_lines(&s, l0, l1, l2, sizeof(l0));
+	cb_stats_band(l0, l1, l2, b);
 	io->band(b);
 	sb.t0 = now;
 	sb.fields = sb.fmax = 0;
@@ -803,7 +817,10 @@ static void cb_vi(const vo_field* f)
 {
 	if (!io || !io->board())
 		return;
+	//(the gx thread may have it , at the core)
+	gx_act_set(&gx_act.cpu, ACTC_SYNC);
 	plat_mutex_lock(mx);
+	gx_act_set(&gx_act.cpu, 0);
 	if (!f->width || !f->height)
 		io->vi(0, 0, 0, 0);
 	else

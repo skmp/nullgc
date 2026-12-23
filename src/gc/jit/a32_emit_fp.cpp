@@ -1088,7 +1088,7 @@ static void e_fs(ectx& E, u32 id)
 			for (u32 k = 0; k < 2; k++)
 				a_vs3(c, VS_DIV, 2 * R + k, 2 * A + k, 2 * B + k);
 		else
-			a_vn3(c, VN_ADD + x, R, A, B);
+			a_vn3(c, x == 4 ? (u32)VN_PADD : VN_ADD + x, R, x == 4 ? B : A, x == 4 ? A : B);
 		return;
 	}
 	case OP_a32_fp2x:
@@ -1122,6 +1122,9 @@ static void e_fs(ectx& E, u32 id)
 	case OP_a32_fppk:
 		if (is_kop(n.a[1]))
 		{
+			//(HF_SCR keeps it out of there)
+			if (so(f, id, 0) >> 1 == D7)
+				e_fail(E, "the lane is in the scratch", id);
 			a_vone(c, D7);
 			e_pair(c, R, so(f, id, 0), 2 * D7 + 1);
 			return;

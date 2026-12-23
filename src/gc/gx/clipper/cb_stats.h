@@ -19,11 +19,13 @@ struct cb_stats
 	f64 mhz;//the core clock
 	bool oc;//the overclock
 	const char* cpu;//the cpu core's name
+	//% of the time (gx_act.h) : the cpu thread waits for the gx thread , the gx thread has nothing to do , is at the core
+	f64 cpu_wait, gx_idle, gx_core;
 };
 
-//the two text lines (n bytes each)
-void cb_stats_lines(const cb_stats* s, char* l0, char* l1, u32 n);
-//the band : a dark ground , l0 / l1 white (yuyv in guest order y0 u y1 v , CB_BAND_W * 2 bytes a line)
-void cb_stats_band(const char* l0, const char* l1, u8* yuyv);
+//the three text lines (n bytes each)
+void cb_stats_lines(const cb_stats* s, char* l0, char* l1, char* l2, u32 n);
+//the band : a dark ground , l0 - l2 white (yuyv in guest order y0 u y1 v , CB_BAND_W * 2 bytes a line)
+void cb_stats_band(const char* l0, const char* l1, const char* l2, u8* yuyv);
 //a glyph's row (bit 4 the left pixel) , 0 for a char w/o one ; r 0-6
 u32 cb_stats_glyph(char c, u32 r);

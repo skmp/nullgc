@@ -407,7 +407,9 @@ static bool l_ps_sum(lctx& L, bool one)
 	if (jit_fp_fast)
 	{
 		//(a + b swapped , as pairs : ps0 is it . no lane written alone)
-		opnd x = sd(L, lane_of(L, fe(L, OP_fp2, T_V2F32, rdp(L, A), pair(L, ps1(L, B), ps0(L, B)), 0, 0), 0));
+		//the same pair twice (a dot product's end) : fp2's across
+		opnd a = rdp(L, A), p = A == B || rdp(L, B) == a ? fe(L, OP_fp2, T_V2F32, a, a, 0, 4) : fe(L, OP_fp2, T_V2F32, a, pair(L, ps1(L, B), ps0(L, B)), 0, 0);
+		opnd x = sd(L, lane_of(L, p, 0));
 		if (one)
 			wr2(L, D, ps0(L, C), x);
 		else

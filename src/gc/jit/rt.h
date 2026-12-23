@@ -175,6 +175,8 @@ void rt_x64_interp(rt_bld& b, u32 gi, u32 rem);
 #define RT_A32_INTERP_MAX 96
 //h_gblk : subs r10 , r10 , #blen ; ble <tail> (the flags) , the tail tests the old dc
 void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm);
+//h_gchg : sub r10 , r10 , #blen . dc may go to 0 and below until the next h_gblk
+void rt_a32_gchg(rt_bld& b, u32 blen);
 //h_exit : [add r10 , r10 , #rem] ; bl s_link ; .word gpc ; .word kind | blk << 8
 void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem);
 //h_exit_npc : ldr ip , [r11 , #npc] ; str ip , [r11 , #pc] ; [add r10] ; mov r0 , #kind ; b s_disp

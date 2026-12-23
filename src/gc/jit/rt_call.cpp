@@ -264,7 +264,7 @@ RT_NOSP static rt_word evm_t(rt_word a0, rt_word a1, rt_word a2, u32 idx)
 	if (pa == 0xFFFFFFFF)
 	{
 		//the gather pipe w/o a burst : only an append , no time in it
-		if (K == MK_ST && gp_hit((u32)a0) && gc_ctx()->gp_fill + N < GP_BURST && !mmio_trace)
+		if (K == MK_ST && gp_hit((u32)a0) && gc_ctx()->gp_fill + N < gc_ctx()->gp_lim && !mmio_trace)
 		{
 			if (N == 4)
 				gp_append<u32>((u32)a1);

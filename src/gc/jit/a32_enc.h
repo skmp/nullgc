@@ -472,7 +472,8 @@ enum : u32
 	VN_MUL,
 	VN_MLA,
 	VN_MLS,
-	VN_BSL//dd ? dn : dm , by bits
+	VN_BSL,//dd ? dn : dm , by bits
+	VN_PADD//halves (dn.lo + dn.hi , dm.lo + dm.hi)
 };
 void a_vn3(cbuf& c, u32 op, u32 dd, u32 dn, u32 dm);
 void a_vn3x(cbuf& c, u32 op, u32 dd, u32 dn, u32 sm);

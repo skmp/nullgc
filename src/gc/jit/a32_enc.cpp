@@ -815,7 +815,7 @@ bool a_vcvt_fx(cbuf& c, u32 sd, bool to_int, u32 fbits, u32 cc)
 }
 void a_vn3(cbuf& c, u32 op, u32 dd, u32 dn, u32 dm)
 {
-	static const aenc* const e[] = { &E(vn_add), &E(vn_sub), &E(vn_mul), &E(vn_mla), &E(vn_mls), &E(vn_bsl) };
+	static const aenc* const e[] = { &E(vn_add), &E(vn_sub), &E(vn_mul), &E(vn_mla), &E(vn_mls), &E(vn_bsl), &E(vn_padd) };
 	a_enc(c, *e[op], { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'N', dn >> 4 }, { 'n', dn & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
 }
 void a_vn3x(cbuf& c, u32 op, u32 dd, u32 dn, u32 sm)

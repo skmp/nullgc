@@ -91,7 +91,8 @@ static void e_gp(ectx& E, u32 id, u32 sz, bool st)
 	a_ldr(c, A32_IP, A32_BASE, fill);
 	a_add(c, A32_IP, A32_IP, a_imm(sz));
 	a_str(c, A32_IP, A32_BASE, fill);
-	a_cmp(c, A32_IP, a_imm(GP_BURST));
+	a_ldr(c, A_LR, A32_BASE, CTX_OFS(gp_lim));
+	a_cmp(c, A32_IP, a_reg(A_LR));
 	e_cold_br(E, cb, AC_CS);
 	E.cold[cb].back = c.len;
 	if (st)
@@ -123,6 +124,20 @@ static bool e_opt(ectx& E, u32 id)
 	nfn& f = *E.f;
 	const irn& n = f.n[id];
 	cbuf& c = *E.c;
+	if (n.op == OP_a32_hptr && okind(n.a[0]) == K_IMM)
+	{
+		//a constant pa , a multiple of 1 kb
+		u32 r = dreg(f, id), pa = (u32)imm_val(n.a[0]), p = A32_BASE;
+		for (u32 m = 0x3FC00; m <= 0x1FC0000; m = m == 0x3FC00 ? 0x1FC0000 : ~0u)
+			if (pa & m)
+			{
+				a_sub(c, r, p, a_imm(pa & m));
+				p = r;
+			}
+		if (p == A32_BASE)
+			a_mov(c, r, a_reg(A32_BASE));
+		return !(pa & ~0x1FFFC00u);
+	}
 	for (u32 k = 0; k < kOps[n.op].na; k++)
 		if (okind(n.a[k]) != K_VAL)
 			return false;
@@ -224,7 +239,8 @@ static bool e_opt(ectx& E, u32 id)
 		a_ldr(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
 		a_add(c, A32_IP, A32_IP, a_imm(f.aux[id]));
 		a_str(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
-		a_cmp(c, A32_IP, a_imm(GP_BURST));
+		a_ldr(c, A_LR, A32_BASE, CTX_OFS(gp_lim));
+		a_cmp(c, A32_IP, a_reg(A_LR));
 		e_cold_br(E, cb, AC_CS);
 		E.cold[cb].back = c.len;
 		return true;

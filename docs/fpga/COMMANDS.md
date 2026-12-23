@@ -422,7 +422,7 @@ TEVK group (24 words = 3 units): TEV colour and konst registers, alpha test, z t
 | Word | BP |
 |---|---|
 | 0-7 | 0xE0-0xE7: `gx_snap.tevreg[0][0..7]` (colour registers, bit 23 of the value clear) |
-| 8-15 | 0xE0-0xE7: `gx_snap.tevreg[1][0..7]` (konst registers, bit 23 set) |
+| 8-15 | 0xE0-0xE7: `gx_snap.tevreg[1][0..7]` (konst registers, bit 23 set by the encoder, also for one the game never wrote: the core tells the two sets apart by it) |
 | 16 | 0xF3 BP_ALPHA_TEST |
 | 17 | 0xF4 BP_ZTEX0 |
 | 18 | 0xF5 BP_ZTEX1 |
