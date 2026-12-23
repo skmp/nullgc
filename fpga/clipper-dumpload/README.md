@@ -42,8 +42,9 @@ the armhf `nullGC_headless` needs none of `fpga/`; the `clipper` library takes t
 ## Run on the board
 
 1. Load the bitstream as `docs/fpga/BOARD.md` 9 describes: `fpga/board/de10nano/build.sh` makes `clipper.rbf`; note
-   the core clock it was built for (`--clk`, 75 MHz by default). Stop the MiSTer main program first (`killall
-   MiSTer`). Without the MiSTer framework it would reload a core and write the framework's DDR3 regions.
+   the core clock it was built for (`--clk`, 100 MHz by default; `--mhz` defaults to the board's CLK_KHZ). Stop the
+   MiSTer main program first (`killall MiSTer`). Without the MiSTer framework it would reload a core and write the
+   framework's DDR3 regions.
 2. Linux must leave the core's DDR3 alone. The core uses 0x30000000-0x35FFFFFF (`clipper_regs.h`). The MiSTer
    wiki asks cores to stay in 0x30000000-0x3FFFFFFF, but the kernel's reservation is not verified (`BOARD.md` 9.6).
    Check `grep "System RAM" /proc/iomem`: it must end below 0x30000000. If it does not, boot with `mem=768M` or add
@@ -67,7 +68,7 @@ the ctests (`build/fpga/sim/core/core_*.ngv`, `gold_unit.ngv`). Retail vectors s
 | `--frames n` | Stop after n frames (end-of-frame MARKs) |
 | `--fwd 0\|1` | Guest RAM byte order (CTRL.GUEST_FWD). Default 0: reversed below GUEST_TOP 0x35800000 |
 | `--loop n` | Run the vector n times, with a SOFT_RESET before each pass |
-| `--mhz f` | The core clock (default 75, `build.sh`'s). Pass the clock the bitstream was built for. It turns the wall clock into clocks, for the timeouts and the `clock` in messages |
+| `--mhz f` | The core clock (default the board's CLK_KHZ, BOARD_REV 2; else 75). Pass the clock the bitstream was built for. It turns the wall clock into clocks, for the timeouts and the `clock` in messages |
 | `--max-clk n` | Stop after n (estimated) clocks |
 | `--irq dev` | `/dev/uioN` (`uio_pdrv_genirq` on GIC 73, level high) or `/dev/polly2` (polly2-rtl's `polly2.ko`, SIGUSR1). Default: the line's terms are polled (IRQ_STATUS & IRQ_MASK, CTRL.IRQ_EN) |
 | `--no-vi` | Leave the VI alone. By default each XFB copy is put on the VI (VI_XFB / SIZE / STRIDE / CTRL), so the frames show on HDMI |

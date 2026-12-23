@@ -5,17 +5,22 @@
 //queued bytes too . then : the ring's ends (driver) , thousands of segments and copies over a few wraps , guest ram
 //(an epoch a sync , owned lines skipped , read back at sync and term , one entry a destination , read back past 64 w/o a
 //sync , BP_COPY bit 3) , the board VI's xfb aligned and its line double , errors and a
-//hang recovered every time
+//hang recovered every time . gx_clipper_vi : what the board scans out , from the vi's registers
 #include "unit.h"
 #include "gx_util.h"
 #ifdef __linux__
+#include "gc/gc.h"
 #include "gc/gc_config.h"
+#include "gc/sched.h"
 #include "gc/gx/gx.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/clipper/clipper.h"
+#include "gc/gx/clipper/cb_stats.h"
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/tex/tex_int.h"
 #include "gc/host/video_out.h"
+#include "gc/vi/vi.h"
+#include "gc/mem/mem.h"
 #include "gc/mem/gmem.h"
 #include "../fpga/clipper-dumpload/clipper_drv.h"
 #include <math.h>
@@ -33,7 +38,9 @@ struct fk_io : clipper_io
 	bool err = false, hang = false, zd = false;
 	int arm = 0;//doorbells until an error
 	u32 nsoft = 0, nbusy = 0, nfault = 0, njump = 0, nnop = 0, nseg = 0, nzd = 0, ncopy = 0;
-	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0;
+	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0, vi_band = 0;
+	u32 rev = 0, clk_ask = 0, clk_cur = 0, clk_sw = 0, nclkw = 0;//crl_board's CLK (BOARD_REV 2) : reads switching a while
+	double mhz = 0;
 	u32 wlo = 0, whi = 0, nwatch = 0;//ddr3 writes into [wlo , whi)
 	u64 c = 0;
 	fk_io() : m(CLIPPER_DDR_SPAN)
@@ -119,7 +126,23 @@ struct fk_io : clipper_io
 			return wptr;
 		if (r == CLIPPER_APER_DATA && queued())
 			fault("an aperture read w/ commands queued");
+		if (r == CLIPPER_BOARD_REV)
+			return rev;
+		if (r == CLIPPER_CLK && rev >= 2)
+		{
+			if (clk_sw && !--clk_sw)
+				clk_cur = clk_ask;
+			return clk_ask | (clk_sw ? CLIPPER_CLK_SW : 0) | (clk_cur ? CLIPPER_CLK_CUR : 0);
+		}
+		if (r == CLIPPER_CLK_KHZ0 && rev >= 2)
+			return 75000;
+		if (r == CLIPPER_CLK_KHZ1 && rev >= 2)
+			return 105000;
 		return 0;
+	}
+	void set_mhz(double m) override
+	{
+		mhz = m;
 	}
 	void wr(u32 r, u32 v) override
 	{
@@ -144,6 +167,17 @@ struct fk_io : clipper_io
 			vi_size = v;
 		else if (r == CLIPPER_VI_CTRL)
 			vi_ctrl = v;
+		else if (r == CLIPPER_VI_BAND)
+			vi_band = v;
+		else if (r == CLIPPER_CLK && rev >= 2)
+		{
+			//the switch resets crl_core
+			nclkw++;
+			clk_ask = v & 1;
+			clk_sw = 3;
+			err = hang = zd = false;
+			rptr = wptr = 0;
+		}
 	}
 	void mwr(u32 pa, const void* s, u32 n) override
 	{
@@ -157,7 +191,7 @@ struct fk_io : clipper_io
 					break;
 				}
 		}
-		else if (queued())
+		else if (queued() && !(pa >= CLIPPER_BAND && pa < CLIPPER_BAND + CB_BAND_W * CB_BAND_H * 2))
 			fault("a ddr3 write w/ commands queued");
 		if (pa < whi && wlo < pa + n)
 			nwatch++;
@@ -549,4 +583,150 @@ static int t_fake()
 	return fails;
 }
 UNIT_TEST(gx_clipper_fake, t_fake);
+
+//480i from two xfbs past 16 MB , flipped every frame , TFBL as addr>>5 w/ poff , BFBL w/o it : every field's VI_XFB and
+//the window's bytes there are the field's lines of its xfb , top and bottom
+static int t_vi()
+{
+	fails = 0;
+	const char* io0 = gc_cfg.clipper_io;
+	fk_io* io = new fk_io;
+	F = io;
+	io->board = true;
+	bool ok = open_fake();
+	CHECK(ok);
+	if (ok)
+	{
+		static const u32 xfb[2] = { 0x01470000, 0x01510000 };
+#define VIR(o) (0xCC002000 + (o))
+		gc_reset(0x80003100);
+		for (u32 b = 0; b < 2; b++)
+			for (u32 y = 0; y < 480; y++)
+				memset(gptr(xfb[b] + y * 1280, 1280), 1 + b * 2 + (y & 1), 1280);
+		WriteMem16(VIR(VI_DCR), VI_DCR_RST);
+		WriteMem16(VIR(VI_VTR), 0x0F06);
+		WriteMem32(VIR(VI_HTR0), 0x476901AD);
+		WriteMem32(VIR(VI_VTO), 0x00030018);
+		WriteMem32(VIR(VI_VTE), 0x00020019);
+		WriteMem16(VIR(VI_HSW), 0x2850);
+		u64 t = sched_now();
+		for (u32 i = 0; i < 8; i++)
+		{
+			u32 b = i >> 1 & 1, n0 = vo_field_count();
+			WriteMem32(VIR(VI_TFBL), 0x10000000 | xfb[b] >> 5);
+			WriteMem32(VIR(VI_BFBL), (xfb[b] + 1280) >> 5);
+			if (!i)
+				WriteMem16(VIR(VI_DCR), VI_DCR_ENB);
+			//a field : 525 half lines of 429 samples
+			while (sched_next <= t)
+			{
+				if (sched_next > sched_cyc)
+					sched_cyc = sched_next;
+				sched_run_due();
+			}
+			sched_cyc = t;
+			t += 525 * 15444;
+			CHECK_EQ(vo_field_count() - n0, 1u);
+			CHECK_EQ(io->vi_xfb, xfb[b] + (i & 1) * 1280);
+			CHECK_EQ(io->vi_size, 640 | 240 << 16);
+			u32 bad = 0;
+			for (u32 y = 0; y < 240; y++)
+				for (u32 x = 0; x < 1280; x++)
+					bad += *win(io->vi_xfb + y * 2560 + x, 1) != 1 + b * 2 + (i & 1);
+			CHECK_EQ(bad, 0u);
+		}
+#undef VIR
+		gx_be_clipper.term();
+		CHECK_EQ(io->nfault, 0);
+		gc_reset(0x80003100);
+	}
+	gc_cfg.clipper_io = io0;
+	gx_clipper_sim_open = 0;
+	F = 0;
+	delete io;
+	return fails;
+}
+UNIT_TEST(gx_clipper_vi, t_vi);
+
+//the core clock and the stats band : --clipper-clock oc switches (CLK , the switching bit awaited) , the MHz from
+//CLK_KHZ1 ; a bitstream w/o the switch (BOARD_REV 1) left as it is at 75 ; --stats-band : the first field puts the
+//band up (VI_BAND , VI_CTRL bit 2 next to the scan out bits) w/ its text ; the font : every char the lines use
+static int t_clock()
+{
+	fails = 0;
+	gc_config c0 = gc_cfg;
+	for (u32 rev = 1; rev <= 2; rev++)
+	{
+		fk_io* io = new fk_io;
+		F = io;
+		io->board = true;
+		io->rev = rev;
+		gc_cfg.clipper_clock = 1;
+		gc_cfg.clipper_mhz = 0;
+		gc_cfg.stats_band = true;
+		bool ok = open_fake();
+		CHECK(ok);
+		CHECK_EQ(io->nclkw, rev == 2 ? 1u : 0u);
+		CHECK_EQ(io->clk_cur, rev == 2 ? 1u : 0u);
+		CHECK(io->mhz == (rev == 2 ? 105.0 : 75.0));
+		vo_field f;
+		memset(&f, 0, sizeof(f));
+		f.xfb = 0x100000;
+		f.stride = 1280;
+		f.width = 640;
+		f.height = 240;
+		f.rate_mhz = 59940;
+		if (ok && vo_post_hook)
+			vo_post_hook(&f);
+		CHECK_EQ(io->vi_band, CLIPPER_BAND);
+		CHECK_EQ(io->vi_ctrl, 7u);
+		const u8* b = &io->m[CLIPPER_BAND - CLIPPER_DDR_BASE];
+		u32 ink = 0, bg = 0;
+		for (u32 i = 0; i < CB_BAND_W * CB_BAND_H * 2; i += 2)
+		{
+			ink += b[i] == 235;
+			bg += b[i] == 40;
+			if (b[i + 1] != 128)
+				fails++;
+		}
+		CHECK(ink > 500 && bg > 15000);
+		//the S of SPEED : row 0 of its cell (y 2 , x 9-13) is 0x0F
+		u32 r0 = 0;
+		for (u32 x = 0; x < 5; x++)
+			r0 = r0 << 1 | (b[2 * CB_BAND_W * 2 + (9 + x) * 2] == 235);
+		CHECK_EQ(r0, 0x0Fu);
+		//scan out off : the band stays
+		f.width = f.height = 0;
+		vo_post_hook(&f);
+		CHECK_EQ(io->vi_ctrl, 4u);
+		gx_be_clipper.term();
+		CHECK_EQ(io->nfault, 0);
+		gx_clipper_sim_open = 0;
+		F = 0;
+		delete io;
+	}
+	gc_cfg = c0;
+	cb_stats s = {};
+	s.mhz = 105;
+	s.oc = true;
+	s.cpu = "jit";
+	s.cpu_wait = s.gx_idle = s.gx_core = 100;
+	char l0[96], l1[96], l2[96];
+	cb_stats_lines(&s, l0, l1, l2, sizeof(l0));
+	for (const char* l : { l0, l1, l2 })
+		for (const char* p = l; *p; p++)
+			if (*p != ' ')
+			{
+				bool any = false;
+				for (u32 r = 0; r < 7; r++)
+					any |= cb_stats_glyph(*p, r) != 0;
+				if (!any)
+				{
+					printf("cb_stats : no glyph for '%c'\n", *p);
+					fails++;
+				}
+			}
+	return fails;
+}
+UNIT_TEST(gx_clipper_clock, t_clock);
 #endif

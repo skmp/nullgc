@@ -3,7 +3,9 @@
 // it till the HPS resets (polly2-rtl's mister/ note). Out of reset it is wires. While rst (and after it, till done)
 // the slave side waits and sees no read data, and the port side: the command that was waiting when rst came is
 // kept up till taken (a write w/ no byte enabled), the rest of a write burst goes out w/ no byte enabled, and the
-// read beats still due are counted off. rst is synchronous to clk (crl_board_rsync).
+// read beats still due are counted off. rst is synchronous to clk (crl_board_rsync). quiet: no command kept up, no
+// write beat or read beat due (crl_de10_csw stops the clock only then, w/ rst held; a register, as crl_de10_csw
+// samples it on its own clock).
 // After polly2-rtl mister/ (the reason, and the port's 128-bit Avalon side: 28-bit 16-byte word address, 8-bit burst
 // count); written for this board.
 module crl_de10_term (
@@ -28,7 +30,8 @@ module crl_de10_term (
   output logic [15:0]  m_be,
   input  logic         m_wait,
   input  logic         m_rv,
-  input  logic [127:0] m_rd_d
+  input  logic [127:0] m_rd_d,
+  output logic         quiet
 );
   logic        dr;       // draining (after the clock rst is first seen)
   logic        own;      // the port is ours
@@ -76,6 +79,7 @@ module crl_de10_term (
     end
     wc <= wcn;
     rc <= rcn;
+    quiet <= !pc && wc == 8'd0 && rc == 12'd0;
   end
   // power up: idle (the FPGA's registers come up 0)
   initial begin
@@ -84,5 +88,6 @@ module crl_de10_term (
     pend = 1'b0;
     wc = 8'd0;
     rc = 12'd0;
+    quiet = 1'b1;
   end
 endmodule

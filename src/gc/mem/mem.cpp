@@ -343,18 +343,39 @@ static void slow_wbytes(u32 ea, u64 v, u32 n)
 
 u32 mem_io_timed;
 
+//ram w/ two views (gmem.h) : the queued maintenance first (the guest's order) , 0xC the write combining view , a
+//barrier after its stores (the cached view's next access , the core's reads see them)
+static INLINE bool uc_seg(u32 ea)
+{
+	gmem_cm_flush();
+	return gmem_uc && (ea >> 29) == 6;
+}
+template<typename T>
+static T uc_r(u32 pa)
+{
+	T v;
+	memcpy(&v, gptr_uc(pa, sizeof(T)), sizeof(T));
+	return v;
+}
+template<typename T>
+static void uc_w(u32 pa, T v)
+{
+	memcpy(gptr_uc(pa, sizeof(T)), &v, sizeof(T));
+	gmem_uc_barrier();
+}
+
 u8 mem_slow_r8(u32 ea)
 {
 	u32 pa = mem_ram_pa(ea, 1);
 	if (pa != 0xFFFFFFFF)
-		return g_r8(pa);
+		return uc_seg(ea) ? uc_r<u8>(pa) : g_r8(pa);
 	return (u8)_vmem_RF8[_vmem_MemInfo[ea >> 16]](ea);
 }
 u16 mem_slow_r16(u32 ea)
 {
 	u32 pa = mem_ram_pa(ea, 2);
 	if (pa != 0xFFFFFFFF)
-		return g_r16(pa);
+		return uc_seg(ea) ? uc_r<u16>(pa) : g_r16(pa);
 	if (slow_straddle(ea))
 		return (u16)slow_rbytes(ea, 2);
 	return (u16)_vmem_RF16[_vmem_MemInfo[ea >> 16]](ea);
@@ -363,7 +384,7 @@ u32 mem_slow_r32(u32 ea)
 {
 	u32 pa = mem_ram_pa(ea, 4);
 	if (pa != 0xFFFFFFFF)
-		return g_r32(pa);
+		return uc_seg(ea) ? uc_r<u32>(pa) : g_r32(pa);
 	if (slow_straddle(ea))
 		return (u32)slow_rbytes(ea, 4);
 	return _vmem_RF32[_vmem_MemInfo[ea >> 16]](ea);
@@ -373,7 +394,7 @@ u64 mem_slow_r64(u32 ea)
 {
 	u32 pa = mem_ram_pa(ea, 8);
 	if (pa != 0xFFFFFFFF)
-		return g_r64(pa);
+		return uc_seg(ea) ? uc_r<u64>(pa) : g_r64(pa);
 	if (slow_straddle(ea))
 		return slow_rbytes(ea, 8);
 	return ((u64)mem_slow_r32(ea) << 32) | mem_slow_r32(ea + 4);
@@ -383,7 +404,7 @@ void mem_slow_w8(u32 ea, u8 v)
 {
 	u32 pa = mem_ram_pa(ea, 1);
 	if (pa != 0xFFFFFFFF)
-		g_w8(pa, v);
+		uc_seg(ea) ? uc_w<u8>(pa, v) : g_w8(pa, v);
 	else
 		_vmem_WF8[_vmem_MemInfo[ea >> 16]](ea, v);
 }
@@ -391,7 +412,7 @@ void mem_slow_w16(u32 ea, u16 v)
 {
 	u32 pa = mem_ram_pa(ea, 2);
 	if (pa != 0xFFFFFFFF)
-		g_w16(pa, v);
+		uc_seg(ea) ? uc_w<u16>(pa, v) : g_w16(pa, v);
 	else if (slow_straddle(ea))
 		slow_wbytes(ea, v, 2);
 	else
@@ -401,7 +422,7 @@ void mem_slow_w32(u32 ea, u32 v)
 {
 	u32 pa = mem_ram_pa(ea, 4);
 	if (pa != 0xFFFFFFFF)
-		g_w32(pa, v);
+		uc_seg(ea) ? uc_w<u32>(pa, v) : g_w32(pa, v);
 	else if (slow_straddle(ea))
 		slow_wbytes(ea, v, 4);
 	else
@@ -412,7 +433,7 @@ void mem_slow_w64(u32 ea, u64 v)
 {
 	u32 pa = mem_ram_pa(ea, 8);
 	if (pa != 0xFFFFFFFF)
-		g_w64(pa, v);
+		uc_seg(ea) ? uc_w<u64>(pa, v) : g_w64(pa, v);
 	else if (slow_straddle(ea))
 		slow_wbytes(ea, v, 8);
 	else if (gp_hit(ea))

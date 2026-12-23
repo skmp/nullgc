@@ -464,6 +464,18 @@ static bool l_snop(lctx& L)
 	return !user(L);
 }
 
+//dcbst dcbf sync , dcbi : no-ops but w/ two views of guest ram (gmem.h , the host's cache maintenance the guest
+//drives) , the interpreter's then (the same code as before w/o)
+static bool l_cm(lctx& L)
+{
+	return !gmem_cm_fn;
+}
+
+static bool l_cms(lctx& L)
+{
+	return !gmem_cm_fn && !user(L);
+}
+
 //---- load / store ----
 //slot mode : a slot use reads the slot when its node runs , the insn may write that gpr before a later use
 static opnd pin(lctx& L, opnd v)
@@ -616,6 +628,8 @@ static bool l_dcbz(lctx& L)
 static bool l_icbi(lctx& L);
 static bool l_dcst(lctx& L)
 {
+	if (gmem_cm_fn)
+		return false;
 	return rt_icfi_lazy() ? l_icbi(L) : l_nop(L);
 }
 
@@ -656,13 +670,13 @@ void lift_brls_reg(lift_tab& t)
 	t.f[gisa::GOP_mtspr] = l_mtspr;
 	//sc rfi mtmsr mtsr* mfsr* eciwx ecowx lswx stswx dcbz_l : interp
 	t.f[gisa::GOP_isync] = l_nop;
-	t.f[gisa::GOP_sync] = l_nop;
+	t.f[gisa::GOP_sync] = l_cm;
 	t.f[gisa::GOP_eieio] = l_nop;
 	t.f[gisa::GOP_dcbst] = l_dcst;
 	t.f[gisa::GOP_dcbf] = l_dcst;
 	t.f[gisa::GOP_dcbt] = l_nop;
 	t.f[gisa::GOP_dcbtst] = l_nop;
-	t.f[gisa::GOP_dcbi] = l_snop;
+	t.f[gisa::GOP_dcbi] = l_cms;
 	t.f[gisa::GOP_tlbie] = l_snop;
 	t.f[gisa::GOP_tlbsync] = l_snop;
 	t.f[gisa::GOP_icbi] = l_icbi;

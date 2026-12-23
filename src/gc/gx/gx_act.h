@@ -1,7 +1,7 @@
 #pragma once
 #include "types.h"
 
-//what the cpu and gx threads do , for the speed line (--speed-log) : each says it w/ a plain store when it changes , a
+//what the cpu and gx threads do , for the speed line (--speed-log) and the stats band : each says it w/ a plain store when it changes , a
 //thread of its own looks every GX_ACT_US . no clock is read at the waits : there are too many , a syscall each on the a9
 #define GX_ACT_US 2000
 

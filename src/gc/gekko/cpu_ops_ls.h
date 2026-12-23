@@ -52,12 +52,19 @@ INLINE u16 ls_bswap16(u32 v)
 	return (u16)(((v >> 8) & 0xFF) | ((v & 0xFF) << 8));
 }
 
-//icbi , the dynarec drops the translations of the line (ram only , nothing else is translated from)
-INLINE void ls_icbi_hook(u32 ea)
+//icbi , the dynarec drops the translations of the line (ram only , nothing else is translated from) ; the queued
+//maintenance runs (a dcbi before it : the fetch reads what's below)
+//(ls_code_inval : w/o the maintenance , a dcbst / dcbf a line must not run the queue each time)
+INLINE void ls_code_inval(u32 ea)
 {
 	u32 pa = mem_ram_pa(ea & ~31u, 32);
 	if (pa != 0xFFFFFFFF)
 		cpu_code_inval(pa, 32);
+}
+INLINE void ls_icbi_hook(u32 ea)
+{
+	gmem_cm_flush();
+	ls_code_inval(ea);
 }
 
 //raw ps0/ps1 bits w/o going through an f64 value (x87 hosts would quiet snans)

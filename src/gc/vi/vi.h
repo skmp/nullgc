@@ -14,9 +14,9 @@
 #define VI_VTE 0x10//even field , same
 #define VI_BBOI 0x14
 #define VI_BBEI 0x18
-#define VI_TFBL 0x1C//top field xfb : fbb 23:0 , xof 27:24 , poff 28 (fbb is addr>>5)
+#define VI_TFBL 0x1C//top field xfb : fbb 23:0 , xof 27:24 , poff 28 (fbb is addr>>5) , xof and poff for both fields
 #define VI_TFBR 0x20
-#define VI_BFBL 0x24//bottom field xfb
+#define VI_BFBL 0x24//bottom field xfb : fbb 23:0
 #define VI_BFBR 0x28
 #define VI_VCT 0x2C//beam line , 1 based , counts over the frame (both fields when interlaced)
 #define VI_HCT 0x2E//beam sample in the line , 1 based

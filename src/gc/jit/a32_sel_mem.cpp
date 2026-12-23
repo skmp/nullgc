@@ -4,12 +4,17 @@
 #include "a32_sel.h"
 #include "jit_hint.h"
 #include "rt.h"
+#include "gc/mem/gmem.h"
 #include "gc/mmio.h"
 
 //the one predicate (rt.h rt_fm_on : window + handler , !NGC_JIT_FORCECHECK ; the insn hasn't faulted before)
 bool a32_fm_ok(const nfn& f, u32 gi)
 {
 	if (!rt_fm_on)
+		return false;
+	//two views of guest ram : 0xC has to fault (the 2 gb window) . 0x8 goes past the queued maintenance : a dcbst / dcbf
+	//that runs late writes the newer bytes , a dcbi is never queued (cpu_ops_ls.cpp)
+	if (gmem_two_views() && gmem_ea_mask() != 0x80000000u)
 		return false;
 	return gi >= f.ng || !hint_has(f.g[gi].gpc, HINT_SLOWMEM);
 }

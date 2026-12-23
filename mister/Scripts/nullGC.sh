@@ -70,6 +70,12 @@ CPUFREQ_MODULE = "socfpga-cpufreq"
 CPUFREQ_BOOST = "/sys/devices/system/cpu/cpufreq/boost"
 STOCK_MAX_FREQ = "800000"
 MEM_WC_SYS = "/sys/module/mem_wc"
+# nullGC's mem_wc.ko (mister/mem_wc, DE10.md 3.1) says its sources' hash
+# here and in the .ko ("build=" modinfo); a loaded one that differs
+# (mister-utils', another core's, an older nullGC's) is swapped for ours
+MEM_WC_BUILD_PARAM = "parameters/build"
+# /dev/mem_wb (cached) maps the clipper window only
+MEM_WC_ARGS = ["wb_base=0x30000000", "wb_size=0x06000000"]
 
 
 def nullgc_path(name):
@@ -146,9 +152,12 @@ DEFAULT_CFG = """\
 [nullgc]
 ContentPath =
 Cpu = jit
+GuestRam = window
 GxThread = threaded
 IdleSkip = normal
 Overclock = off
+ClipperClock = base
+Stats = off
 Pads = auto
 Version = __CFG_VERSION__
 """
@@ -197,14 +206,53 @@ CPU_OPT = Option("CPU Core", "Cpu",
 IDLE_OPT = Option("Idle Skip", "IdleSkip",
                   [("normal", "Normal"), ("aggressive", "Aggressive"),
                    ("off", "Off")], "normal")
+# when the jit looks for changed guest code (nullGC --smc)
+SMC_OPT = Option("Code Checks", "Smc",
+                 [("flush", "On Flush"), ("full", "Full"), ("none", "None")],
+                 "flush")
+# the cpu's floating point (nullGC --fp)
+FP_OPT = Option("CPU Float", "Fp", [("fast", "Fast"), ("exact", "Exact")],
+                "fast")
+# times the real drive's speed (nullGC --disc-speed)
+DISC_OPT = Option("Disc Speed", "DiscSpeed",
+                  [("16", "Fast"), ("1", "Real")], "16")
+# hot code as regions of several blocks (nullGC --jit-regions)
+RGN_OPT = Option("JIT Regions", "JitRegions",
+                 [("on", "On"), ("off", "Off")], "on")
+# where regions look for interrupts (nullGC --cycle-checks)
+CYC_OPT = Option("Cycle Checks", "CycleChecks",
+                 [("reduced", "Reduced"), ("full", "Full")], "reduced")
+# registers the game overwrites unread : right at interrupts or not (nullGC
+# --jit-irq-regs)
+IRQ_OPT = Option("IRQ Registers", "JitIrqRegs",
+                 [("drop", "Fast"), ("keep", "Exact")], "drop")
+# null : nothing is drawn, the core isn't loaded, the draws' vertices are
+# skipped (what the cpu side alone can do : nullGC's nodraw)
+GXB_OPT = Option("GX Backend", "GxBackend",
+                 [("fpga", "FPGA"), ("null", "Null (no picture)")], "fpga")
 GX_OPT = Option("GX Thread", "GxThread",
                 [("threaded", "Threaded"), ("inline", "Inline")], "threaded")
+# threaded : the interrupt checks wait for the gx thread or not (nullGC --gx-sync)
+GXS_OPT = Option("GX Sync", "GxSync",
+                 [("relaxed", "Relaxed"), ("strict", "Strict")], "relaxed")
 PADS_OPT = Option("Controllers", "Pads",
                   [("auto", "Auto (mapped ports)"), ("1", "1"), ("2", "2"),
                    ("3", "3"), ("4", "4")], "auto")
 OVERCLOCK_OPT = Option("Overclock", "Overclock",
                        [("off", "No overclock"), ("on", "1 GHz")], "off")
-ALL_OPTIONS = [CPU_OPT, IDLE_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT]
+# guest ram in the core's ddr3 (mem_wc.ko's two views) or mirrored there
+GRAM_OPT = Option("Guest RAM", "GuestRam",
+                  [("window", "Window"), ("mirror", "Mirror")], "window")
+CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
+                           [("base", "Normal"), ("oc", "Overclock")], "base")
+STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
+                   "off")
+ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
+               IRQ_OPT,
+               DISC_OPT, GXB_OPT, GX_OPT,
+               GXS_OPT, PADS_OPT,
+               OVERCLOCK_OPT, GRAM_OPT,
+               CLIPPER_CLOCK_OPT, STATS_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1625,6 +1673,15 @@ OVERCLOCK_WARNING = [
     "800 MHz. It may be unstable on some boards.",
     "The stock clock is restored when nullGC exits.",
 ]
+CLIPPER_OC_WARNING = [
+    "Run the clipper core overclocked?",
+    "",
+    "The FPGA renderer runs about 40% above the clock",
+    "its timing is closed at. It is not timing closed",
+    "there: glitches, wrong pixels or hangs are",
+    "possible. Set Clipper Clock back to Normal to",
+    "return to the timing-closed clock.",
+]
 RESTORE_WARNING = [
     "Restore all global settings to their defaults?",
     "",
@@ -1832,10 +1889,16 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     game_scope = cfg._game is not None
     rows = [("launch",)] if launch else []
     rows += [("back",), ("header", "nullGC"), ("opt", CPU_OPT),
-             ("opt", IDLE_OPT), ("opt", GX_OPT), ("header", "Controllers"), ("opt", PADS_OPT)]
+             ("opt", IDLE_OPT), ("opt", FP_OPT), ("opt", SMC_OPT),
+             ("opt", RGN_OPT), ("opt", CYC_OPT), ("opt", IRQ_OPT),
+             ("opt", DISC_OPT),
+             ("opt", GXB_OPT), ("opt", GX_OPT), ("opt", GXS_OPT),
+             ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
+             ("opt", GRAM_OPT),
+             ("opt", CLIPPER_CLOCK_OPT), ("opt", STATS_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -1895,6 +1958,10 @@ def configure_screen(scr, cfg, subtitle, launch=False):
                                         -1 if ch == curses.KEY_LEFT else 1)
                 if opt is OVERCLOCK_OPT and new == "on" and not confirm_screen(
                         scr, OVERCLOCK_WARNING, "DE10-Nano Overclock"):
+                    continue
+                if opt is CLIPPER_CLOCK_OPT and new == "oc" and \
+                        not confirm_screen(scr, CLIPPER_OC_WARNING,
+                                           "Clipper Overclock"):
                     continue
                 set_option_value(cfg, opt, new)
                 save_cfg(cfg)
@@ -2223,9 +2290,18 @@ def read_mhz():
 
 def nullgc_command(view, game, mhz, pads, pad_map=True):
     """nullGC_headless's command line (DE10.md 6). No --pad-map when no
-    device is mapped (an empty map is an error to nullGC: exit 2)."""
-    cmd = [nullgc_bin(), "--gx-backend", "clipper", "--clipper-io", "hw",
-           "--clipper-mhz", mhz]
+    device is mapped (an empty map is an error to nullGC: exit 2). No
+    --clipper-mhz: nullGC reads the clock off the bitstream (CLK_KHZ), mhz
+    (clipper.mhz) is the payload's note only. The core's options only when
+    it draws (GX Backend FPGA)."""
+    fpga = GXB_OPT.current(view) == "fpga"
+    cmd = [nullgc_bin(), "--gx-backend",
+           "clipper" if fpga else "nodraw"]
+    if fpga:
+        cmd += ["--clipper-io", "hw",
+                "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]
+        if STATS_OPT.current(view) == "on":
+            cmd.append("--stats-band")
     if pad_map:
         cmd += ["--pad-map", pads_cfg_path()]
     cmd += ["--pads", str(pads), "--sram", sram_path()]
@@ -2234,7 +2310,20 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     # interp is nullGC's default, no --cpu for it
     if CPU_OPT.current(view) != "interp":
         cmd += ["--cpu", CPU_OPT.current(view),
-                "--idle-skip", IDLE_OPT.current(view)]
+                "--idle-skip", IDLE_OPT.current(view),
+                "--fp", FP_OPT.current(view)]
+    if CPU_OPT.current(view) == "jit":
+        cmd += ["--smc", SMC_OPT.current(view)]
+        cmd += ["--jit-regions", RGN_OPT.current(view)]
+        cmd += ["--cycle-checks", CYC_OPT.current(view)]
+        cmd += ["--jit-irq-regs", IRQ_OPT.current(view)]
+    cmd += ["--disc-speed", DISC_OPT.current(view)]
+    if GX_OPT.current(view) == "threaded":
+        cmd += ["--gx-sync", GXS_OPT.current(view)]
+    # window is nullGC's default on the board when mem_wc.ko can (else it
+    # says why and mirrors)
+    if fpga and GRAM_OPT.current(view) == "mirror":
+        cmd += ["--clipper-mem", "mirror"]
     # a speed line every 5 s in the log (Last Run)
     cmd += ["--speed-log", "5"]
     return cmd + ["--disc", game]
@@ -2315,6 +2404,64 @@ def exit_devices(devices, pads=None):
             if (pads.config.get(d.id) or {}).get("ButtonExit")]
 
 
+def ko_build(path):
+    """A mem_wc.ko's build (its "build=" modinfo), None w/o one."""
+    try:
+        with open(path, "rb") as f:
+            m = re.search(rb"\0build=([0-9A-Za-z]+)\0", f.read())
+    except OSError:
+        return None
+    return m.group(1).decode() if m else None
+
+
+def load_mem_wc():
+    """The release's mem_wc.ko in: a loaded mem_wc of another build (or
+    none: mister-utils', another core's) is unloaded first. A failure is
+    said here; nullGC says it mirrors guest ram then."""
+    ko = mem_wc_ko()
+    if not os.path.isfile(ko):
+        return
+    if os.path.isdir(MEM_WC_SYS):
+        want = ko_build(ko)
+        try:
+            with open(os.path.join(MEM_WC_SYS, MEM_WC_BUILD_PARAM)) as f:
+                have = f.read().strip()
+        except OSError:
+            have = ""
+        if want and have == want:
+            return
+        status = run(["rmmod", "mem_wc"], timeout=POST_TIMEOUT,
+                     cwd=NULLGC_DIR)
+        if status:
+            say("mem_wc: the loaded module (build %s) not unloaded (rmmod "
+                "%s, in use?): guest ram mirrored"
+                % (have or "none", status))
+            return
+    status = run(["insmod", ko] + MEM_WC_ARGS, timeout=POST_TIMEOUT,
+                 cwd=NULLGC_DIR)
+    if status:
+        say("mem_wc: insmod %s failed (%s): guest ram mirrored"
+            % (ko, status))
+
+
+def load_core():
+    """mem_wc.ko and the clipper bitstream in, the core answering: 0, or
+    the failed launch's status."""
+    load_mem_wc()
+    status = run([clipper_load(), clipper_rbf()], timeout=LOAD_TIMEOUT,
+                 cwd=NULLGC_DIR)
+    if status:
+        return launch_failed(status, "ERROR: clipper-load %s failed (%d)"
+                             % (clipper_rbf(), status))
+    status = run([clipper_load(), "--post"], timeout=POST_TIMEOUT,
+                 cwd=NULLGC_DIR)
+    if status:
+        return launch_failed(status, "ERROR: clipper-load --post failed "
+                             "(%d): not the clipper bitstream, or the "
+                             "core does not answer" % status)
+    return 0
+
+
 def launch(store, game):
     say("\n=== %s ===" % TITLE)
     say("Launching: %s\n" % game)
@@ -2351,20 +2498,13 @@ def launch(store, game):
     overclock = OVERCLOCK_OPT.current(view) == "on"
     prev = overclock_on() if overclock else None
     try:
-        if os.path.isfile(mem_wc_ko()) and not os.path.isdir(MEM_WC_SYS):
-            run(["insmod", mem_wc_ko()], timeout=POST_TIMEOUT,
-                cwd=NULLGC_DIR)
-        status = run([clipper_load(), clipper_rbf()], timeout=LOAD_TIMEOUT,
-                     cwd=NULLGC_DIR)
-        if status:
-            return launch_failed(status, "ERROR: clipper-load %s failed (%d)"
-                                 % (clipper_rbf(), status))
-        status = run([clipper_load(), "--post"], timeout=POST_TIMEOUT,
-                     cwd=NULLGC_DIR)
-        if status:
-            return launch_failed(status, "ERROR: clipper-load --post failed "
-                                 "(%d): not the clipper bitstream, or the "
-                                 "core does not answer" % status)
+        if GXB_OPT.current(view) == "fpga":
+            status = load_core()
+            if status:
+                return status
+        else:
+            say("GX Backend is Null: no picture, the speed is in the log "
+                "(Last Run)")
         say("log: %s" % log_path())
         with open(log_path(), "w") as log:
             status = run(cmd, cwd=NULLGC_DIR, stdout=log,

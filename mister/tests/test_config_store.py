@@ -24,6 +24,7 @@ class ConfigStoreTests(Sandbox):
         self.assertEqual(flat["nullgc.GxThread"], "threaded")
         self.assertEqual(flat["nullgc.Pads"], "auto")
         self.assertEqual(flat["nullgc.Overclock"], "off")
+        self.assertEqual(flat["nullgc.GuestRam"], "window")
 
     def test_unreadable_store_starts_over(self):
         import os
@@ -149,7 +150,9 @@ class ConfigStoreTests(Sandbox):
         store = self.open()
         g = L.global_view(store)
         for opt, val in ((L.CPU_OPT, "irint"), (L.GX_OPT, "inline"),
-                         (L.PADS_OPT, "4"), (L.OVERCLOCK_OPT, "on")):
+                         (L.PADS_OPT, "4"), (L.OVERCLOCK_OPT, "on"),
+                         (L.GRAM_OPT, "mirror"),
+                         (L.CLIPPER_CLOCK_OPT, "oc"), (L.STATS_OPT, "on")):
             L.set_option_value(g, opt, val)
         g.add_section("input0")
         g.set("input0", "DeviceId", "x")
@@ -158,7 +161,26 @@ class ConfigStoreTests(Sandbox):
         flat = self.reopen().global_flat()
         self.assertEqual(flat["nullgc.Cpu"], "jit")
         self.assertEqual(flat["nullgc.Overclock"], "off")
+        self.assertEqual(flat["nullgc.GuestRam"], "window")
+        self.assertEqual(flat["nullgc.ClipperClock"], "base")
+        self.assertEqual(flat["nullgc.Stats"], "off")
         self.assertFalse(any(k.startswith("input") for k in flat))
+
+    def test_clipper_clock_and_stats_per_game(self):
+        store = self.open()
+        self.assertEqual(store.global_flat()["nullgc.ClipperClock"], "base")
+        v = L.game_view(store, GAME)
+        self.assertEqual(L.option_display(v, L.CLIPPER_CLOCK_OPT),
+                         "Use Global (Normal)")
+        L.set_option_value(v, L.CLIPPER_CLOCK_OPT, "oc")
+        L.set_option_value(v, L.STATS_OPT, "on")
+        L.save_cfg(v)
+        v = L.game_view(self.reopen(), GAME)
+        self.assertEqual(L.CLIPPER_CLOCK_OPT.current(v), "oc")
+        self.assertEqual(L.option_display(v, L.STATS_OPT), "On")
+        g = L.global_view(self.reopen())
+        self.assertEqual(L.CLIPPER_CLOCK_OPT.current(g), "base")
+        self.assertEqual(L.STATS_OPT.current(g), "off")
 
     def test_bad_value_reads_as_default(self):
         store = self.open()

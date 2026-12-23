@@ -139,13 +139,84 @@ bool gmem_dirty_pending();
 //calls inval(page pa , page size) for every dirty code page and clears them , returns how many
 u32 gmem_dirty_drain(void (*inval)(u32 pa, u32 len));
 
-//bulk , src/dst are in guest byte order
+//the second view (docs/de10/DE10.md 3.1 , the clipper backend's window mode) : guest ram mapped twice , cached
+//(mem_base , gptr : the cpu's cached accesses , ifetch , the emulated gp / cp) and write combining (gptr_uc : the
+//cpu's uncached 0xC accesses , every dma : g_copy_in / g_copy_out / g_fill , gptr_dma) . same layout , the same
+//bytes , a host cache in between that only the guest's dcbst / dcbf / dcbi keep straight (gmem_cm_*) . gmem_uc is
+//the byte offset uc - cached , 0 w/ one view (everywhere else) ; gmem_fast the segments the inline paths (mem.h ,
+//the jit's evm_t) take as ram : 0x51 (0x0 0x8 0xC) , 0x11 w/ two views (0xC through mem_slow_* , gptr_uc) , 0 while
+//maintenance is queued (mem_slow_* runs it first : a load after a dcbi reads what's below , a store isn't dropped)
+extern ptrdiff_t gmem_uc;
+extern u32 gmem_fast;
+static INLINE u8* gptr_uc(u32 pa, u32 n)
+{
+	return gptr(pa, n) + gmem_uc;
+}
+#define gptr_dma gptr_uc
+//the two views : uc_lo the lowest host byte of the write combining view of [0 , RAM_SIZE) (0 : one view again) ;
+//gmem_ram_lo the cached view's
+u8* gmem_ram_lo();
+void gmem_views(u8* uc_lo);
+//two views set (gmem_ipl_begin's one view for a while doesn't count) : fastmem only where 0xC faults (gmem_ea_mask)
+bool gmem_two_views();
+//a barrier after write combining stores , before the cached view or another master reads (dsb on arm)
+void gmem_uc_barrier();
+//the hle ipl and the loaders (gc_reset , bootrom_boot) store as the ipl's cpu would : the cached view for
+//everything in between (g_copy_in , g_fill too) , then all of ram flushed (cleaned and dropped) as the ipl leaves it
+void gmem_ipl_begin();
+void gmem_ipl_end();
+
+//cache maintenance the guest drives (two views) : dcbst clean , dcbf flush , dcbi inv , queued (the next one merges
+//w/ the last when it's the same op and adjacent) , run as one batch (gmem_cm_fn) at the guest's sync , before the
+//clipper's doorbell , before the cpu's next ram access , a dcbz , an icbi or a write combining access (the guest's
+//order kept) and when the queue fills . off
+//(gmem_cm_fn 0) : nothing queued
+#define GMEM_CM_CLEAN 1
+#define GMEM_CM_INV 2
+#define GMEM_CM_FLUSH 3
+#define GMEM_CM_MAX 256
+struct gmem_cr
+{
+	u32 pa, n, op;
+};
+extern void (*gmem_cm_fn)(const gmem_cr* r, u32 n);
+extern u32 gmem_cm_n;
+//fn 0 : off (what's queued runs on the old fn first)
+void gmem_cm_set(void (*fn)(const gmem_cr* r, u32 n));
+//an ea's line (ram only)
+void gmem_cm_ea(u32 ea, u32 op);
+void gmem_cm_add(u32 pa, u32 n, u32 op);
+void gmem_cm_run();
+static INLINE void gmem_cm_flush()
+{
+	if (__atomic_load_n(&gmem_cm_n, __ATOMIC_RELAXED))
+		gmem_cm_run();
+}
+//stats : lines queued , ranges run , batches
+struct gmem_cm_stats
+{
+	u64 lines, ranges, batches;
+};
+extern gmem_cm_stats gmem_cm_st;
+
+//bulk , src/dst are in guest byte order , dma : the write combining view
 void g_copy_in(u32 pa, const void* src, u32 len);
 void g_copy_out(void* dst, u32 pa, u32 len);
 static INLINE void g_fill(u32 pa, u8 v, u32 len)
 {
-	memset(gptr(pa, len), v, len);
+	if (gmem_uc)
+		gmem_cm_flush();
+	memset(gptr_uc(pa, len), v, len);
+	if (gmem_uc)
+		gmem_uc_barrier();
 	gmem_dirty(pa, len);
+}
+//dcbz : a line zeroed through the cached view (a cpu store , after the queued maintenance)
+static INLINE void g_zline(u32 pa)
+{
+	gmem_cm_flush();
+	memset(gptr(pa, 32), 0, 32);
+	gmem_dirty(pa, 32);
 }
 
 //byte stream reader (gx fifo , xfb , ..) , walks a descending host pointer on le hosts
@@ -208,6 +279,15 @@ static INLINE u32 mem_ram_pa(u32 ea, u32 n)
 {
 	u32 pa = ea & 0x1FFFFFFF;
 	if (((0x51 >> (ea >> 29)) & 1) && pa <= RAM_SIZE - n)
+		return pa;
+	return 0xFFFFFFFF;
+}
+
+//the inline paths' : 0xC goes to the slow path w/ two views (gmem_fast)
+static INLINE u32 mem_fast_pa(u32 ea, u32 n)
+{
+	u32 pa = ea & 0x1FFFFFFF;
+	if (((gmem_fast >> (ea >> 29)) & 1) && pa <= RAM_SIZE - n)
 		return pa;
 	return 0xFFFFFFFF;
 }

@@ -294,7 +294,8 @@ static bool s_kea(sctx& S, opnd o, u32 n, opnd* k)
 	if (!isk(S, o))
 		return false;
 	u32 ea = kval(S, o, T_I32) - (n - 4), pa = mem_ram_pa(ea, n);
-	if (pa == 0xFFFFFFFF || (pa & 3))
+	//(0xC w/ two views of guest ram : the write combining one , the slow path's)
+	if (pa == 0xFFFFFFFF || (pa & 3) || (gmem_two_views() && (ea >> 29) == 6))
 		return false;
 	*k = mk_imm((s32)pa);
 	return true;

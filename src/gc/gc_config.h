@@ -39,7 +39,11 @@ struct gc_config
 	const char* gx_golden;//--gx-golden file : fpga golden vectors from the sw renderer (docs/fpga/GOLDEN.md) , 0 = off
 	u32 gx_golden_skip, gx_golden_count;//--gx-golden-frames skip:count : xfb copies before recording , how many it keeps (0 all)
 	const char* clipper_io;//--clipper-io hw|sim|tape:file : the clipper backend's io (gx/clipper/clipper.h) , 0 : hw on arm
-	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts) , 0 : 75
+	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts , the stats) , 0 : CLK_KHZ's , else 75
+	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko abi 1) , else mirror
+	u32 clipper_clock;//--clipper-clock base|oc : the core clock the board runs (0 base , 1 the overclock)
+	bool stats_band;//--stats-band : the clipper VI's stats band (speed , fields , copies , core busy , waits)
+	const char* cpu_name;//the cpu core's name (the stats) , 0 : interp
 	const char* gx_profile;//--gx-profile file : gx workload profile + cache models (gx/prof/prf.h) , 0 = off , needs gx_inline
 	u32 gx_profile_from, gx_profile_to;//--gx-profile-from F --gx-profile-to G : the window in vi fields (G 0 : to the end)
 	bool gx_relaxed;//--gx-sync relaxed / strict : threaded , the interrupt checks don't wait for the gx thread (gx.h gx_poll_irq) . on by default on 32 bit arm (the frontend , not w/ --test , the lockstep or --frame-crc)

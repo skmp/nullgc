@@ -3,15 +3,24 @@
 // every response OKAY. Bursts (awlen / arlen, e.g. a 64-bit strd / ldrd or a NEON copy: 32-bit beats, the address up 4
 // a beat whatever awburst / awsize, wlast unused) are taken beat by beat as single accesses: a write's beats each
 // issued, one B after the last; a read's beats each read, rlast on the last. Byte offsets 0x000-0x0FC go to crl_core's
-// register port (rg_*: held until !rg_wait, a read's data rg_rdv any number of clocks later); 0x100-0x11C are the
+// register port (rg_*: held until !rg_wait, a read's data rg_rdv any number of clocks later); 0x100-0x13C are the
 // board's own registers; everything else is taken and reads 0. Writes w/ wstrb != 0xF are taken and ignored (32-bit
-// accesses only). 0x100 VI_CTRL    RW  bit 0 scan out on, bit 1 line double 0x104 VI_XFB     RW  the XFB's guest
-// address (bits 5-31) 0x108 VI_SIZE    RW  width bits 0-9, lines bits 16-25 0x10C VI_STRIDE  RW  bytes a line (bits
-// 5-15) 0x110 AUDIO_DATA RW  a write pushes a sample (waits while the FIFO is full), a read gives the fill level 0x114
-// VI_STATUS  RO  bits 0-10 the raster's line, bit 16 underrun (sticky, cleared by this read) 0x11C BOARD_REV  RO  1
+// accesses only). 0x100 VI_CTRL    RW  bit 0 scan out on, bit 1 line double, bit 2 the stats band 0x104 VI_XFB     RW
+// the XFB's guest address (bits 5-31) 0x108 VI_SIZE    RW  width bits 0-9, lines bits 16-25 0x10C VI_STRIDE  RW  bytes
+// a line (bits 5-15) 0x110 AUDIO_DATA RW  a write pushes a sample (waits while the FIFO is full), a read gives the fill
+// level 0x114 VI_STATUS  RO  bits 0-10 the raster's line, bit 16 underrun (sticky, cleared by this read) 0x118 CLK
+// RW  bit 0 the core clock asked (0 base, 1 overclock); reads bit 1 switching (crl_de10's sequencer busy, the asked
+// and running clocks differ, or crl_core's reset held), bit 4 the clock running 0x11C BOARD_REV  RO  2 0x120 CLK_KHZ0
+// RO  the base clock in kHz (KHZ0) 0x124 CLK_KHZ1   RO  the overclock in kHz (KHZ1) 0x128 VI_BAND    RW  the stats
+// band's phys address (bits 5-31; 640 x 30 YUYV, 1280 bytes a line). The board's registers live on clk but are reset
+// by rst only (not by a clock switch's crl_core reset). clk_busy / clk_cur come from crl_de10's 50 MHz sequencer
+// (2-flop synchronizers here).
 // After polly2-rtl polly2-de10nano/rtl/hps_lw_bridge.sv (the AXI-3 FSM) and pvr_mmio.sv (the decode, AUDIO_DATA's
 // wait).
-module crl_board_lw (
+module crl_board_lw #(
+  parameter logic [31:0] KHZ0 = 32'd75000,
+  parameter logic [31:0] KHZ1 = 32'd105000
+) (
   input  logic        clk,
   input  logic        rst,
   // AXI-3 slave (the bridge atom is the master)
@@ -46,7 +55,13 @@ module crl_board_lw (
   input  logic        rg_rdv,
   input  logic [31:0] rg_rd_d,
   // the board's registers
-  output logic [1:0]  vi_ctrl,
+  output logic [2:0]  vi_ctrl,
+  output logic [31:0] vi_band,
+  // the core clock (crl_de10's sequencer: clk_busy, clk_cur asynchronous) and crl_core's reset
+  output logic        clk_sel,
+  input  logic        clk_busy,
+  input  logic        clk_cur,
+  input  logic        rst_core,
   output logic [31:0] vi_xfb,
   output logic [9:0]  vi_w,
   output logic [9:0]  vi_h,
@@ -66,25 +81,34 @@ module crl_board_lw (
   logic        f, core, brd, us, wgo;
   logic [3:0]  bn;
   logic [31:0] br;
+  logic [1:0]  cb, cc;
+  always_ff @(posedge clk) begin
+    cb <= {cb[0], clk_busy};
+    cc <= {cc[0], clk_cur};
+  end
   assign rlast = bn == 4'd0;
   // a write beat issued (S_WISS)
   always_comb
     if (core && f) wgo = rg_wr && !rg_wait;
-    else if (brd && f && a[4:2] == 3'd4) wgo = !aud_full && !aud_wr;
+    else if (brd && f && a[5:2] == 4'd4) wgo = !aud_full && !aud_wr;
     else wgo = 1'b1;
   assign core  = a[20:8] == 13'd0;
-  assign brd   = a[20:8] == 13'd1 && a[7:5] == 3'd0;
+  assign brd   = a[20:8] == 13'd1 && a[7:6] == 2'd0;
   assign rg_a  = {2'b0, a[7:2]};
   assign rg_wd = d;
   always_comb
-    case (a[4:2])
-      3'd0: br = {30'b0, vi_ctrl};
-      3'd1: br = vi_xfb;
-      3'd2: br = {6'b0, vi_h, 6'b0, vi_w};
-      3'd3: br = {16'b0, vi_stride};
-      3'd4: br = {20'b0, aud_level};
-      3'd5: br = {15'b0, us, 5'b0, vi_line};
-      3'd7: br = 32'd1;
+    case (a[5:2])
+      4'd0: br = {29'b0, vi_ctrl};
+      4'd1: br = vi_xfb;
+      4'd2: br = {6'b0, vi_h, 6'b0, vi_w};
+      4'd3: br = {16'b0, vi_stride};
+      4'd4: br = {20'b0, aud_level};
+      4'd5: br = {15'b0, us, 5'b0, vi_line};
+      4'd6: br = {27'b0, cc[1], 2'b0, cb[1] || cc[1] != clk_sel || rst_core, clk_sel};
+      4'd7: br = 32'd2;
+      4'd8: br = KHZ0;
+      4'd9: br = KHZ1;
+      4'd10: br = vi_band;
       default: br = '0;
     endcase
 
@@ -115,13 +139,15 @@ module crl_board_lw (
           f <= &wstrb;
         end
       S_WISS: begin
-        if (brd && f && !(a[4:2] == 3'd4 && (aud_full || aud_wr)))
-          case (a[4:2])
-            3'd0: vi_ctrl <= d[1:0];
-            3'd1: vi_xfb <= {d[31:5], 5'b0};
-            3'd2: {vi_h, vi_w} <= {d[25:16], d[9:0]};
-            3'd3: vi_stride <= {d[15:5], 5'b0};
-            3'd4: aud_wd <= d;
+        if (brd && f && !(a[5:2] == 4'd4 && (aud_full || aud_wr)))
+          case (a[5:2])
+            4'd0: vi_ctrl <= d[2:0];
+            4'd1: vi_xfb <= {d[31:5], 5'b0};
+            4'd2: {vi_h, vi_w} <= {d[25:16], d[9:0]};
+            4'd3: vi_stride <= {d[15:5], 5'b0};
+            4'd4: aud_wd <= d;
+            4'd6: clk_sel <= d[0];
+            4'd10: vi_band <= {d[31:5], 5'b0};
             default: ;
           endcase
         if (wgo && bn != 4'd0) begin
@@ -143,7 +169,7 @@ module crl_board_lw (
     if (rst) begin
       st <= S_IDLE;
       {awready, wready, arready, bvalid, rvalid, rg_rd, rg_wr, aud_wr, us} <= '0;
-      {vi_ctrl, vi_xfb, vi_h, vi_w, vi_stride} <= '0;
+      {vi_ctrl, vi_xfb, vi_h, vi_w, vi_stride, vi_band, clk_sel} <= '0;
     end else begin
       {awready, wready, arready, aud_wr} <= '0;
       if (vi_urun) us <= 1'b1;
@@ -171,7 +197,7 @@ module crl_board_lw (
           end
         S_WISS: begin
           if (core && f) rg_wr <= !rg_wr || rg_wait;
-          if (brd && f && a[4:2] == 3'd4 && wgo) aud_wr <= 1'b1;
+          if (brd && f && a[5:2] == 4'd4 && wgo) aud_wr <= 1'b1;
           if (wgo) begin
             if (bn != 4'd0) st <= S_WDATA;
             else begin
@@ -193,7 +219,7 @@ module crl_board_lw (
               st <= S_RWAIT;
             end
           end else begin
-            if (brd && a[4:2] == 3'd5) us <= vi_urun;
+            if (brd && a[5:2] == 4'd5) us <= vi_urun;
             rvalid <= 1'b1;
             st <= S_RRESP;
           end

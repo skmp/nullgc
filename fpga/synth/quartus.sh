@@ -4,19 +4,21 @@
 #virtual pin , clk 10 ns , quartus_sh --flow compile ; the fit summary , the slow models' setup slack (fmax =
 #1000 / (10 - slack)) and the alms the virtual pins take (the real top has none of them : the board's ports are
 #pins and the hps' atoms)
-#  quartus.sh [--board | --su] [--seed n] [--save] [--report] [-o dir]
+#  quartus.sh [--board | --su | --top module] [--seed n] [--save] [--report] [-o dir]
 #--board : crl_board (SYNTH_1CLK 1 , CORE_STUB 0) around the core , key quartus_board ; else crl_core , key
 #quartus_core . --su : the setup unit alone (docs/fpga/SETUP.md , not in the core) w/ registers at its ports ,
 #key quartus_su . --seed : the fitter's (default 1) . --save : fpga/synth/results/<key>.txt . QUARTUS_SH : quartus_sh (else PATH , else ~/altera_lite/*/
 #quartus/bin , ~/intelFPGA_lite/*/quartus/bin) . one of synth.sh's 2 slots (flock NGC_SYNTH_LOCK) , nice .
-#--report : the result of the compile already in the dir , again . also : each unit's alms (the fit's entity
-#table) and the units of the 100 worst setup paths' ends (quartus_sta)
+#--top : one unit of the core alone (key quartus_<module>) . --report : the result of the compile already in the dir ,
+#again . also : each unit's alms (the fit's entity table) and the units of the 100 worst setup paths' ends
+#(quartus_sta)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 board=0
 su=0
 seed=1
+mod=
 save=0
 report=0
 out=
@@ -25,10 +27,11 @@ while [ $# -gt 0 ]; do
 	--board) board=1; shift ;;
 	--su) su=1; shift ;;
 	--seed) seed=$2; shift 2 ;;
+	--top) mod=$2; shift 2 ;;
 	--save) save=1; shift ;;
 	--report) report=1; shift ;;
 	-o) out=$2; shift 2 ;;
-	*) sed -n '2,12p' "$0" >&2; exit 2 ;;
+	*) sed -n '2,14p' "$0" >&2; exit 2 ;;
 	esac
 done
 cd "$root"
@@ -36,6 +39,7 @@ files=$(sed -n '/^set(core_rtl/,/)$/p' fpga/sim/core/CMakeLists.txt | sed 's/^se
 	awk 'NF { print "fpga/rtl/" $0 }')
 key=quartus_core
 top=crl_core
+[ -n "$mod" ] && { key=quartus_$mod; top=$mod; }
 if [ $board = 1 ]; then
 	key=quartus_board
 	top=crl_board
@@ -78,6 +82,7 @@ nice -n 10 "$sv2v" -DSYNTHESIS $abs > dut.v
 	echo "set_global_assignment -name SDC_FILE q.sdc"
 	echo "set_global_assignment -name NUM_PARALLEL_PROCESSORS $((4 - su))"
 	echo "set_global_assignment -name SEED $seed"
+	echo "set_global_assignment -name MLAB_ADD_TIMING_CONSTRAINTS_FOR_MIXED_PORT_FEED_THROUGH_MODE_SETTING_DONT_CARE ON"
 	echo "set_instance_assignment -name VIRTUAL_PIN ON -to *"
 	echo "set_instance_assignment -name VIRTUAL_PIN OFF -to clk"
 	if [ $board = 1 ]; then

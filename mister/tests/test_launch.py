@@ -27,11 +27,16 @@ class CommandLineTests(Sandbox):
         n = self.paths["NULLGC_DIR"]
         self.assertEqual(L.nullgc_command(self.view(), GAME, "75", 1), [
             os.path.join(n, "nullGC_headless"), "--gx-backend", "clipper",
-            "--clipper-io", "hw", "--clipper-mhz", "75",
+            "--clipper-io", "hw", "--clipper-clock", "base",
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
-            "--cpu", "jit", "--idle-skip", "normal", "--speed-log", "5",
+            "--cpu", "jit", "--idle-skip", "normal", "--fp", "fast",
+            "--smc", "flush", "--jit-regions", "on",
+            "--cycle-checks", "reduced",
+            "--jit-irq-regs", "drop",
+            "--disc-speed", "16", "--gx-sync", "relaxed",
+            "--speed-log", "5",
             "--disc", GAME])
 
     def test_idle_skip(self):
@@ -40,14 +45,51 @@ class CommandLineTests(Sandbox):
         cmd = L.nullgc_command(self.view(CPU_OPT="interp"), GAME, "75", 1)
         self.assertNotIn("--idle-skip", cmd)
 
+    def test_smc_and_disc_speed(self):
+        cmd = L.nullgc_command(self.view(SMC_OPT="none", DISC_OPT="1"), GAME,
+                               "75", 1)
+        self.assertEqual(cmd[cmd.index("--smc") + 1], "none")
+        self.assertEqual(cmd[cmd.index("--fp") + 1], "fast")
+        self.assertEqual(cmd[cmd.index("--disc-speed") + 1], "1")
+        cmd = L.nullgc_command(self.view(GXS_OPT="strict"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--gx-sync") + 1], "strict")
+        cmd = L.nullgc_command(self.view(GX_OPT="inline"), GAME, "75", 1)
+        self.assertNotIn("--gx-sync", cmd)
+        cmd = L.nullgc_command(self.view(CPU_OPT="irint"), GAME, "75", 1)
+        self.assertNotIn("--smc", cmd)
+        self.assertNotIn("--jit-regions", cmd)
+        cmd = L.nullgc_command(self.view(RGN_OPT="off"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--jit-regions") + 1], "off")
+        cmd = L.nullgc_command(self.view(CYC_OPT="full"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--cycle-checks") + 1], "full")
+        cmd = L.nullgc_command(self.view(IRQ_OPT="keep"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--jit-irq-regs") + 1], "keep")
+
     def test_inline_and_irint(self):
         cmd = L.nullgc_command(self.view(GX_OPT="inline", CPU_OPT="irint"),
                                GAME, "62.5", 3)
         self.assertEqual(cmd[cmd.index("--pads") + 1], "3")
-        self.assertEqual(cmd[cmd.index("--clipper-mhz") + 1], "62.5")
+        self.assertNotIn("--clipper-mhz", cmd)
         self.assertIn("--gx-inline", cmd)
         self.assertEqual(cmd[cmd.index("--cpu") + 1], "irint")
         self.assertEqual(cmd[-2:], ["--disc", GAME])
+
+    def test_clipper_clock_and_stats(self):
+        cmd = L.nullgc_command(self.view(CLIPPER_CLOCK_OPT="oc",
+                                         STATS_OPT="on"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--clipper-clock") + 1], "oc")
+        self.assertIn("--stats-band", cmd)
+        cmd = L.nullgc_command(self.view(), GAME, "75", 1)
+        self.assertNotIn("--stats-band", cmd)
+
+    def test_null_backend(self):
+        cmd = L.nullgc_command(self.view(GXB_OPT="null", STATS_OPT="on",
+                                         GRAM_OPT="mirror"), GAME, "75", 1)
+        self.assertEqual(cmd[1:3], ["--gx-backend", "nodraw"])
+        for a in ("--clipper-io", "--clipper-clock", "--clipper-mem",
+                  "--stats-band"):
+            self.assertNotIn(a, cmd)
+        self.assertEqual(cmd[cmd.index("--speed-log") + 1], "5")
 
     def test_global_setting_reaches_the_game(self):
         store = L.open_store()
@@ -57,6 +99,12 @@ class CommandLineTests(Sandbox):
         cmd = L.nullgc_command(L.game_view(store, GAME), GAME, "75", 1)
         self.assertIn("--gx-inline", cmd)
         self.assertEqual(cmd[cmd.index("--cpu") + 1], "jit")
+
+    def test_guest_ram_mirror(self):
+        cmd = L.nullgc_command(self.view(GRAM_OPT="mirror"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--clipper-mem") + 1], "mirror")
+        cmd = L.nullgc_command(self.view(GRAM_OPT="window"), GAME, "75", 1)
+        self.assertNotIn("--clipper-mem", cmd)
 
     def test_interp_has_no_cpu_arg(self):
         cmd = L.nullgc_command(self.view(CPU_OPT="interp"), GAME, "75", 1)
@@ -271,6 +319,79 @@ class MainTests(MainBase):
         self.assertTrue(os.path.isdir(self.paths["SAVES_DIR"]))
         self.assertEqual(read(os.path.join(self.paths["TMP_DIR"], "status")),
                          "3\n")
+
+    def test_launch_null_backend(self):
+        """The core and mem_wc.ko stay out, MiSTer comes back as ever."""
+        self.quiet()
+        self.payload()
+        (self.fat / "nullGC" / "mem_wc.ko").write_bytes(b"\x7fELF\0")
+
+        def pick():
+            store = L.open_store()
+            g = L.global_view(store)
+            L.set_option_value(g, L.GXB_OPT, "null")
+            L.save_cfg(g)
+            return store, GAME
+        f = Fakes(self, ui=pick)
+        self.assertEqual(f.main(), 0)
+        self.assertEqual(f.events, [
+            "kill", "ui", "run nullGC_headless --gx-backend"] + RESTORE)
+
+    def mem_wc_launch(self, loaded=None, codes=None):
+        """A launch w/ mem_wc.ko (build abc123) in the release; loaded: None,
+        "old" (no build parameter), another build or "abc123"."""
+        self.quiet()
+        self.payload()
+        (self.fat / "nullGC" / "mem_wc.ko").write_bytes(
+            b"\x7fELF\0license=Dual MIT/GPL\0build=abc123\0parm=build:x\0")
+        sysm = Path(self.paths["MEM_WC_SYS"])
+        if loaded:
+            (sysm / "parameters").mkdir(parents=True)
+            (sysm / "parameters" / "abi").write_text("1\n")
+            if loaded != "old":
+                (sysm / "parameters" / "build").write_text(loaded + "\n")
+        f = Fakes(self, ui=self.pick, codes=codes)
+        self.assertEqual(f.main(), 0)
+        self.said = sys.stdout.getvalue()
+        self.cmds = f.cmds
+        return f.events[f.events.index("ui") + 1:
+                        f.events.index("run clipper-load clipper.rbf")]
+
+    def test_mem_wc_loaded(self):
+        self.assertEqual(self.mem_wc_launch(), ["run insmod mem_wc.ko"])
+        # /dev/mem_wb : the clipper window only
+        ins = [c for c in self.cmds if c[0] == "insmod"][0]
+        self.assertEqual(ins[2:], ["wb_base=0x30000000",
+                                   "wb_size=0x06000000"])
+
+    def test_older_mem_wc_swapped(self):
+        self.assertEqual(self.mem_wc_launch("old"),
+                         ["run rmmod mem_wc", "run insmod mem_wc.ko"])
+
+    def test_other_build_swapped(self):
+        self.assertEqual(self.mem_wc_launch("fff000"),
+                         ["run rmmod mem_wc", "run insmod mem_wc.ko"])
+
+    def test_our_mem_wc_kept(self):
+        self.assertEqual(self.mem_wc_launch("abc123"), [])
+
+    def test_busy_mem_wc_said(self):
+        self.assertEqual(self.mem_wc_launch(
+            "fff000", codes={("rmmod", "mem_wc"): 1}), ["run rmmod mem_wc"])
+        self.assertIn("mem_wc: the loaded module (build fff000) not unloaded",
+                      self.said)
+
+    def test_failed_insmod_said(self):
+        self.mem_wc_launch(codes={("insmod", "mem_wc.ko"): 1})
+        self.assertIn("mem_wc: insmod", self.said)
+        self.assertIn("failed (1): guest ram mirrored", self.said)
+
+    def test_no_mem_wc_in_the_release(self):
+        self.quiet()
+        self.payload()
+        f = Fakes(self, ui=self.pick)
+        self.assertEqual(f.main(), 0)
+        self.assertNotIn("run insmod mem_wc.ko", f.events)
 
     def test_failed_clipper_load_post(self):
         self.quiet()

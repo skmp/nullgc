@@ -207,16 +207,153 @@ u32 gmem_dirty_drain(void (*inval)(u32 pa, u32 len))
 	return n;
 }
 
-//guest order bytes , reversed on le (8 at a time , a reversed u64 is a bswap)
+//---- the two views
+ptrdiff_t gmem_uc;
+u32 gmem_fast = 0x51;
+//the views' segments , gmem_fast w/ nothing queued
+static u32 cm_fast = 0x51;
+
+u8* gmem_ram_lo()
+{
+	return gptr(RAM_SIZE - 1, 1) < gptr(0, 1) ? gptr(RAM_SIZE - 1, 1) : gptr(0, 1);
+}
+
+void gmem_views(u8* uc_lo)
+{
+	gmem_uc = uc_lo ? uc_lo - gmem_ram_lo() : 0;
+	cm_fast = gmem_uc ? 0x11 : 0x51;
+	__atomic_store_n(&gmem_fast, gmem_cm_n ? 0 : cm_fast, __ATOMIC_RELAXED);
+}
+
+bool gmem_two_views()
+{
+	return cm_fast != 0x51;
+}
+
+void gmem_uc_barrier()
+{
+#if defined(__arm__) || defined(__aarch64__)
+	__asm__ volatile("dsb sy" ::: "memory");
+#else
+	__sync_synchronize();
+#endif
+}
+
+static ptrdiff_t ipl_uc;
+static u32 ipl_depth;
+
+void gmem_ipl_begin()
+{
+	if (ipl_depth++)
+		return;
+	gmem_cm_flush();
+	ipl_uc = gmem_uc;
+	gmem_uc = 0;
+}
+
+void gmem_ipl_end()
+{
+	if (!ipl_depth || --ipl_depth)
+		return;
+	gmem_uc = ipl_uc;
+	if (gmem_uc)
+	{
+		gmem_cm_add(0, RAM_SIZE, GMEM_CM_FLUSH);
+		gmem_cm_flush();
+	}
+}
+
+//---- cache maintenance , the queue (any thread : the cpu's ops and sync , the gx thread's doorbell)
+void (*gmem_cm_fn)(const gmem_cr* r, u32 n);
+u32 gmem_cm_n;
+gmem_cm_stats gmem_cm_st;
+static gmem_cr cm_q[GMEM_CM_MAX];
+static plat_mutex* cm_mx;
+
+static void cm_lock()
+{
+	plat_mutex_lock(cm_mx);
+}
+
+//the queue run , locked
+static void cm_issue()
+{
+	if (!gmem_cm_n)
+		return;
+	gmem_cm_st.ranges += gmem_cm_n;
+	gmem_cm_st.batches++;
+	if (gmem_cm_fn)
+		gmem_cm_fn(cm_q, gmem_cm_n);
+	__atomic_store_n(&gmem_cm_n, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&gmem_fast, cm_fast, __ATOMIC_RELAXED);
+}
+
+void gmem_cm_set(void (*fn)(const gmem_cr* r, u32 n))
+{
+	if (!cm_mx)
+		cm_mx = plat_mutex_create();
+	cm_lock();
+	//what was queued for the old one
+	cm_issue();
+	gmem_cm_fn = fn;
+	plat_mutex_unlock(cm_mx);
+}
+
+void gmem_cm_add(u32 pa, u32 n, u32 op)
+{
+	if (!gmem_cm_fn || !n || pa >= RAM_SIZE || !cm_mx)
+		return;
+	u32 lo = pa & ~31u, hi = n > RAM_SIZE - pa ? RAM_SIZE : (pa + n + 31) & ~31u;
+	cm_lock();
+	gmem_cm_st.lines += (hi - lo) >> 5;
+	gmem_cr* l = gmem_cm_n ? &cm_q[gmem_cm_n - 1] : 0;
+	//the same op , touching or overlapping the last range : one range
+	if (l && l->op == op && lo <= l->pa + l->n && hi >= l->pa)
+	{
+		u32 e = l->pa + l->n > hi ? l->pa + l->n : hi;
+		l->pa = l->pa < lo ? l->pa : lo;
+		l->n = e - l->pa;
+	}
+	else
+	{
+		if (gmem_cm_n == GMEM_CM_MAX)
+			cm_issue();
+		cm_q[gmem_cm_n] = { lo, hi - lo, op };
+		__atomic_store_n(&gmem_cm_n, gmem_cm_n + 1, __ATOMIC_RELAXED);
+		//every ram access through mem_slow_* (it runs the queue first) until the queue ran
+		__atomic_store_n(&gmem_fast, 0, __ATOMIC_RELAXED);
+	}
+	plat_mutex_unlock(cm_mx);
+}
+
+void gmem_cm_ea(u32 ea, u32 op)
+{
+	u32 pa = mem_ram_pa(ea & ~31u, 32);
+	if (pa != 0xFFFFFFFF)
+		gmem_cm_add(pa, 32, op);
+}
+
+void gmem_cm_run()
+{
+	if (!cm_mx)
+		return;
+	cm_lock();
+	cm_issue();
+	plat_mutex_unlock(cm_mx);
+}
+
+//guest order bytes , reversed on le (8 at a time , a reversed u64 is a bswap) , the write combining view (dma)
 void g_copy_in(u32 pa, const void* src, u32 len)
 {
 	//after the write , a drain in between must not see the old bytes as current
 	u32 dpa = pa, dlen = len;
+	if (gmem_uc)
+		gmem_cm_flush();
 #if HOST_BIG_ENDIAN
-	memcpy(gptr(pa, len), src, len);
+	memcpy(gptr_uc(pa, len), src, len);
 #else
 	const u8* s = (const u8*)src;
-	u8* d = gptr(pa, len) + len;
+	u8* d = gptr_uc(pa, len) + len;
 	while (len >= 8)
 	{
 		u64 v;
@@ -230,16 +367,21 @@ void g_copy_in(u32 pa, const void* src, u32 len)
 	while (len--)
 		*--d = *s++;
 #endif
+	if (gmem_uc)
+		gmem_uc_barrier();
 	gmem_dirty(dpa, dlen);
 }
 
 void g_copy_out(void* dst, u32 pa, u32 len)
 {
+	//the guest's cleans before the dma reads
+	if (gmem_uc)
+		gmem_cm_flush();
 #if HOST_BIG_ENDIAN
-	memcpy(dst, gptr(pa, len), len);
+	memcpy(dst, gptr_uc(pa, len), len);
 #else
 	u8* d = (u8*)dst;
-	const u8* s = gptr(pa, len) + len;
+	const u8* s = gptr_uc(pa, len) + len;
 	while (len >= 8)
 	{
 		u64 v;

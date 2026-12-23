@@ -10,10 +10,18 @@
 //the core's ("owned") until sync / peek / poke / term read it back into gmem (gmem_dirty , tex_ram_written as sw_copy) ;
 //uploads skip owned lines (the core's bytes are newer)
 //
+//window mode (--clipper-mem , DE10.md 3.1) : gmem's ram IS the window's (the io's gram : the board's mem_wc.ko maps it
+//cached over gmem and write combining as gmem's second view , gmem.h) : no shadow , uploads , owned lines or read
+//backs . the core reads what the guest flushed (dcbst / dcbf : the host's clean , queued , run at the guest's sync and
+//here before every doorbell) and writes its copies where the guest reads them after its dcbi ; dma and 0xC go
+//through the write combining view . the tape has no window mode (its MEM records are the uploads)
+//
 //errors (STATUS.ERROR , a ring that never drains , a fence that never comes) : the state line once , SOFT_RESET ,
 //EFB_RESET , owned lines and the shadow forgotten , gx_be_failed , and on ; never a hang . one mutex around the io (the
 //gx thread , peek/poke on the cpu thread , the vi hook on the emulation thread)
 #include "clipper.h"
+#include "cb_stats.h"
+#include "gc/gx/gx_act.h"
 #include "crl_enc.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/gx_cp.h"
@@ -78,9 +86,37 @@ struct cb_io
 	}
 	//term : idle , VI off , RUN 0 (a tape : END)
 	virtual void stop() = 0;
+	//window mode (clipper_io's gram / cm)
+	virtual u8* gram(u8*, u32, char* why, u32 nwhy)
+	{
+		snprintf(why, nwhy, "a tape has no window mode");
+		return 0;
+	}
+	virtual bool cm(const gmem_cr*, u32)
+	{
+		return true;
+	}
+	//the stats band : PERF 0 , the band's pixels into VI_BAND (shown from then on) , the core clock
+	virtual u32 perf0()
+	{
+		return 0;
+	}
+	virtual void band(const u8*)
+	{
+	}
+	virtual f64 clk_mhz()
+	{
+		return 0;
+	}
+	virtual bool clk_oc()
+	{
+		return false;
+	}
 };
 
 static void lost();
+//the stats band (--stats-band) : the arm's longest wait on the core (idle , ring room) in this second , ns
+static u64 st_wmax;
 
 //---------------------------------------------------------------- tape : a golden vector file , no core
 struct tape_io : cb_io
@@ -222,6 +258,9 @@ struct drv_io : cb_io
 {
 	clipper_drv d;
 	bool dead = false;
+	f64 mhz = 75;
+	bool oc = false;
+	u32 vc = 0, bnd = 0;//VI_CTRL's scan out bits , the band's
 	clipper_io* c()
 	{
 		return d.io;
@@ -296,7 +335,12 @@ struct drv_io : cb_io
 	{
 		if (dead)
 			return;
+		u64 t = gc_cfg.stats_band ? clipper_ns() : 0;
+		gx_act_set(&gx_act.core, 1);
 		clipper_ring_cmd(&d, w, n);
+		gx_act_set(&gx_act.core, 0);
+		if (t && clipper_ns() - t > st_wmax)
+			st_wmax = clipper_ns() - t;
 		check();
 	}
 	bool busy() override
@@ -307,7 +351,12 @@ struct drv_io : cb_io
 	{
 		if (!d.pend || dead)
 			return;
+		u64 t = gc_cfg.stats_band ? clipper_ns() : 0;
+		gx_act_set(&gx_act.core, 1);
 		clipper_wait_idle(&d);
+		gx_act_set(&gx_act.core, 0);
+		if (t && clipper_ns() - t > st_wmax)
+			st_wmax = clipper_ns() - t;
 		check();
 	}
 	u32 aper_rd(u32 a) override
@@ -335,7 +384,8 @@ struct drv_io : cb_io
 	{
 		if (!pa)
 		{
-			c()->wr(CLIPPER_VI_CTRL, 0);
+			vc = 0;
+			c()->wr(CLIPPER_VI_CTRL, bnd);
 			return;
 		}
 		w += (pa & 31) >> 1;
@@ -345,7 +395,33 @@ struct drv_io : cb_io
 		c()->wr(CLIPPER_VI_XFB, pa);
 		c()->wr(CLIPPER_VI_SIZE, w | nl << 16);
 		c()->wr(CLIPPER_VI_STRIDE, st);
-		c()->wr(CLIPPER_VI_CTRL, 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0));
+		vc = 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0);
+		c()->wr(CLIPPER_VI_CTRL, vc | bnd);
+	}
+	u32 perf0() override
+	{
+		return dead ? 0 : c()->rd(CLIPPER_PERF(0));
+	}
+	//the band's bytes aren't the core's : written whatever is queued
+	void band(const u8* b) override
+	{
+		if (dead)
+			return;
+		c()->mwr(CLIPPER_BAND, b, CB_BAND_W * CB_BAND_H * 2);
+		if (!bnd)
+		{
+			bnd = CLIPPER_VI_CTRL_BAND;
+			c()->wr(CLIPPER_VI_BAND, CLIPPER_BAND);
+			c()->wr(CLIPPER_VI_CTRL, vc | bnd);
+		}
+	}
+	f64 clk_mhz() override
+	{
+		return mhz;
+	}
+	bool clk_oc() override
+	{
+		return oc;
 	}
 	void stop() override
 	{
@@ -356,6 +432,20 @@ struct drv_io : cb_io
 				c()->wr(CLIPPER_VI_CTRL, 0);
 			c()->wr(CLIPPER_CTRL, clipper_ctrl(&d));
 		}
+	}
+	//guest ram's part of the window : GUEST_FWD 0 reversed below gtop , 1 forward from it (gmem's layout either way)
+	u8* gram(u8* lo, u32 n, char* why, u32 nwhy) override
+	{
+		return c()->gram(lo, d.fwd ? d.gtop : d.gtop - n, n, why, nwhy);
+	}
+	//gmem's ranges (GMEM_CM_MAX at most , gmem's lock held) as the cached view's va (gptr) , one batch
+	bool cm(const gmem_cr* r, u32 n) override
+	{
+		static mem_wc_range b[GMEM_CM_MAX];
+		n = n > GMEM_CM_MAX ? GMEM_CM_MAX : n;
+		for (u32 i = 0; i < n; i++)
+			b[i] = { (u64)(uintptr_t)gptr(r[i].pa, r[i].n), r[i].n, r[i].op };
+		return c()->cm(b, n);
 	}
 };
 
@@ -378,6 +468,25 @@ static cb_io* drv_open(clipper_io* io)
 		delete r;
 		return 0;
 	}
+	//the core clock (--clipper-clock , CLK : a switch resets crl_core , before the start) , its MHz from CLK_KHZ unless
+	//--clipper-mhz
+	int cur = clipper_get_clock(&r->d);
+	if (cur >= 0 && (u32)cur != gc_cfg.clipper_clock)
+	{
+		if (!clipper_set_clock(&r->d, gc_cfg.clipper_clock))
+			printf("gx: clipper : the core clock switch never finished (CLK %08X)\n", io->rd(CLIPPER_CLK));
+		cur = clipper_get_clock(&r->d);
+	}
+	else if (cur < 0 && gc_cfg.clipper_clock)
+		printf("gx: clipper : --clipper-clock oc : no clock switch in this bitstream (BOARD_REV < 2) , as it is\n");
+	u32 k = cur >= 0 ? clipper_clock_khz(&r->d, (u32)cur) : 0;
+	r->oc = cur == 1;
+	r->mhz = gc_cfg.clipper_mhz > 0 ? gc_cfg.clipper_mhz : k ? k / 1000.0
+	                                                         : 75;
+	io->set_mhz(r->mhz);
+	if (cur >= 0)
+		printf("gx: clipper : core clock %s , %.3f MHz%s\n", r->oc ? "overclock (not timing closed)" : "base", k / 1000.0,
+		       gc_cfg.clipper_mhz > 0 ? " (--clipper-mhz : timeouts at it)" : "");
 	r->restart();
 	if (!r->dead)
 	{
@@ -396,6 +505,8 @@ static cb_io* drv_open(clipper_io* io)
 	}
 	return r;
 }
+
+static_assert(GMEM_CM_CLEAN == MEM_WC_CLEAN && GMEM_CM_INV == MEM_WC_INV && GMEM_CM_FLUSH == MEM_WC_FLUSH, "gmem's ops are mem_wc's");
 
 //linux's ram over the window (/proc/iomem's System RAM reaching 0x30000000) : /dev/mem would map linux's own pages
 static bool iomem_ok()
@@ -449,6 +560,9 @@ static u32 ow_n, ow_cap;
 static u32 n_xfb;
 static u32 bb[4];
 static bool bb_warn;
+//window mode : gmem's ram is the window's
+static bool win;
+static bool cm_warn;
 
 static INLINE u8* shp(u32 pa, u32 n)
 {
@@ -491,6 +605,8 @@ static bool owned(u32 pa)
 //the lines of [lo , hi) the window doesn't have (or has older bytes of) , from gmem now ; owned lines stay
 static void sync_range(u32 lo, u32 hi)
 {
+	if (win)
+		return;
 	if (hi > RAM_SIZE)
 		hi = RAM_SIZE;
 	if (lo >= hi)
@@ -529,6 +645,8 @@ static void sync_range(u32 lo, u32 hi)
 #define OW_MAX 64
 static void own_add(u32 lo, u32 hi, u32 rows, u32 rb, u32 stride, bool tex)
 {
+	if (win)
+		return;
 	for (u32 i = 0; i < ow_n; i++)
 	{
 		cb_own* o = &ow[i];
@@ -597,9 +715,23 @@ static void k_ddr(u32 phys, const u32* w, u32 n)
 	io->ddr(phys, w, n);
 }
 
+//window mode : what the guest flushed in the window before the core reads it
 static void k_cmd(const u32* w, u32 n)
 {
+	if (win)
+		gmem_cm_flush();
 	io->cmd(w, n);
+}
+
+//gmem's queued maintenance (gmem_cm_set) : the cpu's sync , a doorbell (k_cmd) , dma ; an ioctl that fails is said
+//once , the run goes on (the bytes may be stale)
+static void cb_cm(const gmem_cr* r, u32 n)
+{
+	if (!io->cm(r, n) && !cm_warn)
+	{
+		printf("gx: clipper : window : the cache maintenance failed (above) , guest ram may be stale\n");
+		cm_warn = true;
+	}
 }
 
 static u32* k_map(u32 phys, u32 n)
@@ -614,20 +746,124 @@ static void k_mapped(u32 phys, u32 n)
 
 static const crl_sink cb_sink = { k_seginfo, k_ddr, k_cmd, 0, 0, 0, k_map, k_mapped };
 
-//the board's VI : the field's xfb (a cpu drawn one uploaded , a gx copy is in the window already)
+//the stats band : a second's fields , copies , PERF 0 (busy clocks) , the most busy clocks in a field
+static struct
+{
+	u64 t0;
+	u32 fields, x0, p0, pf, fmax;
+	gx_act_cnt act;
+} sb;
+
+static void stats_field(const vo_field* f)
+{
+	u64 now = plat_time_us();
+	u32 p = io->perf0();
+	f64 mhz = io->clk_mhz();
+	cb_stats s = {};
+	s.mhz = mhz;
+	s.oc = io->clk_oc();
+	s.cpu = gc_cfg.cpu_name ? gc_cfg.cpu_name : "interp";
+	static u8 b[CB_BAND_W * CB_BAND_H * 2];
+	char l0[96], l1[96], l2[96];
+	//the first field : the band up w/ zeros , the second starts
+	if (!sb.t0 || now < sb.t0)
+	{
+		sb = {};
+		sb.t0 = now;
+		sb.x0 = n_xfb;
+		sb.p0 = sb.pf = p;
+		gx_act_since(&sb.act);
+		st_wmax = 0;
+		cb_stats_lines(&s, l0, l1, l2, sizeof(l0));
+		cb_stats_band(l0, l1, l2, b);
+		io->band(b);
+		return;
+	}
+	//PERF 0 cleared (SOFT_RESET after an error) or wrapped : the busy count from here
+	if (p < sb.pf)
+		sb.p0 = sb.pf = p;
+	sb.fields++;
+	if (p - sb.pf > sb.fmax)
+		sb.fmax = p - sb.pf;
+	sb.pf = p;
+	if (now - sb.t0 < 1000000)
+		return;
+	f64 dt = (now - sb.t0) * 1e-6;
+	s.fields = sb.fields / dt;
+	s.speed = f->rate_mhz ? s.fields * 100000.0 / f->rate_mhz : 0;
+	s.copies = (n_xfb - sb.x0) / dt;
+	s.busy = mhz > 0 ? (p - sb.p0) * 100.0 / (dt * mhz * 1e6) : 0;
+	s.wait_ms = st_wmax * 1e-6;
+	gx_act_cnt a = gx_act_since(&sb.act);
+	if (a.n)
+	{
+		s.cpu_wait = (a.room + a.sync) * 100.0 / a.n;
+		s.gx_idle = a.idle * 100.0 / a.n;
+		s.gx_core = a.core * 100.0 / a.n;
+	}
+	s.frame_ms = mhz > 0 ? sb.fmax / (mhz * 1000.0) : 0;
+	cb_stats_lines(&s, l0, l1, l2, sizeof(l0));
+	cb_stats_band(l0, l1, l2, b);
+	io->band(b);
+	sb.t0 = now;
+	sb.fields = sb.fmax = 0;
+	sb.x0 = n_xfb;
+	sb.p0 = p;
+	st_wmax = 0;
+}
+
+//the board's VI : the field's xfb (a cpu drawn one uploaded , a gx copy is in the window already) ; the stats band
 static void cb_vi(const vo_field* f)
 {
 	if (!io || !io->board())
 		return;
+	//(the gx thread may have it , at the core)
+	gx_act_set(&gx_act.cpu, ACTC_SYNC);
 	plat_mutex_lock(mx);
+	gx_act_set(&gx_act.cpu, 0);
 	if (!f->width || !f->height)
 		io->vi(0, 0, 0, 0);
 	else
 	{
+		//a cpu drawn xfb : uploaded , or flushed by the guest (window)
+		gmem_cm_flush();
 		sync_range(f->xfb, f->xfb + (f->height - 1) * f->stride + f->width * 2);
 		io->vi(f->xfb, f->width, f->height, f->stride);
 	}
+	if (gc_cfg.stats_band)
+		stats_field(f);
 	plat_mutex_unlock(mx);
+}
+
+//--clipper-mem : window when asked , or by default on the board when the io can (nullGC's mem_wc.ko) ; mirror else ,
+//said why . window asked and not possible : init fails
+static bool mem_mode(const char* s)
+{
+	const char* m = gc_cfg.clipper_mem;
+	bool want = m ? !strcmp(m, "window") : s && !strcmp(s, "hw");
+	if (!want)
+		return true;
+	char why[200];
+	u8* uc = io->gram(gmem_ram_lo(), RAM_SIZE, why, sizeof(why));
+	if (!uc)
+	{
+		if (m)
+		{
+			printf("gx: clipper : --clipper-mem window : %s\n", why);
+			return false;
+		}
+		printf("gx: clipper : guest ram : the mirror (%s)\n", why);
+		return true;
+	}
+	gmem_views(uc);
+	gmem_cm_st = {};
+	gmem_cm_set(cb_cm);
+	win = true;
+	//no shadow
+	free(sh);
+	sh = 0;
+	printf("gx: clipper : guest ram : the window (cached + write combining views)\n");
+	return true;
 }
 
 static bool cb_init()
@@ -704,9 +940,17 @@ static bool cb_init()
 			printf("gx: clipper : no io : --clipper-io hw , sim (nullGC_clipsim) or tape:<file> (hw is the default on arm)\n");
 		return false;
 	}
+	win = cm_warn = false;
+	if (!mem_mode(s))
+	{
+		delete io;
+		io = 0;
+		return false;
+	}
 	crl_enc_init(&cb_sink);
 	st_ok = false;
 	ep = ep_n = ow_n = n_xfb = 0;
+	sb = {};
 	bb_warn = false;
 	vo_post_hook = cb_vi;
 	return true;
@@ -736,6 +980,18 @@ static void cb_term()
 		plat_mutex_lock(mx);
 		crl_enc_close(0);
 		readback();
+		if (win)
+		{
+			//the window stays gmem's ram (the cached view) , one view again ; no dirty line left to land in the ddr3
+			//later (the next core's) : all of it flushed
+			gmem_cm_add(0, RAM_SIZE, GMEM_CM_FLUSH);
+			gmem_cm_set(0);
+			gmem_views(0);
+			printf("gx: clipper : window : %llu lines maintained , %llu ranges in %llu batches\n",
+			       (unsigned long long)gmem_cm_st.lines, (unsigned long long)gmem_cm_st.ranges,
+			       (unsigned long long)gmem_cm_st.batches);
+			win = false;
+		}
 		io->stop();
 		delete io;
 		io = 0;
@@ -932,6 +1188,11 @@ static void cb_bbox_get(u16 v[4])
 u32 gx_clipper_owned()
 {
 	return ow_n;
+}
+
+bool gx_clipper_window()
+{
+	return win;
 }
 
 gx_backend gx_be_clipper = {

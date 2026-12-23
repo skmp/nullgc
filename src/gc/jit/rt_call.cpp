@@ -246,7 +246,8 @@ struct rt_evp<ev_none>
 	static constexpr rt_evfns fns = { nullptr, nullptr };
 };
 
-//ram loads / stores : only mmio sees time , pc , npc (and the block end) , ram goes straight to guest memory
+//ram loads / stores : only mmio sees time , pc , npc (and the block end) , ram goes straight to guest memory (0xC
+//through evt_t w/ two views , gmem_fast)
 //(as ReadMem* / WriteMem* , cpu stores don't mark code dirty) , the rest through evt_t . K : the access
 enum
 {
@@ -259,7 +260,7 @@ enum
 template<ev_fn* E, u32 N, u32 K>
 RT_NOSP static rt_word evm_t(rt_word a0, rt_word a1, rt_word a2, u32 idx)
 {
-	u32 pa = mem_ram_pa((u32)a0, N);
+	u32 pa = mem_fast_pa((u32)a0, N);
 	if (pa == 0xFFFFFFFF)
 	{
 		//the gather pipe w/o a burst : only an append , no time in it

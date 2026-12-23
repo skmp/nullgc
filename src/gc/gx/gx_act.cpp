@@ -38,7 +38,7 @@ static u32 sampler(void* param)
 
 void gx_act_start()
 {
-	if (thr || !gc_cfg.speed_log)
+	if (thr || (!gc_cfg.speed_log && !gc_cfg.stats_band))
 		return;
 	quit = 0;
 	thr = plat_thread_create(sampler, 0);

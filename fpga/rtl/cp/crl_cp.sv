@@ -632,8 +632,8 @@ module crl_cp
       tl_we = 1'b1;
       tl_a  = dix[11:0];
       tl_d  = sl_wd[15:0];
-    end else if (es == E_TM && ws == W_TL0 && wq_rdy) begin
-      tl_we = 1'b1;
+    end else if (es == E_TM && ws == W_TL0) begin
+      tl_we = wq_rdy;  // the address and data w/o the ready (the memory's : the copies' write registers' worst path)
       tl_a  = {w_rl[7:0], wg, w_i};
       tl_d  = {wq_d[7:0], wq_d[15:8]};  // the entry's big-endian halfword (the TMEM line's data)
     end

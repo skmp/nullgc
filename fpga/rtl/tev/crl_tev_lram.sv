@@ -1,6 +1,6 @@
-// crl_tev_lram: a small RAM with one write port and NR asynchronous read ports, each read port its own copy (MLAB:
-// 32 x 1 cells, half an ALM each in the flow's estimate). The TEV's per slot state (stages, konst, swap tables) and
-// its colour register file (docs/fpga/RTL.md 3.4). A read in the clock of a write returns the old word.
+// crl_tev_lram: a small RAM with one write port and NR asynchronous read ports, each read port its own copy (an MLAB,
+// crl_mlab). The TEV's per slot state (stages, konst, swap tables) and its colour register file (docs/fpga/RTL.md
+// 3.4). A read in the clock of a write returns the old word.
 module crl_tev_lram #(
   parameter int W  = 8,
   parameter int D  = 32,
@@ -15,8 +15,8 @@ module crl_tev_lram #(
   output logic [NR*W-1:0] rd
 );
   for (genvar i = 0; i < NR; i++) begin : g_p
-    logic [W-1:0] mem [D];
-    always_ff @(posedge clk) if (we) mem[wa] <= wd;
-    assign rd[i*W +: W] = mem[ra[i*A +: A]];
+    crl_mlab #(.W(W), .D(D)) u_m (
+      .clk(clk), .we(we), .wa(wa), .wd(wd), .ra(ra[i*A +: A]), .rd(rd[i*W +: W])
+    );
   end
 endmodule
