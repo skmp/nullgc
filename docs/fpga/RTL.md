@@ -1173,12 +1173,17 @@ tile state, TMEM loads, the registers.
     entry: t < 340 and not seen in this segment, else 0x06: an 8-bit segment tag a tile in the tile state RAM,
     all tags cleared every 256 segments); per tile, its chunk chain (64-byte chunks, 4 beats, 15 refs and the
     next pointer; misaligned: 0x04) a tile ahead; per ref, its compact prim (COMMANDS.md 5.4.1): one beat, read ahead (up to 8 in
-    flight). In ref order: a free setup slot, the state slot (below) and its header's draw words (`crl_cp_st` keeps them a slot),
+    flight). In ref order, without a wait for a state slot or a tile: the header's draw words (below), a free setup slot,
     the checks (0x04: a ref not on 4 words or past PRIM_SIZE, the tile outside the bbox's tiles, `ncol <= 2`, `ntex <= 8`, a
-    vertex past PRIM_SIZE); for ntex 0 whether the state makes texture requests (`crl_cp_st`'s `tx`, from the GENMODE and TEV order words it
-    broadcasts, known once the slot is loaded: only such a prim waits for that): then its flags say one TC0 coordinate; then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 8,
+    vertex past PRIM_SIZE), then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 8,
     forgotten at every SEGMENT) and writes the prim's quads into both stores (A: quads 0-5; B: quads 0-47; half quads with their own
-    write enable). The ref is given to the issue at once and leaves when the prim's last quad is written.
+    write enable). So the setup runs up to a ring (64 prims) ahead of the pipe, into the next tiles.
+    A ref dispatched goes to the resolver (a FIFO of 64, 1 M10K), which gets each its state slot in ref order (below), raises the
+    errors in that order, and gives it to the issue; it leaves when the prim's last quad is written.
+  - **Draw words:** the header's second beat (the counts, the divide, the scissor offset: SETUP.md) comes from a direct mapped cache of 256 headers (1 M10K, emptied
+    at every SEGMENT in 256 clocks), read through the prims' client on a miss. For ntex 0 the unit has to know whether the state makes texture requests (`crl_cp_st`'s `tx`, from the GENMODE and TEV order words it
+    broadcasts): then the prim's flags say one TC0 coordinate. The first such prim of a header goes to the resolver before its job and waits for the load; the header's entry
+    keeps the answer for the next.
   - **State:** a ref's header offset (the prim's `st`, < STATE_SIZE else 0x04) picks the slot holding it, else a
     slot is loaded: the header (2 beats), then each of its 4 groups, from the state store when a slot already
     holds a group at the same pointer (the store keeps every slot's raw group words: 4 x 192 words, 3 M10K), else
@@ -1197,7 +1202,7 @@ tile state, TMEM loads, the registers.
     done, so the 8 bit compares cannot wrap.
   - **Flush:** a `pf_flush` closes the isp's open batch when a slot is waited for and every ref before it is issued, or the issue holds at 92, and the pipe is empty but
     for that batch (`batch_only`; PERF 28: those for a setup slot). It never changes a bit (COMMANDS.md 6.3: any split of a batch run gives the same EFB) but costs
-    hidden pixels: sent as soon as a slot is waited for, it split 1,017 batches in 2 frames of a level and shaded 11% more pixels.
+    hidden pixels: sent as soon as a slot is waited for, it would split batches and shade pixels a later prim hides.
   - **Refs:** a ref goes to isp_raster once its record is in both stores, its state slot loaded, and its tile
     loaded (below); after the tile's last ref, an eot ref (`pf_eot`, no prim).
   - **Tile sequence** (the PE's buffers, 4.9; one more tile at a segment's end, the drain tile D: an eot only, no

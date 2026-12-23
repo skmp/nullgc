@@ -6,8 +6,7 @@
 // the model's gold_state_get), a header beat on the state port (bp_h , st_isp , st_wmask , bp_d 0xFF000000), then each
 // group's words a clock each (PE , TEVC , TEVK , TEX ; pads not sent): a group the slot already holds (same pointer)
 // is not sent, the others come from DDR3 through dq w/ every word's address byte checked (0x03 , ERR_DATA the word).
-// The header's last two words (a draw's counts, what its texcoords divide by, the scissor offset) stay here for the setup
-// unit's jobs (crl_cp_rec).
+// (The header's last two words, a draw's counts, its divide and the scissor offset, are crl_cp_rec's: it reads them itself.)
 // r0: no copy between slots (no state store). STATE_SIZE is taken as at most 256 MB (r0's DDR3 window): pointers and
 // offsets are 23 bits. The issuer holds a ref while its slot loads. Not checked (the model's gold_state_get does):
 // the ISP word and WMASK against the groups (an ARM-side rule, COMMANDS.md 5.5).
@@ -34,12 +33,8 @@ module crl_cp_st
   input  logic        dq_v,      // dq's head is a state beat
   input  logic [127:0] dq_d,
   output logic        dq_pop,
-  // the slots' draw words (the header's words 6 , 7) : {ntex , ncol , qo , ofs_x , ofs_y} , known a while after sr_done
-  output logic [28:0] dw [4],
-  output logic [3:0]  dw_v,
-  // the slot's state makes texture requests (a TEV stage w/ a texture , or an indirect stage) ; tx_v : known (loaded)
+  // the slot's state makes texture requests (a TEV stage w/ a texture , or an indirect stage) : known once it is loaded
   output logic [3:0]  tx,
-  output logic [3:0]  tx_v,
   output logic [3:0]  loading,
   output logic        idle,
   output logic        bp_v,
@@ -197,7 +192,6 @@ module crl_cp_st
       gv      <= '0;
       lru     <= 8'b11_10_01_00;
       loading <= '0;
-      dw_v    <= '0;
       bp_v    <= 1'b0;
       err_v   <= 1'b0;
       p_drain <= 1'b0;
@@ -278,7 +272,6 @@ module crl_cp_st
               hdr[fs_r]     <= sq[22:0];
               sv[fs_r]      <= 1'b1;
               loading[fs_r] <= 1'b1;
-              dw_v[fs_r]    <= 1'b0;
               lru           <= touch(lru, fs_r);
             end else begin
               st      <= R_DRAIN;
@@ -304,10 +297,6 @@ module crl_cp_st
             end else begin
               np[2] <= dq_d[22:0];
               np[3] <= dq_d[54:32];
-              // (dw[v] : quartus multiplies the index , the port is one packed word there)
-              for (int i = 0; i < 4; i++)
-                if (v == 2'(i)) dw[i] <= {dq_d[67:64], dq_d[69:68], dq_d[72], dq_d[106:96], dq_d[122:112]};
-              dw_v[v] <= 1'b1;
               st    <= L_PLAN;
               pc    <= '0;
             end
@@ -372,7 +361,6 @@ module crl_cp_st
   // slot keeps keeps its bit . loading falls at the earliest 4 clocks (L_END) after the last word left dq
   logic [3:0] gm_n;       // stages - 1
   always_ff @(posedge clk) begin
-    tx_v <= rst ? 4'd0 : ~loading;
     if (bp_v && !bp_h) begin
       if (bp_d[31:24] == 8'h00) begin
         gm_n        <= bp_d[13:10];

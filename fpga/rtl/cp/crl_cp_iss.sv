@@ -33,6 +33,7 @@ module crl_cp_iss #(
   input  logic        pipe_idle,
   input  logic        batch_only,
   input  logic        sd_req,
+  input  logic        sr_go,     // no ref waits for its state slot
   output logic [6:0]  fr_p,
   input  logic        sb_re,     // tsp_att reads the setup of slot sb_p
   input  logic [5:0]  sb_p,
@@ -58,7 +59,7 @@ module crl_cp_iss #(
   logic [5:0]  sb_q, pe_q;
   assign fr   = !pf_v || pf_rdy;
   assign go_r = go && h_v && !eot_p && !d_p && ic != wr_cnt && !loading[h[23:22]] && ld_cnt > {1'b0, h[11:3]} && fr && near;
-  assign go_f = go && (h_v ? !near : (sd_req || dr_req)) && !fl_s && !eot_p && !d_p && !pf_v && gc == 0 && bo_r;
+  assign go_f = go && (h_v ? !near : (sd_req && sr_go || dr_req)) && !fl_s && !eot_p && !d_p && !pf_v && gc == 0 && bo_r;
   crl_fifo #(.W(30), .LG(4)) u_q (.clk, .rst, .push(iq_v), .d(iq_d), .full(iq_full), .pop(go_r), .v(h_v), .q(h));
 
   always_ff @(posedge clk) begin
@@ -84,7 +85,7 @@ module crl_cp_iss #(
     end else begin
       p_ref    <= 1'b0;
       p_sdrain <= go_f && !h_v && !dr_req;
-      p_dclk   <= sd_req && !h_v;
+      p_dclk   <= sd_req && sr_go && !h_v;
       if (pf_v && pf_rdy) begin
         pf_v <= 1'b0;
         gc   <= 2'd2;

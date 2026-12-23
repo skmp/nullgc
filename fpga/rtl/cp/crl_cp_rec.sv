@@ -1,11 +1,17 @@
 // crl_cp_rec: a segment's prims into the setup store (docs/fpga/RTL.md 4.1, 6.12; COMMANDS.md 5.4). A ref's compact prim (a
-// beat: the bbox, the state header, 3 vertices) is read ahead (phase 1), then in ref order: a setup slot (ring order; a
-// full ring asks the issuer for a setup drain), the state slot (crl_cp_st), the header's draw words once they are in, the
-// checks, and the job for the setup unit (crl_su, docs/fpga/SETUP.md), which reads the vertices through its cache (the
-// beats through the shared FIFO, dq) and writes the prim's quads (GX_PRIM_W_*) into store B (all 48) and store A (quads 0-5),
-// halves of a quad on their own. The issuer has the ref already: it leaves when the prim's last quad is written (wr_cnt).
+// beat: the bbox, the state header, 3 vertices) is read ahead (phase 1), then in ref order: the header's draw words, a setup
+// slot (ring order), the checks, and the job for the setup unit (crl_su, docs/fpga/SETUP.md), which reads the vertices
+// through its cache (the beats through the shared FIFO, dq) and writes the prim's quads (GX_PRIM_W_*) into store B (all 48)
+// and store A (quads 0-5), halves of a quad on their own. None of it waits for a state slot, nor for the tile: the setup runs
+// up to a ring ahead of the pipe, into the next tiles. The resolver behind it (a FIFO of the refs dispatched) gets each ref its
+// state slot (crl_cp_st), in ref order, and gives it to the issuer: it leaves when the prim's last quad is written (wr_cnt).
+// The draw words come from a cache of the headers' second beats, read through phase 1's client on a miss. A prim w/o a
+// coordinate needs to know whether its state makes texture requests, seen only as the state loads: the first such prim of a
+// header goes to the resolver before its job and waits, the header's entry then keeps the answer.
 // Checks (error 0x04, ERR_DATA the ref): the prim not on 4 words or past PRIM_SIZE, the tile outside its bbox tiles,
-// ncol > 2, ntex > 8, a vertex past PRIM_SIZE. All before the job: the unit runs only good prims.
+// ncol > 2, ntex > 8, a vertex past PRIM_SIZE. All before the job: the unit runs only good prims. A bad ref is the last one
+// dispatched; the resolver raises its error in ref order (after its state's, but for the first two checks). A header past
+// STATE_SIZE is crl_cp_st's error.
 module crl_cp_rec #(
   parameter  int SETUP_SLOTS = 64,
   parameter  int PRIM_OUT    = 8,   // phase 1 reads in flight (<= 8)
@@ -15,6 +21,7 @@ module crl_cp_rec #(
   input  logic        clk,
   input  logic        rst,
   input  logic        go,
+  input  logic [31:0] state_base,
   input  logic        seg,      // a SEGMENT starts (idle) : no vertex of the last one
   input  logic [31:0] prim_base,
   input  logic [31:0] prim_size,
@@ -47,12 +54,11 @@ module crl_cp_rec #(
   // state slot of each ref , the slots' draw words
   output logic        sr_v,
   output logic [31:0] sr_st,
+  output logic        sr_go,    // the resolver has nothing : every ref dispatched is with the issuer
   input  logic        sr_done,
   input  logic [1:0]  sr_slot,
-  input  logic [28:0] dw [4],   // {ntex , ncol , qo , ofs_x , ofs_y}
-  input  logic [3:0]  dw_v,
-  input  logic [3:0]  tx,       // the state makes texture requests
-  input  logic [3:0]  tx_v,
+  input  logic [3:0]  loading,
+  input  logic [3:0]  tx,       // the slot's state makes texture requests (loaded : known)
   // to the issuer
   output logic        iq_v,
   input  logic        iq_full,
@@ -82,13 +88,17 @@ module crl_cp_rec #(
   logic [48:0] pi_q;      // ref , k , xy , lr , lt
   logic [117:0] rs_q;     // the prim : vertices 63 , state header 15 , y1 x1 y0 x0 10 each
   assign ra     = prim_base[27:0] + {r_ref[25:0], 2'd0};
-  assign p_rq_v = go && r_v && 5'(pres) < 5'(PRIM_OUT);
-  assign r_rdy  = p_rq_v && p_rq_rdy;
-  assign p_rq_a = {ra[27:4], 4'd0};
+  logic        hrq, hw, hrv;      // a header asked for , waited for , its beat
+  logic [3:0]  po, hl;            // prim beats on their way , those ahead of the header's
+  logic [27:0] hra;
+  assign p_rq_v = go && (hrq || r_v && 5'(pres) < 5'(PRIM_OUT));
+  assign r_rdy  = !hrq && p_rq_v && p_rq_rdy;
+  assign p_rq_a = hrq ? hra : {ra[27:4], 4'd0};
+  assign hrv    = p_rv_v && hw && hl == 0;
   assign p_rq_n = 6'd1;
   crl_fifo #(.W(49), .LG(3)) u_pi (.clk, .rst, .push(r_rdy), .d({r_ref, r_k, r_xy, r_lr, r_lt}), .full(pi_full),
     .pop, .v(pi_v), .q(pi_q));
-  crl_fifo #(.W(118), .LG(3)) u_rs (.clk, .rst, .push(p_rv_v), .d({rv_d[126:64], rv_d[54:0]}), .full(rs_full), .pop,
+  crl_fifo #(.W(118), .LG(3)) u_rs (.clk, .rst, .push(p_rv_v && !hrv), .d({rv_d[126:64], rv_d[54:0]}), .full(rs_full), .pop,
     .v(rs_v), .q(rs_q));
   logic [27:0] d_ref;
   logic [8:0]  d_k;
@@ -96,80 +106,163 @@ module crl_cp_rec #(
   logic        d_lr, d_lt;
   assign {d_ref, d_k, d_xy, d_lr, d_lt} = pi_q;
 
+  // ============================================================ the headers' draw words
+  // a direct mapped cache of the state headers' second beats , {valid , header 14:8 , ntex , ncol , qo , ofs_x , ofs_y} ,
+  // emptied at a SEGMENT (256 clocks , nothing dispatched)
+  logic         swp, hc_we;
+  logic [7:0]   swa;
+  logic [38:0]  hc_q, hc_d;
+  logic         tk, tk_x, txl;  // the header's state makes texture requests (tk_x) , known (tk) : its state was loaded once
+  logic [28:0]  hdw;
+  logic [14:0]  dst;
+  assign dst  = rs_q[54:40];
+  assign hdw  = {rv_d[67:64], rv_d[69:68], rv_d[72], rv_d[106:96], rv_d[122:112]};
+  assign hc_we = swp || hrv || txl;
+  assign hc_d = swp ? '0 : {1'b1, dst[14:8], txl ? w : hdw, txl, tx[dss]};
+  crl_cp_ram #(.W(39), .D(256), .LAT(1)) u_hc (.clk, .we(hc_we), .wa(swp ? swa : dst[7:0]), .wd(hc_d), .re(1'b1), .ra(dst[7:0]), .rd(hc_q));
+
   // ============================================================ dispatch
-  // D_IDLE a prim is there , its own checks registered ; D_SLOT a setup slot ; D_ST its state slot ; D_DW the draw words ;
-  // D_LIM , D_CHK its vertices' bound ; D_JOB the unit takes it ; D_PUSH to the issuer
-  typedef enum logic [2:0] {D_IDLE, D_SLOT, D_ST, D_DW, D_LIM, D_CHK, D_JOB, D_PUSH} ds_t;
+  // D_IDLE a prim is there ; D_LK its header looked up ; D_SLOT a setup slot ; D_HRQ , D_HW its header read ; D_LIM , D_CHK
+  // its vertices' bound ; D_TX (no coordinate) its state resolved ; D_JOB the unit takes it ; D_PUSH to the resolver
+  typedef enum logic [3:0] {D_IDLE, D_LK, D_SLOT, D_HRQ, D_HW, D_LIM, D_CHK, D_TX, D_TXW, D_JOB, D_PUSH, D_STOP} ds_t;
   ds_t         ds;
   logic [6:0]  ap;
-  logic [1:0]  dss;
-  logic        full_s, j_rdy, d_bad, c_bad;
+  logic        full_s, j_rdy, d_bad, c_bad, hit, psh, s_none;
   logic [33:0] rend;
   logic [28:0] w;
   logic [21:0] pz;        // PRIM_SIZE in 8 byte units , at most 2^22 - 1 (a vertex ends before 2^21 + 15)
   logic [22:0] vlim;      // the last place a vertex can start , signed
   logic        j_tz;
   logic [3:0]  np;        // its pairs of words
+  logic [1:0]  dss;
   assign full_s = 7'(ap - fr_p) >= 7'(SETUP_SLOTS);
   assign rend   = {4'd0, d_ref, 2'd0} + 34'd16;
   assign sd_req = ds == D_SLOT && full_s && !d_bad;
-  assign sr_v   = go && ds == D_ST;
-  assign sr_st  = {17'd0, rs_q[54:40]};
-  assign iq_v   = go && ds == D_PUSH && !iq_full;
-  assign iq_d   = {6'(ap[5:0] & 6'(SETUP_SLOTS - 1)), dss, d_xy, d_k, d_lr, d_lt, 1'b0};
-  assign pop    = iq_v;
+  assign hrq    = ds == D_HRQ;
+  assign hw     = ds == D_HW;
   assign np     = 4'd2 + 4'(w[24]) + w[28:25] + (w[22] ? 4'((w[28:25] + 4'd1) >> 1) : 4'd0);
+  logic         qp;
+  assign qp     = go && ds == D_PUSH;
+  assign pop    = qp && !(d_bad || c_bad || w[28:25] == 0 && !tk) || go && ds == D_JOB && j_rdy && psh;
   always_ff @(posedge clk) begin
     pz    <= prim_size[31:25] != 0 ? 22'h3FFFFF : prim_size[24:3];
+    hra   <= {state_base[27:5] + 23'(dst), 5'd16};
     d_bad <= d_ref[1:0] != 0 || rend > {2'd0, prim_size} ||
              d_xy[4:0] < rs_q[9:5] || d_xy[4:0] > rs_q[29:25] || d_xy[9:5] < rs_q[19:15] || d_xy[9:5] > rs_q[39:35];
-    case (dss)  // not dw[dss] : a multiplier in quartus
-      2'd0: w <= dw[0];
-      2'd1: w <= dw[1];
-      2'd2: w <= dw[2];
-      default: w <= dw[3];
-    endcase
     vlim  <= {1'b0, pz} - 23'(np);
     c_bad <= w[24:23] == 2'd3 || w[28:25] > 4'd8 || vlim[22] || {1'b0, rs_q[75:55]} > vlim[21:0] ||
              {1'b0, rs_q[96:76]} > vlim[21:0] || {1'b0, rs_q[117:97]} > vlim[21:0];
-    j_tz  <= w[28:25] == 0 && tx[dss];
+    j_tz  <= w[28:25] == 0 && tk_x;
+    hit   <= hc_q[38] && hc_q[37:31] == dst[14:8];
+    if (ds == D_SLOT) {w, tk, tk_x} <= hc_q[30:0];
+    if (hrv) {w, tk} <= {hdw, 1'b0};
+    if (txl) {tk, tk_x} <= {1'b1, tx[dss]};
     if (rst) begin
       ds     <= D_IDLE;
       ap     <= '0;
       pres   <= '0;
-      err_v  <= 1'b0;
+      po     <= '0;
+      swp    <= 1'b0;
+      psh    <= 1'b0;
     end else begin
-      err_v <= 1'b0;
+      if (seg) begin
+        swp <= 1'b1;
+        swa <= '0;
+      end else if (swp) begin
+        swa <= swa + 8'd1;
+        if (swa == 8'hFF) swp <= 1'b0;
+      end
       pres  <= pres + 4'(r_rdy) - 4'(pop);
+      po    <= po + 4'(r_rdy) - 4'(p_rv_v && !hrv);
+      if (hrq) hl <= po - 4'(p_rv_v);
+      else if (p_rv_v && hl != 0) hl <= hl - 4'd1;
       case (ds)
-        D_IDLE: if (rs_v && go) ds <= D_SLOT;
+        D_IDLE: if (rs_v && go && !swp && !seg) ds <= D_LK;
+        D_LK:   ds <= D_SLOT;
         D_SLOT:
           if (go) begin
-            if (d_bad) err_v <= 1'b1;
-            else if (!full_s) ds <= D_ST;
+            if (d_bad) ds <= D_PUSH;
+            else if (!full_s) ds <= hit ? D_LIM : D_HRQ;
           end
-        D_ST:
-          if (sr_done) begin
-            dss <= sr_slot;
-            ds  <= D_DW;
-          end
-        D_DW: if (dw_v[dss]) ds <= D_LIM;
+        D_HRQ: if (p_rq_v && p_rq_rdy) ds <= D_HW;
+        D_HW:  if (hrv) ds <= D_LIM;
+        D_LIM: ds <= D_CHK;
+        D_CHK: ds <= w[28:25] == 0 && !tk ? D_PUSH : D_JOB;
         // a prim w/o a coordinate: whether its state makes texture requests, known when the slot is loaded. Then it gets
-        // one (tex_addr starts a quad's requests w/ its last coordinate: w/o any the TEV waits forever)
-        D_LIM: if (w[28:25] != 0 || tx_v[dss]) ds <= D_CHK;
-        D_CHK: ds <= D_JOB;
+        // one (tex_addr starts a quad's requests w/ its last coordinate: w/o any the TEV waits forever) . It went to the
+        // resolver first
+        D_TX: if (txl) ds <= D_TXW;
+        D_TXW: ds <= D_JOB;
         D_JOB:
           if (go) begin
-            if (c_bad) err_v <= 1'b1;
-            else if (j_rdy) ds <= D_PUSH;
+            if (c_bad) ds <= D_PUSH;
+            else if (j_rdy) begin
+              ds  <= psh ? D_IDLE : D_PUSH;
+              psh <= 1'b0;
+              if (psh) ap <= ap + 7'd1;
+            end
           end
-        default:
-          if (iq_v) begin
-            ap <= ap + 7'd1;
-            ds <= D_IDLE;
+        D_PUSH:
+          if (qp) begin
+            if (d_bad || c_bad) ds <= D_STOP;
+            else if (w[28:25] == 0 && !tk) begin
+              ds  <= D_TX;
+              psh <= 1'b1;
+            end else begin
+              ap <= ap + 7'd1;
+              ds <= D_IDLE;
+            end
           end
+        default: ;
       endcase
     end
+  end
+
+  // ============================================================ the resolver : the refs' state slots , in ref order
+  // a ref in it holds a setup slot (but a bad one , the last) : it never fills
+  logic        q_v, q_pop;
+  logic [7:0]  q_n;
+  logic [37:0] qd;
+  logic [1:0]  q_b;       // the ref failed the vertices' checks , the first ones
+  logic [6:0]  rk;
+  typedef enum logic [1:0] {S_REQ, S_PUSH, S_ERR, S_STOP} ss_t;
+  ss_t         ss;
+  crl_cp_bfifo #(.W(38), .LG(6)) u_rq (.clk, .rst, .clr(1'b0), .push(qp), .d({{c_bad, d_bad}, dst, d_xy,
+    d_k, d_lr, d_lt}), .o_v(q_v), .o_d(qd), .pop(q_pop), .cnt(q_n));
+  assign q_b    = qd[37:36];
+  assign sr_v   = go && ss == S_REQ && q_v && !q_b[0];
+  assign sr_st  = {17'd0, qd[35:21]};
+  assign iq_v   = go && ss == S_PUSH && !iq_full;
+  assign iq_d   = {6'(rk[5:0] & 6'(SETUP_SLOTS - 1)), dss, qd[20:2], qd[1:0], 1'b0};
+  assign q_pop  = iq_v;
+  assign s_none = q_n == 0 && ss == S_REQ;
+  assign txl    = ds == D_TX && s_none && !loading[dss];
+  assign sr_go  = s_none;
+  always_ff @(posedge clk) begin
+    err_v <= 1'b0;
+    if (rst) begin
+      ss <= S_REQ;
+      rk <= '0;
+    end else
+      case (ss)
+        S_REQ:
+          if (q_v && go && q_b[0]) ss <= S_ERR;
+          else if (sr_v && sr_done) begin
+            dss <= sr_slot;
+            ss  <= q_b != 2'd0 ? S_ERR : S_PUSH;
+          end
+        S_PUSH:
+          if (iq_v) begin
+            rk <= rk + 7'd1;
+            ss <= S_REQ;
+          end
+        S_ERR:
+          if (go && (q_b[0] || !loading[dss])) begin
+            err_v <= 1'b1;
+            ss    <= S_STOP;
+          end
+        default: ;
+      endcase
   end
   assign err_c = 4'h4;
   assign err_d = {4'd0, d_ref};
@@ -186,7 +279,7 @@ module crl_cp_rec #(
     .o_d, .o_last, .idle(su_idle));
   assign b_rq_v = go && v_rq_v && 9'(b_rq_n) <= dq_free;
   assign dq_pop = dq_v && v_rdy;
-  assign idle   = pres == 0 && ds == D_IDLE && su_idle;
+  assign idle   = pres == 0 && ds == D_IDLE && su_idle && s_none && !swp;
 
   // ============================================================ the stores
   logic [1:0]   bw, aw;
