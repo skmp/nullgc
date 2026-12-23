@@ -17,6 +17,8 @@ OP(crbit,    L_M, "cr4 #i8 > i1",      OF_PURE,                                 
 OP(crins,    L_M, "cr4 i1 #i8 > cr4",  OF_PURE,                                                ev_crins)
 //guest block head , aux = its pc : entered inside the region , the time check (events at block boundaries , sec. 17)
 OP(gblk,     L_M, ">",                 OF_SYNC | OF_TIME | OF_EXIT | OF_SIDE,                  ev_none)
+//one that only charges its cycles , an event waits for the next gblk (P_gchk , aux = its pc)
+OP(gchg,     L_M, ">",                 OF_TIME | OF_SIDE,                                      ev_none)
 //one guest insn by the interpreter , aux = the word , gi = the insn . guest state must be in the context (OF_SYNC) ,
 //it may write any of it . an exception exits at ctx.npc
 OP(interp,   L_M, ">",                 OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_TRAP | OF_MEMR | OF_MEMW | OF_SIDE, ev_none)

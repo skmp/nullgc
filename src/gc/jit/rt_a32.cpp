@@ -4,6 +4,7 @@
 //
 //h_gblk     subs r10,r10,#blen ; ble tail      tail : adds r10,r10,#blen ; subgt r10,r10,#blen ; bgt back ;
 //           str lr,[sp,#SAVE_LR] ; bl s_time ; .word gpc , smap
+//h_gchg     sub r10,r10,#blen
 //h_exit     [add r10,r10,#rem] ; bl s_link ; .word gpc , kind | blk << 8          (linked : b <block>)
 //h_exit_npc ldr ip,[r11,#npc] ; str ip,[r11,#pc] ; [add r10] ; mov r0,#kind ; b s_disp
 //h_exit_ind str r,[r11,#pc] ; [add r10] ; mov r0,#kind ; b s_disp
@@ -81,6 +82,11 @@ void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm)
 	b.tail[b.ntail].a0 = gpc;
 	b.tail[b.ntail].a1 = si;
 	b.ntail++;
+}
+
+void rt_a32_gchg(rt_bld& b, u32 blen)
+{
+	dc_add(b.cb, AD_SUB, blen);
 }
 
 void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem)
@@ -744,6 +750,11 @@ u64 rt_host_saved(const u8* frame, u32 loc)
 #else
 
 void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm)
+{
+	b.bad = 1;
+}
+
+void rt_a32_gchg(rt_bld& b, u32 blen)
 {
 	b.bad = 1;
 }

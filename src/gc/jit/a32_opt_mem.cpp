@@ -358,7 +358,7 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 		if (S.act[id] & AC_DROP)
 			continue;
 		//(an event's tail leaves for good , nothing is called at a block head)
-		if (barrier(x.op) && x.op != OP_h_gblk)
+		if (barrier(x.op) && x.op != OP_h_gblk && x.op != OP_h_gchg)
 		{
 			//(a pointer over a call wants a callee saved register) new groups after it
 			for (u32 j = g0; j < S.ng; j++)

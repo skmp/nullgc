@@ -343,6 +343,7 @@ static u32 node_max(u32 op)
 	case OP_h_interp:
 		return RT_A32_INTERP_MAX;
 	case OP_h_gblk:
+	case OP_h_gchg:
 	case OP_h_exit:
 	case OP_h_exit_npc:
 	case OP_h_exit_ind:
@@ -526,6 +527,12 @@ static void e_node(ectx& E, u32 id)
 			e_chk(E, e_ldst(c, true, hcls_of(f, n.a[1]), hreg_of(f, n.a[1]), base, ofs, byte), "a slot out of reach", id);
 		return;
 	}
+	case OP_h_gchg:
+		if (E.tmode)
+			e_site(E, id, 0);
+		else
+			rt_a32_gchg(b, jit_blen(f, f.gidx[id]));
+		return;
 	case OP_h_gblk:
 		if (E.tmode)
 			e_site(E, id, 0);

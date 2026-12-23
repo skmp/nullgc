@@ -49,6 +49,11 @@ const u64* gd_live(u32 gi);
 #define OS_NONE 0x1FFF//(an opnd that is none : K_NONE w/ a payload) a value w/o a name
 void nir_slots(nfn& f, opnd (*in)[S_GUEST_END]);
 void nir_slot_step(const nfn& f, u32 id, opnd* c);
+//--cycle-checks reduced|full (regions) : guest block heads look for a due event only where the region is entered (links ,
+//calls , returns) and where a branch back leads , the others just charge their cycles . time is the same , an event waits a
+//way forward longer (255 insns at most)
+extern const jit_pass P_gchk;
+extern bool jit_cycle_full;
 //cse.cpp : block local , pure ops and ram loads (A32)
 extern const jit_pass P_cse;
 struct cse_stats
@@ -72,6 +77,7 @@ bool ctrack_guard_failed(u32 pc);
 //stats of the last run (tests)
 struct pass_stats
 {
+	u32 heads, unchecked;//guest block heads , those w/o a check
 	u32 gdead_rc, gdead_ca, gdead_ov;//NF_NO* set
 	u32 folded, copies, cbr, seeds, guards;//ctrack
 	u32 dce;//nodes dropped

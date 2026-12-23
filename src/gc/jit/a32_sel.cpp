@@ -505,6 +505,11 @@ static bool sel_gblk(sctx& S, u32 id, const irn& n)
 	s_add(S, OP_h_gblk, T_NONE, 0, 0, 0, S.f->aux[id]);
 	return true;
 }
+static bool sel_gchg(sctx& S, u32 id, const irn& n)
+{
+	s_add(S, OP_h_gchg, T_NONE, 0, 0, 0, S.f->aux[id]);
+	return true;
+}
 static bool sel_interp(sctx& S, u32 id, const irn& n)
 {
 	s_add(S, OP_h_interp, T_NONE, 0, 0, 0, S.f->aux[id]);
@@ -1323,6 +1328,7 @@ static void sel_init()
 	sel_reg(OP_ld_slot, sel_ld_slot);
 	sel_reg(OP_st_slot, sel_st_slot);
 	sel_reg(OP_gblk, sel_gblk);
+	sel_reg(OP_gchg, sel_gchg);
 	sel_reg(OP_interp, sel_interp);
 	sel_reg(OP_br, sel_br);
 	sel_reg(OP_cbr, sel_cbr);

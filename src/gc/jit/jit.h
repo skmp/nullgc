@@ -75,6 +75,8 @@ const jit_target* jit_host_rgn();
 extern bool jit_regions;
 //--jit-alias-guard on|off (cse.cpp)
 extern bool jit_alias_guard;
+//--cycle-checks reduced|full (P_gchk)
+extern bool jit_cycle_full;
 //--jit-irq-regs keep|drop (dse.cpp)
 extern bool jit_irq_regs;
 
