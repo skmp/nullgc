@@ -35,10 +35,11 @@ static INLINE u32 xf_load_addr(u32 a, u32 n, u32 i)
 void xf_changed(u32 addr, u32 n);
 //one draw : prim GX_PRIM_* , v[0..n)
 void xf_draw(u32 prim, const gx_vtx* v, u32 n);
-//a draw in pieces , as its vertices come (--xf-fast on neon , a backend that takes records) . xf_open : how it goes ,
+//a draw in pieces , as its vertices come (--xf-fast on neon , a backend that takes records or compact prims) . xf_open : how it goes ,
 //  XF_WHOLE   not here : xf_draw w/ all of them
 //  XF_LOADED  xf_piece
-//  XF_RAW     xf_piece_raw : right from the stream (a fused loader's format) , up to 4 bytes before it are read too
+//  XF_RAW     xf_piece_raw : right from the stream (records : a fused loader's format , compact prims : any) , up to 4 bytes
+//             before it are read too
 //then pieces of any size (>= 1 , a loaded one can be empty) , last : the draw's end . the state stays the same until then .
 //a piece's vertices aren't looked at after it . a draw that never ends (fifo abort) is just dropped
 struct vtx_plan;
@@ -50,4 +51,7 @@ struct gx_stream;
 u32 xf_open(u32 prim, const vtx_plan* p);
 void xf_piece(const gx_vtx* v, u32 n, bool last);
 void xf_piece_raw(const gx_stream* s, u32 n, bool last);
-extern bool xf_no_raw;//tests : XF_LOADED for XF_RAW
+extern bool xf_no_raw;//tests : XF_LOADED for XF_RAW , w/ compact prims XF_WHOLE (the scalar path's)
+//tests : count the kernels of xc.h that run ; those of group g (0 : there is none)
+extern bool xc_cov;
+u32 xc_cov_get(u32 g, const char** name, u32* n, const u32** hits);

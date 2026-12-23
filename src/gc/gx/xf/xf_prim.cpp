@@ -106,6 +106,37 @@ static void cross(const xf_vert* a, const xf_vert* b, u32 p, xf_vert* o)
 	f32 da = pdist(a->a, p), db = pdist(b->a, p);
 	f32 t = xf_mul(da, xf_rcp(xf_add(da, -db))), u = xf_add(1.0f, -t);
 	u32 n = XV_T + xf_st.ntex * 3;
+#if XF_FAST_TU && defined(__ARM_NEON)
+	//the same , 4 floats at a time (the texcoords too , whatever they are)
+	const f32 *pa = a->a, *pb = b->a;
+	vst1q_f32(o->a, vmlaq_n_f32(vmulq_n_f32(vld1q_f32(pa), u), vld1q_f32(pb), t));
+	f32 va = pa[3], vb = pb[3], rw = 1.0f / o->a[3];
+	for (u32 k = XV_C; k < XV_T; k += 4)
+	{
+		float32x4_t c = vmulq_n_f32(vmlaq_n_f32(vmulq_n_f32(vmulq_n_f32(vld1q_f32(pa + k), va), u), vmulq_n_f32(vld1q_f32(pb + k), vb), t), rw);
+		int32x4_t i = vmaxq_s32(vminq_s32(vcvtq_s32_f32(c), vdupq_n_s32(255)), vdupq_n_s32(0));
+		vst1q_f32(o->a + k, vmulq_n_f32(vcvtq_f32_s32(i), 1.0f / 255.0f * 256));
+	}
+	static const u32 qm[12] = { 0, 0, ~0u, 0, 0, ~0u, 0, 0, ~0u, 0, 0, ~0u };
+	const float32x4_t one = vdupq_n_f32(1);
+	for (u32 k = XV_T; k < XV_N; k += 4)
+	{
+		if (k >= n)
+		{
+			vst1q_f32(o->a + k, vdupq_n_f32(0));
+			continue;
+		}
+		float32x4_t x = vld1q_f32(pa + k), y = vld1q_f32(pb + k);
+		//(a q of 1 stays)
+		uint32x4_t m = vandq_u32(vandq_u32(vceqq_f32(x, one), vceqq_f32(y, one)), vld1q_u32(qm + (k - XV_T) % 12));
+		vst1q_f32(o->a + k, vbslq_f32(m, one, vmlaq_n_f32(vmulq_n_f32(x, u), y, t)));
+	}
+	o->src = 0;
+	xf_codes(o);
+	if (o->oc)
+		window(o);
+	return;
+#endif
 	for (u32 k = 0; k < n; k++)
 		if (k < XV_C || k >= XV_T)
 			o->a[k] = xf_add(xf_mul(a->a[k], u), xf_mul(b->a[k], t));

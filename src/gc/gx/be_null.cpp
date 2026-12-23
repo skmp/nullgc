@@ -80,5 +80,6 @@ gx_backend gx_be_nodraw = {
 	null_bbox_get,
 	0,
 	0,
+	0,
 	true,
 };

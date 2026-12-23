@@ -436,8 +436,9 @@ static int t_fake_v(u32 ver)
 	io->ver = ver;
 	bool ok = open_fake();
 	CHECK(ok);
-	//compact prims come from triangles only
+	//the xf writes what the core's version takes
 	CHECK((gx_be_clipper.pbegin != 0) == (ver == GV_VERSION_RECORDS));
+	CHECK((gx_be_clipper.cbegin != 0) == (ver != GV_VERSION_RECORDS));
 	if (!ok)
 	{
 		gx_be_clipper.term();

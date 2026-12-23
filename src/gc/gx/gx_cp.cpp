@@ -183,10 +183,12 @@ static void cp_reg(u32 reg, u32 v)
 		gx_cpr.vat[reg & 7][2] = v;
 		break;
 	case CPR_ARRAY_BASE:
+		gx_cpr.arr_gen += gx_cpr.array_base[reg & 15] != v;
 		gx_cpr.array_base[reg & 15] = v;
 		break;
 	case CPR_ARRAY_STRIDE:
 		//8 bits (measured : 256 acts as 0 , 0x1234 as 0x34)
+		gx_cpr.arr_gen += gx_cpr.array_stride[reg & 15] != (v & 0xFF);
 		gx_cpr.array_stride[reg & 15] = v & 0xFF;
 		break;
 	case 0x20:
@@ -401,7 +403,7 @@ static u32 draw_more(gx_src* s)
 	return k * vsz;
 }
 
-static void draw_begin(u32 op, u32 count, bool lag, u32 base)
+static void draw_begin(u32 op, u32 count, bool lag)
 {
 	dr.prim = (op >> 3) & 7;
 	dr.vat = op & 7;
@@ -431,16 +433,20 @@ static void draw_begin(u32 op, u32 count, bool lag, u32 base)
 		return;
 	}
 	vtx_begin(dr.vat);
-	dr.how = dr.vsz ? xf_open(dr.prim, vtx_plan_of(dr.vat)) : XF_WHOLE;
-	//(raw reads a bit before the vertices , not before ram's start)
-	if (dr.how == XF_RAW && base < 4)
-		dr.how = XF_LOADED;
+	//(records don't come from a draw w/o vertex data)
+	dr.how = dr.vsz || gx_be->cbegin ? xf_open(dr.prim, vtx_plan_of(dr.vat)) : XF_WHOLE;
 	vtx_stats.raw += dr.how == XF_RAW;
 	//no vertex data at all : all there already
 	if (!dr.vsz)
 	{
 		gx_stream st;
 		st.init_host((u8*)vbuf, 0);
+		if (dr.how == XF_RAW)
+		{
+			xf_piece_raw(&st, count, true);
+			draw_end();
+			return;
+		}
 		vtx_load(dr.vat, &st, count, vbuf);
 		dr.done = count;
 		draw_xf();
@@ -547,7 +553,7 @@ u32 gx_cp_exec(gx_src* s)
 			n = 3;
 			if (!src_get(s, 1, 2, &st))
 				return 0;
-			draw_begin(op, st.r16(), lag, s->base);
+			draw_begin(op, st.r16(), lag);
 			break;
 		}
 		//not a command : skipped a byte at a time (the hw behaviour isn't documented)

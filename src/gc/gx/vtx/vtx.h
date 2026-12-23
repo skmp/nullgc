@@ -85,6 +85,7 @@ struct vtx_plan
 {
 	u32 key[5];//vcd lo , vcd hi , vat a , b , c
 	bool valid;
+	u32 build;//another number each time one is built
 	u32 size;//stream bytes per vertex
 	u32 nops;
 	vtx_op op[VTX_MAX_OPS];
@@ -95,6 +96,7 @@ struct vtx_plan
 };
 
 void vtx_plan_build(vtx_plan* p, const u32* key);
+u32 vtx_op_size(const vtx_op* o);//bytes in the stream
 vtx_load_fn vtx_load_generic;
 //the loader for p : a fused one (all direct , f32 position (3) , f32 normal (3) , rgba8 color 0 , f32 texcoords (2) , 0-2)
 //or the generic
