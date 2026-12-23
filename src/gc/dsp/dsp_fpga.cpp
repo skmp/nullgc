@@ -103,11 +103,6 @@ static u32 look(bool guest)
 	if (s & CLIPPER_DS_INT)
 	{
 		io->wr(CLIPPER_DSP_DMBL, 0);
-		//pre27's bitstream is from before that write took it back : the csr's then , HALT as it is now
-		u32 q = io->rd(CLIPPER_DSP_STAT);
-		if (q & CLIPPER_DS_INT)
-			io->wr(CLIPPER_DSP_CSR, csr | (q & CLIPPER_DS_HALT ? DSP_CSR_HALT : 0) | DSP_CSR_DSPINT);
-		s |= q & CLIPPER_DS_HALT;
 		dspif_raise_int();
 	}
 	if ((s & CLIPPER_DS_HALT) && dspif_running())
