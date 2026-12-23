@@ -1,11 +1,11 @@
 // crl_cp: the command processor (docs/fpga/RTL.md 6.12; COMMANDS.md 2, 4, 5, 7, 9, 11). The ring (crl_cp_ring) gives
 // command words; the executor below decodes them (NW 0x02, OP 0x01, address bytes 0x03, ZDEAD 0x05, JUMP 0x08)
 // and runs them one after another: a SEGMENT through the tile list walker (crl_cp_list), the record path
-// (crl_cp_rec: setup stores), the state slots (crl_cp_st), the ref issue (crl_cp_iss) and the tile sequencer
+// (crl_cp_rec, the setup unit crl_su: setup stores), the state slots (crl_cp_st), the ref issue (crl_cp_iss) and the tile sequencer
 // (crl_cp_seq); PRELOAD / TLUT_LOAD as TMEM line copies (guest line, reversed for GUEST_FWD 0, pre_nib's nibbles);
 // TEX_INVAL / EFB_RESET / FENCE / MARK / NOP / JUMP here; COPY handed to the copy w/ its tile state port served.
 // Between commands the aperture and DBG accesses (the register port waits). One memory master (crl_cp_mm) for all
-// of it; the beats of the record, state and executor reads share one in-order FIFO (dq, 256 x 130, 4 M10K).
+// of it; the beats of the vertex, state and executor reads share one in-order FIFO (dq, 256 x 130, 4 M10K).
 // SOFT_RESET: the gate (no new request of the cp, no new tile engine op or COPY hand over, sgate: mem gives tex_l1
 // and the copy no new burst), wait for mem's idle (every burst of masters 1-4 finished) and the cp's reads, then 16
 // clocks of reset (srst, the units' too), then the pass of power-on (the tile states pending as EFB_RESET, the TLUT
@@ -157,8 +157,9 @@ module crl_cp
   // 0 none , 1 gate (no new request ; sgate ; wait for the reads and writes in flight) , 2 reset (16 clocks)
   logic [1:0] sr_s;
   logic [8:0] sr_n;
-  logic       ir, mm_idle, hold;
-  always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;  // the units' reset , a flop (a clock after)
+  (* preserve, dont_merge, dont_retime *) logic ir;  // the units' reset , a flop (a clock after) left alone (crl_core)
+  logic       mm_idle, hold;
+  always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;
   always_ff @(posedge clk) srst <= !rst && sr_s == 2'd2;
   assign sgate = hold;
   // hold : sr_s != 0 a flop (set w/ the request , cleared a clock after sr_s)
@@ -193,7 +194,7 @@ module crl_cp
   end
 
   // ============================================================ memory master
-  // clients : 0 list , 1 record phase 1 , 2 state , 3 record body , 4 executor , 5 ring ; 2-4 into dq
+  // clients : 0 list , 1 prims , 2 state , 3 vertices , 4 executor , 5 ring ; 2-4 into dq
   logic [5:0]       rq_v, rq_rdy;
   logic [5:0][27:0] rq_a;
   logic [5:0][5:0]  rq_n;
@@ -207,7 +208,7 @@ module crl_cp
     .wq_be, .rv_v, .rv_c, .rv_d, .idle(mm_idle), .beat(mbeat), .m_rd, .m_wr, .m_a, .m_n, .m_wd, .m_be, .m_wait, .m_rv,
     .m_rd_d);
 
-  // dq : the beats of clients 2-4 in order , tag 0 state , 1 record , 2 executor
+  // dq : the beats of clients 2-4 in order , tag 0 state , 1 vertex , 2 executor
   logic         dq_ov, dq_pop, dq_pop_s, dq_pop_r, dq_pop_x;
   logic [129:0] dq_od;
   logic [9:0]   dq_cnt;
@@ -280,7 +281,9 @@ module crl_cp
     .rq_n(rq_n[0]), .rv_v(rv_v && rv_c == 3'd0), .rv_d, .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .r_v(lr_v),
     .r_rdy(lr_rdy),
     .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy), .r_lr(lr_lr), .r_lt(lr_lt));
-  // records
+  // prims
+  logic [28:0] st_dw [4];
+  logic [3:0]  st_dw_v, st_tx, st_tx_v;
   logic [6:0]  fr_p;
   logic        sd_req, sr_v, sr_done, iq_v, iq_full, rc_idle, r_err_v;
   logic [31:0] sr_st;
@@ -290,7 +293,7 @@ module crl_cp
   logic [7:0]  wr_cnt;
   logic [3:0]  r_err_c;
   logic [31:0] r_err_d;
-  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go,
+  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go, .seg(seg_go), .dw(st_dw), .dw_v(st_dw_v), .tx(st_tx), .tx_v(st_tx_v),
     .prim_base(s_pb), .prim_size(s_ps), .r_v(lr_v), .r_rdy(lr_rdy), .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy),
     .r_lr(lr_lr), .r_lt(lr_lt), .p_rq_v(rq_v[1]), .p_rq_rdy(rq_rdy[1]), .p_rq_a(rq_a[1]), .p_rq_n(rq_n[1]),
     .p_rv_v(rv_v && rv_c == 3'd1), .rv_d, .b_rq_v(rq_v[3]), .b_rq_rdy(rq_rdy[3]), .b_rq_a(rq_a[3]),
@@ -305,7 +308,7 @@ module crl_cp
   logic [31:0] s_err_d;
   crl_cp_st u_st (.clk, .rst(ir), .go, .seg(seg_go), .state_base(s_sb), .state_size(s_ss), .sr_v, .sr_st, .sr_k,
     .sr_done, .sr_slot, .n_sw, .dr_req, .dr_ok, .pipe_idle, .rq_v(rq_v[2]), .rq_rdy(rq_rdy[2]), .rq_a(rq_a[2]),
-    .rq_n(rq_n[2]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd0), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_s), .loading,
+    .rq_n(rq_n[2]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd0), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_s), .dw(st_dw), .dw_v(st_dw_v), .tx(st_tx), .tx_v(st_tx_v), .loading,
     .idle(st_ldidle), .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .p_drain(sp_drain), .p_dclk(sp_dclk),
     .err_v(s_err_v), .err_c(s_err_c), .err_d(s_err_d));
   // issue
@@ -571,6 +574,9 @@ module crl_cp
   assign dtg  = dbg[31:28];
   assign a_w  = dq_od[32*ax[1:0]+:32];
   assign wdone = mm_idle && wr_idle && wq_q == 0;
+  // pipe_idle a clock old , for a COPY : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE)
+  logic        pidle;
+  always_ff @(posedge clk) pidle <= !ir && pipe_idle;
   always_ff @(posedge clk)
     if (ir) wq_q <= '0;
     else if (m_wr && !m_wait) wq_q <= 2'd3;
@@ -996,7 +1002,7 @@ module crl_cp
         end
         // ---------------------------------------------------- COPY
         E_CPY0:
-          if (wdone && pipe_idle) begin
+          if (wdone && pidle) begin
             wi <= '0;
             es <= E_CPY1;
           end
@@ -1140,7 +1146,7 @@ module crl_cp
       // the range check of type 0-2 and TLUT (one clock after the parameters)
       if (es == E_PLX) begin
         jbad   <= s_pb[1:0] != 0 || (s_pb & ~{8'd0, ring_mask}) != 0;  // JUMP's target (RING_SIZE a power of 2)
-        seg_bad <= hdr != 32'h10000008 || s_pb[4:0] != 0 || s_sb[4:0] != 0 || s_tt[4:0] != 0 || s_nt == 0 ||
+        seg_bad <= hdr != 32'h10010008 || s_pb[4:0] != 0 || s_sb[4:0] != 0 || s_tt[4:0] != 0 || s_nt == 0 ||
                    s_nt > 9'd340;
         tm_end <= 28'(tm_pm) + {6'd0, tm_n, 5'd0};
         rje    <= tm_n == 0;

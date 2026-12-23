@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include "gc/gx/sw/sw_gold_fmt.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/setup/compact.h"
 
 //golden vector reader (--gx-golden , docs/fpga/GOLDEN.md) : records in file order , a sparse ddr3 image for the
 //arenas , decoders for segments , tile lists , prim and state records . no emulator code is linked (types and
@@ -46,6 +47,7 @@ uint32_t gold_ddr_r32(const gold_ddr* d, uint32_t phys);
 struct gold_seg
 {
 	uint32_t prim_base, prim_size, state_base, state_size, tt, ntiles, id;
+	bool compact;//GV_SEG_COMPACT
 	bool zdead;
 	uint32_t zx0, zy0, zx1, zy1;
 };
@@ -59,9 +61,13 @@ gold_tile gold_seg_tile(const gold_ddr* d, const gold_seg* s, uint32_t i);
 //the tile's prim references (word offsets from PRIM_BASE) , false : bad chain (alignment , ends early)
 bool gold_tile_refs(const gold_ddr* d, const gold_tile* t, std::vector<uint32_t>* out);
 
-//prim record at word offset ref -> gx_prim (st = its state header offset , 32 byte units) , false : out of
-//the arena
+//prim at word offset ref -> gx_prim (st = its state header offset , 32 byte units) , false : out of the arena (a compact
+//prim : not on 16 bytes , its state header or a vertex too) , bad counts . a compact segment needs gold_su
 bool gold_prim(const gold_ddr* d, const gold_seg* s, uint32_t ref, gx_prim* p);
+
+//what the setup unit does w/ a compact prim (fpga/model's suc_setup : mdl_init sets it , gold_replay does) ;
+//0 : gold_prim fails on a compact segment , w/ a line
+extern void (*gold_su)(const suc_draw* d, const suc_prim* p, const u32* const v[3], gx_prim* o);
 
 //state header at offset hdr (32 byte units) : the ISP word , WMASK , groups -> the bp register file they
 //carry (registers outside the groups are 0) . returns 0 or what is wrong (bad bp address byte , ISP word or

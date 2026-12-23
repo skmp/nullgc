@@ -15,6 +15,9 @@
 #include "gc/gx/tex/tex_int.h"
 #include "gc/mem/gmem.h"
 #include "gold_read.h"
+#include "mdl_suc.h"
+#include <memory>
+#include <unordered_map>
 #include <math.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -316,9 +319,9 @@ static void t_split()
 	CHECK_EQ(draws, 1);
 }
 
-static int t_clipper()
+static void t_same(bool compact)
 {
-	fails = 0;
+	gc_cfg.gx_compact = compact;
 	char fg[64], ft[64], ftape[80];
 	snprintf(fg, sizeof(fg), "gx_clipper_gold_%d.ngv", (int)getpid());
 	snprintf(ft, sizeof(ft), "gx_clipper_tape_%d.ngv", (int)getpid());
@@ -340,11 +343,12 @@ static int t_clipper()
 	if (ok)
 		run();
 	gx_be_clipper.term();
-	//again , the draws as records
+	CHECK((gx_be_clipper.pbegin != 0) == !compact);
+	//again , the draws as records (compact prims : as they are)
 	char fr[64];
 	snprintf(fr, sizeof(fr), "gx_clipper_rec_%d.ngv", (int)getpid());
 	snprintf(ftape, sizeof(ftape), "tape:%s", fr);
-	via_rec = true;
+	via_rec = !compact;
 	ok = gx_be_clipper.init();
 	CHECK(ok);
 	if (ok)
@@ -385,7 +389,7 @@ static int t_clipper()
 	//the tape : END totals
 	CHECK(!t.empty() && t.back().type == GV_END);
 	if (t.empty() || t.back().type != GV_END)
-		return fails;
+		return;
 	CHECK_EQ(t.back().w[GV_END_RECORDS], t.size());
 	CHECK_EQ(t.back().w[GV_END_FRAMES], 2);
 	//guest ram : the texture's 512 bytes before the first SEGMENT , once ; the line that changed after TEX_INVAL (the
@@ -413,7 +417,159 @@ static int t_clipper()
 	CHECK_EQ(mems(t, CPY, CPY + 4096, cp, rs), 0);
 	//after the reset everything again
 	CHECK_EQ(mems(t, TEX, TEX + 512, rs), 1);
+	//every SEGMENT says which prims
+	for (const cl_rec& r : t)
+		if (r.type == GV_CMD && r.op == GV_OP_SEGMENT)
+			CHECK_EQ((r.w[0] >> 16) & 0xFF, compact ? GV_SEG_COMPACT : 0u);
+	gc_cfg.gx_compact = false;
+}
+
+//compact prims : draws of more triangles than a segment holds (shared vertices , whole ones , culled ones , two colors ,
+//8 texcoords , w/ and w/o a q) : every prim read back from its segment's arena , through the setup unit's model , is
+//gx_prim_setup's , in order ; a segment that closes in a draw says SPLIT and has every vertex its prims use ; a shared
+//vertex is there once
+static void t_compact_split()
+{
+	char f[64], io[80];
+	snprintf(f, sizeof(f), "gx_clipper_csplit_%d.ngv", (int)getpid());
+	snprintf(io, sizeof(io), "tape:%s", f);
+	const char* io0 = gc_cfg.clipper_io;
+	gc_cfg.clipper_io = io;
+	gc_cfg.gx_compact = true;
+	be = &gx_be_clipper;
+	CHECK(be->init());
+	st_default();
+	bp(BP_GENMODE, 8 | 2 << 4);
+	gx_rs rs;
+	gx_rs_setup(&rs, &S);
+	CHECK(rs.ntex == 8 && rs.ncol == 2);
+	const u32 N[3] = { 130000, 400, 60000 };
+	std::vector<gx_tri> t[3];
+	std::vector<gx_prim> ex;
+	u64 r = 0x9E3779B97F4A7C15ull;
+	auto rnd = [&]() { r ^= r << 13; r ^= r >> 7; r ^= r << 17; return (u32)(r >> 20); };
+	auto vtx = [&](bool q) {
+		//tile 3 , 3
+		gx_svtx v;
+		memset(&v, 0, sizeof(v));
+		v.x = (s32)((342 + 97) * 12 + rnd() % (29 * 12));
+		v.y = (s32)((342 + 97) * 12 + rnd() % (29 * 12));
+		v.z = (f32)(rnd() & 0xFFFFFF);
+		v.w = 1.0f + (f32)(rnd() & 1023) / 64;
+		for (u32 c = 0; c < 8; c++)
+			v.clr[c >> 2][c & 3] = (f32)(rnd() % 1021) / 4;
+		for (u32 i = 0; i < 8; i++)
+		{
+			v.tex[i][0] = (f32)(rnd() % 4096) / 64 - 32;
+			v.tex[i][1] = (f32)(rnd() % 4096) / 64 - 32;
+			v.tex[i][2] = q ? 1.0f + (f32)(rnd() & 255) / 128 : 1;
+		}
+		return v;
+	};
+	for (u32 d = 0; d < 3; d++)
+	{
+		//the second one w/ a q , the same state
+		bool q = d == 1;
+		t[d].resize(N[d]);
+		gx_svtx s[3] = { vtx(q), vtx(q), vtx(q) };
+		for (u32 i = 0; i < N[d]; i++)
+		{
+			gx_tri* p = &t[d][i];
+			p->flags = 0;
+			u32 k = rnd() % 8;
+			if (k < 4)
+			{
+				//a strip
+				s[0] = s[1], s[1] = s[2], s[2] = vtx(q);
+			}
+			else if (k < 7)
+				for (gx_svtx& v : s)
+					v = vtx(q);
+			memcpy(p->v, s, sizeof(s));
+			if (k == 7)
+				p->v[2] = p->v[1];//no area
+			gx_prim e;
+			if (gx_prim_setup(&rs, p, &e))
+			{
+				suc_ref(&e);
+				ex.push_back(e);
+			}
+		}
+		be->draw(&S, t[d].data(), N[d]);
+	}
+	be->term();
+	gc_cfg.clipper_io = io0;
+	gc_cfg.gx_compact = false;
+	gold_su = suc_setup;
+
+	gold_file g;
+	gold_rec rc;
+	CHECK(gold_open(&g, f));
+	std::unique_ptr<gold_ddr> dd(new gold_ddr);
+	std::vector<u32> refs;
+	u32 nseg = 0, split = 0, nx = 0, nbad = 0, draws = 0, last = 0;
+	while (g.f && gold_next(&g, &rc))
+	{
+		if (rc.type == GV_DDR)
+			gold_ddr_write(dd.get(), rc.w[0], rc.b + 8, rc.w[1]);
+		if (rc.type == GV_SEGINFO)
+		{
+			last = rc.w[1] & GV_SI_SPLIT;
+			split += last != 0;
+			draws += rc.w[3];
+		}
+		if (rc.type != GV_CMD || rc.w[0] >> 24 != GV_OP_SEGMENT)
+			continue;
+		nseg++;
+		gold_seg s;
+		CHECK(gold_seg_parse(rc.w, rc.n, &s) && s.compact && s.ntiles == 1);
+		gold_tile tl = gold_seg_tile(dd.get(), &s, 0);
+		CHECK(gold_tile_refs(dd.get(), &tl, &refs));
+		//the vertices the prims use
+		std::unordered_map<u32, u32> vs;
+		for (u32 o : refs)
+		{
+			gx_prim p;
+			if (nx >= ex.size() || !gold_prim(dd.get(), &s, o, &p))
+			{
+				nbad++;
+				continue;
+			}
+			p.st = 0;
+			ex[nx].st = 0;
+			if (memcmp(&p, &ex[nx], sizeof(p)) && nbad++ < 4)
+				printf("compact : segment %u , prim %u differs\n", nseg - 1, nx);
+			nx++;
+			u32 w[4] = {};
+			suc_prim c;
+			w[2] = gold_ddr_r32(dd.get(), s.prim_base + (o + 2) * 4), w[3] = gold_ddr_r32(dd.get(), s.prim_base + (o + 3) * 4);
+			suc_unpack(w, &c);
+			for (u32 v : c.v)
+				vs[v]++;
+		}
+		u32 nw = (u32)refs.size() * 4 + (u32)vs.size() * 22;//(4 words a prim , a vertex 22 , 30 w/ a q)
+		CHECK(s.prim_size / 4 >= nw && s.prim_size <= GV_PRIM_SIZE);
+		//a strip's triangles 1 , whole ones 3
+		CHECK(vs.size() < refs.size() * 2);
+	}
+	if (g.f)
+		gold_close(&g);
+	remove(f);
+	CHECK_EQ(nbad, 0u);
+	CHECK_EQ(nx, ex.size());
+	CHECK_EQ(draws, 3u);
+	CHECK(nseg >= 2 && split >= 1 && !last);
+	if (nseg < 2 || !split)
+		printf("compact split : %u segments , %u flagged\n", nseg, split);
+}
+
+static int t_clipper()
+{
+	fails = 0;
+	t_same(false);
+	t_same(true);
 	t_split();
+	t_compact_split();
 	return fails;
 }
 UNIT_TEST(gx_clipper, t_clipper);

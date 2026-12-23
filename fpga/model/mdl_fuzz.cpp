@@ -5,6 +5,7 @@
 //dst alpha , fog , efb formats , every copy format , box filter , gamma , y scale , z source , intensity , clears
 //w/ pending tiles) . needs the emulator's guest ram and sw backend (gc_init) for the sw side
 #include "mdl.h"
+#include "mdl_suc.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
 #include "gc/gx/sw/sw_int.h"
@@ -310,8 +311,146 @@ static void cut64(u32 v[2], u32 w)
 	v[0] = (u32)x;
 	v[1] = (u32)(x >> 32);
 }
+//crl_su's model (mdl_suc.cpp) on the same triangle : every word of the record , no width cut . the vertices through the
+//packed prim and vertex formats
+static u32 suc_n[3][9];
+static void suc_check(const gx_rs* rs, const gx_tri* t, const gx_prim* ref, u32 it)
+{
+	suc_draw d;
+	suc_prim c, c2;
+	u32 v[3][SUC_VMAX], w[4];
+	const u32* vp[3] = { v[0], v[1], v[2] };
+	gx_prim r = *ref, o;
+	suc_draw_get(rs, t, 1, &d);
+	if (!rn(16))
+		d.flags |= SUC_QO;
+	if (!suc_box(rs, t, &c))
+	{
+		fail("suc : the box drops a triangle");
+		return;
+	}
+	c.st = r.st = rn(1 << 15);
+	for (u32 i = 0; i < 3; i++)
+	{
+		c.v[i] = rn(1 << 21);
+		suc_vtx(rs, &d, &t->v[i], v[i]);
+	}
+	suc_pack(&c, w);
+	suc_unpack(w, &c2);
+	suc_setup(&d, &c2, vp, &o);
+	suc_ref(&r);
+	suc_n[rs->ncol][rs->ntex]++;
+	if (memcmp(&c, &c2, sizeof(c)))
+		fail("suc : the packed prim");
+	if (memcmp(&r, &o, sizeof(r)))
+	{
+		char e[200];
+		u32 i = 0;
+		while (((u32*)&r)[i] == ((u32*)&o)[i])
+			i++;
+		snprintf(e, sizeof(e), "suc iter %u : word %u : setup.cpp %08X unit %08X", it, i, ((u32*)&r)[i], ((u32*)&o)[i]);
+		fail(e);
+	}
+}
+void mdl_fuzz_seed(u64 s)
+{
+	rs = 0x9E3779B97F4A7C15ull ^ s;
+}
+//both ends of every range at once , the whole space or a sliver : the slope sums' and the slopes' top bits
+void mdl_fuzz_ext(gx_tri* t, gx_rs* r)
+{
+	static const s32 e[] = { -255, 0, 1, GX_SU_MAX - 1, GX_SU_MAX, GX_SU_MAX + 255 };
+	gx_prim p;
+	do
+	{
+		rtri(t, r);
+		s32 a = (s32)rn(GX_SU_MAX), b = (s32)rn(GX_SU_MAX);
+		bool th = rn(2), wy = rn(2);
+		for (u32 k = 0; k < 3; k++)
+		{
+			gx_svtx* v = &t->v[k];
+			s32 l = e[rn(6)], h = th ? (l > a ? a + 1 : a) + (s32)rn(3) - 1 : e[rn(6)];
+			v->x = wy ? h : l;
+			v->y = wy ? l : h;
+			v->z = rn(8) ? (f32)(rn(2) * 0xFFFFFF) : (f32)b;
+			v->w = 1;
+			for (u32 i = 0; i < 8; i++)
+			{
+				v->clr[i >> 2][i & 3] = (f32)(rn(2) * 255);
+				for (u32 j = 0; j < 2; j++)
+				{
+					//the most of a K : just under a power of 2 , either sign
+					f32 m = (f32)(1 << rn(17)) * (rn(2) ? 1.0f : 0.99999994f);
+					v->tex[i][j] = rn(2) ? m : -m;
+				}
+				v->tex[i][2] = rn(16) ? 1.0f : -1.0f;
+			}
+		}
+		if (rn(2))
+			for (u32 i = 0; i < 16; i++)
+			{
+				f32 m = t->v[0].tex[i >> 1][i & 1];
+				m = m < 0 ? -m : m;
+				for (u32 k = 0; k < 3; k++)
+					t->v[k].tex[i >> 1][i & 1] = rn(2) ? m : -m;
+			}
+	}
+	while (!gx_prim_setup(r, t, &p));
+}
+void mdl_fuzz_tri(gx_tri* t, gx_rs* r)
+{
+	rtri(t, r);
+	if (!rn(3))
+		rthin(t, r);
+}
+
+//mdl_su_prim's record vs gx_prim_setup's , the planes cut to the unit's widths
+static void su_check(const gx_rs* rs, const gx_prim* p, const gx_prim* o, u32 it)
+{
+	gx_prim z = *p;
+	cut64(z.z.k, MDL_ZW);
+	cut64(z.z.sx, MDL_ZW);
+	cut64(z.z.sy, MDL_ZW);
+	for (u32 c = 0; c < rs->ncol * 4; c++)
+	{
+		gx_plc* l = &z.c[c >> 2][c & 3];
+		l->k = cuts(l->k, MDL_CW);
+		l->sx = cuts(l->sx, MDL_CW);
+		l->sy = cuts(l->sy, MDL_CW);
+	}
+	for (u32 c = 0; c < rs->ntex * 3; c++)
+		cut64(z.t[c / 3][c % 3].k, MDL_TW);
+	if (memcmp(&z, o, sizeof(z)))
+	{
+		char e[200];
+		u32 i = 0;
+		while (((u32*)&z)[i] == ((u32*)o)[i])
+			i++;
+		snprintf(e, sizeof(e), "setup iter %u : word %u : setup.cpp %08X unit %08X", it, i, ((u32*)&z)[i], ((u32*)o)[i]);
+		fail(e);
+	}
+}
+
 static void fuzz_su(u32 iters)
 {
+	for (u32 i = 0; i < iters * 8; i++)
+	{
+		gx_tri t;
+		gx_rs r;
+		gx_prim p, o;
+		memset(&p, 0, sizeof(p));
+		//(the triangles that need the slope sums' top bits : 6.8)
+		mdl_fuzz_ext(&t, &r);
+		gx_prim_setup(&r, &t, &p);
+		suc_check(&r, &t, &p, i);
+		//(only the halves of lines reach outside 0 .. GX_SU_MAX , thin ones : the area has 29 bits)
+		const gx_svtx* v = t.v;
+		if (llabs((s64)(v[1].x - v[0].x) * (v[2].y - v[0].y) - (s64)(v[2].x - v[0].x) * (v[1].y - v[0].y)) >= 1 << 28)
+			continue;
+		if (!mdl_su_prim(&r, &t, &o))
+			fail("setup : the model drops a triangle");
+		su_check(&r, &p, &o, i);
+	}
 	for (u32 q = 1 << 20; q < 1 << 21; q++)
 		if (mdl_rcp21(q) != gx_rcp_px(q))
 		{
@@ -332,7 +471,6 @@ static void fuzz_su(u32 iters)
 		if (!rn(3))
 			rthin(&t, &rs);
 		gx_prim p, o;
-		char e[200];
 		memset(&p, 0, sizeof(p));
 		bool ok = gx_prim_setup(&rs, &t, &p);
 		if (mdl_su_prim(&rs, &t, &o) != ok)
@@ -342,28 +480,8 @@ static void fuzz_su(u32 iters)
 		if (!ok)
 			continue;
 		su_tri++;
-		//the planes cut to the unit's widths
-		gx_prim z = p;
-		cut64(z.z.k, MDL_ZW);
-		cut64(z.z.sx, MDL_ZW);
-		cut64(z.z.sy, MDL_ZW);
-		for (u32 c = 0; c < rs.ncol * 4; c++)
-		{
-			gx_plc* l = &z.c[c >> 2][c & 3];
-			l->k = cuts(l->k, MDL_CW);
-			l->sx = cuts(l->sx, MDL_CW);
-			l->sy = cuts(l->sy, MDL_CW);
-		}
-		for (u32 c = 0; c < rs.ntex * 3; c++)
-			cut64(z.t[c / 3][c % 3].k, MDL_TW);
-		if (memcmp(&z, &o, sizeof(z)))
-		{
-			u32 i = 0;
-			while (((u32*)&z)[i] == ((u32*)&o)[i])
-				i++;
-			snprintf(e, sizeof(e), "setup iter %u : word %u : setup.cpp %08X unit %08X", it, i, ((u32*)&z)[i], ((u32*)&o)[i]);
-			fail(e);
-		}
+		suc_check(&rs, &t, &p, it);
+		su_check(&rs, &p, &o, it);
 		for (u32 n = 0; n < 3; n++)
 		{
 			s32 X0 = (p.x0 + (s32)rn((u32)(p.x1 - p.x0 + 1))) & ~31, Y0 = (p.y0 + (s32)rn((u32)(p.y1 - p.y0 + 1))) & ~31;
@@ -420,6 +538,7 @@ static void fuzz_su(u32 iters)
 			}
 			if (nb)
 			{
+				char e[200];
 				snprintf(e, sizeof(e), "planes iter %u : tile %d,%d : %u values differ", it, X0, Y0, nb);
 				fail(e);
 			}
@@ -838,6 +957,14 @@ u32 mdl_fuzz(u32 iters, u32 seed, bool verbose)
 	printf("gx_model fuzz: setup : %u triangles (%u lost at the scissor limit) , %u pixels , divides : covered %llu + %llu in two passes , uncovered %llu + %llu\n",
 	       su_tri, su_lost, su_px, (unsigned long long)mdl_ms.div[0][0], (unsigned long long)mdl_ms.div[0][1], (unsigned long long)mdl_ms.div[1][0],
 	       (unsigned long long)mdl_ms.div[1][1]);
+	printf("gx_model fuzz: crl_su's model , triangles w/ 0 .. 8 texcoords :");
+	for (u32 c = 0; c < 3; c++)
+	{
+		printf("%s %u colors", c ? " ," : "", c);
+		for (u32 k = 0; k < 9; k++)
+			printf(" %u", suc_n[c][k]);
+	}
+	printf("\n");
 	fuzz_tev(iters * 16);
 	u32 fv = fails - fs;
 	fuzz_fog(iters * 64);

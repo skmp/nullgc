@@ -128,7 +128,7 @@ static void plane(const su_t* t, u32 u, const s32 q[3], bool tc, gx_pl* o)
 {
 	s64 sx, sy;
 	u32 w = tc ? MDL_TW : MDL_ZW;
-	slopes(t, u, q, tc ? 27 : 25, tc ? 50 : 49, 0, &sx, &sy);
+	slopes(t, u, q, tc ? 27 : 25, tc ? 51 : 50, 0, &sx, &sy);
 	//texcoords : the whole slopes , the uncovered pixels' offsets need them
 	put64(o->k, (u64)mdl_sx(konst(t, u, q[0], (u64)sx, (u64)sy, 0, tc, w), w));
 	put64(o->sx, (u64)(tc ? sx : mdl_sx((u64)sx, w)));
@@ -137,7 +137,7 @@ static void plane(const su_t* t, u32 u, const s32 q[3], bool tc, gx_pl* o)
 static void plane_c(const su_t* t, const s32 q[3], gx_plc* o)
 {
 	s64 fx, fy;
-	slopes(t, MU_SU_C, q, 9, 33, 16, &fx, &fy);
+	slopes(t, MU_SU_C, q, 9, 34, 16, &fx, &fy);
 	s64 r = (mul(MU_SU_C, fx & 0xFFFF, -16, t->x0, 16) + mul(MU_SU_C, fy & 0xFFFF, -16, t->y0, 16) + 0xFFFF) >> 16;
 	o->sx = cuts((s32)(fx >> 16), MDL_CW);
 	o->sy = cuts((s32)(fy >> 16), MDL_CW);

@@ -16,6 +16,7 @@
 //threads : the gx thread , peek/poke from the cpu thread while the gx side is idle (backend.h)
 #include "sw_int.h"
 #include "sw_gold.h"
+#include "gc/gc_config.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/clipper/crl_enc.h"
 #include "gc/gx/tex/tex_int.h"
@@ -391,7 +392,7 @@ void sw_gold_open(const char* file, u32 skip, u32 count)
 	g_count = count;
 	g_xfb = g_nlive = g_ndead = g_records = g_frames = 0;
 	g_rec = g_done = g_stale = false;
-	crl_enc_init(&g_sink);
+	crl_enc_init(&g_sink, gc_cfg.gx_compact);
 	u32 h[8] = { GV_MAGIC, GV_VERSION, RAM_SIZE, SW_EFB_W, SW_EFB_H, GX_TILE, skip, count };
 	for (u32 i = 0; i < 8; i++)
 		put(h[i]);

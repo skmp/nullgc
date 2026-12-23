@@ -127,7 +127,7 @@ These checks need no vector. They are run first on a new bitstream.
 
 `core_sim --dumpload --selftest`, in simulation (no board registers):
 
-    clipper-dumpload: ID 4E475831 , VERSION 00000001
+    clipper-dumpload: ID 4E475831 , VERSION 00000002
     clipper-dumpload: selftest : 24 checks , 0 mismatches , 2 interrupts
 
 On the board the first line adds `BOARD_REV 1`, and there is one more check (the VI) and the colour-bars line.

@@ -67,6 +67,11 @@ enum
 #define GV_OP_EFB_RESET 0x40
 #define GV_CMD_HDR(op, flags, nw) ((unsigned)(op) << 24 | (unsigned)(flags) << 16 | (unsigned)(nw))
 #define GV_MARK_EOF 0x1
+//SEGMENT's flags : the prim arena has compact prims (COMMANDS.md 5.4 , setup/compact.h) , else gx_prim records . a core
+//takes one of the two : its VERSION 1 records , 2 compact prims
+#define GV_SEG_COMPACT 0x1
+#define GV_VERSION_RECORDS 1
+#define GV_VERSION_COMPACT 2
 
 //default memory map (COMMANDS.md 3.2) , arenas double buffered (set 0/1)
 #define GV_PRIM_BASE(s) (0x30C00000u + (s) * 0x1000000u)

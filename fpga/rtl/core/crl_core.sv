@@ -1,8 +1,8 @@
 // crl_core: every r0 unit in one clock (docs/fpga/RTL.md 6.15, 6.16): what the board instantiates and core_sim runs.
 // The wiring of 6.15 and nothing else: the zb inverter (pe.zb = !isp_hsr.zb: tile 0 goes into the PE's buffer 1 and
 // is SWAPped in), the idle ANDs (4.16), the invalidate mux (the copy's while it sends one, else the cp's) and the
-// reset OR (every unit but mem and the cp runs on rst || srst, the cp's SOFT_RESET: srst only after its gate saw
-// mem's idle, sgate holding tex_l1's and the copy's new bursts back till then).
+// resets (every unit but mem and the cp: rst || srst, the cp's SOFT_RESET: srst only after its gate saw mem's idle,
+// sgate holding tex_l1's and the copy's new bursts back till then; each unit's a register of its own).
 //   the stream   cp -> isp_raster -> isp_hsr -> tsp_att -> tev -> fog -> pe; tsp_att -> tex_addr -> tex_l1 ->
 //                tex_filt -> tev (texels), tex_filt -> tex_addr (itx), tev -> tex_addr (credits)
 //   setup store  the cp's port A to isp_raster, B to tsp_att (PR_LAT 2)
@@ -54,8 +54,24 @@ module crl_core #(
   localparam int TW  = 5 + TYW;
   localparam int NS  = PIPES * 4;
 
-  logic srst /*verilator public_flat_rd*/, urst, sgate;
-  assign urst = rst || srst;
+  logic srst /*verilator public_flat_rd*/, sgate;
+  // a unit's reset: a register near it that nothing merges or moves (one net for all, its OR retimed into the units,
+  // was the 100 MHz fit's critical path). A clock after rst / srst: srst is 16 clocks, and a unit that comes out a
+  // clock after the cp is idle and takes nothing in that clock
+  (* preserve, dont_merge, dont_retime *) logic r_isp, r_hsr, r_att, r_ta, r_l1, r_tf, r_tev, r_fog, r_pe, r_cpy, r_mem;
+  always_ff @(posedge clk) begin
+    r_isp <= rst || srst;
+    r_hsr <= rst || srst;
+    r_att <= rst || srst;
+    r_ta  <= rst || srst;
+    r_l1  <= rst || srst;
+    r_tf  <= rst || srst;
+    r_tev <= rst || srst;
+    r_fog <= rst || srst;
+    r_pe  <= rst || srst;
+    r_cpy <= rst || srst;
+    r_mem <= rst;
+  end
 
   // ============================================================ cp
   logic          pf_v /*verilator public_flat_rd*/, pf_rdy /*verilator public_flat_rd*/;
@@ -92,7 +108,7 @@ module crl_core #(
   logic          tl_we;
   logic [11:0]   tl_a;
   logic [15:0]   tl_d;
-  logic          front_idle, pipe_idle;
+  logic          front_idle, pipe_idle /*verilator public_flat_rd*/;
   // memory masters
   logic [4:0]          m_rd /*verilator public_flat_rd*/, m_wait /*verilator public_flat_rd*/;
   logic [4:0]          m_wr /*verilator public_flat_rd*/;
@@ -128,10 +144,10 @@ module crl_core #(
   logic [2:0]    rb_bx;
   logic [7:0]    rb_m;
   logic [191:0]  rb_z;
-  logic          ir_idle, ih_idle;
+  logic          ir_idle /*verilator public_flat_rd*/, ih_idle /*verilator public_flat_rd*/;
 
   crl_isp_raster #(.PR_LAT(2), .TYW(TYW)) u_isp_raster (
-    .clk, .rst(urst), .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush, .pr_re(pra_re),
+    .clk, .rst(r_isp), .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush, .pr_re(pra_re),
     .pr_slot(pra_slot), .pr_q(pra_q), .pr_d(pra_d), .rb_v, .rb_rdy, .rb_prim, .rb_slot, .rb_tile, .rb_r, .rb_bx, .rb_m,
     .rb_z, .rb_first, .rb_last, .rb_eot, .rb_flush, .idle(ir_idle)
   );
@@ -150,7 +166,7 @@ module crl_core #(
   logic [9:0]    pez_rn;
 
   crl_isp_hsr #(.TYW(TYW)) u_isp_hsr (
-    .clk, .rst(urst), .rb_v, .rb_rdy, .rb_prim, .rb_slot, .rb_tile, .rb_r, .rb_bx, .rb_m, .rb_z, .rb_first, .rb_last,
+    .clk, .rst(r_hsr), .rb_v, .rb_rdy, .rb_prim, .rb_slot, .rb_tile, .rb_r, .rb_bx, .rb_m, .rb_z, .rb_first, .rb_last,
     .rb_eot, .rb_flush, .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .pez_rn, .sp_v, .sp_rdy, .sp_prim,
     .sp_slot, .sp_tile, .sp_r, .sp_mask, .sp_pez, .sp_lastb, .sp_eot, .sp_lastp, .sp_fm, .zb, .zr_re, .zr_a, .zr_d,
     .zw_m, .zw_a, .zw_d, .idle(ih_idle)
@@ -165,16 +181,16 @@ module crl_core #(
   logic [95:0]   q_z;
   logic [143:0]  q_zf;
   logic [255:0]  q_clr;
-  logic          c_v, c_rdy, c_last;
+  logic          c_v /*verilator public_flat_rd*/, c_rdy /*verilator public_flat_rd*/, c_last;
   logic [199:0]  c_tc;
   logic [2:0]    c_idx;
   logic [5:0]    c_prim;
   logic [1:0]    c_slot;
   logic [3:0]    c_sm;
-  logic          ta_idle;
+  logic          ta_idle /*verilator public_flat_rd*/;
 
   crl_tsp_att #(.DIV(DIV), .PR_LAT(2), .TYW(TYW)) u_tsp_att (
-    .clk, .rst(urst), .sp_v, .sp_rdy, .sp_prim, .sp_r, .sp_mask, .sp_pez, .sp_lastb, .sp_eot, .sp_lastp, .sp_fm,
+    .clk, .rst(r_att), .sp_v, .sp_rdy, .sp_prim, .sp_r, .sp_mask, .sp_pez, .sp_lastb, .sp_eot, .sp_lastp, .sp_fm,
     .sp_slot, .sp_tile, .pr_re(prb_re), .pr_slot(prb_slot), .pr_q(prb_q), .pr_d(prb_d), .bp_v, .bp_slot, .bp_d, .q_v,
     .q_rdy, .q_prim, .q_slot, .q_qx, .q_r, .q_tile, .q_m, .q_fm, .q_sm, .q_pez, .q_eot, .q_lastp(q_lp), .q_z, .q_zf,
     .q_clr, .c_v, .c_rdy, .c_tc, .c_idx, .c_last, .c_prim, .c_slot, .c_sm, .idle(ta_idle)
@@ -187,7 +203,7 @@ module crl_core #(
   logic [95:0]   itx_d;
 
   crl_tex_addr #(.PIPES(PIPES), .RAM_SZ(RAM_SZ)) u_tex_addr (
-    .clk, .rst(urst), .bp_v, .bp_h, .bp_slot, .bp_d, .cd_v(c_v), .cd_rdy(c_rdy), .cd_tc(c_tc), .cd_i(c_idx),
+    .clk, .rst(r_ta), .bp_v, .bp_h, .bp_slot, .bp_d, .cd_v(c_v), .cd_rdy(c_rdy), .cd_tc(c_tc), .cd_i(c_idx),
     .cd_last(c_last), .cd_prim(c_prim), .cd_slot(c_slot), .cd_sm(c_sm), .itx_v, .itx_d, .cr_v, .tp_v, .tp_rdy, .tp_c,
     .tp_p, .idle(tx_idle)
   );
@@ -224,7 +240,7 @@ module crl_core #(
   logic [63:0]         o_pl;
 
   crl_tex_l1 #(.PX(PIPES), .PLW(64)) u_tex_l1 (
-    .clk, .rst(urst), .guest_top, .guest_fwd, .tmem_base, .t_v(tp_v), .t_rdy(tp_rdy), .t_tv, .t_tm(tp_c.tm),
+    .clk, .rst(r_l1), .guest_top, .guest_fwd, .tmem_base, .t_v(tp_v), .t_rdy(tp_rdy), .t_tv, .t_tm(tp_c.tm),
     .t_two(tp_c.two), .t_keep(tp_c.keep), .t_fmt(tp_c.fmt), .t_a, .t_a2, .t_n, .t_pl, .inv_v, .inv_rdy, .inv_kind,
     .inv_lo, .inv_hi, .idle(l1_idle), .m_rd(m_rd[2]), .m_a(m_a[2]), .m_n(m_n[2]), .m_wait(m_wait[2]), .m_rv(m_rv[2]),
     .m_rd_d, .o_v, .o_rdy, .o_d, .o_hi, .o_tv, .o_tm, .o_two, .o_keep, .o_fmt, .o_n, .o_pl
@@ -237,7 +253,7 @@ module crl_core #(
   logic [127:0]  f_d;
 
   crl_tex_filt #(.PIPES(PIPES)) u_tex_filt (
-    .clk, .rst(urst), .guest_fwd, .bp_v, .bp_slot, .bp_d, .tl_we, .tl_a, .tl_d, .i_v(o_v), .i_rdy(o_rdy), .i_g(o_d),
+    .clk, .rst(r_tf), .guest_fwd, .bp_v, .bp_slot, .bp_d, .tl_we, .tl_a, .tl_d, .i_v(o_v), .i_rdy(o_rdy), .i_g(o_d),
     .i_n(o_n), .i_fmt(o_fmt), .i_tm(o_tm), .i_hi(o_hi), .i_slot(o_pl[1:0]), .i_map(o_pl[4:2]), .i_ok(o_pl[5]),
     .i_lin(o_pl[6]), .i_k(o_pl[7]), .i_f(o_pl[12:8]), .i_last(o_pl[13]), .i_ind(o_pl[14]),
     .i_pv(o_pl[15 +: PIPES]), .i_pi(o_pl[15 + PIPES +: 2 * PIPES]), .i_fu(o_pl[15 + 3 * PIPES +: 6 * PIPES]),
@@ -256,7 +272,7 @@ module crl_core #(
   logic [23:0]   t_zf;
 
   crl_tev #(.LANES(LANES), .TYW(TYW)) u_tev (
-    .clk, .rst(urst), .bp_v, .bp_slot, .bp_d, .q_v, .q_rdy, .q_prim, .q_slot, .q_qx, .q_r, .q_tile, .q_m, .q_fm, .q_sm,
+    .clk, .rst(r_tev), .bp_v, .bp_slot, .bp_d, .q_v, .q_rdy, .q_prim, .q_slot, .q_qx, .q_r, .q_tile, .q_m, .q_fm, .q_sm,
     .q_pez, .q_eot, .q_lp, .q_z, .q_zf, .q_clr, .tx_v(f_v), .tx_rdy(f_rdy), .tx_d(f_d), .tx_cr(cr_v), .o_v(t_v),
     .o_rdy(t_rdy), .o_prim(t_prim), .o_slot(t_slot), .o_qx(t_qx), .o_r(t_r), .o_tile(t_tile), .o_mask(t_mask),
     .o_pez(t_pez), .o_eot(t_eot), .o_lp(t_lp), .o_c(t_c), .o_z(t_z), .o_zf(t_zf), .idle(tv_idle)
@@ -273,7 +289,7 @@ module crl_core #(
   logic [8:0]    in_f;
 
   crl_fog #(.TYW(TYW)) u_fog (
-    .clk, .rst(urst), .bp_v, .bp_slot, .bp_d, .i_v(t_v), .i_rdy(t_rdy), .i_prim(t_prim), .i_slot(t_slot), .i_qx(t_qx),
+    .clk, .rst(r_fog), .bp_v, .bp_slot, .bp_d, .i_v(t_v), .i_rdy(t_rdy), .i_prim(t_prim), .i_slot(t_slot), .i_qx(t_qx),
     .i_r(t_r), .i_tile(t_tile), .i_mask(t_mask), .i_pez(t_pez), .i_eot(t_eot), .i_lp(t_lp), .i_c(t_c), .i_z(t_z),
     .i_zf(t_zf), .in_v, .in_rdy, .in_prim, .in_slot, .in_qx, .in_r, .in_m, .in_c, .in_z, .in_f, .in_pez, .in_lp,
     .in_eot, .idle(fg_idle)
@@ -285,7 +301,7 @@ module crl_core #(
   logic [127:0]  tb_wd, tb_rd;
 
   crl_pe4 u_pe (
-    .clk, .rst(urst), .in_v, .in_rdy, .in_prim, .in_slot, .in_qx, .in_r, .in_m, .in_c, .in_z, .in_f, .in_pez, .in_lp,
+    .clk, .rst(r_pe), .in_v, .in_rdy, .in_prim, .in_slot, .in_qx, .in_r, .in_m, .in_c, .in_z, .in_f, .in_pez, .in_lp,
     .in_eot, .bp_v, .bp_h, .bp_slot, .bp_d, .st_wmask, .tc_v, .tc_rdy, .tc_swap, .tc_cc, .tc_zc, .tc_cv, .tc_zv,
     .rb(pe_rb), .busy(pe_busy), .zb(!zb), .zr_re, .zr_a, .zr_d, .zw_m, .zw_a, .zw_d, .pez_rn, .tb_re, .tb_we, .tb_z,
     .tb_a, .tb_wd, .tb_rd, .tb_cw, .tb_zw, .idle(pe_idle)
@@ -293,7 +309,7 @@ module crl_core #(
 
   // ============================================================ copy
   crl_copy #(.PX(CPX)) u_copy (
-    .clk, .rst(urst), .cy_v, .cy_rdy, .cy_d, .cy_done, .cr_we, .cr_re, .cr_a, .cr_wd, .cr_rd, .efb_base, .guest_top,
+    .clk, .rst(r_cpy), .cy_v, .cy_rdy, .cy_d, .cy_done, .cr_we, .cr_re, .cr_a, .cr_wd, .cr_rd, .efb_base, .guest_top,
     .guest_size, .guest_fwd, .ts_re, .ts_t, .ts_rd, .ts_we, .ts_wt, .ts_wd, .fl_v, .fl_rdy, .fl_t, .fl_done,
     .m_rd(m_rd[4]), .m_wr(m_wr[4]), .m_a(m_a[4]), .m_n(m_n[4]), .m_wd(m_wd[4]), .m_be(m_be[4]), .m_wait(m_wait[4]),
     .m_rv(m_rv[4]), .m_rd_d, .wr_idle, .inv_v(yi_v), .inv_rdy(yi_rdy), .inv_kind(yi_kind), .inv_lo(yi_lo),
@@ -327,7 +343,7 @@ module crl_core #(
   assign m_be[1] = '0;
 
   crl_mem u_mem (
-    .clk, .rst, .m_rd, .m_wr, .m_a, .m_n, .m_wd, .m_be, .gate(sgate), .m_wait, .m_rv, .m_rd_d, .wr_idle, .idle(mem_idle),
+    .clk, .rst(r_mem), .m_rd, .m_wr, .m_a, .m_n, .m_wd, .m_be, .gate(sgate), .m_wait, .m_rv, .m_rd_d, .wr_idle, .idle(mem_idle),
     .beat(mem_beat), .efb_base, .te_v, .te_rdy, .te_op, .te_t, .te_c, .te_z, .te_cm, .te_cv, .te_zv, .te_tbf, .te_done,
     .te_sc, .te_sz, .tb_re, .tb_we, .tb_z, .tb_a, .tb_wd, .tb_rd, .tb_cw, .tb_zw, .av_a, .av_n, .av_rd, .av_wr, .av_wd,
     .av_be, .av_wait, .av_rv, .av_rd_d
@@ -336,4 +352,14 @@ module crl_core #(
   // ============================================================ idle (4.16)
   assign front_idle = ir_idle && ih_idle && ta_idle;
   assign pipe_idle  = front_idle && tx_idle && l1_idle && tf_idle && tv_idle && fg_idle && pe_idle;
+
+`ifndef SYNTHESIS
+  // in reset before the first clock: w/ random initial registers the units' checks would see them run
+  initial {r_isp, r_hsr, r_att, r_ta, r_l1, r_tf, r_tev, r_fog, r_pe, r_cpy, r_mem} = '1;
+  // the units' last clock of reset, the cp out of its own: nothing is offered to them (but the TLUT's clear, tl_we,
+  // which is on through the reset and goes to registers w/o one)
+  always_ff @(posedge clk)
+    if (r_isp && !rst && !srst && (pf_v || bp_v || tc_v || te_v || cy_v || ci_v))
+      $error("crl_core: a unit in reset is offered something");
+`endif
 endmodule

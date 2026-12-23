@@ -8,15 +8,15 @@
 //    bits , ZDEAD , FLUSH as mdl_tile_flush) , the copy (the model's post-copy guest ram , tiles , tile states through
 //    ts_* / fl_*) , tex_l1's invalidates (vs the model's tc_drop) , tex_filt's TLUT port . checks : tiles via ddr3 and
 //    the DBG tile state , TMEM via ddr3 , PEEK / POKE through the aperture , the tile state after every command
-//  cp_tb --rand n [opts] : n random segments (records of every size and alignment , states from a small pool w/ shared
-//    groups , random tile states) , the expected refs from gold_prim / the state words , the tile state rule of 9.1
+//  cp_tb --rand n [opts] : n random segments (compact prims w/ vertices of every size , shared , a last one that ends at
+//    PRIM_SIZE , states from a small pool w/ shared groups , random tile states) , the expected refs from gold_prim / the state words , the tile state rule of 9.1
 //  cp_tb --directed [opts] : every error code (vs the model's) , ERR_INFO / ERR_DATA , the IRQ , SOFT_RESET in a
 //    segment , JUMP , NOPs , a ring that wraps , FENCE , the aperture and DBG
 //  opts : --seed s , --stall p , --lat lo:hi , --wait p , --long (long retire delays : many drains) , --fwd (GUEST_FWD 1)
 //    , --ring bytes , -v , +verilator+...
 #include "tb.h"
 #include "tb_ddr3.h"
-#include "mdl.h"
+#include "mdl_suc.h"
 #include "gold_read.h"
 #include "Vcrl_cp.h"
 #include <stdarg.h>
@@ -130,6 +130,22 @@ struct xref
 	u32 w[192];
 	u32 ncol, ntex, hdr;
 };
+static u32 n_tz;//refs that got a coordinate
+//a prim w/o a coordinate whose state makes texture requests gets one that is 0 (COMMANDS.md 5.4.1) : its flags word
+static void xr_tz(xref* q, const gold_ddr* d, u32 sb)
+{
+	if (q->ntex)
+		return;
+	auto rd = [&](u32 a) { return gold_ddr_r32(d, a); };
+	u32 g = sb + (rd(sb + q->hdr * 32 + 12) & 0x7FFFFF) * 32, gm = rd(g), e = gm >> 16 & 7;
+	for (u32 i = 0; i <= (gm >> 10 & 15); i++)
+		e |= rd(g + (29 + i / 2) * 4) >> (i & 1 ? 18 : 6) & 1;
+	if (!e)
+		return;
+	q->ntex = 1;
+	q->w[GX_PRIM_W_FLAGS] |= 1 | GX_PF_TC0;
+	n_tz++;
+}
 struct xtile
 {
 	u32 t = 0;
@@ -182,11 +198,16 @@ static sslot ss[4];
 
 static bool present(const xref* x, u32 w)
 {
-	if (w < 22 || w == 46 || w == 47)
+	if (w < 22)
 		return true;
 	if (w < 46)
 		return (w - 22) / 12 < x->ncol;
-	return (w - 48) / 18 < x->ntex;
+	//what the readers don't look at isn't written (docs/fpga/SETUP.md 2.4) : tk w/o a coordinate , a TC0's planes , a
+	//TCA's q
+	if (w < 48)
+		return x->ntex != 0;
+	u32 t = (w - 48) / 18, fl = x->w[GX_PRIM_W_FLAGS];
+	return t < x->ntex && !(fl & GX_PF_TC0 << t) && !((fl & GX_PF_TCA << t) && (w - 48) % 18 >= 12);
 }
 
 static u32 ddr_r32(u32 a)
@@ -1107,6 +1128,7 @@ static void hk_tile_end(mdl* m)
 		x.ncol = (pr.p.flags >> GX_PF_NCOL_SH) & 3;
 		x.ntex = pr.p.flags & GX_PF_NTEX;
 		x.hdr = pr.p.st;
+		xr_tz(&x, &m->ddr, m->seg.state_base);
 		t.refs.push_back(x);
 	}
 	t.c.assign(m->tb_c, m->tb_c + 1024);
@@ -1546,21 +1568,26 @@ enum
 	X_PBMIS,
 	X_NT0,
 	X_FLAGS,
+	X_PALIGN,
+	X_VTX,
 	X_N
 };
 static const char* x_name[X_N] = { "none", "tile 340", "tile twice", "chunk misaligned", "n 0", "next pointer 0",
-                                   "record past PRIM_SIZE", "ncol 3", "ntex 9", "bbox misses the tile", "header past STATE_SIZE",
+                                   "prim past PRIM_SIZE", "ncol 3", "ntex 9", "bbox misses the tile", "header past STATE_SIZE",
                                    "group address byte", "group past STATE_SIZE", "PRIM_BASE misaligned", "ntiles 0",
-                                   "SEGMENT flags" };
+                                   "SEGMENT flags", "prim not on 4 words", "vertex past PRIM_SIZE" };
 struct gprim
 {
 	u32 ref, x0, y0, x1, y1;
 };
-//safe : states of zeros (the model's state setup) , prims w/o colours , texcoords or pixels (the model's run is cheap)
+//safe : states of zeros (the model's state setup) , prims w/o colours , texcoords or area (the model's run is cheap)
+//compact prims (COMMANDS.md 5.4) : a draw a state header , its vertices as the arm writes them (suc_vtx) from random ones ,
+//shared between its prims , in between them in the arena ; the boxes any in the efb
 //big : many tiles and refs
-static u32 x_rep;
+static u32 x_rep, x_ref;//x_ref : ERR_DATA expected , ~0 : not known here
 static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 {
+	x_ref = ~0u;
 	gold_ddr_write(&GD, 0, 0, 0);
 	GD.pg.clear();
 	u32 nt = 1 + R.u32n(big ? 340 : R.pct(10) ? 120
@@ -1582,6 +1609,8 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		for (u32 j = 0; j < ng; j++)
 		{
 			gp[k].push_back(su);
+			bool quiet = false;
+			u32 nst1 = 0;
 			for (u32 i = 0; i < gw[k]; i++)
 			{
 				u32 a = k == 0 ? gv_pe_regs[i] : k == 1   ? gv_tevc_reg(i)
@@ -1590,6 +1619,15 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 				u32 v = a == GV_PAD ? 0xFF000000 | (safe ? 0 : rnd24()) : a << 24 | (safe ? 0 : rnd24());
 				if (safe && a >= 0xE0 && a <= 0xE7 && i >= 8)
 					v |= 0x800000;
+				//a third w/o texture requests : no indirect stage , no texture in the stages there are (the ones past them say so)
+				if (a == 0)
+				{
+					quiet = R.pct(33);
+					v &= quiet ? ~(7u << 16) : ~0u;
+					nst1 = v >> 10 & 15;
+				}
+				if (quiet && a >= 0x28 && a <= 0x2F)
+					v &= ~(((a & 7) * 2 <= nst1 ? 1u << 6 : 0) | ((a & 7) * 2 + 1 <= nst1 ? 1u << 18 : 0));
 				if (brk == X_GBYTE && k == 1 && i == 40)
 					v ^= 0x01000000;
 				put32(SB + su * 32 + i * 4, v);
@@ -1598,6 +1636,8 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		}
 	}
 	u32 nst = 1 + R.u32n(safe ? 3 : 9), h0 = su;
+	suc_draw dr[9];
+	std::vector<u32> vl[9];//the vertices of each , 8 byte units
 	for (u32 s = 0; s < nst; s++)
 	{
 		u32 isp = safe ? gv_isp_word(bp) : (u32)R.next(), wm = safe ? gv_wmask(0, 0) : rnd24();
@@ -1605,8 +1645,23 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		put32(SB + su * 32 + 4, wm);
 		for (u32 k = 0; k < 4; k++)
 			put32(SB + su * 32 + 8 + k * 4, gp[k][R.u32n((u32)gp[k].size())]);
-		put32(SB + su * 32 + 24, (u32)R.next());
-		put32(SB + su * 32 + 28, (u32)R.next());
+		suc_draw& d = dr[s];
+		d.ncol = safe ? 0 : R.u32n(3);
+		d.ntex = safe ? 0 : R.pct(20) ? 0
+		                              : R.u32n(9);
+		d.flags = d.ntex && R.pct(30) ? SUC_QO : 0;
+		if (brk == X_VTX && (x_rep & 1))
+		{
+			//the W pairs count too
+			d.ntex = d.ntex ? d.ntex : 1;
+			d.flags = SUC_QO;
+		}
+		d.ofs_x = (s32)R.u32n(350) * 2;
+		d.ofs_y = (s32)R.u32n(400) * 2;
+		u32 dw[2];
+		suc_hdr(&d, dw);
+		put32(SB + su * 32 + 24, dw[0]);
+		put32(SB + su * 32 + 28, dw[1]);
 		su++;
 	}
 	u32 ssize = su * 32 + (R.pct(50) ? 0 : R.u32n(64));
@@ -1626,7 +1681,40 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 	//prims , per tile its refs (some prims in several tiles)
 	std::vector<gprim> pr;
 	std::vector<std::vector<u32>> refs(nt);
-	u32 cur = R.u32n(4);
+	u32 cur = R.u32n(4) * 2;
+	//a vertex of draw h at cur (on 8 bytes)
+	auto vput = [&](u32 h) {
+		const suc_draw& d = dr[h];
+		gx_rs rs;
+		memset(&rs, 0, sizeof(rs));
+		gx_svtx v;
+		memset(&v, 0, sizeof(v));
+		//(safe : a corner of a 1 su triangle , no pixel's center in it)
+		v.x = safe ? R.u32n(2) : (s32)R.u32n(640 * 12) + d.ofs_x * 12;
+		v.y = safe ? R.u32n(2) : (s32)R.u32n(528 * 12) + d.ofs_y * 12;
+		v.z = (f32)rnd24();
+		v.w = R.pct(50) ? 1.0f : (f32)(1 + R.u32n(1 << 16)) / 256;
+		for (u32 k = 0; k < 8; k++)
+			v.clr[k >> 2][k & 3] = (f32)R.u32n(256);
+		for (u32 t = 0; t < d.ntex; t++)
+		{
+			rs.tcs[t][0] = 1 + R.u32n(1024), rs.tcs[t][1] = 1 + R.u32n(1024);
+			f32 sc = R.pct(20) ? 0 : R.pct(50) ? 1.0f / 4096
+			                                   : 1.0f / 64;
+			v.tex[t][0] = (f32)((s32)R.u32n(65536) - 32768) * sc;
+			v.tex[t][1] = (f32)((s32)R.u32n(65536) - 32768) * sc;
+			v.tex[t][2] = d.flags & SUC_QO ? (f32)(1 + R.u32n(512)) / 128 : 1;
+		}
+		u32 w[SUC_VMAX], n = suc_vwords(&d);
+		suc_vtx(&rs, &d, &v, w);
+		cur = (cur + 1) & ~1u;
+		for (u32 k = 0; k < n; k++)
+			put32(PB + (cur + k) * 4, w[k]);
+		vl[h].push_back(cur / 2);
+		cur += n;
+		return cur / 2 - n / 2;
+	};
+	u32 lp = 0, lh = 0;//the last prim , its draw
 	for (u32 i = 0; i < nt; i++)
 	{
 		u32 t = tl[i], tx = t % 20, ty = t / 20;
@@ -1654,7 +1742,6 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 			if (use < 0)
 			{
 				gprim g;
-				g.ref = cur;
 				g.x0 = tx * 32 - (tx ? R.u32n(2) * 32 : 0) + R.u32n(32);
 				g.x1 = tx * 32 + R.u32n(64);
 				g.y0 = ty * 32 - (ty ? R.u32n(2) * 32 : 0) + R.u32n(32);
@@ -1663,40 +1750,87 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 					std::swap(g.x0, g.x1);
 				if (g.y0 > g.y1)
 					std::swap(g.y0, g.y1);
-				u32 nc = safe ? 0 : R.u32n(3), ntx = safe ? 0 : R.u32n(9);
-				u32 nw = 21 + 12 * nc + 18 * ntx;
-				for (u32 w = 0; w < nw; w++)
-					put32(PB + (cur + w) * 4, (u32)R.next());
-				u32 bx = brk == X_BBOX && pr.empty() ? 1 : 0;//the first prim : the bbox one tile off
-				put32(PB + cur * 4, (g.x0 + (bx && tx < 19 ? 64 : 0)) | (g.y0 + (bx && tx == 19 ? 64 : 0)) << 16);
-				put32(PB + cur * 4 + 4, (g.x1 + (bx && tx < 19 ? 64 : 0)) | (g.y1 + (bx && tx == 19 ? 64 : 0)) << 16);
-				if (safe)
+				u32 hs = R.u32n(nst);
+				suc_prim c;
+				//(the arm culls the triangles w/o area)
+				auto area = [&]() {
+					s32 x[3], y[3];
 					for (u32 k = 0; k < 3; k++)
 					{
-						put32(PB + (cur + 2 + k) * 4, 0x80000000);
-						put32(PB + (cur + 5 + k) * 4, 0);
-						put32(PB + (cur + 8 + k) * 4, 0);
+						u32 q = D->r32(PB + c.v[k] * 8);
+						x[k] = (s16)q, y[k] = (s16)(q >> 16);
 					}
-				u32 f = ((u32)R.next() & 0xFFFFFFC0 & ~(safe ? 0xFFFFC0u : 0u)) | nc << 4 | ntx;
-				if (brk == X_NCOL3 && pr.size() == 1)
-					f = (f & ~0x30u) | 0x30;
-				if (brk == X_NTEX9 && pr.size() == 1)
-					f = (f & ~0xFu) | 9;
-				put32(PB + (cur + 11) * 4, f);
-				u32 hs = h0 + R.u32n(nst);
+					return (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+				};
+				for (u32& v : c.v)
+				{
+					//one of the draw's last ones , any of them , or a new one
+					const std::vector<u32>& l = vl[hs];
+					v = !l.empty() && R.pct(50)   ? l[l.size() - 1 - R.u32n(l.size() < 4 ? (u32)l.size() : 4)]
+					    : !l.empty() && R.pct(20) ? l[R.u32n((u32)l.size())]
+					                              : vput(hs);
+				}
+				while (!area())
+					c.v[R.u32n(3)] = vput(hs);
+				if (R.pct(30))
+					vput(hs);//one nobody uses , or a later prim does
+				cur = (cur + 3) & ~3u;
+				g.ref = cur + (brk == X_PALIGN && pr.size() == 1 ? 1 + R.u32n(3) : 0);
+				u32 bx = brk == X_BBOX && pr.empty() ? 1 : 0;//the first prim : the bbox one tile off
+				c.x0 = g.x0 + (bx && tx < 19 ? 64 : 0);
+				c.x1 = g.x1 + (bx && tx < 19 ? 64 : 0);
+				c.y0 = g.y0 + (bx && tx == 19 ? 64 : 0);
+				c.y1 = g.y1 + (bx && tx == 19 ? 64 : 0);
+				c.st = h0 + hs;
 				if (brk == X_HDR && pr.size() == 2)
-					hs = ssize / 32 + R.u32n(3);
-				put32(PB + (cur + 13) * 4, hs);
+					c.st = ssize / 32 + R.u32n(3);
+				if ((brk == X_NCOL3 || brk == X_NTEX9) && pr.size() == 1)
+				{
+					u32 a = SB + c.st * 32 + 24, v = D->r32(a);
+					put32(a, brk == X_NCOL3 ? v | 0x30 : (v & ~0xFu) | (9 + R.u32n(7)));
+				}
+				u32 pw[4];
+				suc_pack(&c, pw);
+				pw[1] |= (u32)R.next() & 0xFF800000;//the free bits
+				pw[3] |= (u32)R.next() & 0x80000000;
+				for (u32 k = 0; k < 4; k++)
+					put32(PB + (cur + k) * 4, pw[k]);
+				lp = cur;
+				lh = hs;
+				if ((brk == X_PALIGN && pr.size() == 1) || (brk == X_BBOX && pr.empty()))
+					x_ref = g.ref;
+				cur += 4;
 				pr.push_back(g);
 				use = (int)pr.size() - 1;
-				cur += nw + (R.pct(50) ? 0 : R.u32n(4));
+				cur += R.pct(50) ? 0 : R.u32n(4);
 			}
 			refs[i].push_back(pr[use].ref);
 		}
 	}
 	u32 psize = cur * 4 + (R.pct(50) ? 0 : R.u32n(32));
 	if (brk == X_PSIZE)
-		psize = pr.back().ref * 4 + 40;
+		psize = lp * 4 + 12, x_ref = lp;
+	if (brk == X_VTX || (brk == X_NONE && R.pct(30)))
+	{
+		//the last prim's last vertex ends at PRIM_SIZE ; or a word past it
+		u32 v, o[2] = { D->r32(PB + (lp + 2) * 4) & 0x1FFFFF, 0 };
+		o[1] = (u32)((D->r32(PB + (lp + 2) * 4) | (u64)D->r32(PB + (lp + 3) * 4) << 32) >> 21) & 0x1FFFFF;
+		for (;;)
+		{
+			v = vput(lh);
+			u32 a = D->r32(PB + o[0] * 8), b = D->r32(PB + o[1] * 8), q = D->r32(PB + v * 8);
+			if (((s16)b - (s16)a) * ((s16)(q >> 16) - (s16)(a >> 16)) - ((s16)q - (s16)a) * ((s16)(b >> 16) - (s16)(a >> 16)))
+				break;
+		}
+		u32 w2 = D->r32(PB + (lp + 2) * 4), w3 = D->r32(PB + (lp + 3) * 4);
+		u64 q = (w2 | (u64)w3 << 32) & ((1ull << 42) - 1);
+		q |= (u64)v << 42;
+		put32(PB + (lp + 2) * 4, (u32)q);
+		put32(PB + (lp + 3) * 4, (u32)(q >> 32));
+		psize = cur * 4 - (brk == X_VTX ? 4 : 0);
+		if (brk == X_VTX)
+			x_ref = lp;
+	}
 	//chunks , the table
 	u32 ca = CH;
 	for (u32 i = 0; i < nt; i++)
@@ -1724,7 +1858,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		put32(TT + i * 16 + 12, (u32)R.next());
 	}
 	bool zd = R.pct(30);
-	cmd[0] = GV_CMD_HDR(GV_OP_SEGMENT, brk == X_FLAGS ? 1 + R.u32n(255) : 0, 8);
+	cmd[0] = GV_CMD_HDR(GV_OP_SEGMENT, brk == X_FLAGS ? 2 + R.u32n(254) : GV_SEG_COMPACT, 8);
 	cmd[1] = PB + (brk == X_PBMIS ? 4 : 0);
 	cmd[2] = psize;
 	cmd[3] = SB;
@@ -1765,6 +1899,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 			q.ncol = (p.flags >> GX_PF_NCOL_SH) & 3;
 			q.ntex = p.flags & GX_PF_NTEX;
 			q.hdr = p.st;
+			xr_tz(&q, &GD, sg.state_base);
 			x.refs.push_back(q);
 		}
 		x.cw = R.pct(80);
@@ -1962,13 +2097,23 @@ static int directed_t()
 			stub_reset();//what the dut issued before the error
 			nfail_mute = false;
 			u32 c = st >> 8 & 0xFF, ei = reg_rd(R_EINFO), is = reg_rd(R_IST);
+			if (x_ref != ~0u && reg_rd(R_EDATA) != x_ref)
+				fail("SEGMENT , %s : ERR_DATA %08X , not the ref %08X", x_name[b], reg_rd(R_EDATA), x_ref);
 			if (c != ec || ei != o || !(is & 2))
 				fail("SEGMENT , %s : error 0x%02X (ERR_INFO %X , ERR_DATA %08X) , model 0x%02X (%s)", x_name[b], c, ei, reg_rd(R_EDATA), ec,
 				     MX->errs);
 			mdl_term(MX);
-			if (b != X_GPTR || rep)//X_GPTR : both kinds
+			if ((b != X_GPTR && b != X_VTX) || rep)//both kinds
 				break;
 		}
+	}
+	//a segment of prim records (GV_SEG_COMPACT not set) : this core doesn't take it
+	{
+		u32 cmd[9];
+		gen_seg(cmd, true, X_NONE, false);
+		cmd[0] = GV_CMD_HDR(GV_OP_SEGMENT, 0, 8);
+		xt.clear();
+		x_err("SEGMENT of records", cmd, 9, 0x04, cmd[0]);
 	}
 	//ZDEAD : the next command must be a matching COPY
 	{
@@ -2387,7 +2532,7 @@ static int directed_t()
 		reg_wr(R_DBA, 5u << 28);
 		if (reg_rd(R_DBD) != 0)
 			fail("DBG target 5 read not 0");
-		if (reg_rd(R_ID) != 0x4E475831 || reg_rd(0x01) != 1)
+		if (reg_rd(R_ID) != 0x4E475831 || reg_rd(0x01) != GV_VERSION_COMPACT)
 			fail("ID / VERSION");
 		reg_wr(R_PCTRL, 0x0BAD0000);
 		if (reg_rd(R_PERF + 31) > 8)
@@ -2448,6 +2593,7 @@ int main(int argc, char** argv)
 		}
 	}
 	dc.seed = seed;
+	gold_su = suc_setup;
 	tb_argc = argc;
 	tb_argv = argv;
 	sim_init(seed, dc);
@@ -2459,6 +2605,8 @@ int main(int argc, char** argv)
 	else if (directed)
 		rc = directed_t();
 	D->stats("cp_tb");
+	if (n_tz)
+		printf("cp_tb: %u refs w/o a coordinate got one for their state's texture requests\n", n_tz);
 	if (D->errs)
 		printf("cp_tb: %llu port errors : failures\n", (unsigned long long)D->errs);
 	return rc || D->errs ? 1 : 0;

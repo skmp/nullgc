@@ -109,7 +109,7 @@ module crl_cp_reg (
     rv = '0;
     case (rg_a)
       8'h00: rv = 32'h4E475831;
-      8'h01: rv = 32'h00000001;
+      8'h01: rv = 32'h00000002;  // compact prims (COMMANDS.md 2)
       8'h02: rv = {22'd0, ctrl[9:8], 3'd0, ctrl[4:2], 1'b0, ctrl[0]};
       8'h03: rv = {16'd0, err, 5'd0, err != 0, idle, busy};
       8'h04: rv = ring_base;

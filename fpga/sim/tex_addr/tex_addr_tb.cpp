@@ -7,7 +7,8 @@
 //indirect texels go back on itx . every tap word is compared w/ mdl_tex_pick , lin_pos / lin_next , wrap / wrap1 ,
 //mdl_tex_addr (level , filter , mip fraction , weights , every tap's lines , n , bx , by) . random gaps on the
 //coordinates , random back pressure on the taps , credits and indirect texels returned late and in bursts . a slot
-//is loaded again only when none of its quads is left in the dut
+//is loaded again only when none of its quads is left in the dut . idle must be low while a request taken has words
+//to come , and the tags in flight TAGS at most (a build w/ TAGS 6 : 16 are more than the stages hold)
 #include "mdl.h"
 #include "mdl_num.h"
 #include "mdl_unit.h"
@@ -20,6 +21,9 @@
 
 #ifndef TA_PIPES
 #define TA_PIPES 2
+#endif
+#ifndef TA_TAGS
+#define TA_TAGS 16
 #endif
 #define TA_NG (4 / TA_PIPES)
 #define TA_RAM (24u << 20)
@@ -381,6 +385,7 @@ int main(int argc, char** argv)
 	//can't leave
 	u64 csteps = 0, cbusy = 0;
 	u64 last_prog = 0;
+	u32 tgmax = 0;
 #define err(...)                                         \
 	do                                                   \
 	{                                                    \
@@ -565,6 +570,10 @@ int main(int argc, char** argv)
 		}
 		else
 			bwait = 0;
+		if (v->idle && !tq.empty())
+			err("idle w/ %u requests in flight", (u32)tq.size());
+		if (tq.size() > tgmax && (tgmax = tq.size()) > TA_TAGS)
+			err("%u tags in flight , %u at most", tgmax, TA_TAGS);
 		//the request
 		if (rq_f)
 		{
@@ -744,14 +753,23 @@ int main(int argc, char** argv)
 			}
 		}
 	}
+	for (u32 i = 0; i < 100 && !v->idle; i++)
+	{
+		v->bp_v = v->cd_v = v->itx_v = v->cr_v = 0;
+		v->tp_rdy = 1;
+		t.tick();
+		v->eval();
+	}
+	if (!v->idle)
+		err("not idle at the end");
 	if (!exp.empty() || !tq.empty())
 		err("%u requests not made , %u not done", (u32)exp.size(), (u32)tq.size());
 	//a chain step is 9 clocks when the next one is ready (its components overlap the last one's drain) ; a lone step ,
 	//or one waiting for its indirect texels , more : about 11.5 on these quads (13 + 1 w/o the overlap)
 	if (csteps > 1000 && cbusy > csteps * 25 / 2)
 		err("the chain takes %.2f clocks a step", (double)cbusy / csteps);
-	printf("tex_addr: %u quads (%u w/o a mask) , %u state loads , %u requests (%u indirect) , %u words (%u bilinear , %u trilinear second , %u tmem , %u bad) , %llu clocks , level wait <= %u , %llu chain steps %.2f clocks a step : %u failures\n",
-	       quads, nnop, loads, nreq, nind, nwords, nlin, ntri, ntm, nbad, (unsigned long long)t.clk, bwmax, (unsigned long long)csteps,
+	printf("tex_addr: %u quads (%u w/o a mask) , %u state loads , %u requests (%u indirect) , %u words (%u bilinear , %u trilinear second , %u tmem , %u bad) , %llu clocks , %u tags in flight at most , level wait <= %u , %llu chain steps %.2f clocks a step : %u failures\n",
+	       quads, nnop, loads, nreq, nind, nwords, nlin, ntri, ntm, nbad, (unsigned long long)t.clk, tgmax, bwmax, (unsigned long long)csteps,
 	       csteps ? (double)cbusy / csteps : 0.0, fail);
 	mdl_term(m);
 	delete m;

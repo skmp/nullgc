@@ -6,6 +6,9 @@ crl_bench(tex_addr TOP crl_tex_addr RTL ${ta_rtl} SRCS tex_addr_tb.cpp)
 crl_bench(tex_addr_p1 TOP crl_tex_addr LINT tex_addr_p1_lint RTL ${ta_rtl} SRCS tex_addr_tb.cpp VARGS -GPIPES=1)
 target_compile_definitions(tex_addr_p1 PRIVATE TA_PIPES=1)
 crl_bench(tex_addr_cr20 TOP crl_tex_addr LINT tex_addr_cr20_lint RTL ${ta_rtl} SRCS tex_addr_tb.cpp VARGS -GCREDITS=20)
+#the limit on the tags in flight : lower than the stages hold
+crl_bench(tex_addr_tg6 TOP crl_tex_addr LINT tex_addr_tg6_lint RTL ${ta_rtl} SRCS tex_addr_tb.cpp VARGS -GTAGS=6)
+target_compile_definitions(tex_addr_tg6 PRIVATE TA_TAGS=6)
 #random initial registers and inputs (the 4 clock reset must clear every valid)
 crl_bench(tex_addr_xr TOP crl_tex_addr LINT tex_addr_xr_lint RTL ${ta_rtl} SRCS tex_addr_tb.cpp VARGS --x-initial unique)
 foreach(s 1 2 5)
@@ -14,7 +17,7 @@ foreach(s 1 2 5)
 endforeach()
 foreach(t "tex_addr|--iters 20000 --stall 25" "tex_addr_nostall|--iters 10000 --stall 0 --seed 7"
 		"tex_addr_stall|--iters 10000 --stall 60 --seed 3" "tex_addr_p1|--iters 10000 --stall 30 --seed 5"
-		"tex_addr_cr20|--iters 10000 --stall 30 --seed 9")
+		"tex_addr_cr20|--iters 10000 --stall 30 --seed 9" "tex_addr_tg6|--iters 10000 --stall 30 --seed 4")
 	string(REPLACE "|" ";" t "${t}")
 	list(GET t 0 n)
 	list(GET t 1 args)

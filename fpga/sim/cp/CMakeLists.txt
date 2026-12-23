@@ -1,11 +1,13 @@
 #cp (docs/fpga/RTL.md 6.12) : crl_cp alone , everything below it in c (cp_tb.cpp) : the golden vectors through mdl_cmd ,
 #random segments , the directed tests (errors , ring , soft reset , aperture , DBG)
-set(cp_rtl cp/crl_cp_pkg.sv common/crl_fifo.sv cp/crl_cp_ram.sv cp/crl_cp_bfifo.sv cp/crl_cp_mm.sv cp/crl_cp_ring.sv
+set(cp_rtl cp/crl_cp_pkg.sv common/crl_fifo.sv cp/crl_cp_ram.sv cp/crl_cp_bfifo.sv common/crl_mlab.sv su/crl_su_m27.sv su/crl_su_m18.sv su/crl_su_vc.sv su/crl_su_rd.sv
+	su/crl_su_op.sv su/crl_su_geo.sv su/crl_su_pl.sv su/crl_su.sv
+	cp/crl_cp_mm.sv cp/crl_cp_ring.sv
 	cp/crl_cp_list.sv cp/crl_cp_rec.sv cp/crl_cp_st.sv cp/crl_cp_iss.sv cp/crl_cp_seq.sv cp/crl_cp_reg.sv cp/crl_cp.sv)
 crl_bench(cp_sim TOP crl_cp LINT cp_lint RTL ${cp_rtl} SRCS cp_tb.cpp)
 
-#the golden unit test's vectors (tests/gx_golden_test.cpp)
-add_test(NAME cp_unit COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --gold \"$2\"" sh
+#the golden unit test's vectors (tests/gx_golden_test.cpp) , w/ compact prims : the core takes nothing else
+add_test(NAME cp_unit COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --gold \"$2\"" sh
 	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/cp_unit.ngv $<TARGET_FILE:cp_sim>)
 set_tests_properties(cp_unit PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb gold .* : 0 failures")
 
@@ -30,7 +32,7 @@ crl_bench(cp_s8 TOP crl_cp LINT cp_s8_lint RTL ${cp_rtl} SRCS cp_tb.cpp VARGS -G
 target_compile_definitions(cp_s8 PRIVATE SETUP_SLOTS=8)
 add_test(NAME cp_s8_rand COMMAND cp_s8 --rand 300 --seed 8 --stall 20)
 set_tests_properties(cp_s8_rand PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb rand: .* : 0 failures")
-add_test(NAME cp_s8_unit COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --gold \"$2\" --lat 20:200 --wait 30" sh
+add_test(NAME cp_s8_unit COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --gold \"$2\" --lat 20:200 --wait 30" sh
 	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/cp_s8_unit.ngv $<TARGET_FILE:cp_s8>)
 set_tests_properties(cp_s8_unit PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb gold .* : 0 failures")
 
@@ -53,7 +55,7 @@ foreach(c "opengx/cube_tex/cube_tex|31|20:2|" "opengx/fbo/fbo|31|20:2|--fwd" "gr
 	list(GET c 3 a)
 	get_filename_component(n ${dol} NAME)
 	if(EXISTS ${NGC_HB}/${dol}.dol)
-		add_test(NAME cp_${n} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $5 --gx-golden \"$2\" --gx-golden-frames $6 \"$3\" > /dev/null && \"$4\" --gold \"$2\" $7" sh
+		add_test(NAME cp_${n} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $5 --gx-prims compact --gx-golden \"$2\" --gx-golden-frames $6 \"$3\" > /dev/null && \"$4\" --gold \"$2\" $7" sh
 			$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/cp_${n}.ngv ${NGC_HB}/${dol}.dol
 			$<TARGET_FILE:cp_sim> ${nf} ${fr} "${a}")
 		set_tests_properties(cp_${n} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1200 PASS_REGULAR_EXPRESSION "cp_tb gold .* : 0 failures")

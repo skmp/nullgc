@@ -63,6 +63,78 @@ static u64 frame_t0;
 //the streams (crl_core's public wires)
 static u64 c_refs, c_eots, c_flush, c_spans, c_quads, c_taps, c_texels, c_fills, c_pequads, c_px;
 
+//the tev's clocks (all of the run's , the copies' and the drains' under "no quad") : a stage issued , held
+//by the fog (or a colour register word) , no quad in its FIFO , the head's texels not there , the order (the
+//head would end before the quad ahead of it) ; clocks w/ its quad FIFO full . the quads by stages
+//and covered pixels , their texel words , the issue clocks they need at least (stages , x 2 w/ LANES 2)
+static u64 v_iss, v_hold, v_noq, v_notx, v_ord, v_full, v_n[17][5], v_pl, v_h[2], v_up[6];
+static bool in_copy;
+
+static void tev_clock()
+{
+#define S(x) VR->crl_core__DOT__u_tev__DOT__##x
+	v_full += !S(q_sp);
+	if (!S(en))
+		v_hold++;
+	else if (S(iss))
+		v_iss++;
+	else if (!S(h_v))
+	{
+		//who has it : tex_addr (tsp_att waits to give it a coordinate) , tsp_att , the isp , the copy unit , a drain (the
+		//cp waits for the rest of the pipe) , the cp alone (records , states , tiles)
+		v_noq++;
+#define C(x) VR->crl_core__DOT__##x
+		v_up[C(c_v) && !C(c_rdy)            ? 0
+		     : !C(ta_idle)                  ? 1
+		       : !C(ir_idle) || !C(ih_idle) ? 2
+		         : in_copy                  ? 3
+		           : !C(pipe_idle)          ? 4
+		                                    : 5]++;
+#undef C
+	}
+	else if (S(t_av) < S(h_pl))
+		v_notx++;
+	else
+		v_ord++;
+	if (VR->crl_core__DOT__q_v && VR->crl_core__DOT__q_rdy)
+	{
+		u32 s = VR->crl_core__DOT__q_slot, m = VR->crl_core__DOT__q_sm;
+		v_n[m ? S(sl_n)[s] : 1][__builtin_popcount(m)]++;
+		v_pl += m ? S(sl_pl)[s] : 0;
+	}
+#undef S
+	//the texture front end : a tap word waits for tex_l1 , or is taken
+	v_h[0] += VR->crl_core__DOT__tp_v && !VR->crl_core__DOT__tp_rdy;
+	v_h[1] += VR->crl_core__DOT__in_v && !VR->crl_core__DOT__in_rdy;
+}
+static void tev_print()
+{
+	u64 q = 0, st = 0, px = 0;
+	for (u32 n = 1; n <= 16; n++)
+		for (u32 p = 0; p <= 4; p++)
+			q += v_n[n][p], st += v_n[n][p] * n, px += v_n[n][p] * p;
+	if (!q)
+		return;
+	printf("core_sim: tev : %llu quads , %.2f stages , %.2f pixels , %.2f texel words a quad ; clocks : %llu issue , %llu held , "
+	       "%llu no quad (tex_addr full %llu , tsp_att %llu , isp %llu , copy %llu , drain %llu , cp %llu) , %llu no texels , %llu order ; %llu w/ the quad FIFO full ; %llu pe stalls , %llu tex_l1 stalls\n",
+	       (unsigned long long)q, (double)st / q, (double)px / q, (double)v_pl / q, (unsigned long long)v_iss,
+	       (unsigned long long)v_hold, (unsigned long long)v_noq, (unsigned long long)v_up[0], (unsigned long long)v_up[1],
+	       (unsigned long long)v_up[2], (unsigned long long)v_up[3], (unsigned long long)v_up[4], (unsigned long long)v_up[5],
+	       (unsigned long long)v_notx, (unsigned long long)v_ord,
+	       (unsigned long long)v_full, (unsigned long long)v_h[1], (unsigned long long)v_h[0]);
+	printf("core_sim: tev : quads by stages (0 1 2 3 4 pixels) :");
+	for (u32 n = 1; n <= 16; n++)
+	{
+		u64 k = 0;
+		for (u32 p = 0; p <= 4; p++)
+			k += v_n[n][p];
+		if (k)
+			printf(" %u : %llu %llu %llu %llu %llu ;", n, (unsigned long long)v_n[n][0], (unsigned long long)v_n[n][1],
+			       (unsigned long long)v_n[n][2], (unsigned long long)v_n[n][3], (unsigned long long)v_n[n][4]);
+	}
+	printf("\n");
+}
+
 //============================================================ a clock
 static u64 tr_a = ~0ull, tr_b;
 static void trace()
@@ -111,6 +183,7 @@ static void step_hook()
 			c_refs++;
 	}
 	c_spans += VR->crl_core__DOT__sp_v && VR->crl_core__DOT__sp_rdy;
+	tev_clock();
 	c_quads += VR->crl_core__DOT__q_v && VR->crl_core__DOT__q_rdy;
 	c_taps += VR->crl_core__DOT__tp_v && VR->crl_core__DOT__tp_rdy;
 	c_texels += VR->crl_core__DOT__f_v;
@@ -139,6 +212,8 @@ static void step_hook()
 	if (V->dbg_ev_v)
 	{
 		u32 op = V->dbg_ev_op;
+		if (op == GV_OP_COPY)
+			in_copy = !V->dbg_ev_end;
 		if (!V->dbg_ev_end)
 			op_t0[op] = T->clk;
 		else
@@ -324,6 +399,7 @@ static int run(const char* path)
 	       (unsigned long long)c_refs, (unsigned long long)c_eots, (unsigned long long)c_flush,
 	       (unsigned long long)c_spans, (unsigned long long)c_quads, (unsigned long long)c_taps,
 	       (unsigned long long)c_texels, (unsigned long long)c_fills, (unsigned long long)c_pequads, (unsigned long long)c_px);
+	tev_print();
 	clipper_perf(&R);
 	double mb = (double)(D->rd_beats + D->wr_beats) * 16 / 1048576;
 	printf("core_sim: ddr3 : %llu beats read , %llu written , %llu busy clocks , %.1f MB%s", (unsigned long long)D->rd_beats,
