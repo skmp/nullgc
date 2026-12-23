@@ -76,7 +76,7 @@ nice -n 10 "$sv2v" -DSYNTHESIS $abs > dut.v
 	echo "set_global_assignment -name TOP_LEVEL_ENTITY $top"
 	echo "set_global_assignment -name VERILOG_FILE dut.v"
 	echo "set_global_assignment -name SDC_FILE q.sdc"
-	echo "set_global_assignment -name NUM_PARALLEL_PROCESSORS 4"
+	echo "set_global_assignment -name NUM_PARALLEL_PROCESSORS $((4 - su))"
 	echo "set_global_assignment -name SEED $seed"
 	echo "set_instance_assignment -name VIRTUAL_PIN ON -to *"
 	echo "set_instance_assignment -name VIRTUAL_PIN OFF -to clk"
