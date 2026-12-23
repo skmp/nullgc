@@ -15,7 +15,9 @@ set_global_assignment -name MIN_CORE_JUNCTION_TEMP 0
 set_global_assignment -name MAX_CORE_JUNCTION_TEMP 100
 set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS ON
 set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED
+# for the whole chip: SPEED makes it 750 ALMs larger, and next to the audio DSP, at 92 %, slower by that. Quartus takes this
+# for an instance or a module too, without a word, and it does nothing there
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA
 set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
 set_global_assignment -name FINAL_PLACEMENT_OPTIMIZATION ALWAYS
 set_global_assignment -name SYNCHRONIZER_IDENTIFICATION AUTO

@@ -57,7 +57,11 @@ files=$(sed -n '/^set(core_rtl/,/)$/p' fpga/sim/core/CMakeLists.txt | sed 's/^se
 files="$files $(for f in aud yuv lbuf vi vif lw cstub; do echo fpga/rtl/board/crl_board_$f.sv; done)"
 files="$files fpga/rtl/board/crl_board.sv fpga/rtl/board/crl_board_rsync.sv fpga/rtl/board/crl_de10_term.sv
 	fpga/rtl/board/crl_de10_csw.sv"
-files="$files fpga/rtl/board/crl_de10_adv.sv fpga/rtl/board/crl_de10.sv"
+#the audio dsp (docs/fpga/DSP.md) : its files as its bench lists them , w/o the ones the core has
+for f in $(sed -n '/^set(dsp_rtl/,/)$/p' fpga/sim/dsp/CMakeLists.txt | sed 's/^set(dsp_rtl//; s/)$//'); do
+	case " $(echo $files) " in *" fpga/rtl/$f "*) ;; *) files="$files fpga/rtl/$f" ;; esac
+done
+files="$files fpga/rtl/board/crl_de10_dsp.sv fpga/rtl/board/crl_de10_adv.sv fpga/rtl/board/crl_de10.sv"
 qsh=${QUARTUS_SH:-$(command -v quartus_sh || ls -d "$HOME"/altera_lite/*/quartus/bin/quartus_sh "$HOME"/intelFPGA_lite/*/quartus/bin/quartus_sh 2> /dev/null | tail -1)}
 [ -x "$qsh" ] || { echo "build.sh: no quartus_sh (QUARTUS_SH)" >&2; exit 2; }
 qbin=$(dirname "$qsh")
@@ -119,6 +123,12 @@ set o [get_clocks {u_pll|general\[1\]*divclk}]
 report_timing -setup -npaths 20 -detail summary -from_clock $b -to_clock $b -file paths_clk.txt
 report_timing -setup -npaths 20 -detail summary -to_clock $b -file paths_to_clk.txt
 report_timing -setup -npaths 10 -detail summary -to_clock [get_clocks {u_pll_hdmi|*}] -file paths_to_hdmi.txt
+set p [get_clocks {u_pll_dsp|*divclk}]
+report_timing -setup -npaths 20 -detail summary -from_clock $p -to_clock $p -file paths_dsp.txt
+report_timing -setup -npaths 10 -detail summary -from_clock $b -to_clock $p -file paths_to_dsp.txt
+report_timing -setup -npaths 10 -detail summary -from_clock $p -to_clock $b -file paths_from_dsp.txt
+report_timing -hold -npaths 10 -detail summary -from_clock $p -to_clock $p -file paths_dsp_hold.txt
+report_timing -hold -npaths 10 -detail summary -from_clock $b -to_clock $b -file paths_clk_hold.txt
 #the minimum pulse width / period checks of every clock , the overclock's too (a hard block's highest clock : the
 #f2sdram port , the bridge , the m10ks) , the slow corner
 #for information only : the overclock signed off in the base's place (clipper_oc.sdc : the two swapped , the base

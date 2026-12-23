@@ -12,6 +12,11 @@ u64 clipper_ns()
 	return (u64)t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 
+u64 clipper_io::ns()
+{
+	return clipper_ns();
+}
+
 void clipper_drv_init(clipper_drv* d, clipper_io* io, const char* who)
 {
 	memset((void*)d, 0, sizeof(*d));

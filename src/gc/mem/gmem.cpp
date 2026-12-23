@@ -208,6 +208,7 @@ u32 gmem_dirty_drain(void (*inval)(u32 pa, u32 len))
 }
 
 //---- the two views
+void (*gmem_dma_fn)(u32 pa, u32 n);
 ptrdiff_t gmem_uc;
 u32 gmem_fast = 0x51;
 //the views' segments , gmem_fast w/ nothing queued
@@ -368,7 +369,11 @@ void g_copy_in(u32 pa, const void* src, u32 len)
 		*--d = *s++;
 #endif
 	if (gmem_uc)
+	{
 		gmem_uc_barrier();
+		if (gmem_dma_fn)
+			gmem_dma_fn(dpa, dlen);
+	}
 	gmem_dirty(dpa, dlen);
 }
 

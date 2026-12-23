@@ -16,3 +16,5 @@ extern void* (*gx_clipper_sim_open)();
 //tests : the copy destinations not read back yet ; guest ram in the window (--clipper-mem , DE10.md 3.1)
 u32 gx_clipper_owned();
 bool gx_clipper_window();
+//the io it talks to the core through (a clipper_io) , 0 : none open or a tape : the audio dsp's too (dsp/dsp_fpga.cpp)
+void* gx_clipper_io();

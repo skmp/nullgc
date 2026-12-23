@@ -219,6 +219,8 @@ struct gmem_cm_stats
 };
 extern gmem_cm_stats gmem_cm_st;
 
+//after a dma wrote the ddr3 (two views) : the simulated window's (fpga/sim/win_sim.h) , else 0
+extern void (*gmem_dma_fn)(u32 pa, u32 n);
 //bulk , src/dst are in guest byte order , dma : the write combining view
 void g_copy_in(u32 pa, const void* src, u32 len);
 void g_copy_out(void* dst, u32 pa, u32 len);
@@ -228,7 +230,11 @@ static INLINE void g_fill(u32 pa, u8 v, u32 len)
 		gmem_cm_flush();
 	memset(gptr_uc(pa, len), v, len);
 	if (gmem_uc)
+	{
 		gmem_uc_barrier();
+		if (gmem_dma_fn)
+			gmem_dma_fn(pa, len);
+	}
 	gmem_dirty(pa, len);
 }
 //dcbz : a line zeroed through the cached view (a cpu store , after the queued maintenance)
