@@ -24,6 +24,7 @@ struct gx_psink
 	u32 hdr;//its state header's offset
 	//the record at w (nw words , its first two : the pixels x0 | y0 << 16 , x1 | y1 << 16) is there ; w and hdr of the next one
 	void (*put)(gx_psink* s, u32 nw, u32 p0, u32 p1);
+	bool cont;//the caller's , after pbegin : the draw had records before (it comes in pieces , a pbegin .. pend each)
 };
 
 struct gx_backend

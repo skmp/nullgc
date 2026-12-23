@@ -28,6 +28,7 @@ static struct
 {
 	u32 sz;//bytes a vertex
 	u32 nrm, clr, tex;//words from its start
+	u32 ntex;
 } rv;
 static INLINE const gx_vtx* v_at(const gx_vtx* v, u32 i)
 {

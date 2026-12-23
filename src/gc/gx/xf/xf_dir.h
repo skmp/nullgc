@@ -2,7 +2,9 @@
 //coordinates (su_fv) -> per triangle the view volume , cull and scissor tests , only then the attributes of its
 //vertices , 4 at a time -> its record (setup_neon.h) . the same triangles as xf_assemble's , no gx_tri in between . lines
 //and points go the old way . included by xf_fast.cpp
-static su_fv* fv;//the draw's vertices
+//a draw comes in pieces (what the fifo has of it) , each done in chunks that stay in the l1 : a window of vertices , the
+//ones the next triangles need go to its start (dir_keep)
+static su_fv* fv;//the window's vertices
 static f32* fa;//their attributes , f_na floats each
 static void* f_mem;
 static const void* f_v;//gx_vtx , or rvtx (f_raw)
@@ -11,7 +13,8 @@ static u32 f_n, f_na;
 static f32 f_n8[8][2];//BP_TC_SCALE sizes
 static su_draw f_d;
 static gx_psink* f_ps;
-static bool f_on, f_lim;//pbegin was called ; the scissor limit can drop triangles
+static bool f_on, f_lim;//pbegin was called (this piece) ; the scissor limit can drop triangles
+static bool f_put;//the draw has a record already
 static u32 f_nw;
 //the triangles left by the tests on the vertices alone , the record's work comes after a batch of them
 struct f_tri
@@ -22,13 +25,15 @@ struct f_tri
 #define F_BATCH 64
 static f_tri f_l[F_BATCH];
 static u32 f_ln;
+#define F_WIN (XF_CHUNK + 4)//+ the 3 kept , at most
+static u32 f_kn;//kept at the window's start
 
 static bool dir_init()
 {
-	size_t n = XF_MAX_VTX * (sizeof(su_fv) + SU_ATTR_MAX * 4);
+	size_t n = F_WIN * (sizeof(su_fv) + SU_ATTR_MAX * 4);
 	f_mem = malloc(n + 32);
 	fv = (su_fv*)(((uintptr_t)f_mem + 31) & ~(uintptr_t)31);
-	fa = (f32*)(fv + XF_MAX_VTX);
+	fa = (f32*)(fv + F_WIN);
 	return f_mem != 0;
 }
 
@@ -163,6 +168,7 @@ static __attribute__((noinline)) bool dir_begin()
 	f_ps = gx_be->pbegin(&gx_bp);
 	if (!f_ps)
 		return false;
+	f_ps->cont = f_put;
 	const gx_rs* rs = f_ps->rs;
 	f_d.rs = rs;
 	f_lim = rs->by0 <= GX_SC_LIM && rs->by1 >= GX_SC_LIM;
@@ -196,6 +202,7 @@ static INLINE bool dir_box(const su_fv* a, const su_fv* b, const su_fv* c, s32 a
 //a record is done
 static INLINE void dir_put(gx_psink* ps, const su_ent* e, u32 nw)
 {
+	f_put = true;
 	ps->put(ps, nw, e->w[0], e->w[1]);
 }
 
@@ -337,10 +344,12 @@ static INLINE void dir_tri(f_cull* q, u32 ia, u32 ib, u32 ic)
 		dir_flush();
 }
 
-//a draw w/ its vertices in fv
-static void dir_prims(u32 prim, u32 n)
+//a draw starts
+static u32 f_prim;
+static f_cull f_q;
+static void dir_open(u32 prim)
 {
-	f_n = n;
+	f_prim = prim;
 	//the record's counts are the bp's , what the xf doesn't make of them is 0 (gx_rs_setup)
 	u32 gm = gx_bp.bp[BP_GENMODE], nt = gm & 15, nc = gm >> 4 & 7;
 	nt = nt < 8 ? nt : 8;
@@ -352,9 +361,9 @@ static void dir_prims(u32 prim, u32 n)
 	f_d.q1 = d.q1 | ~0u << xf_st.ntex;
 	f_na = 4 * (nc + nt);
 	f_nw = su_nw(&f_d);
-	f_on = false;
-	f_ps = 0;
+	f_put = false;
 	f_ln = 0;
+	f_kn = 0;
 	f_recs = nc == 1 && nt == 1 ? dir_recs<1, 1> : nc == 1 && nt == 0   ? dir_recs<1, 0>
 	                                               : nc == 1 && nt == 2 ? dir_recs<1, 2>
 	                                                                    : dir_recs<-1, -1>;
@@ -363,44 +372,132 @@ static void dir_prims(u32 prim, u32 n)
 		f_n8[i][0] = (f32)((gx_bp.bp[BP_TC_SCALE + i * 2] & 0xFFFF) + 1);
 		f_n8[i][1] = (f32)((gx_bp.bp[BP_TC_SCALE + i * 2 + 1] & 0xFFFF) + 1);
 	}
+	f_q = { clip_dis(), xf_st.cull == 1 ? -1 : 0, xf_st.cull == 2 ? -1 : 0, 0, 0, 0 };
+}
+
+//the triangles that end in the window's new vertices (f_kn .. f_n) , last : the draw ends here . the first vertex the next
+//ones need (a fan : the first one too)
+static u32 dir_tris(bool last)
+{
+	u32 n = f_n, k = 0;
 	if (xf_st.cull == 3)
 	{
-		gx_stats.tris_rej += prim == GX_PRIM_TRIS ? n / 3 : prim == GX_PRIM_STRIP || prim == GX_PRIM_FAN ? (n > 2 ? n - 2 : 0)
-		                                                                                                 : n / 4 * 2 + (n % 4 == 3);
-		return;
+		//only their count
+		f_cull q = f_q;
+		u32 a = f_kn > 2 ? f_kn : 2;
+		k = f_prim == GX_PRIM_TRIS ? n / 3 * 3 : f_prim == GX_PRIM_STRIP ? (n > 2 ? (n - 2) & ~1u : 0)
+		                                         : f_prim == GX_PRIM_FAN ? (n ? n - 1 : 0)
+		                                                                 : n & ~3u;
+		q.rej += f_prim == GX_PRIM_TRIS ? n / 3 : f_prim == GX_PRIM_STRIP || f_prim == GX_PRIM_FAN ? (n > a ? n - a : 0)
+		                                                                                           : n / 4 * 2 + (last && n % 4 == 3);
+		f_q = q;
+		return k;
 	}
-	f_cull q = { clip_dis(), xf_st.cull == 1 ? -1 : 0, xf_st.cull == 2 ? -1 : 0, 0, 0, 0 };
-	switch (prim)
+	f_cull q = f_q;
+	switch (f_prim)
 	{
 	case GX_PRIM_QUADS:
 	case GX_PRIM_QUADS2:
-		for (u32 i = 0; i + 3 < n; i += 4)
+		for (; k + 3 < n; k += 4)
 		{
-			dir_tri(&q, i, i + 1, i + 2);
-			dir_tri(&q, i, i + 2, i + 3);
+			dir_tri(&q, k, k + 1, k + 2);
+			dir_tri(&q, k, k + 2, k + 3);
 		}
-		if (n % 4 == 3)
-			dir_tri(&q, n - 3, n - 2, n - 1);
+		if (last && n - k == 3)
+			dir_tri(&q, k, k + 1, k + 2);
 		break;
 	case GX_PRIM_TRIS:
-		for (u32 i = 0; i + 2 < n; i += 3)
-			dir_tri(&q, i, i + 1, i + 2);
+		for (; k + 2 < n; k += 3)
+			dir_tri(&q, k, k + 1, k + 2);
 		break;
 	default: {
-		//strips , fans : one loop
-		u32 st = prim == GX_PRIM_STRIP;
-		for (u32 i = 2; i < n; i++)
+		//strips , fans : one loop . a strip's window starts at an even vertex
+		u32 st = f_prim == GX_PRIM_STRIP;
+		for (u32 i = f_kn > 2 ? f_kn : 2; i < n; i++)
 			dir_tri(&q, st ? i - 2 + (i & 1) : 0, i - 1 - (i & st), i);
+		k = st ? (n > 2 ? (n - 2) & ~1u : 0) : n ? n - 1
+		                                         : 0;
 		break;
 	}
 	}
-	gx_stats.tris_rej += q.rej;
-	gx_stats.tris_cull += q.cull;
-	gx_stats.tris += q.tris;
+	f_q = q;
 	if (f_ln)
 		dir_flush();
+	return k;
+}
+
+//the vertices from k on go to the window's start . all : the piece ends , their source goes away
+static void dir_keep(u32 k, bool all)
+{
+	u32 fan = f_prim == GX_PRIM_FAN && k;
+	if (fan && fv[0].code & SU_PEND)
+		dir_attr(0);
+	for (u32 i = k; i < f_n && all; i++)
+		if (fv[i].code & SU_PEND)
+			dir_attr(i);
+	u32 o = fan;
+	f_kn = o + f_n - k;
+	for (u32 i = k; i < f_n && k != fan; i++, o++)
+	{
+		fv[o] = fv[i];
+		memcpy(fa + o * f_na, fa + i * f_na, f_na * 4);
+	}
+}
+
+//positions , codes , window (the attributes : pending)
+static INLINE void dir_xf(const rvtx* v, u32 n, su_fv* o)
+{
+	if (d.ortho)
+		xf_vertex4<true>(v, n, o);
+	else
+		xf_vertex4<false>(v, n, o);
+}
+static void dir_xf(const gx_vtx* v, u32 n, su_fv* o)
+{
+	if (d.v4)
+	{
+		if (d.ortho)
+			xf_vertex4<true>(v, n, o);
+		else
+			xf_vertex4<false>(v, n, o);
+		return;
+	}
+	xf_vert x;
+	for (u32 i = 0; i < n; i++)
+	{
+		xf_vertex(&v[i], &x);
+		fv_put(&x, &o[i]);
+		o[i].code |= SU_PEND;
+	}
+}
+
+//the next n vertices , S : gx_vtx or rvtx
+template<class S>
+static void dir_piece(const S* v, u32 n, bool last)
+{
+	f_on = false;
+	f_ps = 0;
+	f_raw = sizeof(S) != sizeof(gx_vtx);
+	do
+	{
+		u32 m = n < XF_CHUNK ? n : XF_CHUNK;
+		n -= m;
+		//window index i is f_v's i too (the kept ones came right before , a fan's first isn't looked at again)
+		f_v = v_at(v, 0u - f_kn);
+		f_n = f_kn + m;
+		dir_xf(v, m, fv + f_kn);
+		v = v_at(v, m);
+		u32 k = dir_tris(last && !n);
+		if (n || !last)
+			dir_keep(k, !n);
+	}
+	while (n);
 	if (f_ps)
 		gx_be->pend();
+	gx_stats.tris_rej += f_q.rej;
+	gx_stats.tris_cull += f_q.cull;
+	gx_stats.tris += f_q.tris;
+	f_q.rej = f_q.cull = f_q.tris = 0;
 }
 
 //false : not one for here (the backend , lines , points)
@@ -408,51 +505,47 @@ static INLINE bool dir_ok(u32 prim)
 {
 	return gx_be->pbegin && prim < GX_PRIM_LINES && !gx_prf;
 }
+//xf_piece
+static void dir_vtx(const gx_vtx* v, u32 n, bool last)
+{
+	if (n)
+		stale_n(v, n);
+	if (d.fill)
+		stale_fill((gx_vtx*)v, n);
+	dir_piece(v, n, last);
+}
 static bool dir_draw(u32 prim, const gx_vtx* v, u32 n)
 {
 	if (!dir_ok(prim) || !n)
 		return false;
-	f_v = v;
-	f_raw = false;
-	stale_n(v, n);
-	if (d.fill)
-		stale_fill((gx_vtx*)v, n);
-	if (d.v4)
-	{
-		if (d.ortho)
-			xf_vertex4<true>(v, n, fv);
-		else
-			xf_vertex4<false>(v, n, fv);
-	}
-	else
-	{
-		xf_vert x;
-		for (u32 i = 0; i < n; i++)
-		{
-			xf_vertex(&v[i], &x);
-			fv_put(&x, &fv[i]);
-			fv[i].code |= SU_PEND;
-		}
-	}
-	dir_prims(prim, n);
+	dir_open(prim);
+	dir_vtx(v, n, true);
 	return true;
 }
 
-//xf_draw_raw
-static bool dir_raw(u32 prim, const vtx_plan* p, const gx_stream* s, u32 n)
+//xf_open
+static u32 dir_begin_draw(u32 prim, const vtx_plan* p)
 {
-	if (HOST_BIG_ENDIAN || p->load == vtx_load_generic || !n || !dir_ok(prim))
-		return false;
+	if (!dir_ok(prim))
+		return XF_WHOLE;
 	decode();
-	if (!d.a4 || d.fill || d.vclr & 2)
-		return false;
+	dir_open(prim);
+	if (HOST_BIG_ENDIAN || xf_no_raw || p->load == vtx_load_generic || !d.a4 || d.fill || d.vclr & 2)
+		return XF_LOADED;
 	for (u32 i = 0; i < xf_st.ntex; i++)
 		if (TG_ROW(d.tg[i]) == 3 || TG_ROW(d.tg[i]) == 4)
-			return false;
+			return XF_LOADED;
 	rv.sz = p->size;
 	rv.nrm = p->w_nrm;
 	rv.clr = p->w_clr;
 	rv.tex = p->w_tex;
+	rv.ntex = p->ntex;
+	return XF_RAW;
+}
+
+//xf_piece_raw
+static void dir_raw(const gx_stream* s, u32 n, bool last)
+{
 	const rvtx* v = (const rvtx*)s->p;
 	//stale_n
 	if (d.vin & 1)
@@ -470,14 +563,7 @@ static bool dir_raw(u32 prim, const vtx_plan* p, const gx_stream* s, u32 n)
 	if (d.vin & 2)
 		for (u32 i = 0; i < 3; i++)
 			memcpy(&sv.nrm[i], l - (rv.nrm + i) * 4 - 4, 4);
-	for (u32 i = 0; i < p->ntex * 2u; i++)
+	for (u32 i = 0; i < rv.ntex * 2; i++)
 		memcpy(&sv.tex[i >> 1][i & 1], l - (rv.tex + i) * 4 - 4, 4);
-	f_v = v;
-	f_raw = true;
-	if (d.ortho)
-		xf_vertex4<true>(v, n, fv);
-	else
-		xf_vertex4<false>(v, n, fv);
-	dir_prims(prim, n);
-	return true;
+	dir_piece(v, n, last);
 }

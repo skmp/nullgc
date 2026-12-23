@@ -233,7 +233,7 @@ static u32 ring_to(u32 a)
 }
 
 //bytes at [rd+off , rd+off+n) , in place or through the bounce buffer
-static u8 bounce[GX_BOUNCE];
+static u8 bounce[GX_BOUNCE + 16];//(xf_piece_raw reads a bit past it)
 bool gx_src_get(gx_src* s, u32 off, u32 n, gx_stream* out)
 {
 	if (off + n > s->avail)

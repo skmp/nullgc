@@ -1304,6 +1304,25 @@ static void t_dir()
 		gxt_flush();
 		gx_tri_flush();
 		diff += a != rec;
+		//the same in pieces : some bytes at a time , raw or loaded
+		rec.clear();
+		xf_no_raw = fn(2);
+		gxt_draw(prim, 1, nv);
+		u32 left = 0;
+		for (u32 x : w)
+		{
+			gxt_u32(x);
+			if (!left--)
+			{
+				//(the bursts so far , no padding)
+				left = fn(4) ? fn(30) : fn(700);
+				gx_sync();
+			}
+		}
+		gxt_flush();
+		gx_tri_flush();
+		xf_no_raw = false;
+		diff += a != rec;
 		CHECK_EQ(cap.size(), 0);
 		be.pbegin = 0;
 		gxt_u8(GXC_CALL_DL);
