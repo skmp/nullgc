@@ -44,7 +44,7 @@ endforeach()
 #the prims the xf makes on neon (xf/xc.h , src/gc/gx/xf) through the model : the recorder's checks , the clipper backend's
 #commands and arenas (gold_cmp -mix) . near : words a tile that may differ
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm")
-	foreach(e "cube_tex|opengx/cube_tex/cube_tex.dol|8|40" "fbo|opengx/fbo/fbo.dol|8|0" "3D_Light1|grrlib/3D_Light1/3D_Light1.dol|6|0" "240p_menu|240p/240pSuite-1.10b.dol|20|0")
+	foreach(e "cube_tex|opengx/cube_tex/cube_tex.dol|8|8" "fbo|opengx/fbo/fbo.dol|8|0" "3D_Light1|grrlib/3D_Light1/3D_Light1.dol|6|0" "240p_menu|240p/240pSuite-1.10b.dol|20|0")
 		string(REPLACE "|" ";" e "${e}")
 		list(GET e 0 t)
 		list(GET e 1 dol)

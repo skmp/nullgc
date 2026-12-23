@@ -8,7 +8,7 @@
 
 static u32 n_bad, n_chk, n_soft;
 static bool quiet, verbose;
-static u32 near_n;//--near : words of a tile that may differ (prims of other float maths than the recorder's , gold_cmp -mix)
+static u32 near_n;//--near : words of a tile , and bytes in each 256 of a copy , that may differ (prims of other float maths than the recorder's , gold_cmp -mix)
 
 static void bad(const char* what)
 {
@@ -236,8 +236,7 @@ int main(int argc, char** argv)
 			n_chk++;
 			for (u32 i = 0; i < n; i++)
 				nb += m->ram[pa + i] != r.b[8 + i];
-			//(a copy has many tiles)
-			if (nb > near_n * 512)
+			if (nb > (u64)n * near_n / 256)
 			{
 				char msg[96];
 				snprintf(msg, sizeof(msg), "copy to 0x%08X (%u bytes) : %u bytes differ", pa, n, nb);
