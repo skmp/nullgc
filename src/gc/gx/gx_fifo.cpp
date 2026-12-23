@@ -576,8 +576,10 @@ void gx_fifo_written()
 	//only the burst at end wraps (end inclusive) , dist + 32 whatever it was (FIFO_ADDR wide , wraps , measured)
 	u32 w = sh.wptr;
 	w = w == sh.end ? sh.base : (w + GP_BURST) & FIFO_ADDR;
-	st_sc(&sh.wptr, w);
+	//dist first : the consumer takes off what it fetches as soon as wptr moved , dist would go below 0 for a moment (a wrap :
+	//it looks like an overflow)
 	u32 d = add_sc(&sh.dist, GP_BURST) + GP_BURST;
+	st_sc(&sh.wptr, w);
 	wm_update(d & FIFO_ADDR);
 	if (gx_inline)
 	{
@@ -614,15 +616,15 @@ u32 gx_fifo_credit(u32 max)
 	return n;
 }
 
-//n bursts at once (gp_settle) , all of them within gx_fifo_credit's n . no lost wake up : as for one burst , wptr moves
+//n bursts at once (gp_settle) , all of them within gx_fifo_credit's n . dist before wptr , as for one . no lost wake up : as for one burst , wptr moves
 //(seq_cst) before the look at sleeping , the consumer says it sleeps before its last look at wptr
 void gx_fifo_written_n(u32 n)
 {
 	quiet = false;
 	if (!(sh.cr & CP_CR_LINK))
 		return;
-	st_sc(&sh.wptr, __atomic_load_n(&sh.wptr, __ATOMIC_RELAXED) + n * GP_BURST);
 	u32 d = add_sc(&sh.dist, n * GP_BURST) + n * GP_BURST;
+	st_sc(&sh.wptr, __atomic_load_n(&sh.wptr, __ATOMIC_RELAXED) + n * GP_BURST);
 	wm_update(d & FIFO_ADDR);
 	ring_bell();
 }
