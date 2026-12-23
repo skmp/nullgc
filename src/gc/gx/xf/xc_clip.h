@@ -185,16 +185,20 @@ static u32 xi_n;
 alignas(16) static u32 xi_w[XC_WIN + 4][XC_VW];//the window's vertices packed (xe.vb apart)
 alignas(16) static u32 xi_c[XC_ITEMS][2][XC_VW];//the clipped ones
 
-//the texcoord word w of 2 coordinates + of texels in 2^-15 units , at g's scale
+//the texcoord word w of 2 coordinates + of in 1/16 texels (2^20 at most) , at g's scale
 static INLINE uint32x2_t xi_ofs(uint32x2_t w, int32x2_t of)
 {
-	int32x2_t g = vreinterpret_s32_u32(vshr_n_u32(w, 28)), sh = vmax_s32(g, vdup_n_s32(1)), one = vdup_n_s32(1);
-	int32x2_t v = vadd_s32(vshr_n_s32(vshl_n_s32(vreinterpret_s32_u32(w), 5), 5), vshl_s32(of, vsub_s32(one, sh)));
-	//bits past 25 : one more g and one less bit , up to 7 (it wraps there)
-	int32x2_t m = vshr_n_s32(veor_s32(v, vshr_n_s32(v, 31)), 25);
-	int32x2_t up = vand_s32(vreinterpret_s32_u32(vcgt_s32(m, one)), vreinterpret_s32_u32(vclt_s32(sh, vdup_n_s32(7))));//-1
-	v = vshl_s32(v, up);
-	int32x2_t g1 = vsub_s32(vbsl_s32(vceq_s32(sh, one), vmin_s32(m, one), sh), up);
+	const int32x2_t one = vdup_n_s32(1);
+	int32x2_t g = vreinterpret_s32_u32(vshr_n_u32(w, 28)), sh = vmax_s32(g, one), v = vshr_n_s32(vshl_n_s32(vreinterpret_s32_u32(w), 5), 5);
+	//half the sum fits (2^30 + 2^25) , its last bit apart
+	int32x2_t h = vadd_s32(vshr_n_s32(v, 1), vshl_s32(of, vsub_s32(vdup_n_s32(11), sh)));
+	int32x2_t b = vsub_s32(vdup_n_s32(33), vclz_s32(veor_s32(h, vshr_n_s32(h, 31))));//the sum's bits
+	//past 26 : more g and less bits , up to 7 (it wraps there)
+	int32x2_t up = vmin_s32(vmax_s32(vsub_s32(b, vdup_n_s32(26)), vdup_n_s32(0)), vsub_s32(vdup_n_s32(7), sh));
+	v = vbsl_s32(vceq_s32(up, vdup_n_s32(0)), vsli_n_s32(v, h, 1), vshl_s32(h, vsub_s32(one, up)));
+	//(g 0 and 1 have one scale , 1 is for 26 bits)
+	int32x2_t g0 = vand_s32(vreinterpret_s32_u32(vclt_s32(b, vdup_n_s32(26))), vreinterpret_s32_u32(vceq_s32(sh, one)));
+	int32x2_t g1 = vadd_s32(vadd_s32(sh, g0), up);
 	return vsli_n_u32(vbic_u32(vreinterpret_u32_s32(v), vdup_n_u32(0xF8000000)), vreinterpret_u32_s32(g1), 28);
 }
 
@@ -253,7 +257,7 @@ static __attribute__((noinline)) void xi_flush(u32 en, u32 of16)
 				if (!(e & 1))
 					continue;
 				const f32* ts = &xp.n[c / 2][(c & 1) * 2];
-				const s32 ot[2] = { t->os[j] & 1 ? (s32)(of16 * (u32)ts[0]) << 11 : 0, t->os[j] & 2 ? (s32)(of16 * (u32)ts[1]) << 11 : 0 };
+				const s32 ot[2] = { t->os[j] & 1 ? (s32)(of16 * (u32)ts[0]) : 0, t->os[j] & 2 ? (s32)(of16 * (u32)ts[1]) : 0 };
 				vst1_u32(v + tw + c * 2, xi_ofs(vld1_u32(v + tw + c * 2), vld1_s32(ot)));
 			}
 		}

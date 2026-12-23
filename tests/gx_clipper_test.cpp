@@ -344,6 +344,7 @@ static void t_same(bool compact)
 		run();
 	gx_be_clipper.term();
 	CHECK((gx_be_clipper.pbegin != 0) == !compact);
+	CHECK((gx_be_clipper.cbegin != 0) == compact);
 	//again , the draws as records (compact prims : as they are)
 	char fr[64];
 	snprintf(fr, sizeof(fr), "gx_clipper_rec_%d.ngv", (int)getpid());

@@ -43,14 +43,12 @@ static struct
 	const vtx_plan* p;
 	u32 build, seq, gen, arr;
 	u32 bp[22];
-	u32 cc;//XF_CLIP_DISABLE
 	//the draw's
 	u32 nt, nc, flags, cnt;
 	xc_pos_fn* pos;
 	bool rd;//positions through a reader
 	u32 pm;//position index mode , for the skipped ones
 	u32 pofs;
-	u32 stale;//d.fill at the last build
 } xo;
 static bool xs_new = true;//written (xf_changed) : something in xs_rows
 static u64 xs_rows;//texture matrix rows whose values were looked at
@@ -836,7 +834,7 @@ static void xc_reset()
 //xf_open
 static bool xc_ok()
 {
-	return gx_be->cbegin && !gx_prf && !xf_no_raw;
+	return gx_be->cbegin && !xf_no_raw;
 }
 static u32 xc_open(u32 prim, const vtx_plan* p)
 {

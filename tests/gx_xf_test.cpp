@@ -1114,7 +1114,7 @@ static void fast_state(u32* pnc, u32* pnt)
 
 static void t_fast()
 {
-	u32 odd = 0, tris = 0, clipped = 0, badc = 0, bad[4] = {};
+	u32 odd = 0, tris = 0, clipped = 0, badc = 0, bad[4] = {}, cv = 0, badv = 0;
 	f32 worst[4] = {};
 	bool was = gc_cfg.xf_fast;
 	for (u32 n = 0; n < 1500; n++)
@@ -1168,6 +1168,23 @@ static void t_fast()
 					s[f] += (f64)std::abs(area(t));
 			clipped++;
 			badc += fabs(s[0] - s[1]) > 2000 + s[0] * 1e-3;
+			//the vertices that are in the same place in both , old and new : their colors and texcoords
+			for (u32 i = 0; i < r[0].size() * 3; i++)
+			{
+				const gx_svtx &a = r[0][i / 3].v[i % 3], &b = r[1][i / 3].v[i % 3];
+				if (abs(a.x - b.x) > 1 || abs(a.y - b.y) > 1 || !(fabsf(a.w - b.w) <= a.w * 1e-3f))
+					continue;
+				bool ok = true;
+				for (u32 j = 0; j < nc * 4; j++)
+					ok = ok && fabsf(a.clr[j >> 2][j & 3] - b.clr[j >> 2][j & 3]) <= 8;
+				for (u32 j = 0; j < nt * 3; j++)
+				{
+					f32 g = a.tex[j / 3][j % 3];
+					ok = ok && fabsf(g - b.tex[j / 3][j % 3]) <= (fabsf(g) + 1) * 0.01f;
+				}
+				cv++;
+				badv += !ok;
+			}
 			continue;
 		}
 		tris += (u32)r[0].size();
@@ -1194,8 +1211,9 @@ static void t_fast()
 	xf_term();
 	gc_cfg.xf_fast = was;
 	xf_init();
-	printf("gx_xf fast : %u tris , %u draws w/ other counts , %u clipped (%u off) , over the limit : su %u color %u tex %u z %u , worst %g %g %g %g\n", tris, odd, clipped, badc, bad[0], bad[1], bad[2], bad[3], worst[0], worst[1], worst[2], worst[3]);
+	printf("gx_xf fast : %u tris , %u draws w/ other counts , %u clipped (%u off , %u vertices , %u off) , over the limit : su %u color %u tex %u z %u , worst %g %g %g %g\n", tris, odd, clipped, badc, cv, badv, bad[0], bad[1], bad[2], bad[3], worst[0], worst[1], worst[2], worst[3]);
 	CHECK(tris > 3000 && odd < 15 && clipped > 100 && badc < 10);
+	CHECK(cv > 3000 && badv * 100 <= cv);
 	for (u32 j = 0; j < 4; j++)
 		CHECK(bad[j] * 500 <= tris);
 }

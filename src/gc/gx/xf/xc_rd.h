@@ -1,6 +1,6 @@
 #pragma once
 //vertex readers (xc.h) : vectors of 1 - 3 components and colors , where they come from (the vertex , an array by an 8 or 16
-//bit index , or places found before : xc_res) x the format . 4 vertices at a time into blocks of x y z . le only : an
+//bit index , or places found before : xr_res) x the format . 4 vertices at a time into blocks of x y z . le only : an
 //element's bytes go down from its place p , the last component is the lowest , up to 4 bytes of what's before it are read too
 //(ram's start : gc_context is there)
 enum

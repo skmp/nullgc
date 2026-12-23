@@ -60,6 +60,7 @@ static u32 p_rs_seq;
 static bool s_opened;
 alignas(32) static u32 s_stage[8 + GX_CS_ROOM + 8];
 static u32 s_segn;//segments so far (gx_csink seg)
+static u32 s_lw = GV_PRIM_SIZE / 4, s_lc = (GV_LIST_SIZE - GV_TT_SIZE) / 64;//words , chunks a segment takes (crl_enc_limit)
 static u32 s_set, s_id, s_flags, s_nprim, s_ndraw, s_nref, s_nchunk, s_nstate;
 //state dedup in the state arena : the last header (st->seq) and the last group of each kind
 static bool s_hdr_ok;
@@ -192,6 +193,12 @@ void crl_enc_init(const crl_sink* s, bool compact)
 	e_unfenced = false;
 	memset(&e_tot, 0, sizeof(e_tot));
 	seg_clear();
+}
+
+void crl_enc_limit(u32 w, u32 c)
+{
+	s_lw = w ? w : GV_PRIM_SIZE / 4;
+	s_lc = c ? c : (GV_LIST_SIZE - GV_TT_SIZE) / 64;
 }
 
 void crl_enc_term()
@@ -436,7 +443,7 @@ static INLINE u32 prim_tiles(const gx_prim* p)
 //room for w more prim words , r more references (each may start a chunk) , a state
 static bool fits(u32 w, u32 r)
 {
-	return s_prim.n + w <= GV_PRIM_SIZE / 4 && s_nchunk + r <= (GV_LIST_SIZE - GV_TT_SIZE) / 64 && s_state.n + 8 + GV_PE_WORDS + GV_TEVC_WORDS + GV_TEVK_WORDS + GV_TEX_WORDS <= GV_STATE_SIZE / 4;
+	return s_prim.n + w <= s_lw && s_nchunk + r <= s_lc && s_state.n + 8 + GV_PE_WORDS + GV_TEVC_WORDS + GV_TEVK_WORDS + GV_TEX_WORDS <= GV_STATE_SIZE / 4;
 }
 
 //a new chunk for a list that is at the end of its last one
@@ -658,7 +665,7 @@ static void c_draw(const gx_rs* rs, const gx_snap* st, const gx_tri* t, u32 n, u
 	//the whole draw in one segment if it fits one w/o a shared vertex (2 : c_flush's padding)
 	u32 vw = suc_vwords(&d);
 	u64 w = (u64)m * (4 + 3 * vw) + (m / C_PEND + 1) * 2;
-	if (w > GV_PRIM_SIZE / 4 || !fits((u32)w, r))
+	if (w > s_lw || !fits((u32)w, r))
 		crl_enc_close(0);
 	memset(c_v, 0, sizeof(c_v));
 	for (u32 i = 0; i < m; i++)
@@ -788,7 +795,6 @@ gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu)
 }
 
 //compact prims from the xf (xf/xc.h) , the same way
-#define CHUNK_MAX ((GV_LIST_SIZE - GV_TT_SIZE) / 64)
 static gx_csink q_sink;
 static suc_draw q_d;
 
@@ -822,14 +828,14 @@ static void q_put(gx_csink* q, u32 n, u32 np, u32 nr)
 
 static void q_room(gx_csink* q, u32 n, u32 r)
 {
-	if (s_prim.n + n <= GV_PRIM_SIZE / 4 && s_nchunk + r <= CHUNK_MAX)
+	if (s_prim.n + n <= s_lw && s_nchunk + r <= s_lc)
 		return;
 	if (p_n || q->cont)
 		s_flags |= GV_SI_SPLIT;
 	crl_enc_close(0);
 	q->st = state_hdr(p_st, &q_d) << 8;
 	q->at = 0;
-	q->cl = CHUNK_MAX;
+	q->cl = s_lc;
 	q->seg = s_segn;
 	q->w = q_place();
 }
@@ -837,7 +843,7 @@ static void q_room(gx_csink* q, u32 n, u32 r)
 static void q_chunk(gx_csink* q, gx_tlist* l)
 {
 	chunk_new(l);
-	q->cl = CHUNK_MAX - s_nchunk;
+	q->cl = s_lc - s_nchunk;
 }
 
 gx_csink* crl_enc_cbegin(const gx_snap* st, u32 cnt, u32 flags, u32 tu)
@@ -860,8 +866,8 @@ gx_csink* crl_enc_cbegin(const gx_snap* st, u32 cnt, u32 flags, u32 tu)
 	q->at = s_prim.n;
 	q->w = q_place();
 	q->tl = s_list;
-	q->atm = GV_PRIM_SIZE / 4;
-	q->cl = CHUNK_MAX - s_nchunk;
+	q->atm = s_lw;
+	q->cl = s_lc - s_nchunk;
 	q->seg = s_segn;
 	q->room = q_room;
 	q->put = q_put;

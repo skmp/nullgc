@@ -9,6 +9,8 @@
 #include "gc/gx/xf/xf.h"
 #include "gc/gx/setup/setup.h"
 #include "gc/gx/setup/compact.h"
+#include "gc/gx/clipper/crl_enc.h"
+#include "gc/gx/gx_stream.h"
 #include "gc/gx/vtx/vtx.h"
 #include "gc/mem/gmem.h"
 #include "gc/gc_config.h"
@@ -177,6 +179,98 @@ static void q_end()
 {
 	q.ends++;
 }
+
+//---- the clipper's own encoder at the end (crl_enc_cbegin) , its segments taken apart by q_close
+static struct
+{
+	bool map;//the arena is mapped (crl_sink)
+	std::vector<u32> arena, state, info;
+	u32 part, segs, split, lw, lc;
+	u32 bad;
+} e;
+static void e_seginfo(u32, u32 flags, u32 nprim, u32, u32 nref, u32)
+{
+	e.info = { flags, nprim, nref };
+	e.part = 0;
+}
+static u32* e_map(u32, u32 n)
+{
+	if (!e.map)
+		return 0;
+	e.arena.assign(n / 4 + 8, 0xCDCDCDCD);
+	return (u32*)(((uintptr_t)e.arena.data() + 31) & ~(uintptr_t)31);
+}
+static void e_part(const u32* w, u32 n)
+{
+	if (e.part == 0)
+		q.w.assign(w, w + n);
+	else if (e.part == 1)
+		e.state.assign(w, w + n);
+	else
+	{
+		//the tile table , chunks of 15 and the next one's address
+		e.bad += (n - GV_TT_SIZE / 4) / 16 > e.lc;
+		for (u32 t = 0; t < GX_TILES; t++)
+			q.tl[t].p = q.l[t].data();
+		u32 lb = w[1] - GV_TT_SIZE;
+		for (u32 k = 0; k < GX_TILES && w[k * 4 + 2]; k++)
+		{
+			u32 t = w[k * 4], c = (w[k * 4 + 1] - lb) / 4, m = w[k * 4 + 2];
+			q.l[t].resize(m > 60 ? m : 60);
+			for (u32 i = 0; i < m; i++)
+			{
+				if (i && i % 15 == 0)
+					c = (w[c + 15] - lb) / 4;
+				q.l[t][i] = w[c + i % 15];
+			}
+			q.tl[t].p = q.l[t].data() + m;
+		}
+	}
+	e.part++;
+}
+static void e_ddr(u32, const u32* w, u32 n)
+{
+	e_part(w, n);
+}
+static void e_mapped(u32, u32 n)
+{
+	e_part((u32*)(((uintptr_t)e.arena.data() + 31) & ~(uintptr_t)31), n);
+}
+static void e_cmd(const u32*, u32)
+{
+}
+static void e_closed(const u16*, const u8*, u32)
+{
+	size_t at = got.size();
+	q.np = e.info[1];
+	q.nr = e.info[2];
+	e.bad += q.w.size() > e.lw;
+	q_close();
+	e.segs++;
+	e.split += (e.info[0] & GV_SI_SPLIT) != 0;
+	//the state each prim names : this one's counts , this one's pe regs
+	u32 h[2];
+	suc_hdr(&q_d, h);
+	for (; at < got.size(); at++)
+	{
+		u32 o = got[at].st * 8;
+		if (o + 8 > e.state.size() || e.state[o + 6] != h[0] || e.state[o + 7] != h[1])
+		{
+			e.bad++;
+			continue;
+		}
+		const u32* g = &e.state[e.state[o + 2] * 8];
+		for (u32 i = 0; i < GV_PE_WORDS; i++)
+			e.bad += gv_pe_regs[i] == BP_BLEND && g[i] != ((u32)BP_BLEND << 24 | gx_bp.bp[BP_BLEND]);
+	}
+}
+static const crl_sink e_sink = { e_seginfo, e_ddr, e_cmd, e_closed, 0, 0, e_map, e_mapped };
+static gx_csink* e_begin(const gx_snap* st, u32 cnt, u32 flags)
+{
+	q_d = { cnt >> 4, cnt & 15, flags, (s32)(st->bp[BP_SCISSOR_OFS] & 0x3FF) * 2, (s32)(st->bp[BP_SCISSOR_OFS] >> 10 & 0x3FF) * 2 };
+	q.vw = suc_vwords(&q_d);
+	return crl_enc_cbegin(st, cnt, flags, 0);
+}
 static void t_draw(const gx_snap*, const gx_tri* t, u32 n)
 {
 	tris.insert(tris.end(), t, t + n);
@@ -190,6 +284,7 @@ struct attr
 	u32 mode, fmt, cnt, shift;
 	f32 lo, hi;
 	bool clr, idx3;
+	bool far;//(set_array) index 0xFFFF is one too
 };
 static const u32 csz[8] = { 1, 1, 2, 2, 4, 4, 4, 4 }, clsz[8] = { 2, 3, 4, 2, 3, 4, 4, 4 };
 static void put_n(std::vector<u8>& o, u32 v, u32 n)
@@ -239,7 +334,7 @@ static void vert(std::vector<u8>& o, const attr& a, bool pos)
 		u32 m = a.mode == GX_VA_INDEX8 ? 0xFF : 0xFFFF, x = fn(m == 0xFF ? 256 : 400);
 		if (pos && x == m)
 			x = 0;
-		if (!fn(pos ? 40 : 200))
+		if (!fn(pos ? 40 : 200) && (pos || m == 0xFF || a.far))
 			x = m;
 		put_n(o, x, m == 0xFF ? 1 : 2);
 	}
@@ -434,35 +529,75 @@ static void formats(bool easy, attr a[13], u32* lo, u32* hi, u32 vat[3])
 	}
 }
 
-static void arrays(const attr a[13])
+//array i : its regs , 400 elements , and the one an index of 0xFFFF means where it isn't among the others' (else the draw
+//has garbage floats)
+static void set_array(attr* t, u32 i, u32 at, u32 sd)
 {
+	gxt_cp(CPR_ARRAY_BASE + i, at | (fn(8) ? 0 : 0x80000000));
+	gxt_cp(CPR_ARRAY_STRIDE + i, sd);
+	const u32 f = at + 65534 * sd;//(and the one before)
+	t->far = f >= RAM_SIZE || (f >= ARR + 12 * ARR_SZ && f < 0x01700000);
+	for (u32 k = 0; k < 402; k++)
+	{
+		if (k == 400 && !t->far)
+			break;
+		std::vector<u8> e;
+		elem(e, *t, t->cnt);
+		u32 pa = k < 400 ? at + k * sd : f + (k - 400) * sd;
+		for (u32 b = 0; b < e.size(); b++)
+			if (pa + b < RAM_SIZE)
+				g_w8(pa + b, e[b]);
+	}
+}
+static u32 at_end;//the array that is at ram's end (one : they'd overlap)
+static void arrays(attr a[13])
+{
+	at_end = ~0u;
 	for (u32 i = 0; i < 12; i++)
 	{
-		const attr* t = &a[i];
+		attr* t = &a[i];
 		if (t->mode < 2)
 			continue;
 		u32 sz = t->clr ? clsz[t->fmt] : t->cnt * csz[t->fmt], sd = sz + fn(12), at = ARR + i * ARR_SZ + fn(64);
 		//past the end of ram
-		if (!fn(5))
-			at = RAM_SIZE - sd * fn(300) - fn(sz + 1);
-		gxt_cp(CPR_ARRAY_BASE + i, at | (fn(8) ? 0 : 0x80000000));
-		gxt_cp(CPR_ARRAY_STRIDE + i, sd);
-		for (u32 k = 0; k < 400; k++)
+		if (!fn(5) && at_end == ~0u)
 		{
-			std::vector<u8> e;
-			elem(e, *t, t->cnt);
-			for (u32 b = 0; b < e.size(); b++)
-				if (at + k * sd + b < RAM_SIZE)
-					g_w8(at + k * sd + b, e[b]);
+			at = RAM_SIZE - sd * fn(300) - fn(sz + 1);
+			at_end = i;
 		}
+		set_array(t, i, at, sd);
 	}
 }
 
-//the draw's bytes : a display list , or cut : right to the fifo , it comes in pieces
-static void feed(u32 pr, u32 nv, const std::vector<u8>& b, bool cut)
+//the draw's bytes : 0 a display list , 1 right to the fifo , it comes in pieces , 2 in pieces that are overwritten once they
+//were taken (what a window keeps must be a copy)
+static void feed(u32 pr, u32 nv, const std::vector<u8>& b, u32 cut)
 {
 	const u32 dl = 0x00500000;
-	if (!cut)
+	if (cut == 2 && gx_be->cbegin && b.size())
+	{
+		const vtx_plan* p = vtx_plan_of(1);
+		const u32 sz = p->size;
+		CHECK_EQ(sz * nv, b.size());
+		vtx_begin(1);
+		CHECK_EQ(xf_open(pr, p), XF_RAW);
+		vtx_stats.raw++;
+		for (u32 i = 0; i < nv;)
+		{
+			u32 k = 1 + fn(fn(3) ? 9 : 90);
+			k = k < nv - i ? k : nv - i;
+			for (u32 j = 0; j < k * sz; j++)
+				g_w8(dl + j, b[i * sz + j]);
+			gx_stream st;
+			st.init_ram(dl, k * sz);
+			i += k;
+			xf_piece_raw(&st, k, i == nv);
+			for (u32 j = 0; j < k * sz; j++)
+				g_w8(dl + j, 0x5A);
+		}
+		return;
+	}
+	if (cut != 1)
 	{
 		g_w8(dl, (u8)(GXC_DRAW | pr << 3 | 1));
 		g_w16(dl + 1, (u16)nv);
@@ -586,13 +721,16 @@ struct one
 {
 	u32 pr, nv;
 	const std::vector<u8>* b;
-	bool cut;
+	u32 cut;
 };
 
+static bool real;//the end is e , not q
 static void run(gx_backend* be, bool xc, std::vector<prim>* g, std::vector<gx_tri>* t, u32 st[5], const one* o)
 {
-	be->cbegin = xc ? q_begin : 0;
-	if (xc)
+	be->cbegin = !xc ? 0 : real ? e_begin
+	                            : q_begin;
+	be->pend = xc && real ? crl_enc_pend : q_end;
+	if (xc && !real)
 	{
 		q_close();
 		q_open();
@@ -602,7 +740,9 @@ static void run(gx_backend* be, bool xc, std::vector<prim>* g, std::vector<gx_tr
 	gx_stats_t s = gx_stats;
 	u32 sk = vtx_stats.skipped;
 	feed(o->pr, o->nv, *o->b, o->cut);
-	if (xc)
+	if (xc && real)
+		crl_enc_close(0);
+	else if (xc)
 	{
 		q_close();
 		q_open();
@@ -614,6 +754,270 @@ static void run(gx_backend* be, bool xc, std::vector<prim>* g, std::vector<gx_tr
 	st[2] = gx_stats.tris_clip - s.tris_clip;
 	st[3] = gx_stats.tris_cull - s.tris_cull;
 	st[4] = vtx_stats.skipped - sk;
+}
+
+//a draw's vertices , a part of them again , some of these w/ one bit of an attribute's last byte changed (the same but for an
+//index)
+static void verts(const attr a[13], u32 lo, u32 nv, std::vector<u8>& b)
+{
+	b.clear();
+	std::vector<u32> ends;
+	for (u32 i = 0; i < nv; i++)
+	{
+		for (u32 k = 0; k < 9; k++)
+			if (lo >> k & 1)
+				b.push_back((u8)((k ? 9 + fn(4) * 3 : fn(3) * 3) | (fn(4) ? 0 : 0xC0)));
+		for (u32 k = 0; k < 12; k++)
+		{
+			size_t n = b.size();
+			vert(b, a[k], k == 0);
+			if (!i && b.size() != n)
+				ends.push_back((u32)b.size() - 1);
+		}
+	}
+	if (nv <= 3 || !b.size())
+		return;
+	size_t sz = b.size() / nv;
+	for (u32 i = 1; i < nv; i++)
+	{
+		if (fn(3))
+			continue;
+		u32 f = fn(2) ? fn(i) : i - 1 - fn(i < 6 ? i : 6);
+		std::copy(b.begin() + (long)(f * sz), b.begin() + (long)((f + 1) * sz), b.begin() + (long)(i * sz));
+		if (ends.size() && fn(2))
+			b[i * sz + ends[fn((u32)ends.size())]] ^= 1;
+	}
+}
+
+static void format_regs(u32 lo, u32 hi, const u32 vat[3])
+{
+	gxt_cp(CPR_VCD_LO, lo);
+	gxt_cp(CPR_VCD_HI, hi);
+	for (u32 k = 0; k < 3; k++)
+		gxt_cp(CPR_VAT_A + 1 + k * 16, vat[k]);
+}
+
+//one thing of the state another , as games do between draws
+#define SMALL_N 26
+static void row_any(u32 at, u32 r, bool post)
+{
+	bool z = r % 3 == 2;
+	if (fn(2))
+		xf_f(at, { r % 3 == 0 ? 1.0f : 0, r % 3 == 1 ? 1.0f : 0, post && r == 2 ? 1.0f : 0, z && !(post && r == 2) ? 1.0f : 0 });
+	else
+		xf_f(at, { fr(-1, 1), fr(-1, 1), fr(-1, 1), z ? (post ? 9.0f : fr(4, 6)) : fr(-1, 1) });
+}
+static void small(u32 k, bool easy, attr a[13], u32* lo, u32* hi, u32 vat[3])
+{
+	const u32 i = fn(8), c = fn(2), v = fn(65536) << 16 | fn(65536);
+	switch (k)
+	{
+	case 0:
+	case 1:
+	case 2:
+		//an array , its place , its stride , its place at ram's end
+		for (u32 t = 0; t < 20; t++)
+		{
+			u32 j = fn(12), b = gx_cpr.array_base[j] & GX_PA_MASK, sd = gx_cpr.array_stride[j];
+			if (a[j].mode < 2 || (k == 2 && at_end != ~0u && at_end != j))
+				continue;
+			if (k == 2)
+				at_end = j;
+			if (k == 1)
+				sd += 1 + fn(3);
+			else
+				b = k == 0 ? ARR + j * ARR_SZ + fn(4096) : RAM_SIZE - sd * fn(300) - fn(sd);
+			set_array(&a[j], j, b, sd);
+			break;
+		}
+		break;
+	case 3: {
+		u32 r = 9 + fn(12);
+		row_any(r * 4, r, false);
+		break;
+	}
+	case 4: {
+		u32 r = fn(12);
+		row_any(XF_POST_MTX + r * 4, r, true);
+		break;
+	}
+	case 5:
+		xf_u(XF_LIGHTS + i * 16 + 3, v);
+		break;
+	case 6:
+		xf_f(XF_LIGHTS + i * 16 + 10 + fn(6), { fr(-1, 1) });
+		break;
+	case 7:
+		xf_u((c ? XF_COLOR_CTRL0 : XF_ALPHA_CTRL0) + fn(2), fn(0x8000));
+		break;
+	case 8:
+		xf_u(XF_AMBIENT0 + c, v);
+		break;
+	case 9:
+		xf_u(XF_MATERIAL0 + c, v);
+		break;
+	case 10:
+		xf_u(XF_TEXGEN + i, fn(6) << 4 | fn(13) << 7 | fn(4) << 1 | fn(8) << 12 | fn(8) << 15);
+		break;
+	case 11:
+		xf_u(XF_POST + i, fn(4) * 3 | (fn(3) == 0) << 8);
+		break;
+	case 12:
+		xf_u(XF_MATIDX_A, fn(3) * 3 | (9 + fn(4) * 3) << 6 | (9 + fn(4) * 3) << 12 | (9 + fn(4) * 3) << 18 | (9 + fn(4) * 3) << 24);
+		break;
+	case 13:
+		xf_u(XF_MATIDX_B, (9 + fn(4) * 3) | (9 + fn(4) * 3) << 6 | (9 + fn(4) * 3) << 12 | (9 + fn(4) * 3) << 18);
+		break;
+	case 14: {
+		u32 n = fn(9);
+		xf_u(XF_NUM_TEXGENS, n);
+		if (fn(3))
+			gxt_bp(BP_GENMODE, (gx_bp.bp[BP_GENMODE] & ~15u) | n);
+		break;
+	}
+	case 15:
+		xf_u(XF_NUM_COLORS, fn(3));
+		break;
+	case 16:
+		xf_u(XF_DUALTEX, c);
+		break;
+	case 17:
+		//any size (more than a texture has : a line's offset must not lose bits)
+		gxt_bp(BP_TC_SCALE + fn(16), (fn(2) ? (8u << i) - 1 : fn(4) ? fn(65536)
+		                                                            : 65535) |
+		                             fn(4)
+		                             << 18);
+		break;
+	case 18:
+		gxt_bp(BP_GENMODE, (gx_bp.bp[BP_GENMODE] & ~(3u << 14)) | fn(4) << 14);
+		break;
+	case 19:
+		gxt_bp(BP_SCISSOR_TL, (342 + fn(100)) | (342 + fn(100)) << 12);
+		break;
+	case 20:
+		gxt_bp(BP_LINE_PT, fn(60) | fn(60) << 8 | fn(8) << 16 | fn(8) << 19 | fn(2) << 22);
+		break;
+	case 21:
+		xf_f(XF_VIEWPORT + 3, { 342 + fr(200, 400) });
+		break;
+	case 22:
+		xf_u(XF_CLIP_DISABLE, fn(4));
+		break;
+	case 23:
+		gxt_bp(BP_PE_CTRL, c ? 2 : 0);
+		break;
+	case 24:
+		xf_f(fn(9) * 4 + fn(2), { fr(-1, 1) });
+		xf_f(XF_NRM_MTX + fn(27), { fr(-1, 1) });
+		break;
+	case 25:
+		formats(easy, a, lo, hi, vat);
+		arrays(a);
+		format_regs(*lo, *hi, vat);
+		break;
+	}
+	gxt_flush();
+}
+
+//a state , then draws w/ one or two small changes between them or none : what is chosen for a draw is kept for the next ones
+static void t_small(gx_backend* be)
+{
+	u32 draws = 0, wrong = 0;
+	for (u32 n = 0; n < 700; n++)
+	{
+		const bool easy = n % 2 == 0;
+		gxt_fifo(0x00400000, 0x40000);
+		state(easy);
+		attr a[13];
+		u32 lo, hi, vat[3];
+		formats(easy, a, &lo, &hi, vat);
+		arrays(a);
+		be->cbegin = 0;
+		primer();
+		format_regs(lo, hi, vat);
+		gxt_flush();
+		u32 k0 = SMALL_N, k1 = SMALL_N;
+		for (u32 s = 0; s < 8; s++)
+		{
+			if (s)
+			{
+				k0 = fn(SMALL_N + 3);
+				k1 = fn(3) ? SMALL_N : fn(SMALL_N);
+				small(k0, easy, a, &lo, &hi, vat);
+				small(k1, easy, a, &lo, &hi, vat);
+			}
+			std::vector<u8> b;
+			u32 pr = fn(8), nv = 3 + fn(100), st[2][5];
+			verts(a, lo, nv, b);
+			std::vector<prim> g, x;
+			std::vector<gx_tri> t[2];
+			one o = { pr, nv, &b, fn(3) };
+			run(be, true, &g, &t[0], st[0], &o);
+			run(be, false, &x, &t[1], st[1], &o);
+			got = g;
+			tris = t[1];
+			draws++;
+			if (compare(st[0][2] != 0) && !memcmp(st[0], st[1], sizeof(st[0])))
+				continue;
+			if (wrong++ < 12)
+				printf("small : n %u step %u prim %u nv %u cut %u , changes %u %u , vcd %05X %04X : stats %u %u %u %u %u / %u %u %u %u %u , bad %u %u %u %u %u %u %u\n", n, s, pr, nv, o.cut, k0, k1, lo, hi, st[0][0], st[0][1], st[0][2], st[0][3], st[0][4], st[1][0], st[1][1], st[1][2], st[1][3], st[1][4], res.bad[0], res.bad[1], res.bad[2], res.bad[3], res.bad[4], res.bad[5], res.bad[6]);
+		}
+	}
+	printf("gx_xc : %u draws w/ small changes between , %u wrong\n", draws, wrong);
+	CHECK_EQ(wrong, 0);
+}
+
+//long draws through crl_enc_cbegin w/ small arenas : segments end in the middle , by words or by chunks
+static void t_enc(gx_backend* be)
+{
+	real = true;
+	crl_enc_init(&e_sink, true);
+	for (u32 n = 0; n < 60; n++)
+	{
+		gxt_fifo(0x00400000, 0x40000);
+		state(true);
+		//small triangles
+		xf_f(XF_VIEWPORT, { 60, -60, 16777215.0f, 342 + fr(100, 500), 342 + fr(100, 400), 16777215.0f });
+		attr a[13];
+		u32 lo, hi, vat[3];
+		formats(true, a, &lo, &hi, vat);
+		arrays(a);
+		format_regs(lo, hi, vat);
+		gxt_flush();
+		static const u8 pt[8] = { GX_PRIM_TRIS, GX_PRIM_STRIP, GX_PRIM_QUADS, GX_PRIM_FAN, GX_PRIM_STRIP, GX_PRIM_TRIS, GX_PRIM_LINESTRIP, GX_PRIM_POINTS };
+		u32 pr = pt[n & 7], nv = 1500 + fn(1500), st[2][5];
+		std::vector<u8> b;
+		verts(a, lo, nv, b);
+		b.resize(b.size() / nv * nv);
+		e.map = fn(2);
+		e.lw = n & 8 ? GV_PRIM_SIZE / 4 : 2400 + fn(3000);
+		e.lc = n & 8 ? 960 + fn(200) : (GV_LIST_SIZE - GV_TT_SIZE) / 64;
+		crl_enc_limit(e.lw, e.lc);
+		std::vector<prim> g, x;
+		std::vector<gx_tri> t[2];
+		one o = { pr, nv, &b, n % 3 == 0 ? 2u : 0 };
+		//another state's header first
+		gxt_bp(BP_BLEND, 0x18 | n << 12);
+		gxt_flush();
+		crl_enc_cbegin(&gx_bp, 1, 0, 0);
+		gxt_bp(BP_BLEND, 0x10 | n << 12);
+		gxt_flush();
+		run(be, true, &g, &t[0], st[0], &o);
+		run(be, false, &x, &t[1], st[1], &o);
+		got = g;
+		tris = t[1];
+		if (!compare(st[0][2] != 0) || memcmp(st[0], st[1], sizeof(st[0])))
+		{
+			printf("enc : n %u prim %u nv %u map %u , %zu prims , limits %u %u\n", n, pr, nv, e.map, g.size(), e.lw, e.lc);
+			fails++;
+		}
+	}
+	crl_enc_limit(0, 0);
+	crl_enc_term();
+	real = false;
+	printf("gx_xc : the encoder : %u segments , %u split , %u off\n", e.segs, e.split, e.bad);
+	CHECK_EQ(e.bad, 0);
+	CHECK(e.split > 100);
 }
 
 static int gx_xc_tests()
@@ -642,7 +1046,7 @@ static int gx_xc_tests()
 	memset(&res, 0, sizeof(res));
 	xc_cov = true;
 	u32 stats = 0, shown = 0, raw0 = vtx_stats.raw, draws = 0;
-	const u32 N = 2600;
+	const u32 N = 3400;
 	for (u32 n = 0; n < N; n++)
 	{
 		const bool easy = n % 3 == 0;
@@ -657,25 +1061,7 @@ static int gx_xc_tests()
 		std::vector<gx_tri> t[2];
 		u32 pr = fn(8), nv = fn(12) ? 1 + fn(30) : 50 + fn(260);
 		std::vector<u8> b;
-		for (u32 i = 0; i < nv; i++)
-		{
-			for (u32 k = 0; k < 9; k++)
-				if (lo >> k & 1)
-					b.push_back((u8)((k ? 9 + fn(4) * 3 : fn(3) * 3) | (fn(4) ? 0 : 0xC0)));
-			for (u32 k = 0; k < 12; k++)
-				vert(b, a[k], k == 0);
-		}
-		if (nv > 3 && b.size())
-		{
-			//repeats
-			size_t sz = b.size() / nv;
-			for (u32 i = 1; i < nv; i++)
-				if (!fn(3))
-				{
-					u32 f = fn(i);
-					std::copy(b.begin() + (long)(f * sz), b.begin() + (long)((f + 1) * sz), b.begin() + (long)(i * sz));
-				}
-		}
+		verts(a, lo, nv, b);
 		const u32 s2 = rs_;
 		for (u32 pass = 0; pass < 2; pass++)
 		{
@@ -687,12 +1073,9 @@ static int gx_xc_tests()
 				be.cbegin = f ? 0 : q_begin;
 				primer();
 				rs_ = s2 + f;
-				gxt_cp(CPR_VCD_LO, lo);
-				gxt_cp(CPR_VCD_HI, hi);
-				for (u32 k = 0; k < 3; k++)
-					gxt_cp(CPR_VAT_A + 1 + k * 16, vat[k]);
+				format_regs(lo, hi, vat);
 				gxt_flush();
-				one o = { pr, nv, &b, fn(2) != 0 };
+				one o = { pr, nv, &b, fn(3) };
 				if (pass)
 				{
 					feed(pr, nv, b, o.cut);
@@ -706,10 +1089,10 @@ static int gx_xc_tests()
 				{
 					rs_ = s2 + 7;
 					b2.clear();
-					attr x = { 1, 4, 3, 0, -0.7f, 0.7f, false, false };
+					attr x = { 1, 4, 3, 0, -0.7f, 0.7f, false, false, false };
 					for (u32 i = 0; i < 9; i++)
 						elem(b2, x, 3);
-					o = { GX_PRIM_TRIS, 9, &b2, false };
+					o = { GX_PRIM_TRIS, 9, &b2, 0 };
 				}
 				std::vector<prim> tmp;
 				run(&be, !f, f ? &tmp : &g, &t[f], st[f], &o);
@@ -731,6 +1114,8 @@ static int gx_xc_tests()
 		}
 	}
 	xc_cov = false;
+	t_small(&be);
+	t_enc(&be);
 	printf("gx_xc : %u draws , %u prims (%u triangles clipped) , %u segments , off : count %u box %u xy %u z %u color %u st %u w %u , stats %u , arena %u , worst z %g color %g st %g w %g\n", draws, res.prims, res.clipped, q.segs, res.bad[0], res.bad[1], res.bad[2], res.bad[3], res.bad[4], res.bad[5], res.bad[6], stats, q.bad, res.worst[R_Z], res.worst[R_CLR], res.worst[R_ST], res.worst[R_W]);
 	CHECK(res.prims > 10000 && res.clipped > 500 && vtx_stats.raw != raw0);
 	for (u32 i = 0; i < 7; i++)

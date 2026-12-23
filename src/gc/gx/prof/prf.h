@@ -36,6 +36,7 @@ static inline u64 gx_prf_clk()
 //host clocks in the backend's draw (gx_tri_flush) , the xf's time leaves them out
 extern u64 gx_prf_be_clk;
 //cp : a draw done , ntri triangles out of the xf , clk : xf_draw's host clocks
+//(a draw in pieces , xf_piece .. : the backend's are in it)
 void gx_prf_draw(u32 prim, u32 vat, u32 nvtx, u32 vsz, u32 ntri, u64 clk);
 //cp : an op bp write (BP_COPY , BP_PRELOAD , BP_TLUT_LOAD , BP_TEX_INVAL , BP_DRAW_DONE , BP_TOKEN , BP_TOKEN_INT)
 //before the backend runs it
