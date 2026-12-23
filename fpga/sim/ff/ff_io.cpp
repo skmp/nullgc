@@ -1,6 +1,7 @@
 //crl_ff's io and memory (ff_io.h)
 #include "ff_io.h"
 #include <sys/mman.h>
+#include "../win_sim.h"
 
 const char* ff_who = "ff_sim";
 tb_ddr3* ff_d;
@@ -205,8 +206,7 @@ void ff_reset(bool all, u32 n)
 //the ARM's io . guest ram's window as core_io.cpp's : a second buffer (the ddr3's) that isn't coherent w/ the first
 struct ffio : clipper_io
 {
-	u8 *g_lo = 0, *g_uc = 0, *ar = 0;
-	u64 g_n = 0;
+	u8* ar = 0;
 	u32 rd(u32 r) override
 	{
 		return access(false, r, 0);
@@ -269,20 +269,15 @@ struct ffio : clipper_io
 		}
 		memcpy(uc, lo, n);
 		ff_d->ext_set((u8*)uc, pa, n);
-		g_lo = lo, g_uc = (u8*)uc, g_n = n;
-		return g_uc;
+		win.set(lo, (u8*)uc, n);
+		return (u8*)uc;
 	}
 	bool cm(const mem_wc_range* r, u32 n) override
 	{
 		for (u32 i = 0; i < n; i++)
 		{
-			u64 a = (r[i].va & ~31ull) - (uintptr_t)g_lo, e = ((r[i].va + r[i].len + 31) & ~31ull) - (uintptr_t)g_lo;
-			if (!g_lo || e > g_n || a >= e)
+			if (!win.cm(r[i]))
 				return false;
-			if (r[i].op == MEM_WC_INV)
-				memcpy(g_lo + a, g_uc + a, e - a);
-			else
-				memcpy(g_uc + a, g_lo + a, e - a);
 		}
 		return true;
 	}

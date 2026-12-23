@@ -1,6 +1,7 @@
 //the verilated crl_core's io (core_io.h) : out of core_tb.cpp , the same clocks
 #include "core_io.h"
 #include <sys/mman.h>
+#include "../win_sim.h"
 
 Vcrl_core* core_v;
 tb<Vcrl_core>* core_t;
@@ -142,8 +143,7 @@ struct sim_io : clipper_io
 	}
 	//nullGC's window mode as the board's , non coherent as it is : guest ram (lo) stays the cached view , the model's
 	//ddr3 is a second buffer (the write combining view , what the core sees) ; only the maintenance moves bytes in
-	//between , whole 32 byte lines : clean / flush cached -> ddr3 , inv ddr3 -> cached (a flush's inv drops lines that
-	//are the same then)
+	//between , whole 32 byte lines (win_sim.h)
 	u8* gram(u8* lo, u32 pa, u32 n, char* why, u32 nwhy) override
 	{
 		void* uc = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -154,9 +154,7 @@ struct sim_io : clipper_io
 		}
 		memcpy(uc, lo, n);
 		core_d->ext_set((u8*)uc, pa, n);
-		g_lo = lo;
-		g_uc = (u8*)uc;
-		g_n = n;
+		win.set(lo, (u8*)uc, n);
 		return (u8*)uc;
 	}
 	bool cm(const mem_wc_range* r, u32 n) override
@@ -164,23 +162,15 @@ struct sim_io : clipper_io
 		n_cm++;
 		for (u32 i = 0; i < n; i++)
 		{
-			u64 a = (r[i].va & ~31ull) - (uintptr_t)g_lo, e = ((r[i].va + r[i].len + 31) & ~31ull) - (uintptr_t)g_lo;
-			if (!g_lo || e > g_n || a >= e)
+			if (!win.cm(r[i]))
 			{
 				fprintf(stderr, "%s: cm : va %llx + %u outside guest ram\n", core_who, (unsigned long long)r[i].va, r[i].len);
 				return false;
 			}
-			if (r[i].op == MEM_WC_INV)
-				memcpy(g_lo + a, g_uc + a, e - a);
-			else
-				memcpy(g_uc + a, g_lo + a, e - a);
-			n_cml += (e - a) >> 5;
 		}
 		return true;
 	}
-	u8 *g_lo = 0, *g_uc = 0;
-	u64 g_n = 0;
-	u64 n_cm = 0, n_cml = 0;
+	u64 n_cm = 0;
 };
 static sim_io sio;
 

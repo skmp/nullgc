@@ -247,12 +247,12 @@ static void t_disc()
 	CHECK(g_r32((BOOT_STUB_DATA & 0x01FFFFFF) + BSD_ENTRY) == BOOT_APPLOADER + 8);
 	CHECK(gc_ctx()->spr[528] == 0x80001FFF && gc_ctx()->spr[539] == 0x0000002A);
 
-	//runner encodings vs the assembler (stwu r0,-32(r1) , cmpwi r3,0 , beq done , srwi , clrrwi , bne wait)
-	u32 code[64];
-	CHECK(boot_stub_build(code, 64) == 62);
-	CHECK(code[3] == 0x9401FFE0 && code[24] == 0x2C030000 && code[25] == 0x41820078);
+	//runner encodings vs the assembler (stwu r0,-32(r1) , cmpwi r3,0 , beq done , srwi , clrrwi , bne wait , beq inv , dcbi 0,r5)
+	u32 code[80];
+	CHECK(boot_stub_build(code, 80) == 70);
+	CHECK(code[3] == 0x9401FFE0 && code[24] == 0x2C030000 && code[25] == 0x41820098);
 	CHECK(code[32] == 0x54840034 && code[34] == 0x3CE0A800 && code[36] == 0x54C6F0BE);
-	CHECK(code[45] == 0x4082FFF8 && code[61] == 0x4E800020);
+	CHECK(code[45] == 0x4082FFF8 && code[51] == 0x41820010 && code[57] == 0x7C002BAC && code[69] == 0x4E800020);
 	CHECK(boot_stub_build(code, 8) == 0);
 
 	//eject : cover open again
