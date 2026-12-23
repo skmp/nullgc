@@ -91,7 +91,8 @@ static void e_gp(ectx& E, u32 id, u32 sz, bool st)
 	a_ldr(c, A32_IP, A32_BASE, fill);
 	a_add(c, A32_IP, A32_IP, a_imm(sz));
 	a_str(c, A32_IP, A32_BASE, fill);
-	a_cmp(c, A32_IP, a_imm(GP_BURST));
+	a_ldr(c, A_LR, A32_BASE, CTX_OFS(gp_lim));
+	a_cmp(c, A32_IP, a_reg(A_LR));
 	e_cold_br(E, cb, AC_CS);
 	E.cold[cb].back = c.len;
 	if (st)
@@ -238,7 +239,8 @@ static bool e_opt(ectx& E, u32 id)
 		a_ldr(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
 		a_add(c, A32_IP, A32_IP, a_imm(f.aux[id]));
 		a_str(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
-		a_cmp(c, A32_IP, a_imm(GP_BURST));
+		a_ldr(c, A_LR, A32_BASE, CTX_OFS(gp_lim));
+		a_cmp(c, A32_IP, a_reg(A_LR));
 		e_cold_br(E, cb, AC_CS);
 		E.cold[cb].back = c.len;
 		return true;

@@ -741,6 +741,7 @@ void l2_dma_trigger()
 //w/o gathering the partial burst is the pi's and stays
 void wpar_write(u32 v)
 {
+	gp_settle();
 	if (gp_gather_on())
 		gc_ctx()->gp_fill = 0;
 	WPAR = v & WPAR_GB_ADDR;

@@ -62,7 +62,8 @@ struct gx_shared
 	u32 park;//cpu asks the consumer to stop at a command boundary
 	u32 stop;//consumer thread exit
 	u32 kick;//+1 at every unpark , ends the consumer's idle spin (the config may let it run , dist unmoved)
-	u32 rsvd0[11];
+	u32 quiet;//the cpu's alone : gx_poll saw the consumer idle w/ nothing it could run (gx_fifo.cpp)
+	u32 rsvd0[10];
 
 	u32 rptr;//cp read (fetch) pointer , the consumer publishes it (release) , 32 byte lines
 	u32 xrd;//where the consumer executes (<= rptr , a command fetched but not all there yet in between)
@@ -142,10 +143,9 @@ struct gc_context
 	//write gather pipe , fill + buffer stored like ram (byte reversed on le) so a burst is one memcpy
 	u32 gp_fill;
 	u32 gp_bursts;
-	//full bursts that may go to ram w/o the pi / cp hearing of each (gpipe.h gp_arm , relaxed gx sync) : how many are left ,
-	//how many there were , the ram address of the next
-	u32 gp_credit;
-	u32 gp_armed;
+	//gp_fill here or past it : gp_burst . GP_BURST , or in the ring (gpipe.h , relaxed gx sync) , then gp_wptr is the ram
+	//address of the first byte the pi / cp haven't heard of
+	u32 gp_lim;
 	u32 gp_wptr;
 	u8 gp_buf[GP_BUF_SIZE];
 
@@ -223,5 +223,6 @@ CTX_REACH(dec_base, 0, 4095);
 static_assert(offsetof(gc_context, scyc) % 8 == 0 && offsetof(gc_context, snext) % 8 == 0, "sched u64s aligned");
 static_assert(offsetof(gc_context, tb_ofs) % 8 == 0 && offsetof(gc_context, dec_tick) % 8 == 0, "tb u64s aligned");
 CTX_REACH(gp_fill, 0, 4095);
+CTX_REACH(gp_lim, 0, 4095);
 CTX_REACH(gp_wptr, 0, 4095);
 CTX_REACH(gp_buf, GP_BUF_SIZE - 8, 4095);

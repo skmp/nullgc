@@ -3,7 +3,8 @@
 //threaded : the cpu waits for the consumer at every point it can observe it (pe/cp/pi reads , interrupt
 //checks , vi fields , efb access) , the gx takes no emulated time . which commands raise or write ram is only
 //known once they ran , so the waits stay (skipping one would need the cpu to parse the stream) ; they are
-//made cheap instead : both sides spin a while (spin_us) before the condvars , wake ups only for a waiter
+//made cheap instead : both sides spin a while (spin_us) before the condvars , wake ups only for a waiter . A32 : they
+//only spin (NO_SLEEP)
 #include "gx.h"
 #include "gx_cp.h"
 #include "gx_fifo.h"
@@ -36,6 +37,13 @@
 //round trip 10-100 us (two wake ups) , gl2gears syncs ~500 times a field . covers the gaps between the
 //cpu's bursts and the gx's short drains , a core idles at most this long after its last work before it sleeps
 #define SPIN_US 50
+//A32 (the de10-nano : a core for each of the two threads) : neither side ever sleeps , so nothing looks for a sleeper or
+//wakes one , a burst is seen as soon as wptr moves
+#ifdef __arm__
+#define NO_SLEEP 1
+#else
+#define NO_SLEEP 0
+#endif
 
 //sh.cpu_waiting
 #define CPUW_ROOM 1//gx_fifo_reserve : wake at every publish
@@ -62,7 +70,7 @@ static u32 xmoved;//bytes executed since the last publish
 static bool draw_flag;
 //cpu thread : gx_poll saw the consumer idle w/ nothing it could run , only the cpu's own writes below change that
 //(they clear it)
-static bool quiet;
+#define quiet (sh.quiet)
 //inline : bytes sent since the last drain , run in batches of INL_BATCH : every place that sees the gx' state syncs
 //first (gx_poll , gx_park) , as w/ the thread
 #define INL_BATCH 2048
@@ -201,7 +209,7 @@ static void publish()
 		wm_update(d & FIFO_ADDR, wrap);
 	}
 	//idle waits are woken by the consumer loop , once
-	if (!gx_inline && ld_sc(&sh.cpu_waiting) == CPUW_ROOM)
+	if (!NO_SLEEP && !gx_inline && ld_sc(&sh.cpu_waiting) == CPUW_ROOM)
 		wake_cpu();
 }
 
@@ -409,6 +417,18 @@ static bool gx_drain()
 		} \
 	} while (0)
 
+//NO_SLEEP : until cond is false , the core offered now and then (every time w/ one cpu : spin_us 0)
+#define WAIT_WHILE(cond) \
+	do \
+	{ \
+		for (u32 i_ = 1; (cond); i_++) \
+		{ \
+			plat_cpu_relax(); \
+			if (!spin_us || !(i_ & 4095)) \
+				plat_thread_yield(); \
+		} \
+	} while (0)
+
 //gx thread
 static u32 gx_thread(void* param)
 {
@@ -417,14 +437,25 @@ static u32 gx_thread(void* param)
 	for (;;)
 	{
 		st_sc(&sh.busy, 0);
-		if (ld(&sh.cpu_waiting))
+		if (!NO_SLEEP && ld(&sh.cpu_waiting))
 			plat_cond_broadcast(cpu_cv);
 		//nothing to do : spins unlocked (the cpu can sync/park) w/o announcing sleep , so the producer
 		//doesn't ring , until dist moves or an unpark (atomics only , the config is read under the lock) .
 		//both are read before can_run looks : a burst or a park/unpark in between ends the spin at once
 		u32 d = ld_sc(&sh.wptr);
 		u32 k = ld_sc(&sh.kick);
-		if (spin_us && !ld(&sh.stop) && (ld(&sh.park) || !can_run()))
+		if (NO_SLEEP)
+		{
+			if (!ld(&sh.stop) && (ld(&sh.park) || !can_run()))
+			{
+				plat_mutex_unlock(gx_mtx);
+				WAIT_WHILE(ld(&sh.wptr) == d && ld(&sh.kick) == k && !ld(&sh.park) && !ld(&sh.stop));
+				plat_mutex_lock(gx_mtx);
+				if (!ld(&sh.stop))
+					continue;
+			}
+		}
+		else if (spin_us && !ld(&sh.stop) && (ld(&sh.park) || !can_run()))
 		{
 			plat_mutex_unlock(gx_mtx);
 			SPIN_WHILE(ld(&sh.wptr) == d && ld(&sh.kick) == k && !ld(&sh.park) && !ld(&sh.stop));
@@ -432,7 +463,7 @@ static u32 gx_thread(void* param)
 		}
 		//doorbell : sleeping is announced before the last look at wptr , the producer looks at
 		//sleeping after moving wptr (both seq_cst) , so one of them sees the other
-		for (;;)
+		while (!NO_SLEEP)
 		{
 			if (ld(&sh.stop))
 				break;
@@ -524,6 +555,14 @@ void gx_fifo_reserve()
 				break;
 			continue;
 		}
+		if (NO_SLEEP)
+		{
+			//(cpu_waiting : it publishes after every command)
+			st_sc(&sh.cpu_waiting, CPUW_ROOM);
+			WAIT_WHILE(!ring_room() && can_run());
+			st(&sh.cpu_waiting, 0);
+			continue;
+		}
 		SPIN_WHILE(!ring_room() && can_run());
 		plat_mutex_lock(gx_mtx);
 		st_sc(&sh.cpu_waiting, CPUW_ROOM);
@@ -538,11 +577,33 @@ void gx_fifo_reserve()
 }
 
 static void idle_wait();
+static bool gx_active();
+
+//relaxed : a producer at the hi watermark goes on once there are HI_ROOM bytes below it (or half of it) , not when the
+//consumer has caught up : it has work left , the two run side by side
+#define HI_ROOM 2048
+static void hi_wait()
+{
+	u32 room = sh.hiwm / 2 < HI_ROOM ? sh.hiwm / 2 : HI_ROOM, lim = sh.hiwm - room;
+#define HI_OVER() (dist_rd() + GP_BURST > lim && gx_active())
+	if (NO_SLEEP)
+	{
+		WAIT_WHILE(HI_OVER());
+		return;
+	}
+	SPIN_WHILE(HI_OVER());
+	if (HI_OVER())
+	{
+		idle_wait();
+		plat_mutex_unlock(gx_mtx);
+	}
+#undef HI_OVER
+}
 
 //after wptr moved : a sleeping consumer is woken
 static void ring_bell()
 {
-	if (!ld_sc(&sh.sleeping))
+	if (NO_SLEEP || !ld_sc(&sh.sleeping))
 		return;
 	plat_mutex_lock(gx_mtx);
 	plat_cond_signal(gx_cv);
@@ -567,6 +628,8 @@ void gx_fifo_written()
 	{
 		if (gx_inline)
 			gx_drain();
+		else if (gc_cfg.gx_relaxed)
+			hi_wait();
 		else
 		{
 			idle_wait();
@@ -614,15 +677,17 @@ u32 gx_fifo_credit(u32 max)
 	return n;
 }
 
-//n bursts at once (gp_settle) , all of them within gx_fifo_credit's n . no lost wake up : as for one burst , wptr moves
-//(seq_cst) before the look at sleeping , the consumer says it sleeps before its last look at wptr
+//n bursts at once (gp_publish ; the jit's s_gpb does the same) , all of them within gx_fifo_credit's n . dist first : the
+//consumer takes off what it fetches as soon as wptr moved , it would go below 0 for a moment (and look like an overflow)
+//no lost wake up : as for one burst , wptr moves (seq_cst) before the look at sleeping , the consumer says it sleeps before
+//its last look at wptr
 void gx_fifo_written_n(u32 n)
 {
 	quiet = false;
 	if (!(sh.cr & CP_CR_LINK))
 		return;
-	st_sc(&sh.wptr, __atomic_load_n(&sh.wptr, __ATOMIC_RELAXED) + n * GP_BURST);
 	u32 d = add_sc(&sh.dist, n * GP_BURST) + n * GP_BURST;
+	st_sc(&sh.wptr, __atomic_load_n(&sh.wptr, __ATOMIC_RELAXED) + n * GP_BURST);
 	wm_update(d & FIFO_ADDR);
 	ring_bell();
 }
@@ -670,6 +735,14 @@ static bool gx_active()
 //returns w/ the lock held
 static void idle_wait()
 {
+	while (NO_SLEEP)
+	{
+		WAIT_WHILE(gx_active());
+		plat_mutex_lock(gx_mtx);
+		if (!gx_active())
+			return;
+		plat_mutex_unlock(gx_mtx);
+	}
 	SPIN_WHILE(gx_active());
 	plat_mutex_lock(gx_mtx);
 	while (gx_active())

@@ -207,6 +207,10 @@ static void prog(cpu_if* core, const u32* w, u32 n, const u32* tab, u32 nt, u32 
 		memcpy(s.rest, gp_ptr(c, 0, s.fill), s.fill);
 	g_copy_out(s.data, pa(DATA), sizeof(s.data));
 	g_copy_out(s.fifo, FIFO, sizeof(s.fifo));
+	//(past the wptr : what isn't a full burst yet can be there already , gpipe.h)
+	u32 at = (s.wptr & PI_FIFO_ADDR) - FIFO;
+	for (u32 i = at; i < at + GP_BURST && i < FIFO_SZ; i++)
+		s.fifo[i] = 0;
 	cpu = old;
 	gc_reset(P0);
 }

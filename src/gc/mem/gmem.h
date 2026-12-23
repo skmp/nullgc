@@ -122,6 +122,7 @@ static INLINE void g_w64(u32 pa, u64 v)
 #define GMEM_PAGE_SHIFT 12
 #define GMEM_PAGES (RAM_SIZE >> GMEM_PAGE_SHIFT)
 extern u32 gmem_code_any;
+extern u32 gmem_code[GMEM_PAGES / 32];//a bit per page w/ translated code
 void gmem_dirty_pages(u32 pa, u32 len);
 static INLINE void gmem_dirty(u32 pa, u32 len)
 {

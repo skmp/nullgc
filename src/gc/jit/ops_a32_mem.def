@@ -13,14 +13,14 @@ HA(fst16,   "unk unk >",        OF_SIDE,                    "r r > ! r12",      
 HA(fst32,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR | HF_MEM, 8)
 //the gather pipe inline (gpipe.h gp_append) : gst* a store whose site hit the pipe before (HINT_GP) : ea == 0xCC008000
 //(else a tail : s_evall w/ time , the store's eval on the saved registers) , gpw* the gp_w* ops (the ea is known) .
-//the bytes at gp_buf (fill < GP_BURST before , they fit) , gp_fill += n , a full burst : the other tail (s_gpb ,
+//the bytes at gp_buf's fill (or in the ring , gpipe.h) , gp_fill += n , at gp_lim : the other tail (s_gpb ,
 //rt_c_gpburst , only what C may clobber is saved)
-HA(gst8,    "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_WF | HF_ECLOB | HF_MEM, 80)
-HA(gst16,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_WF | HF_ECLOB | HF_MEM, 80)
-HA(gst32,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_WF | HF_ECLOB | HF_MEM, 80)
-HA(gpw8,    "unk >",            OF_SIDE,                    "r > ! r12",                HF_WF | HF_ECLOB | HF_MEM, 56)
-HA(gpw16,   "unk >",            OF_SIDE,                    "r > ! r12",                HF_WF | HF_ECLOB | HF_MEM, 56)
-HA(gpw32,   "unk >",            OF_SIDE,                    "r > ! r12",                HF_WF | HF_ECLOB | HF_MEM, 56)
+HA(gst8,    "unk unk >",        OF_SIDE,                    "r r > ! r12 lr",           HF_WF | HF_ECLOB | HF_MEM, 84)
+HA(gst16,   "unk unk >",        OF_SIDE,                    "r r > ! r12 lr",           HF_WF | HF_ECLOB | HF_MEM, 84)
+HA(gst32,   "unk unk >",        OF_SIDE,                    "r r > ! r12 lr",           HF_WF | HF_ECLOB | HF_MEM, 84)
+HA(gpw8,    "unk >",            OF_SIDE,                    "r > ! r12 lr",             HF_WF | HF_ECLOB | HF_MEM, 60)
+HA(gpw16,   "unk >",            OF_SIDE,                    "r > ! r12 lr",             HF_WF | HF_ECLOB | HF_MEM, 60)
+HA(gpw32,   "unk >",            OF_SIDE,                    "r > ! r12 lr",             HF_WF | HF_ECLOB | HF_MEM, 60)
 //---- a32_mem ---- (a32_opt_mem.cpp)
 //accesses off one base share a host pointer : hptr = r11 - (a & window) , h* the access at hptr + (4-N) - d , one insn .
 //aux of h* : pool { d << 32 | go << 48 | the M node's aux } (HMA_*) , a site as fld* , the ea comes back from the pointer
@@ -46,5 +46,5 @@ HA(gpp8,    "unk unk >",        OF_SIDE,                    "r r >",            
 HA(gpp16,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR | HF_MEM, 8)
 HA(gpp32,   "unk unk >",        OF_SIDE,                    "r r >",                    HF_MEM,      4)
 HA(gppf32,  "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR | HF_MEM, 8)
-HA(gpclose, ">",                OF_SIDE,                    "> ! r12",                  HF_WF | HF_MEM,  20)
+HA(gpclose, ">",                OF_SIDE,                    "> ! r12 lr",               HF_WF | HF_MEM, 24)
 HA(al4g,    "unk >",            OF_SIDE,                    "r >",                      HF_WF,  8)

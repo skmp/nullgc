@@ -4,6 +4,7 @@
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gc.h"
+#include "gc/mem/gpipe.h"
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/mem/mem.h"
@@ -477,7 +478,7 @@ static void t_relaxed(u32 seed)
 				break;
 			}
 		}
-		while (gc_ctx()->gp_fill)
+		while (gp_part(gc_ctx()))
 			gxt_u8(GXC_NOP);
 		gx_poll_irq();
 		//no sync : it gets there on its own
@@ -603,7 +604,7 @@ static void t_wm_lag(bool inl)
 	for (u32 i = 0; i < 64; i++)
 	{
 		gxt_bp(BP_TEX_INVAL, 0);
-		while (gc_ctx()->gp_fill)
+		while (gp_part(gc_ctx()))
 			gxt_u8(GXC_NOP);
 	}
 	gxt_flush();
@@ -1042,13 +1043,13 @@ static void t_peek_flush(bool inl)
 	for (u32 i = 0; i < 9; i++)
 		gxt_f32(v[i]);
 	//to the burst edge , no gx_sync
-	while (gc_ctx()->gp_fill)
+	while (gp_part(gc_ctx()))
 		gxt_u8(GXC_NOP);
 	CHECK_EQ(ReadMem32(0xC8000000 | 10 << 2 | 10 << 12), 1);
 	gxt_draw(GX_PRIM_TRIS, 0, 3);
 	for (u32 i = 0; i < 9; i++)
 		gxt_f32(v[i]);
-	while (gc_ctx()->gp_fill)
+	while (gp_part(gc_ctx()))
 		gxt_u8(GXC_NOP);
 	WriteMem32(0xC8000000, 100);
 	CHECK_EQ(seen_tris, 100);
