@@ -261,7 +261,7 @@ module crl_tsp_att #(
   // ------------------------------------------------------------------------------------------------ queue
   logic sq_v, sq_pop;
   sq_t  sq;
-  crl_tsp_att_mfifo #(.W($bits(sq_t)), .LG(LG_SQ)) sqf (
+  crl_tsp_att_mfifo #(.W($bits(sq_t)), .LG(LG_SQ), .ML(1'b1)) sqf (
     .clk, .rst, .push(acc),
     .d({ls.prim, ls.r, ls.mask, ls.pez, ls.eot, ls.lastp, ls.fm, ls.slot, ls.tile, ls.empty, lc,
         ls.empty ? 16'd0 : quads(ls.mask) & (quads(ls.mask) - 16'd1), ls.empty ? 4'd0 : ctz16(quads(ls.mask))}),

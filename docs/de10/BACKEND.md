@@ -25,7 +25,9 @@ says what was built, where it differs from the design, and how it is tested.
 | `--clipper-io hw` | The board: `/dev/mem` (or `/dev/mem_wc` for the DDR3 window), the default on arm. Refused when `/proc/iomem`'s System RAM reaches into 0x30000000-0x35FFFFFF (a PC, a MiSTer w/o the reservation): nothing is mapped. Then, before the LW bridge is touched (a read w/ no slave behind it can stall the bus), `clipper_hw_ready` reads only the device tree and the HPS's own registers: a Cyclone V SoC, the FPGA in user mode, FPGA manager gpi 0 (a MiSTer core, menu.rbf included, drives its id there; clipper drives 0), lwhps2fpga out of reset, the core released (gpo 31:30 = 10). Exit 2 when any of that fails, it can't open, or the core's ID isn't NGX1 |
 | `--clipper-io sim` | `nullGC_clipsim` only: the Verilated core. It runs only while the backend waits on it (a register access, STATUS.IDLE) |
 | `--clipper-io tape:file` | No core: the command stream as a golden vector file (8 word header, a zero INIT, MEM / SEGINFO / DDR / CMD, END), readable by `gold_read`, runnable by `core_sim` |
-| `--clipper-mhz f` | The core's clock, for the board io's timeouts (default 75) |
+| `--clipper-mhz f` | The core's clock, for the board io's timeouts and the stats (default: the board's CLK_KHZ of the clock running, BOARD_REV 2; else 75): an override |
+| `--clipper-clock base\|oc` | The core clock the board runs (CLK, `docs/fpga/BOARD.md` 9.4; default base). oc: the PLL's overclock, not timing closed. The switch resets crl_core, so it is done at open, before the start registers. A bitstream w/o the switch (BOARD_REV 1): a line, the clock as it is |
+| `--stats-band` | The VI's stats band (VI_BAND, 640 x 30 over the output's top 60 lines): speed % of the field rate, VI fields / s, XFB copies / s, core busy % (PERF 0 against the clock), the ARM's longest wait on the core (idle, ring room) and the most core busy time in a field (ms), the clock, the cpu core; drawn by the ARM (`cb_stats.cpp`, nullGC's own 5x7 font) once a second, uploaded to 0x30080000 |
 
 Off arm, no `--clipper-io`: init fails with a line that names the choices (exit 2).
 

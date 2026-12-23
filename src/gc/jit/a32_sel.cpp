@@ -1191,7 +1191,7 @@ static bool spr_ofs(u32 n, s32* ofs)
 	s64 d = (s64)((u8*)spr_ref(n) - mem_base);
 	if (d < GC_CTX_OFS || d + 4 > GC_CTX_OFS + (s64)sizeof(gc_context))
 		return false;
-	*ofs = (s32)d;
+	*ofs = a32_cofs((s32)d);
 	return true;
 }
 static bool sel_ldspr(sctx& S, u32 id, const irn& n)

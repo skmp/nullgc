@@ -18,6 +18,19 @@ foreach(c "640_f0|640:480:0:0|200:200|30" "640_f1|640:480:1:0|200:200|30" "320_f
 	add_test(NAME board_vi_${n} COMMAND board_sim --vi ${vi} --lat ${lat} --wait ${wt} --seed 3)
 endforeach()
 add_test(NAME board_aud COMMAND board_sim --aud 2200)
+#the stats band (VI_BAND , VI_CTRL bit 2) : above a 480 line xfb (lines 0-59 free) , over a 576 line one (cropped ,
+#the band on top) , w/ line double and GUEST_FWD 1
+add_test(NAME board_vi_band COMMAND board_sim --vi 640:480:0:0 --band --lat 200:200 --wait 30 --seed 8)
+add_test(NAME board_vi_band_crop COMMAND board_sim --vi 338:576:0:0:1024 --band --lat 40:80 --seed 9)
+add_test(NAME board_vi_band_dbl COMMAND board_sim --vi 320:240:1:1 --band --lat 100:200 --wait 30 --seed 10)
+#the first xfb line under the band odd (the band's buffers flipped) , and shown on line 60 only (its next line's request
+#waits for the band's reads)
+add_test(NAME board_vi_band_odd COMMAND board_sim --vi 640:486:0:0 --band --lat 40:80 --seed 8)
+add_test(NAME board_vi_band_late COMMAND board_sim --vi 640:487:0:0 --band --lat 200:200 --wait 30 --seed 5)
+add_test(NAME board_vi_band_odd_dbl COMMAND board_sim --vi 320:262:1:1 --band --lat 100:200 --wait 30 --seed 11)
+set_tests_properties(board_vi_band board_vi_band_crop board_vi_band_dbl board_vi_band_odd board_vi_band_late
+	board_vi_band_odd_dbl PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 set_tests_properties(board_lw board_lw_nostall board_irq board_vi_640_f0 board_vi_640_f1 board_vi_320_f0_dbl
 	board_vi_320_f1 board_vi_f1_dbl board_vi_f0_crop board_aud PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
 	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
@@ -29,7 +42,8 @@ add_test(NAME board_xr COMMAND board_xr --lw --irq --vi 320:240:0:1 --aud 300 --
 set_tests_properties(board_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 #crl_de10 (quartus only) against the stub atoms
 add_test(NAME de10_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} -GCORE_STUB=1 --top-module crl_de10
-	board/stub/crl_de10_stub.sv board/crl_board_rsync.sv board/crl_de10_term.sv board/crl_de10_adv.sv ${BOARD_RTL}
+	board/stub/crl_de10_stub.sv board/crl_board_rsync.sv board/crl_de10_term.sv board/crl_de10_adv.sv
+	board/crl_de10_csw.sv ${BOARD_RTL}
 	board/crl_de10.sv WORKING_DIRECTORY ${CRL_RTL})
 set_tests_properties(de10_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120)
 #the underrun : DDR3 latency 40 us , VI_STATUS bit 16 must be set , and cleared by a read
@@ -66,6 +80,13 @@ add_test(NAME de10_term COMMAND term_sim --iters 300000 --stall 30)
 set_tests_properties(de10_term PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
 add_test(NAME de10_term_nostall COMMAND term_sim --iters 100000 --stall 0 --seed 7)
 set_tests_properties(de10_term_nostall PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
+#the core clock's switch sequencer against a model of the clock control block (clkselect + clkena) and the
+#terminator's quiet bit
+crl_bench(csw_sim TOP crl_de10_csw RTL board/crl_de10_csw.sv SRCS csw_tb.cpp)
+add_test(NAME de10_csw COMMAND csw_sim --iters 300)
+add_test(NAME de10_csw_s2 COMMAND csw_sim --iters 300 --seed 2)
+set_tests_properties(de10_csw de10_csw_s2 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "csw_sim: .* : 0 failures")
 crl_bench(adv_sim TOP crl_de10_adv RTL board/crl_de10_adv.sv SRCS adv_tb.cpp)
 add_test(NAME de10_adv COMMAND adv_sim)
 set_tests_properties(de10_adv PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "adv_sim: .* : 0 failures")

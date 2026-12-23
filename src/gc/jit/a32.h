@@ -27,6 +27,23 @@
 //  + nir_fail if it can't . NGC_JIT_DUMP=a32_emit prints the body's host code (jit_dis)
 #include "jit.h"
 #include "a32_regs.h"
+#include "gc/gc_context.h"
+
+//the target's context offsets : armv7 is le , the context at base+4 (GC_CTX_OFS) , fpr_pair ps1 then ps0 . select /
+//emit take a host offset from mem_base (slot_inf , CTX_OFS , spr_ref) through a32_cofs , so the bytes are the same on
+//any build host (the tests check them on every one ; a be host has the context below base , ps0 first) . the struct
+//itself has no host dependent layout up to spr[] (no pointers , the u64s alignas(8))
+#define A32_CTX_OFS 4
+static_assert(HOST_BIG_ENDIAN || GC_CTX_OFS == A32_CTX_OFS, "the le context is at base+4");
+static INLINE constexpr s32 a32_cofs(s32 ofs)
+{
+	s32 r = ofs - GC_CTX_OFS;
+#if HOST_BIG_ENDIAN
+	if (r >= 0 && r < (s32)(offsetof(gc_context, fpr) + sizeof(fpr_pair) * 32))
+		r ^= 8;
+#endif
+	return A32_CTX_OFS + r;
+}
 
 extern const jit_pass P_a32_legal;
 extern const jit_pass P_a32_sel;

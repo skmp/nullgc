@@ -10,8 +10,10 @@
 // guest_top, guest_fwd and the raster's frame width (crl_board_vi's w_frm, quasi-static, so the fetch and the window
 // agree); the line's offset is the stride added once a line, a clock each, from the last line fetched (requests come
 // in order; a line that never came, after an underrun, is stepped over, not lost). A request that comes while a line
-// is fetched waits (the newest one; the buffer is the line's parity). Also the VI's status crossings: the raster's
+// is fetched waits (the newest one; the buffer is the request's, req_buf). Also the VI's status crossings: the raster's
 // line (stability filter) and the underrun toggle.
+// A band request (req_band, crl_board_vi's stats band) fetches its line at band + line * 1280 phys, 80 beats forward
+// (no guest translation, no stride stepping: the XFB's offset is left as it was), done w/ done_band.
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the fetch FSM, the toggle crossings).
 module crl_board_vif (
   input  logic         clk,
@@ -20,8 +22,11 @@ module crl_board_vif (
   input  logic         req_t,
   input  logic [9:0]   req_line,
   input  logic         req_first,
+  input  logic         req_band,
+  input  logic         req_buf,
   output logic         done_t,
   output logic [9:0]   done_line,
+  output logic         done_band,
   input  logic         urun_t,
   input  logic [10:0]  line_h,
   output logic         urun,     // a pulse: an underrun
@@ -32,6 +37,7 @@ module crl_board_vif (
   input  logic [9:0]   w,        // crl_board_vi's w_frm
   input  logic [31:0]  guest_top,
   input  logic         guest_fwd,
+  input  logic [31:0]  band,
   // master 0
   output logic         vi_rd,
   output logic [31:0]  vi_a,
@@ -48,7 +54,7 @@ module crl_board_vif (
   st_t st;
 
   // crossings
-  logic       r1, r2, r3, u1, u2, u3, pend, pf;
+  logic       r1, r2, r3, u1, u2, u3, pend, pf, pb, pk;
   logic [9:0] pl;
   logic [10:0] l1, l2, l3;
   assign urun = u2 ^ u3;
@@ -59,7 +65,9 @@ module crl_board_vif (
     if (l2 == l3) line <= l3;
     if (r2 ^ r3) begin
       pl <= req_line;
-      pf <= req_first || pf && pend && st != S_IDLE;
+      pb <= req_band;
+      pk <= req_buf;
+      if (!req_band) pf <= req_first || pf && pend && st != S_IDLE;
     end
     if (rst) begin
       {r1, r2, r3, u1, u2, u3} <= '0;
@@ -76,7 +84,7 @@ module crl_board_vif (
   logic [31:0] xf, gt, off, pa, t, wa;
   logic [15:0] sf;
   logic [9:0]  wf, cl, tl;
-  logic        fwd, bf;
+  logic        fwd, bf, tb, lf;
   logic [5:0]  nl;
   logic [6:0]  nb1, left, j;
   logic [8:0]  r4k;
@@ -91,9 +99,10 @@ module crl_board_vif (
     case (st)
       S_IDLE:
         if (pend) begin
-          bf <= pl[0];
+          bf <= pk;
           tl <= pl;
-          if (pf) begin
+          tb <= pb;
+          if (pf && !pb) begin
             off <= '0;
             cl <= '0;
             xf <= {xfb[31:5], 5'b0};
@@ -104,20 +113,21 @@ module crl_board_vif (
           end
         end
       S_ADV:
-        if (cl != tl) begin
+        if (!tb && cl != tl) begin
           off <= off + 32'(sf);
           cl <= cl + 1'b1;
         end
       S_A0: begin
-        pa <= xf + off;
-        nl <= 6'((wf + 10'd15) >> 4);
+        pa <= tb ? {12'd0, tl, 10'd0} + {14'd0, tl, 8'd0} : xf + off;
+        nl <= tb ? 6'd40 : 6'((wf + 10'd15) >> 4);
+        lf <= tb || fwd;
       end
       S_A1: begin
-        t <= fwd ? gt + pa : gt - pa;
+        t <= tb ? {band[31:5], 5'b0} + pa : fwd ? gt + pa : gt - pa;
         nb1 <= {nl, 1'b0} - 1'b1;
         left <= {nl, 1'b0};
       end
-      S_A2: wa <= fwd ? t : t - {21'b0, nl, 5'b0};
+      S_A2: wa <= lf ? t : t - {21'b0, nl, 5'b0};
       S_B0: begin
         vi_a <= {wa[31:4], 4'b0};
         vi_n <= 8'(n);
@@ -129,8 +139,8 @@ module crl_board_vif (
         end
       default: ;
     endcase
-    lb_wa <= {bf, fwd ? j : nb1 - j};
-    for (int i = 0; i < 16; i++) lb_wd[8 * i +: 8] <= fwd ? vi_d[8 * i +: 8] : vi_d[8 * (15 - i) +: 8];
+    lb_wa <= {bf, lf ? j : nb1 - j};
+    for (int i = 0; i < 16; i++) lb_wd[8 * i +: 8] <= lf ? vi_d[8 * i +: 8] : vi_d[8 * (15 - i) +: 8];
   end
 
   always_ff @(posedge clk) begin
@@ -143,13 +153,14 @@ module crl_board_vif (
       lb_we <= vi_rv;
       case (st)
         S_IDLE: if (pend) st <= S_ADV;
-        S_ADV: if (cl == tl) st <= S_A0;
+        S_ADV: if (tb || cl == tl) st <= S_A0;
         S_A0: st <= S_A1;
         S_A1: st <= S_A2;
         S_A2:
           if (nl == 6'd0) begin
             done_t <= !done_t;
             done_line <= tl;
+            done_band <= tb;
             st <= S_IDLE;
           end else st <= S_B0;
         S_B0: begin
@@ -165,6 +176,7 @@ module crl_board_vif (
           if (vi_rv && j == nb1) begin
             done_t <= !done_t;
             done_line <= tl;
+            done_band <= tb;
             st <= S_IDLE;
           end
       endcase

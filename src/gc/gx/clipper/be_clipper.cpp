@@ -20,6 +20,7 @@
 //EFB_RESET , owned lines and the shadow forgotten , gx_be_failed , and on ; never a hang . one mutex around the io (the
 //gx thread , peek/poke on the cpu thread , the vi hook on the emulation thread)
 #include "clipper.h"
+#include "cb_stats.h"
 #include "crl_enc.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/gx_cp.h"
@@ -86,9 +87,27 @@ struct cb_io
 	{
 		return true;
 	}
+	//the stats band : PERF 0 , the band's pixels into VI_BAND (shown from then on) , the core clock
+	virtual u32 perf0()
+	{
+		return 0;
+	}
+	virtual void band(const u8*)
+	{
+	}
+	virtual f64 clk_mhz()
+	{
+		return 0;
+	}
+	virtual bool clk_oc()
+	{
+		return false;
+	}
 };
 
 static void lost();
+//the stats band (--stats-band) : the arm's longest wait on the core (idle , ring room) in this second , ns
+static u64 st_wmax;
 
 //---------------------------------------------------------------- tape : a golden vector file , no core
 struct tape_io : cb_io
@@ -196,6 +215,9 @@ struct drv_io : cb_io
 {
 	clipper_drv d;
 	bool dead = false;
+	f64 mhz = 75;
+	bool oc = false;
+	u32 vc = 0, bnd = 0;//VI_CTRL's scan out bits , the band's
 	clipper_io* c()
 	{
 		return d.io;
@@ -264,7 +286,10 @@ struct drv_io : cb_io
 	{
 		if (dead)
 			return;
+		u64 t = gc_cfg.stats_band ? clipper_ns() : 0;
 		clipper_ring_cmd(&d, w, n);
+		if (t && clipper_ns() - t > st_wmax)
+			st_wmax = clipper_ns() - t;
 		check();
 	}
 	bool busy() override
@@ -275,7 +300,10 @@ struct drv_io : cb_io
 	{
 		if (!d.pend || dead)
 			return;
+		u64 t = gc_cfg.stats_band ? clipper_ns() : 0;
 		clipper_wait_idle(&d);
+		if (t && clipper_ns() - t > st_wmax)
+			st_wmax = clipper_ns() - t;
 		check();
 	}
 	u32 aper_rd(u32 a) override
@@ -303,7 +331,8 @@ struct drv_io : cb_io
 	{
 		if (!pa)
 		{
-			c()->wr(CLIPPER_VI_CTRL, 0);
+			vc = 0;
+			c()->wr(CLIPPER_VI_CTRL, bnd);
 			return;
 		}
 		w += (pa & 31) >> 1;
@@ -313,7 +342,33 @@ struct drv_io : cb_io
 		c()->wr(CLIPPER_VI_XFB, pa);
 		c()->wr(CLIPPER_VI_SIZE, w | nl << 16);
 		c()->wr(CLIPPER_VI_STRIDE, st);
-		c()->wr(CLIPPER_VI_CTRL, 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0));
+		vc = 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0);
+		c()->wr(CLIPPER_VI_CTRL, vc | bnd);
+	}
+	u32 perf0() override
+	{
+		return dead ? 0 : c()->rd(CLIPPER_PERF(0));
+	}
+	//the band's bytes aren't the core's : written whatever is queued
+	void band(const u8* b) override
+	{
+		if (dead)
+			return;
+		c()->mwr(CLIPPER_BAND, b, CB_BAND_W * CB_BAND_H * 2);
+		if (!bnd)
+		{
+			bnd = CLIPPER_VI_CTRL_BAND;
+			c()->wr(CLIPPER_VI_BAND, CLIPPER_BAND);
+			c()->wr(CLIPPER_VI_CTRL, vc | bnd);
+		}
+	}
+	f64 clk_mhz() override
+	{
+		return mhz;
+	}
+	bool clk_oc() override
+	{
+		return oc;
 	}
 	void stop() override
 	{
@@ -360,6 +415,25 @@ static cb_io* drv_open(clipper_io* io)
 		delete r;
 		return 0;
 	}
+	//the core clock (--clipper-clock , CLK : a switch resets crl_core , before the start) , its MHz from CLK_KHZ unless
+	//--clipper-mhz
+	int cur = clipper_get_clock(&r->d);
+	if (cur >= 0 && (u32)cur != gc_cfg.clipper_clock)
+	{
+		if (!clipper_set_clock(&r->d, gc_cfg.clipper_clock))
+			printf("gx: clipper : the core clock switch never finished (CLK %08X)\n", io->rd(CLIPPER_CLK));
+		cur = clipper_get_clock(&r->d);
+	}
+	else if (cur < 0 && gc_cfg.clipper_clock)
+		printf("gx: clipper : --clipper-clock oc : no clock switch in this bitstream (BOARD_REV < 2) , as it is\n");
+	u32 k = cur >= 0 ? clipper_clock_khz(&r->d, (u32)cur) : 0;
+	r->oc = cur == 1;
+	r->mhz = gc_cfg.clipper_mhz > 0 ? gc_cfg.clipper_mhz : k ? k / 1000.0
+	                                                         : 75;
+	io->set_mhz(r->mhz);
+	if (cur >= 0)
+		printf("gx: clipper : core clock %s , %.3f MHz%s\n", r->oc ? "overclock (not timing closed)" : "base", k / 1000.0,
+		       gc_cfg.clipper_mhz > 0 ? " (--clipper-mhz : timeouts at it)" : "");
 	r->restart();
 	if (!r->dead)
 	{
@@ -609,7 +683,64 @@ static void cb_cm(const gmem_cr* r, u32 n)
 
 static const crl_sink cb_sink = { k_seginfo, k_ddr, k_cmd, 0, 0, 0 };
 
-//the board's VI : the field's xfb (a cpu drawn one uploaded , a gx copy is in the window already)
+//the stats band : a second's fields , copies , PERF 0 (busy clocks) , the most busy clocks in a field
+static struct
+{
+	u64 t0;
+	u32 fields, x0, p0, pf, fmax;
+} sb;
+
+static void stats_field(const vo_field* f)
+{
+	u64 now = plat_time_us();
+	u32 p = io->perf0();
+	f64 mhz = io->clk_mhz();
+	cb_stats s = {};
+	s.mhz = mhz;
+	s.oc = io->clk_oc();
+	s.cpu = gc_cfg.cpu_name ? gc_cfg.cpu_name : "interp";
+	static u8 b[CB_BAND_W * CB_BAND_H * 2];
+	char l0[96], l1[96];
+	//the first field : the band up w/ zeros , the second starts
+	if (!sb.t0 || now < sb.t0)
+	{
+		sb = {};
+		sb.t0 = now;
+		sb.x0 = n_xfb;
+		sb.p0 = sb.pf = p;
+		st_wmax = 0;
+		cb_stats_lines(&s, l0, l1, sizeof(l0));
+		cb_stats_band(l0, l1, b);
+		io->band(b);
+		return;
+	}
+	//PERF 0 cleared (SOFT_RESET after an error) or wrapped : the busy count from here
+	if (p < sb.pf)
+		sb.p0 = sb.pf = p;
+	sb.fields++;
+	if (p - sb.pf > sb.fmax)
+		sb.fmax = p - sb.pf;
+	sb.pf = p;
+	if (now - sb.t0 < 1000000)
+		return;
+	f64 dt = (now - sb.t0) * 1e-6;
+	s.fields = sb.fields / dt;
+	s.speed = f->rate_mhz ? s.fields * 100000.0 / f->rate_mhz : 0;
+	s.copies = (n_xfb - sb.x0) / dt;
+	s.busy = mhz > 0 ? (p - sb.p0) * 100.0 / (dt * mhz * 1e6) : 0;
+	s.wait_ms = st_wmax * 1e-6;
+	s.frame_ms = mhz > 0 ? sb.fmax / (mhz * 1000.0) : 0;
+	cb_stats_lines(&s, l0, l1, sizeof(l0));
+	cb_stats_band(l0, l1, b);
+	io->band(b);
+	sb.t0 = now;
+	sb.fields = sb.fmax = 0;
+	sb.x0 = n_xfb;
+	sb.p0 = p;
+	st_wmax = 0;
+}
+
+//the board's VI : the field's xfb (a cpu drawn one uploaded , a gx copy is in the window already) ; the stats band
 static void cb_vi(const vo_field* f)
 {
 	if (!io || !io->board())
@@ -624,6 +755,8 @@ static void cb_vi(const vo_field* f)
 		sync_range(f->xfb, f->xfb + (f->height - 1) * f->stride + f->width * 2);
 		io->vi(f->xfb, f->width, f->height, f->stride);
 	}
+	if (gc_cfg.stats_band)
+		stats_field(f);
 	plat_mutex_unlock(mx);
 }
 
@@ -742,6 +875,7 @@ static bool cb_init()
 	crl_enc_init(&cb_sink);
 	st_ok = false;
 	ep = ep_n = ow_n = n_xfb = 0;
+	sb = {};
 	bb_warn = false;
 	vo_post_hook = cb_vi;
 	return true;

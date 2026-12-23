@@ -55,7 +55,6 @@ module crl_copy_xfb
     lim    = {1'b0, guest_size[27:0]} - {17'd0, cfg.gw, 1'b0};
     h8     = {cfg.hsz, 8'd0};
     l0     = pos[18:8];
-    l1     = (l0 + 11'd1 < cfg.h) ? l0 + 11'd1 : l0;
     t      = pos[7:0];
     pn     = 20'(pos) + (cfg.fm != 2'd0 ? {10'd0, cfg.s, 1'b0} : {11'd0, cfg.s});
     okl    = $signed({1'b0, la}) <= $signed(lim);
@@ -64,6 +63,10 @@ module crl_copy_xfb
     par_ok = cfg.fm == 2'd0 || ip == cfg.fm[0];
     ls_done = xs == X_IDLE && sd;
   end
+
+  // the line after l0 , registered: pos holds a clock in X_CHK before X_GEN reads it (pos to issue was a critical
+  // path)
+  always_ff @(posedge clk) l1 <= (l0 + 11'd1 < cfg.h) ? l0 + 11'd1 : l0;
 
   // the lerp pipe: R (line buffer read, the chunk's a and b - a) -> P (products) -> O (the group)
   logic        en;

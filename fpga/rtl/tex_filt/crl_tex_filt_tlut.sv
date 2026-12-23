@@ -3,7 +3,8 @@
 // a copy (8 a copy). PORTS 2: true dual port, the write takes port A's clock (TLUT loads and sampling never overlap,
 // the cp's barrier), written as Quartus' single clock true dual port template (one address a port: A's is the write
 // address while we); Quartus should make it one M10K block a 512 x 16 (not checked: no Quartus run), yosys (simple
-// dual port M10K only) makes two.
+// dual port M10K only) makes two. The write is registered once, then a copy (two clocks later: the cp's write mux
+// and the F2SDRAM ready to the copies' 32 blocks were the 100 MHz fit's critical routes).
 module crl_tex_filt_tlut #(
   parameter int COPIES = 4,
   parameter int PORTS  = 1,
@@ -16,17 +17,35 @@ module crl_tex_filt_tlut #(
   input  logic [R*12-1:0] ra,
   output logic [R*16-1:0] rd
 );
+  logic        i_e;
+  logic [11:0] i_a;
+  logic [15:0] i_d;
+  always_ff @(posedge clk) begin
+    i_e <= we;
+    i_a <= wa;
+    i_d <= wd;
+  end
   for (genvar c = 0; c < COPIES; c++) begin : g_c
+    (* dont_merge *) logic        w_e;  // a register set a copy (quartus merged the copies' : -0.4 ns at 100 MHz)
+    (* dont_merge *) logic [11:0] w_a;
+    (* dont_merge *) logic [15:0] w_d;
+    always_ff @(posedge clk) begin
+      w_e <= i_e;
+      w_a <= i_a;
+      w_d <= i_d;
+    end
     if (PORTS == 1) begin : g_sdp
-      crl_sdp #(.W(16), .D(4096)) u_m (.clk, .we, .wa, .wd, .re(1'b1), .ra(ra[c*12 +: 12]), .rd(rd[c*16 +: 16]));
+      crl_sdp #(.W(16), .D(4096)) u_m (
+        .clk, .we(w_e), .wa(w_a), .wd(w_d), .re(1'b1), .ra(ra[c*12 +: 12]), .rd(rd[c*16 +: 16])
+      );
     end else begin : g_tdp
       logic [15:0] mem [4096];
       logic [11:0] aa;
-      assign aa = we ? wa : ra[c*24 +: 12];
+      assign aa = w_e ? w_a : ra[c*24 +: 12];
       always_ff @(posedge clk) begin
-        if (we) begin
-          mem[aa] <= wd;
-          rd[c*32 +: 16] <= wd;
+        if (w_e) begin
+          mem[aa] <= w_d;
+          rd[c*32 +: 16] <= w_d;
         end else rd[c*32 +: 16] <= mem[aa];
       end
       always_ff @(posedge clk) rd[c*32+16 +: 16] <= mem[ra[c*24+12 +: 12]];

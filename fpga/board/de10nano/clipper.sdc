@@ -1,7 +1,8 @@
 # clipper-rtl-lite on the DE10-Nano (docs/fpga/BOARD.md 9): the clocks and the crossings.
 # After polly2-rtl quartus/polly2/polly2.sdc.
 
-# the board's three 50 MHz inputs; the PLLs' outputs from them: u_pll (clk, CLK_FREQ, off FPGA_CLK2_50), u_pll_hdmi
+# the board's three 50 MHz inputs; the PLLs' outputs from them: u_pll (clk: CLK_FREQ, output 0, and CLK_OC, output 1,
+# off FPGA_CLK2_50, both through the clock control block's clkselect + clkena onto one global clock), u_pll_hdmi
 # (clk_hdmi 148.5 MHz, off FPGA_CLK1_50), u_pll_aud (clk_aud 24.576 MHz, off FPGA_CLK3_50). The ADV7513's I2C runs
 # on FPGA_CLK1_50 itself (crl_de10_adv), the loader's reset handshake on FPGA_CLK2_50.
 create_clock -name clk50_1 -period 20.0 [get_ports FPGA_CLK1_50]
@@ -10,7 +11,14 @@ create_clock -name clk50_3 -period 20.0 [get_ports FPGA_CLK3_50]
 derive_pll_clocks
 derive_clock_uncertainty
 
-set clk     [get_clocks {u_pll|*}]
+# clk is signed off at the base clock only: both PLL outputs reach every clk register through the clkselect, and
+# TimeQuest would time each (and the two against each other); the overclock is not timing closed by design (CLK
+# selects it at the owner's risk: it may glitch or hang, a reset brings the base back), so every path from or to it
+# is false and it never drives the fit's timing goals. The base's own numbers are what build.sh reports.
+set clk     [get_clocks {u_pll|general\[0\]*divclk}]
+set clk_oc  [get_clocks {u_pll|general\[1\]*divclk}]
+set_false_path -from $clk_oc
+set_false_path -to $clk_oc
 set clk_hdmi [get_clocks {u_pll_hdmi|*}]
 set clk_aud [get_clocks {u_pll_aud|*}]
 
@@ -37,6 +45,12 @@ set_min_delay -from $clk_aud -to $clk -10.0
 set_false_path -to [get_registers {*crl_board_rsync:*|s[0]}]
 # the HPS gp register into the handshake's first flop (a 2-flop synchronizer on FPGA_CLK2_50: gd1, gd2)
 set_false_path -to [get_registers {gd1[*]}]
+# the clock switch (crl_de10_csw on FPGA_CLK2_50): CLK's select and the terminator's quiet bit into its 2-flop
+# synchronizers, its busy and running select back into crl_board_lw's (cb, cc); its select and enable into the clock
+# control block are static while the clkena's gate is shut (the enable register is the clkena's own, falling edge)
+set_false_path -to [get_registers {*crl_de10_csw:*|ss[0] *crl_de10_csw:*|qs[0]}]
+set_false_path -to [get_registers {*crl_board_lw:*|cb[0] *crl_board_lw:*|cc[0]}]
+set_false_path -from [get_registers {*crl_de10_csw:*|sel *crl_de10_csw:*|ena}]
 
 # the HDMI outputs: the last register of each in its IO cell (FAST_OUTPUT_REGISTER), the pixel clock from a DDIO
 # cell (inverted clk_hdmi): the ADV7513 samples half a clk_hdmi period after the data leave, which the IO cells

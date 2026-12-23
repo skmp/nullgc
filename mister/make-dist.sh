@@ -4,7 +4,7 @@
 #env:
 #  RBF           the clipper-rtl-lite rbf (default /tmp/ngc-board-$USER/output_files/clipper.rbf ,
 #                fpga/board/de10nano/build.sh's output ; this never runs Quartus)
-#  CLIPPER_MHZ   the rbf's core clock , build.sh --clk (default 75) -> nullGC/clipper.mhz
+#  CLIPPER_MHZ   the rbf's core clock , build.sh --clk (default 100) -> nullGC/clipper.mhz
 #  MEM_WC_KO     mem_wc.ko (mister/mem_wc/build.sh : against the MiSTer kernel , MIT) , default mister/mem_wc/mem_wc.ko
 #                when it's there ; none : guest ram mirrored on the board (DE10.md 3.1)
 #  BUILD_DIR     build dir (default a temp dir , removed after)
@@ -28,7 +28,7 @@ if [ $# -ne 1 ] || [ -z "$1" ]; then
 fi
 REL=$1
 RBF=${RBF:-/tmp/ngc-board-${USER:-$(id -un)}/output_files/clipper.rbf}
-CLIPPER_MHZ=${CLIPPER_MHZ:-75}
+CLIPPER_MHZ=${CLIPPER_MHZ:-100}
 if [ -z "${MEM_WC_KO+x}" ] && [ -f "$ROOT/mister/mem_wc/mem_wc.ko" ]; then
 	MEM_WC_KO=$ROOT/mister/mem_wc/mem_wc.ko
 fi

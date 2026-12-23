@@ -184,7 +184,9 @@ static int usage()
 	                "  --frames n         stop after n frames\n"
 	                "  --fwd 0|1          guest ram byte order (GUEST_FWD , default 0)\n"
 	                "  --loop n           the vector n times (a SOFT_RESET before each)\n"
-	                "  --mhz f            the core's clock (clocks from the wall clock , timeouts ; default 75 : build.sh)\n"
+	                "  --mhz f            the core's clock (clocks from the wall clock , timeouts ; default : CLK_KHZ\n"
+	                "                     of the clock running , else 75 : build.sh)\n"
+	                "  --clock base|oc    switch the core clock first (CLK : the overclock isn't timing closed)\n"
 	                "  --max-clk n        stop after n clocks\n"
 	                "  --irq dev          /dev/uioN or /dev/polly2 : the core's interrupt (default : IRQ_STATUS polled)\n"
 	                "  --no-vi            leave the VI alone (default : each xfb copy scanned out)\n"
@@ -198,7 +200,8 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 	bool quiet = false, verbose = false, fwd = false, st = false, vi = true, fw = true;
 	u32 frames = ~0u, loops = 1;
 	u64 max_clk = ~0ull;
-	double mhz = 75;
+	double mhz = 0;
+	int clk = -1;
 	for (int i = 1; i < argc; i++)
 	{
 		if (!strcmp(argv[i], "-q"))
@@ -220,7 +223,13 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 		else if (i + 1 < argc && !strcmp(argv[i], "--loop"))
 			loops = (u32)strtoul(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--mhz"))
+		{
 			mhz = atof(argv[++i]);
+			if (mhz <= 0)
+				return usage();
+		}
+		else if (i + 1 < argc && !strcmp(argv[i], "--clock") && (!strcmp(argv[i + 1], "base") || !strcmp(argv[i + 1], "oc")))
+			clk = !strcmp(argv[++i], "oc");
 		else if (i + 1 < argc && !strcmp(argv[i], "--max-clk"))
 			max_clk = strtoull(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--irq"))
@@ -230,11 +239,11 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 		else
 			return usage();
 	}
-	if ((!path && !st) || mhz <= 0)
+	if (!path && !st)
 		return usage();
 	if (!io)
 	{
-		io = clipper_hw_open(irq, mhz);
+		io = clipper_hw_open(irq, mhz > 0 ? mhz : 75);
 		if (!io)
 			return 3;
 		sig_io = io;
@@ -255,6 +264,24 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 	r.vi = vi;
 	if (fwd)
 		r.gtop = CLIPPER_GBASE;
+	//the clock : switched if asked , its MHz from CLK_KHZ unless --mhz
+	if (clk >= 0 && !clipper_set_clock(&r, (u32)clk))
+	{
+		printf("clipper-dumpload: --clock : %s\n", clipper_get_clock(&r) < 0 ? "no clock switch in this bitstream (BOARD_REV < 2)"
+		                                                                     : "the switch never finished");
+		return 3;
+	}
+	int cur = clipper_get_clock(&r);
+	if (cur >= 0)
+	{
+		u32 k = clipper_clock_khz(&r, (u32)cur);
+		printf("clipper-dumpload: core clock %s , %.3f MHz%s\n", cur ? "overclock" : "base", k / 1000.0,
+		       mhz > 0 ? " (--mhz given : timeouts at it)" : "");
+		if (mhz <= 0 && k)
+			io->set_mhz(k / 1000.0);
+	}
+	if (mhz > 0)
+		io->set_mhz(mhz);
 	if (st)
 		return selftest(&r);
 	int rc = 0;

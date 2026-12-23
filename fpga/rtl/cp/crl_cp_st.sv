@@ -50,8 +50,9 @@ module crl_cp_st
   output logic [31:0] err_d
 );
   logic [3:0]       sv;
-  logic [3:0][22:0] hdr;
-  logic [3:0][8:0]  lst;
+  // the slot arrays unpacked: a mux (sv2v's packed index is a multiply , a DSP in quartus)
+  (* ramstyle = "logic" *) logic [22:0] hdr [4];
+  (* ramstyle = "logic" *) logic [8:0]  lst [4];
   logic [3:0][3:0]  gv;
   logic [22:0]      gpm [16]; // the slots' group pointers , {slot , group} (LUT RAM)
   logic [1:0]       pc;       // L_PLAN's / L_END's group
@@ -109,7 +110,7 @@ module crl_cp_st
   typedef enum logic [3:0] {R_IDLE, R_RES, R_ACT, R_DRAIN, L_HRQ, L_HW, L_PLAN, L_GRQ, L_HB, L_G, L_END} st_t;
   st_t         st;
   logic [1:0]  v;          // the slot being loaded
-  logic [3:0][22:0] np;    // the new header's group pointers
+  (* ramstyle = "logic" *) logic [22:0] np [4];  // the new header's group pointers
   logic [3:0]  sk_g;       // the group is skipped (the slot holds it)
   logic [1:0]  g, rg;      // group being sent , being asked
   logic [6:0]  gi;         // its word
@@ -160,14 +161,21 @@ module crl_cp_st
   assign sr_slot = st == R_DRAIN ? lr : anyh_r ? hs_r : fs_r;
   assign dr_req  = st == R_DRAIN;
 
-  // memory : the header , then each ddr group
+  // memory : the header , then each ddr group ; the addresses summed a clock ahead (sq is set in R_IDLE , 2 clocks
+  // before L_HRQ ; np in L_HW , 4 before L_GRQ)
+  logic [22:0]      hq_a;
+  logic [22:0]      gq_a [4];
+  always_ff @(posedge clk) begin
+    hq_a <= state_base[27:5] + sq[22:0];
+    for (int i = 0; i < 4; i++) gq_a[i] <= state_base[27:5] + np[i];
+  end
   always_comb begin
     rq_v = 1'b0;
-    rq_a = {state_base[27:5] + sq[22:0], 5'd0};
+    rq_a = {hq_a, 5'd0};
     rq_n = 6'd2;
     if (st == L_HRQ) rq_v = go && dq_free >= 9'd2;
     else if (st == L_GRQ) begin
-      rq_a = {state_base[27:5] + np[rg], 5'd0};
+      rq_a = {gq_a[rg], 5'd0};
       rq_n = 6'({gn[rg], 2'd0} >> 4);
       rq_v = go && !sk_g[rg] && 9'(rq_n) <= dq_free;
     end

@@ -296,7 +296,8 @@ The plan is done when every [U] in sections 5, 6 and 7 that the texture study us
 Status 2026-12-20: the bitstream fits and closes timing on all four corners at 75 MHz; `clipper-load` loaded it and
 `clipper-dumpload` ran a recorded vector on a DE10-Nano: 1463 checks, 0 mismatches, 2 frames at about 4.5 M core
 clocks a frame (owner, 2026-12-20). Everything here is the standalone top (no MiSTer framework, like polly2), on a
-DE10-Nano with the MiSTer SD card's Linux.
+DE10-Nano with the MiSTer SD card's Linux. Since 2026-12-21 the bitstream closes at 100 MHz (9.4), the overclock
+140 MHz (not signed off); that rbf has not run on a board yet.
 
 ### 9.1 Files
 
@@ -309,7 +310,9 @@ DE10-Nano with the MiSTer SD card's Linux.
 | `fpga/rtl/board/crl_de10.sv` | the top: pins, HPS atoms, PLLs (`altera_pll`, parameters after polly2's `plls/`), resets, crl_board |
 | `fpga/rtl/board/crl_de10_term.sv` | between crl_board's F2SDRAM master and the port: a reset never cuts a burst (written for this board: it replaces polly2's use of a third-party terminator, which nullGC does not carry) |
 | `fpga/rtl/board/crl_de10_adv.sv` | the ADV7513's setup over I2C, by the FPGA (9.6) |
+| `fpga/rtl/board/crl_de10_csw.sv` | the core clock's switch sequencer on the 50 MHz clock (9.4) |
 | `fpga/rtl/board/stub/crl_de10_stub.sv` | the atoms and `altera_pll` as ports only: `de10_lint` (Verilator), never Quartus |
+| `fpga/sim/board/csw_tb.cpp` | ctests `de10_csw`, `de10_csw_s2`: the sequencer against a model of the clock control block (clkselect + clkena) and the terminator's quiet bit (9.4) |
 | `fpga/sim/board/term_tb.cpp`, `adv_tb.cpp` | ctests `de10_term`, `de10_term_nostall` (random resets mid wait / mid burst against a port model that checks the protocol; four planted bugs each fail it), `de10_adv` (the I2C decoded: the table, the bus timing, a pass every 2^26 clocks) |
 
 ### 9.2 Build
@@ -317,13 +320,16 @@ DE10-Nano with the MiSTer SD card's Linux.
 Needs Quartus Prime Lite 25.1std (or any Quartus with the Cyclone V; Lite is enough) and sv2v (as
 `fpga/synth/quartus.sh`: Quartus Lite rejects some of the RTL's SystemVerilog, so it compiles sv2v's output).
 
-    fpga/board/de10nano/build.sh [--clk "75.0 MHz"] [--seed n] [-o dir]
+    fpga/board/de10nano/build.sh [--clk "100.0 MHz"] [--oc "140.0 MHz"] [--seed n] [-o dir]
 
 The default dir is `/tmp/ngc-board-$USER`; the results are `result.txt` (area, slack, fmax), `timing.txt` (each
 corner: worst setup / hold slack and TNS per clock, fmax), `paths_*.txt`, `ucp.txt` (unconstrained paths) and
 `output_files/clipper.sof` / `clipper.rbf`. About 20-25 minutes on 4 threads (the fitter is most of it).
-`--clk` sets crl_de10's `CLK_FREQ`; `derive_pll_clocks` takes the rest from the PLL, so the SDC does not change
-with it. The rbf is compressed (`quartus_cpf -c -o bitstream_compression=on`): the DE10-Nano's MSEL switches
+`--clk` sets crl_de10's `CLK_FREQ` (the base); `--oc` the overclock `CLK_OC` (default the base * 1.4, rounded to
+what one VCO makes w/ the base: build.sh searches 50 MHz * m / n in 600-1300 MHz w/ the base an exact divide and
+prints the pair, e.g. 75 -> 105 MHz from 1050 MHz / 14 and / 10, 100 -> 140 MHz from 700 MHz / 7 and / 5), and
+their kHz into `CLK_KHZ0` / `CLK_KHZ1`. `derive_pll_clocks` takes the rest from the PLL, so the SDC does not change
+with them. The rbf is compressed (`quartus_cpf -c -o bitstream_compression=on`): the DE10-Nano's MSEL switches
 ship at 01010 (FPP x32, AES or compression allowed), which takes it; `clipper-load` reads MSEL and sets the clock
 ratio to match (an uncompressed rbf loads too).
 
@@ -357,14 +363,36 @@ menu core (u-boot then also applies the FPGA-to-SDRAM port configuration, 9.6).
 
 | Clock | Source | Frequency | Domain |
 |---|---|---|---|
-| `clk` | `u_pll` off FPGA_CLK2_50 | **75 MHz** (`CLK_FREQ`) | crl_core, crl_board's logic, the LW bridge atom, the F2SDRAM port |
+| `clk` | `u_pll` off FPGA_CLK2_50 | **100 MHz** (`CLK_FREQ`), 140 MHz the overclock (9.4) | crl_core, crl_board's logic, the LW bridge atom, the F2SDRAM port |
 | `clk_hdmi` | `u_pll_hdmi` off FPGA_CLK1_50 (fractional) | 148.5 MHz | the VI raster (1080p60), the HDMI pins |
 | `clk_aud` | `u_pll_aud` off FPGA_CLK3_50 (fractional) | 24.576 MHz | I2S, the ADV7513's MCLK |
 | FPGA_CLK1_50 | the pin | 50 MHz | the ADV7513's I2C (`crl_de10_adv`) |
 | FPGA_CLK2_50 | the pin | 50 MHz | the loader's reset handshake (gp 31:30) |
 
 The core clock is the highest round PLL frequency that closed with positive setup and hold slack on all four
-corners (slow and fast models at 0 and 100 C, 1.1 V; the junction range is 0-100 C as polly2's and MiSTer's):
+corners (slow and fast models at 0 and 100 C, 1.1 V; the junction range is 0-100 C as polly2's and MiSTer's).
+**100 MHz** (2026-12-21, w/ RTL.md 9.5's work, the switch and the band; 100 / 140 MHz, seed 1; the overclock's line
+in the base's place, below, from all four corners):
+
+| Corner | `clk` setup / hold (ns) | `clk_hdmi` setup / hold | `clk_aud` setup / hold |
+|---|---|---|---|
+| slow, 100 C | 0.221 / 0.192 | 0.657 / 0.310 | 5.357 / 0.414 |
+| slow, 0 C | **0.117** / **0.093** | 0.885 / 0.290 | 5.556 / 0.424 |
+| fast, 100 C | 3.410 / 0.140 | 3.198 / 0.165 | 7.538 / 0.181 |
+| fast, 0 C | 3.649 / 0.101 | 3.440 / 0.146 | 7.782 / 0.170 |
+
+- **100 MHz** (seed 1): 33,053 ALMs (79%), 44,092 registers, 372 M10K (67%), 20 DSP blocks (18%), 145 pins, 3 PLLs,
+  0 critical warnings, 0 latches; fmax of `clk` 101.2 MHz at its slowest corner (slow, 0 C), `clk_hdmi` 173.8 MHz;
+  the minimum pulse width's worst slack 0.714 ns (both core clocks). The worst `clk` paths: tex_filt's `s0_tm` into
+  the TLUT's read address, tex_l1's queue read pointer, the cp's `ctrl` register (`crl_cp_reg`). rbf 4,145,704
+  bytes; the compile 94 minutes (the machine loaded). The first 100 MHz fit failed by 0.260 ns on the
+  TLUT copies' write registers (fed from the F2SDRAM read data through the cp's write select): the copies' registers
+  kept apart (`dont_merge`), the cp's TLUT address / data no longer waiting for the memory's ready (only the write
+  enable does) and a shared register stage ahead of the copies' (RTL.md 9.5) closed it. The overclock in the base's
+  place: setup -2.637 ns (slow 100 C) / -2.741 ns (slow 0 C), hold 0.093 ns (all four corners): 140 MHz is about
+  37% over what the model signs off.
+
+At 75 MHz, before RTL.md 9.5 (2026-12-20):
 
 | Corner | `clk` setup / hold (ns) | `clk_hdmi` setup / hold | `clk_aud` setup / hold |
 |---|---|---|---|
@@ -403,11 +431,54 @@ clock read-during-write undefined: the board's two dual clock buffers never read
 the RTL's function "don't care" notes. No critical warning, no latch (the one Quartus found, in the cp's slot LRU
 update `touch`, is fixed at the source: its variable is set before the loop; the cp and core ctests pass as before).
 
+#### The core clock switch (CLK)
+
+The core clock is two outputs of `u_pll` (one VCO): output 0 the base (`CLK_FREQ`, timing closed), output 1 the
+overclock (`CLK_OC`, about 1.4x, never timing closed). Both go into the hard clock control block of one global clock:
+`cyclonev_clkselect` (inclk 2 / 3: a clock select block takes PLL outputs there only, 0 / 1 are clock pins) then
+`cyclonev_clkena` (`ena_register_mode` "falling edge"), instantiated as atoms in `crl_de10` (as polly2 r7's
+`plls/switch` altclkctrl IP does; sv2v passes them through). The clkselect alone is not glitch free between two
+running clocks (polly2 r7 kept its soft mux for that); the clkena's enable register, clocked on the falling edge of
+the mux's output, is what makes the switch clean: the gate shuts while the clock is low, the select moves behind it,
+and the gate opens on a falling edge of the new clock. `crl_de10_csw` sequences it on FPGA_CLK2_50 (fixed), after
+polly2 r6b's `clk_switch_cnt`:
+
+1. CLK's select (crl_board_lw, on `clk`) differs from the one running: crl_core's reset asked (`rst_core`:
+   crl_core, the VI fetch and the F2SDRAM terminator; the board's registers, the audio FIFO and the bridge keep
+   theirs), held 16 clocks of 50 MHz;
+2. the terminator quiet (no command kept up, no write or read beat due; `crl_de10_term.quiet`, synchronized):
+   nothing in flight on the F2SDRAM port when its clock stops;
+3. the clkena off, 8 clocks; the clkselect flipped, 16 clocks for its output to settle behind the gate;
+4. the clkena on, 16 clocks of the new clock w/ the reset held; the reset released (`crl_board_rsync` holds it 16
+   more core clocks).
+
+About 1.3 us at 50 MHz plus the drain. CLK reads switching (bit 1) until the sequencer is idle, the running clock is
+the one asked and crl_core is out of reset. While the clock is gated a bridge access waits (the bridge is on `clk`).
+`clipper_set_clock` (clipper_drv) writes CLK, polls, moves the io's MHz to CLK_KHZ0 / 1 and writes the start
+registers again (the ring empty); `clipper-dumpload --clock base|oc` and nullGC's `--clipper-clock base|oc` (at the
+backend's open, before the start) use it. The power up state, and every board reset (the loader's handshake,
+`clipper-load --reset`, a relaunch), is the base: CLK resets to 0. LED 5 is on while the overclock runs.
+
+The F2SDRAM port and the lightweight bridge run on the switched clock, as polly2's (its r7 ran them at 130 MHz on
+this board). The SDC signs off the base only: `clk` is the PLL's output 0, and every path from or to output 1 is
+false (both outputs reach every `clk` register through the clkselect; TimeQuest would time each and the two against
+each other), so the overclock never drives the fit. build.sh's summary adds, for information only, the overclock's
+setup and hold slack signed off in the base's place (`clipper_oc.sdc`: the SDC w/ the two swapped; the slow corners,
+`paths_oc_*.txt`). The minimum pulse width checks (the hard blocks' highest clocks: the F2SDRAM port, the bridge,
+the M10Ks) take both clocks whatever the false paths, and pass.
+
+The first fit w/ the switch and the band (75 / 105 MHz, seed 1): 39,334 ALMs (94%), 52,154 registers, 418 M10K
+(76%), 30 DSP, 3 PLLs; the base closes on every corner (setup 0.091 ns at slow 0 C, hold 0.058 ns at fast 0 C; fmax
+75.5 MHz); the minimum pulse width's worst slack 0.952 ns, none violated. The overclock in the base's place: setup
+-3.566 ns (slow 100 C) / -3.719 ns (slow 0 C), the same cp path as the base's worst (`crl_cp_st` `rg` into
+`crl_cp_mm` `ca`): a 105 MHz part runs about 38% over what the model signs off at 75 MHz. Hold closes (0.116 ns, the slow corners only).
+Whether the silicon runs it is for the board test.
+
 ### 9.5 What the ARM sees
 
 - **Registers:** the lightweight HPS-to-FPGA bridge at **0xFF200000**: offsets 0x000-0x0FC crl_core's registers
-  (COMMANDS.md 2), 0x100-0x11C the board's (VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, AUDIO_DATA, VI_STATUS,
-  BOARD_REV = 1: RTL.md 6.14); the rest of the bridge's 2 MB reads 0 and ignores writes. 32-bit accesses (bursts are taken: RTL.md
+  (COMMANDS.md 2), 0x100-0x13C the board's (VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, AUDIO_DATA, VI_STATUS, CLK,
+  BOARD_REV = 2, CLK_KHZ0, CLK_KHZ1, VI_BAND: RTL.md 6.14, COMMANDS.md 2); the rest of the bridge's 2 MB reads 0 and ignores writes. 32-bit accesses (bursts are taken: RTL.md
   6.14). Map it with `/dev/mem`, `O_SYNC` (uncached).
 - **Memory:** crl_core masters the FPGA-to-SDRAM port 0 (128 bits, 16-byte word address: all of the HPS DDR3 is
   reachable) and addresses DDR3 physically, only through pointers the ARM gave it (COMMANDS.md 3). The layout
@@ -421,8 +492,14 @@ update `touch`, is fixed at the source: its variable is set before the loop; the
 - **Reset handshake:** FPGA manager `gpo` (0xFF706010) bits 31:30: 01 holds crl_core and the board in reset (the
   F2SDRAM terminator ends a burst first), 00 then 10 releases (MiSTer's convention, polly2's). Writing 0 to the
   whole register is harmless (no reset while 31:30 stay 00).
-- **LEDs** (LED[7:0]): 0 a heartbeat on `clk` (a 0.9 s period at 75 MHz: the core clock runs), 1 PLLs not locked, 2 reset,
-  3 the ADV7513 setup writing, 4 crl_core's irq.
+- **LEDs** (LED[7:0]): 0 a heartbeat on `clk` (a 0.67 s period at 100 MHz: the core clock runs), 1 PLLs not locked, 2 reset,
+  3 the ADV7513 setup writing, 4 crl_core's irq, 5 the overclock running.
+- **Stats band:** VI_BAND (phys, 32-byte aligned) and VI_CTRL bit 2: a 640 x 30 YUYV image shown over the output's
+  top 60 lines, 2x each way (x 320-1599), above a 480-line picture (which starts at line 60) and over a taller one;
+  fetched like the XFB's lines, through the same line buffers (polly2's FB_TOP band; the band's buffers flipped so its
+  last line never shares one w/ the first XFB line under it, whatever the picture's height). nullGC's `--stats-band` draws
+  it at 0x30080000 (`cb_stats.cpp`, its own 5x7 font) once a second: speed, VI fields / s, copies / s, core busy,
+  the ARM's longest wait, the most core busy time in a field, the clock, the cpu core.
 
 ### 9.6 What Linux must provide
 
@@ -445,7 +522,7 @@ update `touch`, is fixed at the source: its variable is set before the loop; the
   window mode (DE10.md 3.1) maps guest RAM's 24 MB cached (`/dev/mem_wb`) and write combining (`/dev/mem_wc`) through
   its `mem_wc.ko` and cleans / invalidates L1 and the PL310 by range where the guest's dcbst / dcbf / dcbi say;
   the mirror mode keeps the uploads and read backs.
-- **Running a test:** `clipper-dumpload` (`fpga/clipper-dumpload`), with `--mhz` set to the clock the bitstream was built for (75 by default, `build.sh --clk`): its timeouts and clock counts come from the wall clock.
+- **Running a test:** `clipper-dumpload` (`fpga/clipper-dumpload`), with `--mhz` the core clock (by default the board's `CLK_KHZ`, the running clock; 75 for a `BOARD_REV` 1 bitstream): its timeouts and clock counts come from the wall clock.
 
 ### 9.7 Open
 
@@ -454,7 +531,7 @@ update `touch`, is fixed at the source: its variable is set before the loop; the
 2. The HDMI output timing is fixed by the IO cells, not checked by TimeQuest (as polly2).
 3. `/proc/iomem` on the MiSTer kernel for the 0x30000000 range [U].
 4. A kernel driver for crl_core's level IRQ (polly2's was edge-triggered for its pulse).
-5. Timing toward 100 MHz, the M10K address-offset muxes and speed: later (owner, 2026-12-20).
+5. Timing toward 100 MHz: done (9.4, RTL.md 9.5); the 100 / 140 MHz rbf is not run on a board yet.
 
 ## References
 

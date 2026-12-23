@@ -247,7 +247,17 @@ module crl_tev #(
   logic [23:0] q_zx;
   assign q_zt = sl_zop[q_slot] != 2'd0;
   assign q_fi = q_zt && q_sm != 4'd0 ? 3'd5 : fzrep(q_zt ? q_sm : q_fm);
-  assign q_zx = q_zf[q_fi*24 +: 24];
+  always_comb begin
+    // by a case: sv2v's packed index is a multiply by 24
+    case (q_fi)
+      3'd0: q_zx = q_zf[0 +: 24];
+      3'd1: q_zx = q_zf[24 +: 24];
+      3'd2: q_zx = q_zf[48 +: 24];
+      3'd3: q_zx = q_zf[72 +: 24];
+      3'd4: q_zx = q_zf[96 +: 24];
+      default: q_zx = q_zf[120 +: 24];
+    endcase
+  end
   logic [2*QLG-1:0] h_ra;
   logic [11:0]      h_rd;
   crl_tev_lram #(.W(6), .D(QD), .NR(2)) u_qm (
