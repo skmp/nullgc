@@ -652,8 +652,10 @@ void gx_fifo_written()
 	//only the burst at end wraps (end inclusive) , dist + 32 whatever it was (FIFO_ADDR wide , wraps , measured)
 	u32 w = sh.wptr;
 	w = w == sh.end ? sh.base : (w + GP_BURST) & FIFO_ADDR;
-	st_sc(&sh.wptr, w);
+	//dist first : the consumer takes off what it fetches as soon as wptr moved , dist would go below 0 for a moment (a wrap :
+	//it looks like an overflow)
 	u32 d = add_sc(&sh.dist, GP_BURST) + GP_BURST;
+	st_sc(&sh.wptr, w);
 	wm_update(d & FIFO_ADDR);
 	if (gx_inline)
 	{

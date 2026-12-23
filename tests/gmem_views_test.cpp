@@ -121,6 +121,18 @@ static void t_views()
 	CHECK(ReadMem32(0xC0000000 | (A + 8)) == 0x33333333 && ReadMem32(0x80000000 | (A + 8)) == 0);
 	CHECK(ReadMem16(0xC0000000 | (A + 12)) == 0x4444 && ReadMem8(0xC0000000 | (A + 14)) == 0x55);
 	CHECK(ReadMem64(0xC0000000 | (A + 16)) == 0x6666666677777777ull && ReadMem32(0xC0000000 | A) == 0);
+	//code stored through 0xC : no dcbst has to follow , its page is marked as a dma's is
+	gmem_dirty_drain(0);
+	gmem_code_mark(A, 4);
+	WriteMem32(0x80000000 | (A + 4), 0x22222222);
+	CHECK(!gmem_dirty_pending());
+	WriteMem8(0xC0000000 | (A + 14), 0x55);
+	CHECK(gmem_dirty_pending() && gmem_dirty_drain(0) == 1);
+	WriteMem64(0xC0000000 | (A + 16), 0x6666666677777777ull);
+	CHECK(gmem_dirty_drain(0) == 1);
+	WriteMem32(0xC0000000 | (A + 0x1000), 0);
+	CHECK(!gmem_dirty_pending());
+	gmem_code_clear();
 	//dma : g_copy_in / g_fill write the other view , g_copy_out reads it
 	u8 b[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }, o[8];
 	g_copy_in(A + 0x40, b, 8);

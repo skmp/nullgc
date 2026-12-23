@@ -421,6 +421,26 @@ static void t_stress()
 	CHECK_EQ(gx_xf.mem[0x100 + (last % 7) * 16], last);
 }
 
+//bursts w/ the consumer right behind them , strict and relaxed : dist never goes below 0 (the consumer took a line off
+//before the burst was on it) , that wrap looked like an overflow
+static void t_ovf_race()
+{
+	for (u32 m = 0; m < 2; m++)
+	{
+		gc_cfg.gx_relaxed = m != 0;
+		gxt_mode(false, BASE, 0x10000);
+		WriteMem32(0xCC000028, 0x10000 >> 16);//hi : the whole ring , no burst gets over it
+		WriteMem16(0xCC000004, CP_SR_OVF | CP_SR_UNF);
+		for (u32 k = 0; k < 40; k++)
+		{
+			for (u32 i = 0; i < 5000 * 8; i++)
+				gxt_u32(0);
+			CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, 0);
+		}
+	}
+	gc_cfg.gx_relaxed = false;
+}
+
 //relaxed sync : bursts published in batches (gpipe.h gp_arm / gp_settle) , random observers and pauses in between ,
 //all ring sizes from the smallest that blocks up . every byte arrives once and in order (the xf words) , the pi / cp view is
 //exact at every look , a consumer that slept is woken w/o a sync (nothing but the interrupt check's gx_poll_irq)
@@ -494,6 +514,7 @@ static void t_relaxed(u32 seed)
 		CHECK_EQ(gx_stats.xf_words, words);
 		CHECK_EQ(gc_ctx()->gp_bursts, gxt_ofs() / 32);
 		CHECK_EQ(gxt_cp_dist(), 0);
+		CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, 0);
 		CHECK_EQ(gx_xf.mem[0x100], sum - (gx_stats.xf_words ? ((r >> 8) & 15) + 1 : 0));
 		(void)cmds;
 	}
@@ -1247,6 +1268,7 @@ static int gx_fifo_tests()
 	t_draw_pending();
 	t_vtx_size();
 	t_stress();
+	t_ovf_race();
 	t_watermarks();
 	t_regs();
 	t_pi_fifo();
