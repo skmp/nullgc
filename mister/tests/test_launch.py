@@ -28,6 +28,7 @@ class CommandLineTests(Sandbox):
         self.assertEqual(L.nullgc_command(self.view(), GAME, "75", 1), [
             os.path.join(n, "nullGC_headless"), "--gx-backend", "clipper",
             "--clipper-io", "hw", "--clipper-clock", "base",
+            "--gx-verts", "fast",
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
@@ -81,6 +82,24 @@ class CommandLineTests(Sandbox):
         self.assertIn("--stats-band", cmd)
         cmd = L.nullgc_command(self.view(), GAME, "75", 1)
         self.assertNotIn("--stats-band", cmd)
+
+    def test_verts_and_dsp(self):
+        cmd = L.nullgc_command(self.view(VERTS_OPT="old"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--gx-verts") + 1], "old")
+        self.assertNotIn("--dsp", cmd)
+        cmd = L.nullgc_command(self.view(DSP_OPT="fpga"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--dsp") + 1], "fpga")
+        self.assertNotIn("--dsp-rom", cmd)
+        os.makedirs(self.paths["NULLGC_DIR"], exist_ok=True)
+        for p in L.dsp_roms():
+            with open(p, "wb") as f:
+                f.write(b"x")
+        cmd = L.nullgc_command(self.view(DSP_OPT="fpga"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--dsp-rom") + 1], L.dsp_roms()[0])
+        self.assertEqual(cmd[cmd.index("--dsp-coef") + 1], L.dsp_roms()[1])
+        cmd = L.nullgc_command(self.view(DSP_OPT="fpga", GXB_OPT="null"),
+                               GAME, "75", 1)
+        self.assertNotIn("--dsp", cmd)
 
     def test_null_backend(self):
         cmd = L.nullgc_command(self.view(GXB_OPT="null", STATS_OPT="on",

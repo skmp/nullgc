@@ -94,6 +94,10 @@ def clipper_mhz_path():
     return nullgc_path("clipper.mhz")
 
 
+def dsp_roms():
+    return nullgc_path("dsp_rom.bin"), nullgc_path("dsp_coef.bin")
+
+
 def clipper_load():
     return nullgc_path("clipper-load")
 
@@ -245,6 +249,13 @@ GRAM_OPT = Option("Guest RAM", "GuestRam",
                   [("window", "Window"), ("mirror", "Mirror")], "window")
 CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
                            [("base", "Normal"), ("oc", "Overclock")], "base")
+# compact triangles : the neon code or the one before it (nullGC --gx-verts)
+VERTS_OPT = Option("Vertex Code", "GxVerts",
+                   [("fast", "Fast"), ("old", "Old")], "fast")
+# the core's audio dsp : it runs with rom images of the user's own
+# (dsp_rom.bin 8192 bytes, dsp_coef.bin 4096 bytes, next to the binary)
+DSP_OPT = Option("Audio DSP", "Dsp",
+                 [("hle", "Off (HLE)"), ("fpga", "FPGA (needs ROMs)")], "hle")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
 ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
@@ -252,7 +263,7 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
-               CLIPPER_CLOCK_OPT, STATS_OPT]
+               CLIPPER_CLOCK_OPT, STATS_OPT, VERTS_OPT, DSP_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1899,6 +1910,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
              ("opt", GRAM_OPT),
              ("opt", CLIPPER_CLOCK_OPT), ("opt", STATS_OPT),
+             ("opt", VERTS_OPT), ("opt", DSP_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -2302,6 +2314,13 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
                 "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]
         if STATS_OPT.current(view) == "on":
             cmd.append("--stats-band")
+        cmd += ["--gx-verts", VERTS_OPT.current(view)]
+        if DSP_OPT.current(view) == "fpga":
+            # without the images nullGC says so and stays with hle
+            cmd += ["--dsp", "fpga", "--dsp-stats"]
+            if all(os.path.isfile(p) for p in dsp_roms()):
+                cmd += ["--dsp-rom", dsp_roms()[0],
+                        "--dsp-coef", dsp_roms()[1]]
     if pad_map:
         cmd += ["--pad-map", pads_cfg_path()]
     cmd += ["--pads", str(pads), "--sram", sram_path()]
