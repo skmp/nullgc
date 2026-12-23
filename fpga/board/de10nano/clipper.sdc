@@ -20,7 +20,8 @@ set clk_oc  [get_clocks {u_pll|general\[1\]*divclk}]
 set_false_path -from $clk_oc
 set_false_path -to $clk_oc
 # the fitter alone: 0.15 ns more hold on clk. It places an MLAB's write address right by its register and routed two of
-# three seeds of the full core 0.05 - 0.06 ns short at the slow 0 C corner; w/ 0.1 one of six was 0.005 short (a DSP). The sign off (quartus_sta) has none of it
+# three seeds of the full core 0.05 - 0.06 ns short at the slow 0 C corner; w/ 0.1 one of six was 0.005 short (a DSP) , w/ 0.15
+# three of six up to 0.08. The sign off (quartus_sta) has none of it
 if {$::quartus(nameofexecutable) eq "quartus_fit"} {
   set_clock_uncertainty -add -hold -from $clk -to $clk 0.15
 }

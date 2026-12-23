@@ -1,4 +1,58 @@
-crl_su and crl_tev at LANES 2 , the default (ca7d211): seed 3 , closes 100 MHz ; not loaded on a board
+crl_su , crl_tev at LANES 2 , the state slots freed at the last quad , the setup lookahead , 256 prims read ahead (c115dec): seed 3 , closes 100 MHz ; not loaded on a board
+clk: 100.0 MHz , seed 3
+overclock: 140.000000 MHz (vco 700.000 MHz (50 * 14 / 1) , c 7 / 5 ; CLK_KHZ0 100000 , CLK_KHZ1 140000 ; not signed off)
+tools: Quartus 25.1std.0 Build 1129 10/21/2025 SC Lite Edition , sv2v v0.0.13
+alm: 34,736 / 41,910 ( 83 % )
+registers: 46826
+m10k: 383 / 553 ( 69 % )
+dsp: 33 / 112 ( 29 % )
+pins: 145 / 314 ( 46 % )
+plls: 3 / 6 ( 50 % )
+worst slack, all corners (ns): setup 0.537 , hold 0.113 , recovery  , removal 
+fmax (slowest corner per clock):
+  u_pll_aud|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 130.11 MHz
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 105.67 MHz
+  clk50_2 196.89 MHz
+  clk50_1 141.86 MHz
+  u_pll_hdmi|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 181.0 MHz
+critical warnings: 0 , latches: 0
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.271 hold 0.209 ; 7_slow_1100mv_0c setup -2.321 hold 0.120 ; MIN_fast_1100mv_100c setup 1.678 hold 0.133 ; MIN_fast_1100mv_0c setup 2.428 hold 0.113 ; 
+rbf: 4184472 bytes
+compile: 00:23:00
+seed 1 (closes):
+alm: 34,819 / 41,910 ( 83 % )
+registers: 46787
+worst slack, all corners (ns): setup 0.338 , hold 0.082 , recovery  , removal 
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 103.5 MHz
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.334 hold 0.120 ; 7_slow_1100mv_0c setup -2.520 hold 0.106 ; MIN_fast_1100mv_100c setup 1.267 hold 0.121 ; MIN_fast_1100mv_0c setup 2.205 hold 0.082 ; 
+seed 2 (hold):
+alm: 34,797 / 41,910 ( 83 % )
+registers: 46883
+worst slack, all corners (ns): setup 0.608 , hold -0.081 , recovery  , removal 
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 106.47 MHz
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.250 hold -0.067 ; 7_slow_1100mv_0c setup -2.194 hold -0.081 ; MIN_fast_1100mv_100c setup 1.262 hold 0.017 ; MIN_fast_1100mv_0c setup 2.149 hold -0.004 ; 
+
+w/o the lookahead and the read ahead (185bb1e) , none closes:
+seed 1:
+alm: 34,734 / 41,910 ( 83 % )
+registers: 46857
+worst slack, all corners (ns): setup 0.575 , hold -0.073 , recovery  , removal 
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 106.33 MHz
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.118 hold -0.069 ; 7_slow_1100mv_0c setup -2.263 hold -0.073 ; MIN_fast_1100mv_100c setup 1.692 hold 0.020 ; MIN_fast_1100mv_0c setup 2.408 hold 0.001 ; 
+seed 2:
+alm: 34,714 / 41,910 ( 83 % )
+registers: 46689
+worst slack, all corners (ns): setup -0.030 , hold 0.056 , recovery  , removal 
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 99.7 MHz
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.888 hold 0.068 ; 7_slow_1100mv_0c setup -2.586 hold 0.056 ; MIN_fast_1100mv_100c setup 0.457 hold 0.093 ; MIN_fast_1100mv_0c setup 1.568 hold 0.058 ; 
+seed 3:
+alm: 34,724 / 41,910 ( 83 % )
+registers: 46827
+worst slack, all corners (ns): setup 0.283 , hold -0.018 , recovery  , removal 
+  u_pll|general[0].gpll~PLL_OUTPUT_COUNTER|divclk 102.91 MHz
+overclock in the base's place (information , not signed off): 7_slow_1100mv_100c setup -2.575 hold 0.000 ; 7_slow_1100mv_0c setup -2.301 hold -0.018 ; MIN_fast_1100mv_100c setup 1.249 hold 0.040 ; MIN_fast_1100mv_0c setup 2.224 hold 0.020 ; 
+
+w/o the slots' changes either (ca7d211) , seeds 2 and 3 close:
 clk: 100.0 MHz , seed 3
 overclock: 140.000000 MHz (vco 700.000 MHz (50 * 14 / 1) , c 7 / 5 ; CLK_KHZ0 100000 , CLK_KHZ1 140000 ; not signed off)
 tools: Quartus 25.1std.0 Build 1129 10/21/2025 SC Lite Edition , sv2v v0.0.13

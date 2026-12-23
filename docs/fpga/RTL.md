@@ -2086,12 +2086,17 @@ The full core (crl_su with 16 vertex slots, `LANES` 4), three seeds each round:
 |---|---|---|---|---|---|---|
 | each unit's reset its own, merged with the `LANES` 4 changes (a7a4aca) | 36,679 / 36,720 / 36,691 | 380 | 33 | -0.359 / -0.140 / -0.569 | -0.060 / 0.114 / -0.051 | 96.5 / 98.6 / 94.6 MHz |
 | + the paths below (6e33f2e) | 36,709 / 36,683 / 36,702 (88%) | 380 | 33 | **0.394 / 0.117 / 0.300** | 0.078 / 0.086 / 0.077 | **104.1 / 101.2 / 103.1 MHz**, all close (`results/de10_full_tev4.txt`) |
-| the same at `LANES` 2, the default (ca7d211) | 34,778 / 34,704 / 34,752 (83%) | 376 | 33 | 0.095 / **0.481 / 0.654** | -0.005 / 0.068 / 0.071 | 101.0 / 105.1 / **107.0 MHz**, seeds 2 and 3 close (`results/de10_full.txt`) |
+| the same at `LANES` 2, the default (ca7d211) | 34,778 / 34,704 / 34,752 (83%) | 376 | 33 | 0.095 / **0.481 / 0.654** | -0.005 / 0.068 / 0.071 | 101.0 / 105.1 / **107.0 MHz**, seeds 2 and 3 close |
+| + the slots freed at the last quad (185bb1e) | 34,734 / 34,714 / 34,724 (83%) | 376 | 33 | 0.575 / -0.030 / 0.283 | -0.073 / 0.056 / -0.018 | 106.3 / 99.7 / 102.9 MHz, none closes |
+| + the setup lookahead, 256 prims read ahead (c115dec) | 34,819 / 34,797 / 34,736 (83%) | 383 | 33 | **0.338** / 0.608 / **0.537** | 0.082 / -0.081 / 0.113 | 103.5 / 106.5 / **105.7 MHz**, seeds 1 and 3 close (`results/de10_full.txt`) |
 
 The paths: the PE's tile buffer read into the factor select (a stage of its own now, 6.8), isp_raster's record RAM into
 the end compares, copy_xfb's limits, the TEV's written bits into the operand select; for hold, 0.1 ns more
 uncertainty on the core clock in the fitter only (`clipper.sdc`: the sign-off is as before). At 140 MHz it is 2.46 to 2.74
 ns short (2.20 to 2.76 at `LANES` 2, whose seed 1 misses hold on one path, a setup store word into isp_raster's DSP). Nearest after: cp_mm's credits to cp_list's `lr_ok` (0.117), isp_raster's divide (0.300), tex_addr's level (0.363).
+
+What fails hold from one seed to another at `LANES` 2 is one kind of path: a register placed right by the MLAB whose write address it is (crl_su_pl's `u_sd`,
+the cp's small `crl_fifo`s), 0.02 to 0.08 ns short at the slow corners. The fitter's margin (0.1, then 0.15 ns) does not cure it: a build tries more than one seed.
 
 ## 10. What comes from polly2-rtl
 
