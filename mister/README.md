@@ -34,6 +34,8 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Overclock | off / 1 GHz | DreamSTer's cpufreq boost, restored after |
 | Guest RAM | Window / Mirror | Window (default): guest RAM in the core's DDR3 through `mem_wc.ko`'s two views, nothing copied (nullGC mirrors and says why in the log when the module can't); Mirror: `--clipper-mem mirror`, the uploads / read backs (DE10.md 3.1) |
 | Clipper Clock | Normal / Overclock | `--clipper-clock base` / `oc`: the core's PLL overclock (about 1.4x, not timing closed: a warning to confirm; a relaunch brings the base back) |
+| Vertex Code | Fast / Old | `--gx-verts`: the NEON path for the core's triangles, or the one before it (to compare) |
+| Audio DSP | Off (HLE) / FPGA | `--dsp fpga --dsp-stats`: the core's DSP, with your own ROM images `nullGC/dsp_rom.bin` (8192 bytes) and `nullGC/dsp_coef.bin` (4096 bytes); needs Guest RAM Window. Without them HLE stays (Last Run says why) |
 | Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target

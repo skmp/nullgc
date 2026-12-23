@@ -982,7 +982,7 @@ static bool cb_init()
 	bool cp = io->compact();
 	crl_enc_init(&cb_sink, cp);
 	gx_be_clipper.pbegin = cp ? 0 : cb_pbegin;
-	gx_be_clipper.cbegin = cp ? cb_cbegin : 0;
+	gx_be_clipper.cbegin = cp && !gc_cfg.gx_old_verts ? cb_cbegin : 0;
 	st_ok = false;
 	ep = ep_n = ow_n = n_xfb = 0;
 	sb = {};

@@ -91,6 +91,7 @@ static void usage()
 	printf("  --gx-trace-frames s:n  trace only after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --gx-golden file    sw backend : write fpga golden vectors there (docs/fpga/GOLDEN.md)\n");
 	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
+	printf("  --gx-verts v        compact prims : fast (default , neon) or old (one vertex at a time)\n");
 	printf("  --gx-prims f        the prims of --gx-golden and --clipper-io tape: : records (default) or compact (the core's\n");
 	printf("                      setup unit , COMMANDS.md 5.4) ; w/ a core its VERSION says which\n");
 	printf("  --gx-profile file   gx workload profile + fpga cache models , report there (gx/prof/prf.h , implies --gx-inline)\n");
@@ -363,6 +364,8 @@ int main(int argc, char* argv[])
 		else if (strcmp(a, "--clipper-io") == 0 && more && (!strcmp(argv[i + 1], "hw") || !strncmp(argv[i + 1], "tape:", 5)))
 #endif
 			cfg->clipper_io = argv[++i];
+		else if (strcmp(a, "--gx-verts") == 0 && more && (!strcmp(argv[i + 1], "fast") || !strcmp(argv[i + 1], "old")))
+			cfg->gx_old_verts = !strcmp(argv[++i], "old");
 		else if (strcmp(a, "--gx-prims") == 0 && more && (!strcmp(argv[i + 1], "records") || !strcmp(argv[i + 1], "compact")))
 			cfg->gx_compact = !strcmp(argv[++i], "compact");
 		else if (strcmp(a, "--clipper-mhz") == 0 && more && atof(argv[i + 1]) > 0)
