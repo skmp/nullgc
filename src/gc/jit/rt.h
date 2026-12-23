@@ -255,6 +255,19 @@ struct rt_stats
 };
 extern rt_stats rt_st;
 
+//--smc : when a block's guest words are looked at again (a store or a disc load over them) . full : at every entry .
+//flush : all of them once , when the guest drops its icache (hid0[icfi]) , entries cost nothing . none : never . icbi and
+//dma retire the changed blocks of their range in all three . (every host : the options and the lifters use them)
+enum : u32
+{
+	SMC_NONE,
+	SMC_FLUSH,
+	SMC_FULL
+};
+extern u32 jit_smc;
+//hid0[icfi] checks what was written back since the last one only (a32 , --fp fast)
+bool rt_icfi_lazy();
+
 
 //---- rt internal (rt_tcb.cpp , rt_blk.cpp , rt_call.cpp , rt_x64.cpp , rt_a32.cpp) ----
 #if NGC_JIT_HOST
@@ -343,19 +356,6 @@ struct rt_glob
 	u8* s_gpmiss;//a run of them , another ea
 };
 extern rt_glob rt;
-
-//--smc : when a block's guest words are looked at again (a store or a disc load over them) . full : at every entry .
-//flush : all of them once , when the guest drops its icache (hid0[icfi]) , entries cost nothing . none : never . icbi and
-//dma retire the changed blocks of their range in all three
-enum : u32
-{
-	SMC_NONE,
-	SMC_FLUSH,
-	SMC_FULL
-};
-extern u32 jit_smc;
-//hid0[icfi] checks what was written back since the last one only (a32 , --fp fast)
-bool rt_icfi_lazy();
 
 //the dispatch cache (A32 , s_dispf) : direct mapped by pc , what rt_lookup found last . filled by rt_c_disp , a
 //retired block's line and a flush clear it ; step (rt_step : no chaining) sits before it , the stub reads both
