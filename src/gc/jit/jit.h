@@ -75,6 +75,8 @@ const jit_target* jit_host_rgn();
 extern bool jit_regions;
 //--jit-alias-guard on|off (cse.cpp)
 extern bool jit_alias_guard;
+//--jit-irq-regs keep|drop (dse.cpp)
+extern bool jit_irq_regs;
 
 //---- time (sec. 17) , for the emitters (irint does the same , irint.cpp) ----
 //every guest block is charged at its head (h_gblk) ; a node of insn k (ofs in its block) sees :

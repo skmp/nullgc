@@ -280,6 +280,17 @@ static u8 cr_tt(u32 gop)
 
 static bool l_crop(lctx& L)
 {
+	//of one bit : crclr , crset , crmove
+	u32 tt = cr_tt(L.gop);
+	if (I_A(L.op) == I_B(L.op))
+	{
+		bool v0 = tt & 1, v1 = (tt & 8) != 0;
+		if (v0 == v1 || v1)
+		{
+			crb_wr(L, I_D(L.op), v0 == v1 ? mk_imm(v1) : crb_rd(L, I_A(L.op)));
+			return true;
+		}
+	}
 	opnd a = crb_rd(L, I_A(L.op)), b = crb_rd(L, I_B(L.op));
 	crb_wr(L, I_D(L.op), l_emit(L, OP_crlog, T_I1, a, b, mk_imm(cr_tt(L.gop))));
 	return true;

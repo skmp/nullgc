@@ -294,6 +294,18 @@ uintptr_t rt_c_time(const u8* rec, u8* frame)
 				slot_st(sm_slot(e[i]), v);
 				break;
 			}
+			case SMK_CMP: {
+				//(they come last , their operands' slots are right)
+				u32 a = (u32)slot_ld(loc & 0xFF), b = sm_slot(e[i + 1]), so = (loc >> 10) & 3;
+				if (!((loc >> 9) & 1))
+					b = (u32)slot_ld(b);
+				bool lt = (loc >> 8) & 1 ? a < b : (s32)a < (s32)b;
+				v = lt ? 8 : a == b ? 2
+				                    : 4;
+				slot_st(sm_slot(e[i]), v | (so == 2 ? slot_ld(S_SO) & 1 : so));
+				i++;
+				break;
+			}
 			case SMK_SPILL:
 				memcpy(&v, frame + RT_SPILL_OFS + 8 * loc, 8);
 				slot_st(sm_slot(e[i]), v);

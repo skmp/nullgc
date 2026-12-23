@@ -805,7 +805,7 @@ static bool rg_lower(bool print)
 }
 
 #if NGC_JIT_A32
-static u32 rg_ev, rg_done;
+static u32 rg_ev, rg_done, rg_stale;
 //tier 1 blocks while scyc < lim
 static bool tier1_to(u64 lim)
 {
@@ -829,6 +829,40 @@ static bool tier1_to(u64 lim)
 			return false;
 	}
 	return true;
+}
+//s1 , s2 at an event (or where the runs stop) : what differs has to be written again before it is read , both go on to the
+//program's end and are the same there . one that doesn't get there : what neither wrote is left out
+static u32 later(bool fast, bool print)
+{
+	static snap a, b;
+	u32 d = diff(s1, s2, false, true);
+	u64 end = ((gc_context*)s1.ctx)->scyc;
+	bool over = true;
+	a = s1;
+	b = s2;
+	for (u32 k = 0; k < 2; k++)
+	{
+		put(k ? a : b);
+		C()->snext = end + 100000;
+		interp_to(end + 1024);
+		over &= g_fetch32(C()->pc) == I_B_SELF;
+		take(k ? s1 : s2);
+	}
+	gc_context *x = (gc_context*)s1.ctx, *y = (gc_context*)s2.ctx, *xa = (gc_context*)a.ctx, *ya = (gc_context*)b.ctx;
+	if (!over)
+	{
+		for (u32 r = 0; r < 32; r++)
+			if (x->gpr[r] == xa->gpr[r] && y->gpr[r] == ya->gpr[r])
+				y->gpr[r] = x->gpr[r];
+		for (u32 r = 0; r < 64; r++)
+		{
+			u64 *p = (u64*)x->fpr + r, *q = (u64*)y->fpr + r;
+			if (*p == ((u64*)xa->fpr)[r] && *q == ((u64*)ya->fpr)[r])
+				*q = *p;
+		}
+	}
+	rg_stale += d != 0;
+	return diff(s1, s2, print, fast || !over);
 }
 //ran : its blocks ran on their own before (what they hit is hinted , P_cse's loads)
 static bool rg_run(bool fast, bool ran, bool print)
@@ -872,18 +906,8 @@ static bool rg_run(bool fast, bool ran, bool print)
 	}
 	take(s1);
 	//(fast : nor at an alignment exception)
-	u32 d = diff(s1, s2, print, !gdead_strict && (fast || why == RT_TIME));
-	//an event : a flag that is stale there must be one nothing reads later on
-	if (!d && why == RT_TIME && !gdead_strict)
-	{
-		put(s2);
-		interp_to(end + 256);
-		take(s2);
-		put(s1);
-		interp_to(end + 256);
-		take(s1);
-		d = diff(s1, s2, print, true);
-	}
+	const bool ev = why == RT_TIME && !gdead_strict;
+	u32 d = ev ? later(fast, print) : diff(s1, s2, print, !gdead_strict && fast);
 	put(s0);
 	return d == 0;
 }
@@ -919,7 +943,7 @@ static bool rg_chain(bool fast, bool print)
 		return false;
 	c->snext = ((gc_context*)s2.ctx)->snext;
 	take(s1);
-	bool ok = diff(s1, s2, print, !gdead_strict) == 0;
+	bool ok = (gdead_strict ? diff(s1, s2, print) : later(fast, print)) == 0;
 	if (!ok && print)
 		printf("  chain , an event every %u\n", k);
 	put(s0);
@@ -1449,7 +1473,8 @@ static int t_jit_region()
 	jit_fp_fast = of;
 	printf("jit_region : %llu regions , %llu pins , %llu loads , %llu stores , %llu moves , %llu joined , %llu copies", (unsigned long long)pin_st.regions, (unsigned long long)pin_st.pins, (unsigned long long)pin_st.loads, (unsigned long long)pin_st.flushes, (unsigned long long)pin_st.moves, (unsigned long long)pin_st.joined, (unsigned long long)pin_st.copies);
 #if NGC_JIT_A32
-	printf(" , %u left , %u events , %llu slow accesses", rg_done, rg_ev, (unsigned long long)rt_st.fm_faults);
+	printf(" , %u left , %u events (%u stale) , %llu slow accesses", rg_done, rg_ev, rg_stale, (unsigned long long)rt_st.fm_faults);
+	printf(" , dse %llu regs %llu flags %llu compares %llu heads %llu made %llu again", (unsigned long long)dse_st.regs, (unsigned long long)dse_st.flags, (unsigned long long)dse_st.cmp, (unsigned long long)dse_st.lazy, (unsigned long long)dse_st.made, (unsigned long long)dse_st.again);
 #endif
 	printf(" , %u mismatches\n", bad);
 	fails += bad;

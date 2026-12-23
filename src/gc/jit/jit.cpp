@@ -29,11 +29,12 @@ static void a32_stats_print()
 {
 	ngc_log_f("jit_cpu_term", "jit : a32 %llu M nodes , %llu evcalls , %llu fused compares , %llu shift pairs , %llu blocks , %llu body insns , %llu pool words", (unsigned long long)a32_st.sel_nodes, (unsigned long long)a32_st.evcalls, (unsigned long long)a32_st.fused, (unsigned long long)a32_st.peep, (unsigned long long)a32_st.blocks, (unsigned long long)a32_st.insns, (unsigned long long)a32_st.pool);
 	ngc_log_f("jit_cpu_term", "jit : cse %llu ops , %llu loads , %llu alias guards , %llu blocks joined", (unsigned long long)cse_st.pure, (unsigned long long)cse_st.mem, (unsigned long long)cse_st.guards, (unsigned long long)pass_st.joins);
+	ngc_log_f("jit_cpu_term", "jit : dse %llu register stores , %llu flag stores , %llu compares not stored (%llu event heads , %llu stored later , %llu made again)", (unsigned long long)dse_st.regs, (unsigned long long)dse_st.flags, (unsigned long long)dse_st.cmp, (unsigned long long)dse_st.lazy, (unsigned long long)dse_st.made, (unsigned long long)dse_st.again);
 	ngc_log_f("jit_cpu_term", "jit : a32_mem %llu pipe writes in %llu runs , %llu accesses off %llu pointers , %llu alignment checks dropped", (unsigned long long)a32_mst.gpw, (unsigned long long)a32_mst.runs, (unsigned long long)a32_mst.hacc, (unsigned long long)a32_mst.hptr, (unsigned long long)a32_mst.al4);
 }
 const jit_target kJitA32 = { "a32", &kA32, &kJitA32Prof, a32_emit, a32_stats_print };
 //tier 2 : regions (irint_full's shape) w/ registers across the blocks (pins.h)
-static const jit_pass* const pipe_a32r[] = { &P_gdead, &P_lift, &P_ctrack, &P_join, &P_cse, &P_dce, &P_ossa, &P_a32_legal, &P_a32_sel, &P_a32_mem, &P_pins, &P_ra, &P_a32_peep };
+static const jit_pass* const pipe_a32r[] = { &P_gdead, &P_lift, &P_ctrack, &P_join, &P_cse, &P_dse, &P_dce, &P_ossa, &P_a32_legal, &P_a32_sel, &P_a32_mem, &P_pins, &P_ra, &P_a32_peep };
 const jit_profile kJitA32RgnProf = { "jit_a32_rgn", 255, 24, true, true, false, false, 2, pipe_a32r, (u8)(sizeof(pipe_a32r) / sizeof(pipe_a32r[0])), true, true };
 const jit_target kJitA32Rgn = { "a32", &kA32, &kJitA32RgnProf, a32_emit, a32_stats_print };
 
