@@ -765,6 +765,7 @@ static void k_mapped(u32 phys, u32 n)
 }
 
 static gx_psink* cb_pbegin(const gx_snap* st);
+static gx_csink* cb_cbegin(const gx_snap* st, u32 cnt, u32 flags);
 static const crl_sink cb_sink = { k_seginfo, k_ddr, k_cmd, 0, 0, 0, k_map, k_mapped };
 
 //the stats band : a second's fields , copies , PERF 0 (busy clocks) , the most busy clocks in a field
@@ -968,10 +969,11 @@ static bool cb_init()
 		io = 0;
 		return false;
 	}
-	//the core's word for it (a tape's : --gx-prims) . compact prims come from triangles only : no records from the xf
+	//the core's word for it (a tape's : --gx-prims)
 	bool cp = io->compact();
 	crl_enc_init(&cb_sink, cp);
 	gx_be_clipper.pbegin = cp ? 0 : cb_pbegin;
+	gx_be_clipper.cbegin = cp ? cb_cbegin : 0;
 	st_ok = false;
 	ep = ep_n = ow_n = n_xfb = 0;
 	sb = {};
@@ -1097,6 +1099,15 @@ static gx_psink* cb_pbegin(const gx_snap* st)
 	return s;
 }
 
+static gx_csink* cb_cbegin(const gx_snap* st, u32 cnt, u32 flags)
+{
+	plat_mutex_lock(mx);
+	draw_tex(st);
+	gx_csink* s = crl_enc_cbegin(st, cnt, flags, st_tu);
+	if (!s)
+		plat_mutex_unlock(mx);
+	return s;
+}
 static void cb_pend()
 {
 	crl_enc_pend();
@@ -1233,4 +1244,5 @@ gx_backend gx_be_clipper = {
 	cb_bbox_get,
 	cb_pbegin,
 	cb_pend,
+	cb_cbegin,
 };

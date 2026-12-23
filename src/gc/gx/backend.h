@@ -27,6 +27,44 @@ struct gx_psink
 	bool cont;//the caller's , after pbegin : the draw had records before (it comes in pieces , a pbegin .. pend each)
 };
 
+//the same for compact prims (setup/compact.h , COMMANDS.md 5.4.1 ; xf/xc.h) : the caller lays out the arena's words itself (prims on
+//16 bytes , vertices on 8 , any order) and puts the prims in the tile lists
+//a tile's references : the next one goes to p , e the end of its last chunk
+struct gx_tlist
+{
+	u32 *p, *e, *w;
+	u32 cap;
+};
+#define GX_CS_ROOM 2304//words between two puts , at most
+struct gx_csink
+{
+	u32 st;//the state header's offset , as in a prim's word 1
+	u32 at;//words in the segment's prim arena (even)
+	u32* w;//the next ones go here (its place in a 32 byte line is at's)
+	gx_tlist* tl;
+	u32 atm, cl;//words , chunks the arenas hold / have left
+	u32 seg;//another number : another segment , the vertices so far are gone
+	//room for n words and r references (every one may start a chunk) , closes the segment if there isn't (gx_cs_room)
+	void (*room)(gx_csink* s, u32 n, u32 r);
+	//n words at w are there , w/ np prims and nr references ; w moves
+	void (*put)(gx_csink* s, u32 n, u32 np, u32 nr);
+	void (*chunk)(gx_csink* s, gx_tlist* l);
+	bool cont;//as gx_psink's
+};
+static INLINE void gx_cs_room(gx_csink* s, u32 n, u32 r)
+{
+	if (__builtin_expect(s->at + n > s->atm || r > s->cl, 0))
+		s->room(s, n, r);
+}
+//the prim at word o in tile t's list
+static INLINE void gx_cs_ref(gx_csink* s, u32 t, u32 o)
+{
+	gx_tlist* l = &s->tl[t];
+	if (__builtin_expect(l->p == l->e, 0))
+		s->chunk(s, l);
+	*l->p++ = o;
+}
+
 struct gx_backend
 {
 	const char* name;
@@ -60,6 +98,8 @@ struct gx_backend
 	//draw's first one , 0 : nothing is drawn w/ this state (then no pend) ; pend : after its last
 	gx_psink* (*pbegin)(const gx_snap* st);
 	void (*pend)();
+	//or as compact prims , nt | nc << 4 : their texcoords and colors , flags : SUC_QO ; pend after the last one too
+	gx_csink* (*cbegin)(const gx_snap* st, u32 cnt, u32 flags);
 
 	bool nodraw;//draws end at the cp : their vertices are stepped over , no loader , no xf
 };
