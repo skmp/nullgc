@@ -1,10 +1,10 @@
-# crl_su: triangle setup in the FPGA (prototype)
+# crl_su: triangle setup in the FPGA
 
 A unit that turns a compact prim and its 3 vertices into the words of the setup store (RTL.md 4.1), the bits
-`gx_prim_setup` gives. It stands alone: nothing of the core instantiates it. Sections 1-6 are the design, 7 what was
-measured, 8 the integration plan.
+`gx_prim_setup` gives. It is in the core since VERSION 2 (COMMANDS.md 2, 5.4.1), in `crl_cp_rec`. Sections 1-6 are the design, 7 the
+unit measured alone, 8 the integration and the whole core, 9 what is left.
 
-Today the ARM does the setup and writes 204 bytes for a triangle with one colour and one texture coordinate (1c1t); the cp
+With prim records (VERSION 1) the ARM does the setup and writes 204 bytes for a triangle with one colour and one texture coordinate (1c1t); the cp
 reads them again for every tile the triangle touches. With the unit the ARM transforms, clips, culls and bins (x and y
 only), and writes shared vertices and 16 bytes a triangle.
 
@@ -104,8 +104,9 @@ v0 are e = dx ry + dy rx with r from v0. The third is the area less these. A neg
 A plane, for each axis a (x then y):
 
 - slope sum n = d1 w[2a] + d2 w[2a + 1], 51 bits (colours: 34 bits, << 16): the values are +-2^24, an edge up to 16893 su (a
-  widened line's corners, 255 outside the 14 bits), 1/area under 2^25, >> 15. **COMMANDS.md 6.8 and mdl_su.cpp say 49, 33 and 50:
-  one bit short** when such a triangle has the ends of a value's range at its corners (not changed here);
+  widened line's corners, 255 outside the 14 bits), 1/area under 2^25, >> 15. COMMANDS.md 6.8 and
+  mdl_su.cpp had 49, 33 and 50, one bit short when such a triangle has the ends of a value's range at its corners: now 50 (z), 34 and 51,
+  and `gx_model --fuzz` has those triangles (section 8.2);
 - f = (n << 5) >> ex, 56 bits (a sliver with ex near 0): one barrel shifter for every kind. s = f (z, coordinates) or f >> 16 (colours);
 - k += s c, c = the first quad's anchor less v0, as 27 + 27 bits of s and a correction for its top 2;
 - the cut to 2^-1 at v0: low 14 bits of s x0, and for colours r = the low 16 bits of f times x0.
@@ -184,83 +185,118 @@ Two variants, one seed each: a cache of 4 vertices 1,894 ALMs, 125.2 MHz; o_rdy 
 1,928 ALMs, 128.1 MHz. Neither saves enough to matter; the second is what the cp needs and is free. Not tried: one slope product in
 place of two (half the rate, 1 or 2 DSP blocks less, and the ALMs are not in the products).
 
-## 8. Integration plan
+## 8. In the core
 
-### 8.1 Area
+### 8.1 What changed
 
-| | ALM | of 41,910 |
-|---|---|---|
-| the core today (board, 100 MHz fit) | 33,053 | 78.9 % |
-| crl_su (measured alone) | + 1,930 | |
-| the record unpacker and phase 1's size logic go (estimate; all of `crl_cp_rec` is 678, its dispatcher stays) | - 400 | |
-| draw words a state slot, dispatch order, checks (estimate) | + 100 | |
-| **the core with setup (estimate)** | **34,700** | **82.8 %** |
-| 85 % | 35,623 | 900 left |
-| 90 % | 37,719 | 3,000 left |
-
-DSP 20 -> 33 of 112, M10K 372 -> 378 of 553. The half quad enables split store B's 64 M10K in two halves of 32: no more blocks expected.
-**The clock is the open question**: today's fit has 0.117 ns to spare at 100 MHz, so the unit's own margin of 1 ns or more
-says little about the core's; only a fit of the whole core does.
-
-### 8.2 Core
-
-1. State header words 6 and 7: ncol, ntex, QO, ofs_x, ofs_y (2.3). `crl_cp_st` keeps them a slot (4 x 29 bits) when the header
-   comes in (`L_HW`).
-2. `crl_cp_rec`: phase 1 reads the prim's one beat, not two of the record. The dispatcher today asks for the record, then the
-   state slot. It must resolve the slot first and wait for its header words, since the counts come from there; then the job goes to
-   `crl_su` with a setup slot. The unpacker goes, `crl_su`'s quads write both stores, `o_last` counts the prim written.
-3. Store B gets 2 write enables of 64 bits. Store A too: its quad 5 holds the end of z's plane and the start of colour 0's.
-4. `crl_su`'s reads take memory client 3 (the record's), with their own way back: vertices do not pass the shared beat FIFO.
-5. `inval` at each SEGMENT: PRIM_BASE and the arena's contents change there.
-6. Checks (error 0x04): ncol > 2 and ntex > 8 once a header, a prim or vertex past PRIM_SIZE, the tile outside the bbox. The vertex
-   check is new and is not in the prototype.
-
-### 8.3 Model, encoder, renderer
-
-1. COMMANDS.md 5.4 and 5.5, a new version of the `.ngv` recordings, `gold_read`, `gold_replay`, `gx_model`: the record becomes `suc_prim` + vertices
-   (`mdl_suc.cpp` has both directions).
-2. `crl_enc`: a prim of 4 words, vertices put once: an index a vertex of the draw, in the open segment. **A segment closed in the middle of a draw
-   must write the vertices again** that later prims share. `fits` counts both.
-3. The xf's direct path (`setup_neon.h`): per vertex the snap, 1/w, W, s n and t n and the floors; per triangle the cull, the box and the bins.
-4. The NEON path is not bit exact to `gx_prim_setup` today (z and coordinates' constants, colour slopes). The picture then follows the exact
-   path, given the same vertices: recorded pictures of the DE10 change by such pixels once.
-5. Both formats side by side cost the unpacker's ALMs: a switch of format, core and program at once, checked by the core's version register.
-
-What the ARM still does for a triangle: 3 vertex indices, the sign of the area (2 products), the scissor limit, min and max of x and y, 4 divides by 12
-(a multiply each), the clamp to the scissor, the tile references, 16 bytes written. No 1/area, no planes, no texcoord exponents.
-
-### 8.4 DDR3 traffic
-
-2 frames recorded of each program, a segment a copy, a vertex shared when it is among the last 32 of the draw. KB a frame:
-
-| Program | Prims, refs a frame | ARM writes: records -> compact | bytes a prim | cp reads: records -> compact |
-|---|---|---|---|---|
-| 3D_Light1 | 7,250, 10,325 | 1,444 -> 290 | 204 -> 41 | 2,501 -> 532 |
-| 240p_menu | 66, 400 | 13.1 -> 4.1 | 204 -> 64 | 96.9 -> 12.1 |
-| cube_tex | 14, 872 | 2.8 -> 0.8 | 204 -> 61 | 211 -> 40.2 |
-| fbo | 11, 2,076 | 1.9 -> 0.7 | 180 -> 64 | 464 -> 51.8 |
-
-Sprites and quads (two prims, 4 vertices) are at 64 bytes, meshes near 41. These are counts of the format, not of a running core.
-
-### 8.5 A prim again in every tile
-
-It is set up again for each tile it touches, as its record is loaded again today. fbo is the extreme here: 11 prims, 2,076 setups a frame, 0.3 ms at
-16 clocks. A store of finished setups would need the records' memory back. Not worth it for these programs.
-
-3D_Light1 is the other end: 10,325 setups at 18 clocks are 1.9 ms a frame, against 1.6 ms for its records' 15.5 beats. The setup store's 64 slots hide it when the
-tiles have pixels to shade; a scene of small triangles would be held by the setup at 5.5 M setups a second.
-
-### 8.6 Order and risks
-
-1. The format in the model, the encoder and the software replay. The largest part, and testable without the FPGA.
-2. `crl_cp_rec` and `crl_cp_st` with the cp's benches, then the core's.
-3. A fit of the whole core, before the ARM's fast path is touched: **the point to stop at if 100 MHz is lost**.
-4. The ARM's fast path, then the board.
-
-| Risk | |
+| Part | |
 |---|---|
-| the core's clock | 0.117 ns to spare, and 1,650 ALMs more next to the cp; the unit can take registers at its ports (latency only) |
-| the ARM's gain | not measured. The bytes fall 3 to 5 times and the planes go; the vertex work, the cull and the bins stay |
-| shared vertices | need an index a vertex in the xf's output; without sharing 1c1t is 88 bytes a prim |
-| the dispatch order | a state miss now also holds the setup; frequent state changes need a look |
-| pictures | not the NEON path's bits (8.3) |
+| format | `src/gc/gx/setup/compact.h`, `.cpp`: prim, vertex, the state header's words 6 and 7, the ARM's side in scalar code |
+| encoder | `crl_enc.cpp`: a draw's vertices as they come, each once a draw and segment (a table of 64 by hash), its prims in groups of at most 64 after them. A segment that fills up in a draw starts again with no vertices |
+| which format | the SEGMENT command's flag `GV_SEG_COMPACT`. The backend reads the core's VERSION: 1 records, 2 compact, anything else refused. The recorder and the tape have no core: `--gx-prims records\|compact` (default records) |
+| core | takes compact prims only: a SEGMENT of records raises error 0x04. `clipper-dumpload` says so and stops at a vector of the other kind |
+| cp | `crl_cp_rec`: a prim's beat read ahead, then a setup slot, the state slot, the header's draw words, the checks, the job. Store A and B in halves of 64 bits with an enable each. The vertices come through dq (client 3 had it already) |
+| replay, model | `gold_read` sets a compact prim up with the model's unit (`suc_setup`): everything behind it is unchanged |
+
+With compact prims the xf's direct path (`pbegin`, `setup_neon.h`) is off: the ARM runs the scalar encoder until 9.1 is done.
+
+### 8.2 Tests
+
+- `cp_sim`: compact prims with vertices shared by a draw's prims, unused ones, other vertices at the same place in the next segment, the last
+  vertex ending at PRIM_SIZE; stalls, long latencies, small stores, random initial registers as before. Error tests: a prim not on 4 words or past
+  PRIM_SIZE, a vertex a word past it (with and without its W pairs), 3 colours, 9 coordinates, the bbox off the tile, records.
+- `gx_clipper` (unit): a draw of 130,000 triangles split over segments equals `gx_prim_setup` prim by prim; a shared vertex is there once. `gx_clipper_fake`:
+  VERSION 1 and 2 give their format, 0 and 3 are refused.
+- The suites that ran records run compact prims on the core, and both on the software replay and the model. The recorder's file with records is unchanged (its checksum test).
+- 16 planted bugs in the cp: 14 found (one of them, the W pairs left out of the vertex bound, only after its test was added). The other 2 change
+  nothing: a whole quad written to store A where half is meant (the other half still holds its own words), and no check of dq's room (8 vertices and
+  a state load never fill it).
+- The widths of the slope sums: z 2^24 x 2^10 x 16893 is 2^48.04, colours 2^32.04, coordinates 2^49.04, so 50, 34 and 51 bits with the sign. Any one of them a bit
+  less fails `gx_model --fuzz` at once (24,024 to 40,095 failures in 2,000 iterations).
+
+### 8.3 Clocks and DDR3
+
+Core clocks a frame (the mean of 2, `core_sim`, the same frames), records -> compact. The core with records is `821f23d`'s:
+
+| Program | no waits | half the port's beats (`--ddr-bw 0.5`) | latency 20-200, 20 % waits | DDR3 a frame |
+|---|---|---|---|---|
+| cube_tex | 895,900 -> 891,250 (-0.5 %) | 1,200,986 -> 1,180,474 (-1.7 %) | 1,275,035 -> 1,271,170 (-0.3 %) | 7.1 -> 6.9 MB |
+| fbo | 3,175,573 -> 3,158,166 (-0.5 %) | 4,116,241 -> 4,064,514 (-1.3 %) | 4,509,951 -> 4,497,377 (-0.3 %) | 20.4 -> 20.0 MB |
+| 3D_Light1 | 713,044 -> 716,797 (+0.5 %) | 989,233 -> 810,952 (-18.0 %) | 1,084,168 -> 1,150,474 (+6.1 %) | 5.5 -> 3.6 MB |
+| 240p_menu | 481,528 -> 484,497 (+0.6 %) | 599,434 -> 594,792 (-0.8 %) | 648,048 -> 650,408 (+0.4 %) | 3.3 -> 3.2 MB |
+
+So the core itself is as fast as before; it gains where the port is short of beats and loses where each read takes long: the 8 slots of
+the vertex cache hold about 3 prims in flight, which a long read then waits for. 16 slots take most of that back in the
+same M10K: 1,095,031 (+1.0 %) at latency 20-200, and at 60-100, where 8 slots lose 2.3 % (777,167 -> 794,841), 776,791. At 30-60 there is no difference. The
+port's real latency is not measured (BOARD.md); if it is long, `VS` 16 is the change to make (simulated only, no fit).
+
+### 8.4 The whole core on the DE10-nano
+
+`fpga/board/de10nano/build.sh`, 100 MHz asked, seed 1 (one seed), Quartus 25.1 Lite (`fpga/synth/results/de10_su.txt`):
+
+| | records (`results/de10.txt`) | with crl_su, as fitted |
+|---|---|---|
+| ALM | 33,053 (79 %) | 35,528 (85 %) |
+| registers | 44,092 | 46,681 |
+| M10K | 372 | 376 |
+| DSP blocks | 20 | 35 |
+| worst setup slack at 100 MHz, all corners | +0.117 ns | **-0.615 ns** |
+| worst hold slack | +0.093 ns | +0.107 ns |
+| fmax, slowest corner | 101.2 MHz | 94.2 MHz |
+| setup slack at the 140 MHz overclock, slowest corner (not signed off) | -2.741 ns | -3.473 ns |
+
+**It misses 100 MHz**, in few paths: total negative slack 5.3 ns at 100 C, 2.7 ns at 0 C. None of them is in `crl_su`.
+
+| Paths | Slack | |
+|---|---|---|
+| the units' reset (`rst \|\| srst`): Quartus moved a register of it (named after `crl_copy_clr`'s `st`) and shares it, 21 loads across the chip, to tex_addr's context RAMs and copy_xfb's `r_d` | -0.615 | the 20 worst are all from it; outside the cp and the unit, not changed. The cure would be a registered reset for each unit in `crl_core`, kept from merging |
+| `crl_copy_fetch`'s `u_lr` read address (one of the worst before too) | -0.138 | the same |
+| `crl_tex_l1`'s `pq_v` and the PE's `c_v`, through `pipe_idle`, to the cp's executor | -0.115 | the cp: a COPY now waits on `pipe_idle` a clock old |
+
+By unit, the worst slack of a path that ends there: crl_su 0.618 (the vertex cache's tags), its product unit 1.038, planes 1.298, geometry 2.182, reader 2.835; `crl_cp_st` 1.263.
+
+The cp grew from 4,080 to 6,096 ALMs: crl_su 1,945, `crl_cp_rec` without it 678 -> 375, `crl_cp_st` 489 -> 847. The last was a mistake: the draw words' array (`dw[v]`)
+went through a port, which makes it one packed word, and its index a multiplier and a shifter (2 DSP blocks too). Fixed after the fit. The cp alone (`quartus.sh --top crl_cp`, seed 1, virtual
+pins; with 8.5's change too): 6,857 -> 6,458 ALMs, 15 -> 13 DSP blocks, 0.388 -> 1.266 ns of slack, `crl_cp_st` 860 -> 499. The whole core should then be near 35,130 ALMs (83.8 %) and 33 DSP blocks (**estimate**).
+
+These changes are proven in simulation; **the whole core was not fitted again** with them, and the reset path, the worst, is still there. The fitter's luck is worth some tenths of a ns in this design (RTL.md 9.5),
+so the change of -0.7 ns against the records core is not all the unit's.
+
+### 8.5 No coordinate, but texture requests
+
+A draw with 0 texgens and a TEV stage with a texture (or an indirect stage) stopped the core for good: tsp_att sends no coordinate, so tex_addr never
+sees a quad's last one and asks for nothing, and the TEV waits for the texels. With compact prims the core cures it by itself: `crl_cp_st` sees in
+the state it loads whether it makes requests, and `crl_cp_rec` then has the unit write ntex 1 and TC0 into the flags (`j_tz`). The encoder, the vertices and the
+format do not change, and a draw without any request still costs no coordinate. The core of VERSION 1 needs the encoder's fix for its records.
+Tests: both cases (a texture stage; only an indirect stage) between textured draws in the unit vector, which the core before this fix never finishes; `cp_sim`'s
+random states and `su` check the flags word. 5 planted bugs (never, always, not waited for the load, stages past the count,
+no indirect stages) are all found, two of them only after a third of `cp_sim`'s random states was made to have no request. This came after the fit of 8.4.
+
+## 9. What is left
+
+### 9.1 The ARM's fast path
+
+A32 instructions a triangle, **measured** by running the code under qemu (`-mcpu=cortex-a9`, -O2; every instruction counted): a mesh of 2,000 triangles with
+one colour, 1.9 tiles a triangle, 0.94 vertices written a triangle.
+
+| | 1c1t | 1c2t |
+|---|---|---|
+| records, scalar encoder (`gx_prim_setup`, `prim_put`, lists) | 2,022 | 2,734 |
+| compact, scalar encoder | 1,387 | 1,484 |
+| compact, no vertex shared | 1,797 | |
+| records on NEON, box, edges and planes only (`setup_neon.h`; without the lists and the copy to the arena) | 589 | |
+
+The compact scalar path by part: finding a shared vertex by its bits 308 in `memcmp` alone, 249 in `suc_vtx` (265 a vertex), 174 in the box and the
+culling (`suc_box`), 75 to look for a q other than 1, 127 prims and lists, the rest the encoder's loop. On the x86 host the scalar paths take 234 and 105 ns a triangle.
+
+**So this core with today's program is slower on the ARM than records with `--xf-fast`**: 1,387 against 589 and the lists. It pays only with the fast path.
+
+**Estimated** for the fast path (not written): 60 to 80 instructions a triangle (area, box, pack; the xf knows its vertices by index, so nothing is searched)
+and 45 to 60 a vertex, 100 to 140 a triangle in all, against 589. For 3D_Light1's 7,250 triangles a frame that is about 3.3 M instructions, near 4 ms at 800 MHz and
+one instruction a clock, and 41 bytes written a triangle in place of 204. The transform, the lighting and the lists stay as they are.
+
+### 9.2 Order
+
+1. The ARM's fast path (`setup_neon.h` and `xf_dir.h` write vertices and prims).
+2. The board: the pictures follow the exact setup there, not the NEON path's (z and coordinates' constants, colour slopes), so recorded pictures change
+   by such pixels once.
