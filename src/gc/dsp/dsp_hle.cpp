@@ -357,4 +357,7 @@ const dsp_core dsp_core_hle = {
 	hle_dsp_mail_read,
 	hle_dsp_mail_poll,
 	hle_cpu_int,
+	0,
+	0,
+	0,
 };

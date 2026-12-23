@@ -27,6 +27,8 @@ struct clipper_io
 	}
 	virtual void wait(u32 n) = 0;
 	virtual u64 clk() = 0;
+	//time as the fpga has it (the sim's : its clocks)
+	virtual u64 ns();
 	//the core's irq (f2h_irq[1]) up , within n clocks
 	virtual bool irq_wait(u32 n) = 0;
 	//guest ram in the window (nullGC's window mode , docs/de10/DE10.md 3.1) : the n host bytes at lo (page aligned ,

@@ -114,6 +114,11 @@ struct cb_io
 	{
 		return false;
 	}
+	//the driver's clipper_io (gx_clipper_io)
+	virtual void* drv()
+	{
+		return 0;
+	}
 };
 
 static void lost();
@@ -425,6 +430,10 @@ struct drv_io : cb_io
 			c()->wr(CLIPPER_VI_BAND, CLIPPER_BAND);
 			c()->wr(CLIPPER_VI_CTRL, vc | bnd);
 		}
+	}
+	void* drv() override
+	{
+		return c();
 	}
 	f64 clk_mhz() override
 	{
@@ -1217,6 +1226,11 @@ u32 gx_clipper_owned()
 bool gx_clipper_window()
 {
 	return win;
+}
+
+void* gx_clipper_io()
+{
+	return io ? io->drv() : 0;
 }
 
 gx_backend gx_be_clipper = {

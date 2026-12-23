@@ -1,0 +1,17 @@
+key: quartus_dsp
+top: crl_dsp_fit
+files: fpga/rtl/common/crl_mlab.sv fpga/rtl/dsp/crl_dsp_pkg.sv fpga/rtl/dsp/crl_dsp_ram.sv fpga/rtl/dsp/crl_dsp_dp.sv fpga/rtl/dsp/crl_dsp_stk.sv fpga/rtl/dsp/crl_dsp_dec.sv fpga/rtl/dsp/crl_dsp_step.sv fpga/rtl/dsp/crl_dsp_agu.sv fpga/rtl/dsp/crl_dsp_mem.sv fpga/rtl/dsp/crl_dsp_sh.sv fpga/rtl/dsp/crl_dsp_alu.sv fpga/rtl/dsp/crl_dsp_seq.sv fpga/rtl/dsp/crl_dsp_cache.sv fpga/rtl/dsp/crl_dsp_acc.sv fpga/rtl/dsp/crl_dsp_dma.sv fpga/rtl/dsp/crl_dsp_port.sv fpga/rtl/dsp/crl_dsp_io.sv fpga/rtl/dsp/crl_dsp.sv fpga/rtl/dsp/crl_dsp_cdc.sv fpga/rtl/dsp/crl_dsp_top.sv fpga/synth/fit/crl_dsp_fit.sv 
+tools: Quartus 25.1std.0 Build 1129 10/21/2025 SC Lite Edition , sv2v v0.0.13
+seed: 1
+alm: 2,576 / 41,910 ( 6 % )
+registers: 2092
+m10k: 51 / 553 ( 9 % )
+dsp: 5 / 112 ( 4 % )
+virtual pins: 237
+setup slack (11.111 ns , worst slow model): 0.452 ns
+fmax: 93.8 MHz
+slack by corner (ns): Slow 1100mV 100C Setup 0.536 , Slow 1100mV 100C Setup 'h_clk' 4.790 , Slow 1100mV 100C Hold 0.165 , Slow 1100mV 100C Hold 'h_clk' 0.388 , Slow 1100mV -40C Setup 0.452 , Slow 1100mV -40C Setup 'h_clk' 5.002 , Slow 1100mV -40C Hold 0.173 , Slow 1100mV -40C Hold 'h_clk' 0.361 , Fast 1100mV 100C Setup 5.167 , Fast 1100mV 100C Setup 'h_clk' 7.172 , Fast 1100mV 100C Hold 0.160 , Fast 1100mV 100C Hold 'h_clk' 0.203 , Fast 1100mV -40C Setup 6.149 , Fast 1100mV -40C Setup 'h_clk' 7.527 , Fast 1100mV -40C Hold 0.118 , Fast 1100mV -40C Hold 'h_clk' 0.176
+compile: 00:02:29
+worst slack by unit (ns): u_dsp 0.536
+worst 100 paths end in: crl_dsp_top 100
+alm by unit: crl_dsp_top 2441.3 , own (134.7)

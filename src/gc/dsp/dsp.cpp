@@ -8,11 +8,14 @@
 #include "gc/pi/pi.h"
 #include "gc/ai/ai.h"
 #include "gc/host/audio_out.h"
+#include "gc/gc_config.h"
+#include "dsp_lle.h"
 
 #define dsp (gc_ctx()->dsp)
 
 //aram , guest byte order , outside the context
 static u8* aram;
+static bool aram_own;//malloc'ed (the fpga's is in its ddr3)
 static const dsp_core* core = &dsp_core_hle;
 
 //ai dma output , frames queued for the audio sink
@@ -58,6 +61,27 @@ bool dspif_mail_post(u32 mail)
 	return true;
 }
 
+u32 dspif_cpu_mail_peek()
+{
+	return (dsp.cmb & 0x7FFFFFFF) | (dsp.cmb_valid ? 0x80000000 : 0);
+}
+
+u32 dspif_mail_peek()
+{
+	return (dsp.dmb & 0x7FFFFFFF) | (dsp.dmb_valid ? 0x80000000 : 0);
+}
+
+void dspif_mail_set(u32 mail)
+{
+	dsp.dmb = mail;
+	dsp.dmb_valid = 1;
+}
+
+void dspif_halt()
+{
+	dsp.csr |= DSP_CSR_HALT;
+}
+
 void dspif_raise_int()
 {
 	dsp.csr |= DSP_CSR_DSPINT;
@@ -65,6 +89,11 @@ void dspif_raise_int()
 }
 
 const u8* dspif_aram()
+{
+	return aram;
+}
+
+u8* dspif_aram_rw()
 {
 	return aram;
 }
@@ -102,7 +131,11 @@ static void ar_finish()
 {
 	sched_cancel(dsp.ar_ev);
 	dsp.ar_ev = 0;
-	ar_copy(dsp.ar_job_mm, dsp.ar_job_ar, dsp.ar_job_cnt & 0x03FFFFE0, (dsp.ar_job_cnt >> 31) != 0);
+	u32 len = dsp.ar_job_cnt & 0x03FFFFE0;
+	bool to_mram = (dsp.ar_job_cnt >> 31) != 0;
+	ar_copy(dsp.ar_job_mm, dsp.ar_job_ar, len, to_mram);
+	if (core->aram_wr && !to_mram && len)
+		core->aram_wr(dsp.ar_job_ar, len);
 	//over translated code , maybe from a register access inside a block : out to the dispatcher , it drops the pages
 	if (gmem_dirty_pending())
 		sched_break();
@@ -154,6 +187,9 @@ static void aid_latch()
 	dsp.aid_addr = dsp.aid_start & 0x03FFFFE0;
 	dsp.aid_left = dsp.aid_ctl & 0x7FFF;
 	dsp.csr |= DSP_CSR_AIDINT;
+	dsp_lle_stats_aid();
+	if (core->aid)
+		core->aid(dsp.aid_left * aid_block_cyc());
 	dsp_update_irq();
 }
 
@@ -247,6 +283,8 @@ static void dsp_check_start()
 
 static void csr_write(u16 v)
 {
+	if (core->sync)
+		core->sync();
 	u64 now = sched_now();
 	u32 old = dsp.csr;
 	if (v & DSP_CSR_RES)
@@ -274,6 +312,8 @@ static void csr_write(u16 v)
 //side = false : no read side effects (narrow write merges)
 static u16 dsp_r16_x(u32 off, bool side)
 {
+	if (core->sync && (off == DSP_CMB_HI || off == DSP_DMB_HI || off == DSP_CSR))
+		core->sync();
 	switch (off)
 	{
 	case DSP_CMB_HI:
@@ -418,7 +458,13 @@ void dsp_write(u32 off, u32 v, u32 sz)
 
 bool dsp_init()
 {
-	aram = (u8*)malloc(ARAM_SIZE);
+	core = gc_cfg.dsp_lle ? &dsp_core_lle : &dsp_core_hle;
+	aram = gc_cfg.dsp_fpga ? dsp_fpga_open() : 0;
+	aram_own = !aram;
+	if (aram)
+		core = &dsp_core_fpga;
+	else
+		aram = (u8*)malloc(ARAM_SIZE);
 	return aram != 0;
 }
 
@@ -431,11 +477,18 @@ void dsp_reset()
 	dsp.csr = DSP_CSR_HALT | DSP_CSR_BOOTROM;
 	dsp.ar_refresh = 156;
 	core->reset();
+	if (core->aram_wr)
+		core->aram_wr(0, ARAM_SIZE);
 }
 
 void dsp_term()
 {
 	dsp_aid_flush();
-	free(aram);
+	dsp_lle_term();
+	if (core == &dsp_core_fpga)
+		dsp_fpga_close();
+	if (aram_own)
+		free(aram);
 	aram = 0;
+	core = &dsp_core_hle;
 }

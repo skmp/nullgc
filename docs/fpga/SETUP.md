@@ -284,6 +284,35 @@ Tests: both cases (a texture stage; only an indirect stage) between textured dra
 random states and `su` check the flags word. 5 planted bugs (never, always, not waited for the load, stages past the count,
 no indirect stages) are all found, two of them only after a third of `cp_sim`'s random states was made to have no request. This came after the fit of 8.4.
 
+### 8.6 State and setup slots freed at the last quad
+
+Until here a state slot was free once its last ref's *tile* had retired, else the cp drained the whole pipe; a drain cost 112-137 clocks more than with
+records, the unit's latency to the first prim after it. Now it is free once its last *ref* is done (RTL.md 6.12: tsp_att's reads of the setup store and
+the prims of the quads the PE takes say how far the pipe is), and nothing waits for an empty pipe. Clocks of 2 frames at `LANES` 2, no wait states:
+
+| | before | after | |
+|---|---|---|---|
+| cube_tex | 1,820,383 | 1,819,351 | -0.1 % |
+| fbo | 6,353,697 | 6,347,505 | -0.1 % |
+| 3D_Light1 | 1,465,534 | 1,346,854 | -8.1 % |
+| 240p_menu | 1,007,143 | 1,006,369 | -0.1 % |
+| gold_unit | 1,987,700 | 1,891,724 | -4.8 % |
+
+The gain grows with the states a tile has past the 4 slots. The cp alone in Quartus (`quartus.sh --top crl_cp`, seed 1): 6,546 -> 6,537 ALMs,
+94 M10K both. The test that found the most is `cp_rand_biglong` (up to 98 % of the refs without a pixel): the issue held for `dn`'s sake, while
+the batch that kept the pipe from being idle waited for a flush that only a slot's wait asked for.
+
+### 8.7 The setup ahead of the state slots
+
+`crl_cp_rec` took a ref's state slot before its setup, so a wait for one stopped the setup too. Now the setup needs only the header's draw words, which the cp reads itself (RTL.md 6.12), and
+goes on up to 64 prims ahead, over the tiles' ends. Clocks of 2 frames, on top of 8.6: 3D_Light1 1,346,854 -> 1,341,436 (-0.4 %); at DDR3 latency 20-200 with 20 % wait states
+2,158,264 -> 2,150,782. The cp alone in Quartus: 6,537 -> 6,630 ALMs, 94 -> 96 M10K.
+
+The setup is no longer what a frame waits for: in 3D_Light1 the pipe waits for the cp, for any reason, in 5.8 % of the clocks.
+
+The prims read ahead went from 8 to 256 (an M10K's depth): 5 M10K, no ALMs (the cp alone 6,586), and no clocks: 3D_Light1 1,341,436 -> 1,341,694, at latency
+20-200 with 20 % wait states 2,150,782 -> 2,153,620.
+
 ## 9. What is left
 
 ### 9.1 The ARM's fast path

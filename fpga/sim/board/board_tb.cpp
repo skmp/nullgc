@@ -41,6 +41,13 @@ static u32 fails;
 			fprintf(stderr, "FAIL: " __VA_ARGS__); \
 	} while (0)
 
+//BOARD_DSP : crl_board w/ the audio dsp's registers (DSP_KHZ) , the dsp's side of them the bench's (dsp_side)
+#ifdef BOARD_DSP
+#define DSP_ON 1
+#else
+#define DSP_ON 0
+#endif
+
 //the c model of the register window (crl_board_lw , crl_board_cstub)
 struct regs
 {
@@ -106,13 +113,19 @@ struct regs
 		else if (a == 0x118)//the sequencer is the bench's loop back : the clock asked runs
 			*v = clk | clk << 4;
 		else if (a == 0x11C)
-			*v = 2;
+			*v = 3;
 		else if (a == 0x120)
 			*v = 75000;
 		else if (a == 0x124)
 			*v = 105000;
 		else if (a == 0x128)
 			*v = band;
+		else if (a == 0x12C)
+			*v = DSP_ON;
+		else if (a == 0x130)
+			*v = DSP_ON ? 90000 : 0;
+		else if (DSP_ON && a == 0x150)
+			*v = 0xA5;
 		else
 			*v = 0;
 	}
@@ -154,6 +167,15 @@ struct bench
 	std::vector<op> done;
 	bool bready = false, rready = false;
 	bool in_rst = true;//the port is idle during the reset (the dut's outputs are don't care)
+	//the dsp's registers : the accesses that must come , in order , each once ; its answer
+	struct dacc
+	{
+		bool we;
+		u32 a, d, q;
+	};
+	std::deque<dacc> dq;
+	u32 d_dly = 0;
+	bool d_on = false;
 	u64 hole0 = 0, hole1 = 0;//clocks [hole0 , hole1) : waitrequest high
 	u32 wait0 = 0;
 
@@ -170,6 +192,9 @@ struct bench
 		v->clk = v->clk_hdmi = v->clk_aud = 0;
 		v->rst = v->rst_core = v->rst_hdmi = v->rst_aud = 1;
 		v->clk_busy = v->clk_cur = 0;
+		v->dsp_ack = v->dsp_irq = 0;
+		v->dsp_q = 0;
+		v->dsp_st = 0xA5;
 		v->eval();
 		//every domain >= 4 clocks of reset
 		while (na < 6 || nclk < 40)
@@ -310,6 +335,8 @@ struct bench
 			for (int i = 0; i < 4; i++)
 				v->av_rd_d[i] = o.rd[i];
 			axi_drive();
+			v->eval();
+			dsp_side();
 		}
 		v->clk_cur = v->clk_sel;
 		v->clk = v->clk_hdmi = v->clk_aud = 0;
@@ -362,6 +389,56 @@ struct bench
 		}
 	}
 
+	static bool dsp_at(u32 a)
+	{
+		return DSP_ON && a >= 0x140 && a < 0x200 && a != 0x150;
+	}
+	//register a of the dsp's (docs/fpga/DSP.md 9) , an access more it must see ; what it answers
+	u32 dsp_exp(bool we, u32 a, u32 d)
+	{
+		u32 n = a >> 2 & 31;
+		dacc x = { we, a >= 0x180 ? 7 : n & 15, we ? d : n, (u32)r.next() };
+		dq.push_back(x);
+		return x.q;
+	}
+	//the dsp's side , before the edge : held as it is till the answer , then gone for a clock at least
+	void dsp_side()
+	{
+		if (v->dsp_ack)
+		{
+			v->dsp_ack = 0;
+			return;
+		}
+		if (!v->dsp_v)
+		{
+			if (d_on)
+				FAIL("dsp : a request dropped\n");
+			return;
+		}
+		if (!d_on)
+		{
+			d_on = true;
+			d_dly = r.u32n(12);
+		}
+		if (dq.empty())
+		{
+			FAIL("dsp : an access nobody made (%u at %u)\n", v->dsp_we, v->dsp_a);
+			return;
+		}
+		dacc x = dq.front();
+		if (v->dsp_we != x.we || v->dsp_a != x.a || (v->dsp_d != x.d && (x.we || x.a == 7)))
+			FAIL("dsp : access %u %u %08X , expected %u %u %08X\n", v->dsp_we, v->dsp_a, v->dsp_d, x.we, x.a, x.d);
+		if (d_dly)
+		{
+			d_dly--;
+			return;
+		}
+		v->dsp_ack = 1;
+		v->dsp_q = x.q;
+		dq.pop_front();
+		d_on = false;
+	}
+
 	//enqueue ; the model's expectation at enqueue time (ops run in order) ; a burst : n beats from d[] (len n - 1)
 	void wr(u32 a, u32 d, u8 strb = 0xF, int tag = 0, u32 n = 1, const u32* bd = 0)
 	{
@@ -377,6 +454,8 @@ struct bench
 		{
 			o.bd[k] = bd ? bd[k] : d;
 			m.wr(a + 4 * k, o.bd[k], strb);
+			if (dsp_at(a + 4 * k) && strb == 0xF)
+				dsp_exp(true, a + 4 * k, o.bd[k]);
 		}
 		o.irq = m.irq();
 		q.push_back(o);
@@ -389,7 +468,11 @@ struct bench
 		o.tag = tag;
 		o.len = n - 1;
 		for (u32 k = 0; k < n; k++)
+		{
 			m.rd(a + 4 * k, &o.be[k], &o.bm[k]);
+			if (dsp_at(a + 4 * k))
+				o.be[k] = dsp_exp(false, a + 4 * k, 0);
+		}
 		o.exp = o.be[0];
 		o.mask = o.bm[0];
 		o.irq = m.irq();
@@ -465,6 +548,8 @@ static void test_lw(const tb_ddr3::cfg& c, u64 seed, u32 iters, u32 stall, bool 
 			b.drain();
 	}
 	b.drain();
+	if (!b.dq.empty())
+		FAIL("dsp : %u accesses never came\n", (u32)b.dq.size());
 	u32 n = 0;
 	for (const op& o : b.done)
 		n += !o.wr;

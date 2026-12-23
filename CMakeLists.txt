@@ -71,6 +71,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	set(ngc_clip_dir ${CMAKE_SOURCE_DIR}/fpga/clipper-dumpload)
 	list(APPEND NGC_CORE_SRC ${ngc_clip_dir}/clipper_drv.cpp ${ngc_clip_dir}/clipper_hw.cpp)
 	file(GLOB ngc_clip_src CONFIGURE_DEPENDS src/gc/gx/clipper/*.cpp)
+	#the dsp's fpga core talks through its io too
+	list(APPEND ngc_clip_src src/gc/dsp/dsp_fpga.cpp)
 	set_source_files_properties(${ngc_clip_src} PROPERTIES INCLUDE_DIRECTORIES ${ngc_clip_dir} COMPILE_DEFINITIONS NGC_CLIPPER_DRV=1)
 endif()
 
@@ -125,6 +127,10 @@ if(NGC_GX_WEBGPU)
 	target_compile_definitions(ngc_core PUBLIC NGC_GX_WEBGPU=1)
 	target_link_libraries(ngc_core PUBLIC ngc_wgpu)
 endif()
+
+#dsp assembler / disassembler
+add_executable(dspasm tools/dspasm/dspasm.cpp)
+target_link_libraries(dspasm ngc_core)
 
 add_executable(nullGC_headless src/nullGC.cpp)
 target_link_libraries(nullGC_headless ngc_core)
@@ -249,6 +255,10 @@ if(NGC_HW_TESTS AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
 		add_test(NAME wii_pe_inline COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/hw-tests/wii/pe.py
 			$<TARGET_FILE:nullGC_headless> --gx-inline)
 		set_tests_properties(wii_pe wii_pe_inline PROPERTIES LABELS full)
+		#the dsp probes (docs/hw/DSP.md) on the lle core , against a wii's answers
+		add_test(NAME wii_dsp_prog COMMAND ${CMAKE_COMMAND} -E env NGC_DSPASM=$<TARGET_FILE:dspasm>
+			${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/hw-tests/wii/dsp_prog.py --check $<TARGET_FILE:nullGC_headless>)
+		set_tests_properties(wii_dsp_prog PROPERTIES LABELS full)
 	endif()
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
@@ -270,6 +280,11 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		set(t_wrap)
 		set(t_gcm)
 		set(t_gcm_dol)
+		#the dsp ones on the lle core too
+		if(t MATCHES "^dsp_")
+			add_test(NAME hw_${t}_lle COMMAND nullGC_headless --test --dsp lle ${dol})
+			set_tests_properties(hw_${t}_lle PROPERTIES TIMEOUT 120)
+		endif()
 		if(EXISTS ${t_src})
 			file(STRINGS ${t_src} t_kf REGEX "^[ \t]*//ngc-known-fail:")
 			foreach(l ${t_kf})

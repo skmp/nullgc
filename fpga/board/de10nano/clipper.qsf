@@ -16,6 +16,8 @@ set_global_assignment -name MAX_CORE_JUNCTION_TEMP 100
 set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS ON
 set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED
+# the audio DSP for area, as its own fit (fpga/synth/quartus.sh --dsp)
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "crl_de10_dsp:u_dsp"
 set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
 set_global_assignment -name FINAL_PLACEMENT_OPTIMIZATION ALWAYS
 set_global_assignment -name SYNCHRONIZER_IDENTIFICATION AUTO

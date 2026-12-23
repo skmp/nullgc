@@ -23,10 +23,19 @@ struct dsp_core
 	void (*dsp_mail_poll)();
 	//csr PIINT , the cpu interrupts the dsp
 	void (*cpu_int)();
+	//0 where a core has no use for them (it runs from events , in this process' memory) :
+	//the cpu is about to read a mailbox or the csr , or to write the csr
+	void (*sync)();
+	//the cpu's side wrote aram [a , a + n)
+	void (*aram_wr)(u32 a, u32 n);
+	//an ai dma buffer starts , how long it plays (gekko cycles)
+	void (*aid)(u64 cyc);
 };
 
-//the core in use (hle for now)
-extern const dsp_core dsp_core_hle;
+//the cores , --dsp hle|lle|fpga picks one (gc_cfg.dsp_lle , dsp_fpga)
+extern const dsp_core dsp_core_hle;//answers for the ucodes , none runs (dsp_hle.cpp)
+extern const dsp_core dsp_core_lle;//an interpreter that runs them (dsp_lle.cpp)
+extern const dsp_core dsp_core_fpga;//the one in clipper's bitstream runs them (dsp_fpga.cpp)
 
 //core -> interface
 //dsp side of the cpu mailbox : peek w/o reading , take = the dsp read the lo half (valid drops)
@@ -35,9 +44,27 @@ u32 dspif_cpu_mail_take();
 //dsp mailbox to the cpu , false (nothing posted) if the cpu has not read the last one
 bool dspif_mail_post(u32 mail);
 bool dspif_mail_busy();
+//the registers as the dsp has them : the cpu's mail w/o taking it (bit 31 = valid) , a mail over whatever is there
+u32 dspif_cpu_mail_peek();
+u32 dspif_mail_peek();
+void dspif_mail_set(u32 mail);
+//the dsp stopped itself (its halt instruction)
+void dspif_halt();
 //DSPINT to the cpu
 void dspif_raise_int();
 //started and not halted , the core runs only then
 bool dspif_running();
 //aram , for the init code boot
 const u8* dspif_aram();
+//an ai dma buffer starts , for --dsp-stats only
+void dsp_lle_stats_aid();
+//the accelerator's writes
+u8* dspif_aram_rw();
+
+//the fpga's (dsp_fpga.cpp) : finds it , loads the user's roms ; its aram , 0 : not there , a line said why
+u8* dsp_fpga_open();
+void dsp_fpga_close();
+//a user's rom image of n words , big endian ; false : a line said why
+bool dsp_rom_load(const char* name, u16* d, u32 n);
+//a simulated one w/o a renderer (fpga/sim/ff) , set before gc_init . returns a clipper_io
+extern void* (*dsp_fpga_sim_open)();

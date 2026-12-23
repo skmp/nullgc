@@ -57,6 +57,8 @@ module crl_cp
   input  logic [5:0]    pra_slot,
   input  logic [5:0]    pra_q,
   output logic [127:0]  pra_d,
+  input  logic          pe_v,
+  input  logic [5:0]    pe_p,
   input  logic          prb_re,
   input  logic [5:0]    prb_slot,
   input  logic [5:0]    prb_q,
@@ -128,6 +130,7 @@ module crl_cp
   // idle (4.16) , soft reset (6.15)
   input  logic          front_idle,
   input  logic          pipe_idle,
+  input  logic          batch_only, // nothing in the pipe but the isp's open batch
   output logic          srst,
   // bench
   output logic          dbg_ev_v,
@@ -282,40 +285,41 @@ module crl_cp
     .r_rdy(lr_rdy),
     .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy), .r_lr(lr_lr), .r_lt(lr_lt));
   // prims
-  logic [28:0] st_dw [4];
-  logic [3:0]  st_dw_v, st_tx, st_tx_v;
+  logic [3:0]  st_tx;
   logic [6:0]  fr_p;
+  logic [3:0]  loading;
   logic        sd_req, sr_v, sr_done, iq_v, iq_full, rc_idle, r_err_v;
   logic [31:0] sr_st;
-  logic [8:0]  sr_k;
+  logic        sr_go;
+  logic [7:0]  dn;
   logic [1:0]  sr_slot;
   logic [29:0] iq_d;
   logic [7:0]  wr_cnt;
   logic [3:0]  r_err_c;
   logic [31:0] r_err_d;
-  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go, .seg(seg_go), .dw(st_dw), .dw_v(st_dw_v), .tx(st_tx), .tx_v(st_tx_v),
+  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go, .seg(seg_go), .state_base(s_sb), .loading, .sr_go, .tx(st_tx),
     .prim_base(s_pb), .prim_size(s_ps), .r_v(lr_v), .r_rdy(lr_rdy), .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy),
     .r_lr(lr_lr), .r_lt(lr_lt), .p_rq_v(rq_v[1]), .p_rq_rdy(rq_rdy[1]), .p_rq_a(rq_a[1]), .p_rq_n(rq_n[1]),
     .p_rv_v(rv_v && rv_c == 3'd1), .rv_d, .b_rq_v(rq_v[3]), .b_rq_rdy(rq_rdy[3]), .b_rq_a(rq_a[3]),
     .b_rq_n(rq_n[3]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd1), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_r), .fr_p,
-    .sd_req, .sr_v, .sr_st, .sr_k, .sr_done, .sr_slot, .iq_v, .iq_full, .iq_d, .wr_cnt, .idle(rc_idle),
+    .sd_req, .sr_v, .sr_st, .sr_done, .sr_slot, .iq_v, .iq_full, .iq_d, .wr_cnt, .idle(rc_idle),
     .err_v(r_err_v), .err_c(r_err_c), .err_d(r_err_d), .pa_re(pra_re), .pa_slot(pra_slot), .pa_q(pra_q),
     .pa_d(pra_d), .pb_re(prb_re), .pb_slot(prb_slot), .pb_q(prb_q), .pb_d(prb_d));
   // states
   logic [9:0]  n_sw, ld_cnt;
-  logic        dr_req, dr_ok, s_err_v, sp_drain, sp_dclk, st_ldidle;
-  logic [3:0]  loading, s_err_c;
+  logic        dr_req, s_err_v, sp_drain, sp_dclk, st_ldidle;
+  logic [3:0]  s_err_c;
   logic [31:0] s_err_d;
-  crl_cp_st u_st (.clk, .rst(ir), .go, .seg(seg_go), .state_base(s_sb), .state_size(s_ss), .sr_v, .sr_st, .sr_k,
-    .sr_done, .sr_slot, .n_sw, .dr_req, .dr_ok, .pipe_idle, .rq_v(rq_v[2]), .rq_rdy(rq_rdy[2]), .rq_a(rq_a[2]),
-    .rq_n(rq_n[2]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd0), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_s), .dw(st_dw), .dw_v(st_dw_v), .tx(st_tx), .tx_v(st_tx_v), .loading,
+  crl_cp_st u_st (.clk, .rst(ir), .go, .seg(seg_go), .state_base(s_sb), .state_size(s_ss), .sr_v, .sr_st,
+    .sr_done, .sr_slot, .dn, .dr_req, .rq_v(rq_v[2]), .rq_rdy(rq_rdy[2]), .rq_a(rq_a[2]),
+    .rq_n(rq_n[2]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd0), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_s), .tx(st_tx), .loading,
     .idle(st_ldidle), .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .p_drain(sp_drain), .p_dclk(sp_dclk),
     .err_v(s_err_v), .err_c(s_err_c), .err_d(s_err_d));
   // issue
   logic        is_idle, ip_ref, ip_sdrain, ip_dclk;
   crl_cp_iss #(.SETUP_SLOTS(SETUP_SLOTS), .TYW(TYW)) u_iss (.clk, .rst(ir), .go, .iq_v, .iq_d, .iq_full, .wr_cnt,
-    .loading, .ld_cnt, .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush, .front_idle, .pipe_idle,
-    .sd_req, .fr_p, .dr_req, .dr_ok, .idle(is_idle), .p_ref(ip_ref), .p_sdrain(ip_sdrain), .p_dclk(ip_dclk));
+    .loading, .ld_cnt, .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush, .front_idle, .pipe_idle, .batch_only,
+    .sd_req, .fr_p, .dr_req, .sr_go, .sb_re(prb_re), .sb_p(prb_slot), .pe_v, .pe_p, .dn, .idle(is_idle), .p_ref(ip_ref), .p_sdrain(ip_sdrain), .p_dclk(ip_dclk));
   // tile sequencer
   logic        q_ts_re, q_ts_we, q_te_v, q_te_c, q_te_z, q_done, q_tile;
   logic [8:0]  q_ts_ra, q_ts_wa, q_te_t;

@@ -79,6 +79,7 @@ module crl_isp_hsr
   output logic [191:0] zw_d,
   // RTL.md 4.16: no block in the skid or the pipe , no open batch , no closed buffer or eot marker , the cutter and
   // the span queue empty
+  output logic         idle_b,   // idle but for an open batch
   output logic         idle
 );
   localparam int L = ZR_LAT + ZR_IN, NS = 1 + L;  // stages 1 .. NS (NS: sZ), then sW
@@ -443,6 +444,7 @@ module crl_isp_hsr
     .clk(clk), .rst(rst), .push(push), .d(sd), .room(room), .o_v(sp_v), .o_rdy(sp_rdy), .o_d(sq), .emp(q_emp));
 
   assign sp_pop = sp_v && sp_rdy;
-  assign idle   = !s0_v && !busy_any && !ob_v && cl == 2'd0 && !ep && !cut_bz && q_emp;
+  assign idle_b = !s0_v && !busy_any && cl == 2'd0 && !ep && !cut_bz && q_emp;
+  assign idle   = idle_b && !ob_v;
   assign {sp_fm, sp_lastp, sp_eot, sp_lastb, sp_pez, sp_mask, sp_r, sp_tile, sp_slot, sp_prim} = sq[143+TW:0];
 endmodule

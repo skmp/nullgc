@@ -12,7 +12,7 @@
 //    PRIM_SIZE , states from a small pool w/ shared groups , random tile states) , the expected refs from gold_prim / the state words , the tile state rule of 9.1
 //  cp_tb --directed [opts] : every error code (vs the model's) , ERR_INFO / ERR_DATA , the IRQ , SOFT_RESET in a
 //    segment , JUMP , NOPs , a ring that wraps , FENCE , the aperture and DBG
-//  opts : --seed s , --stall p , --lat lo:hi , --wait p , --long (long retire delays : many drains) , --fwd (GUEST_FWD 1)
+//  opts : --far (the pe far behind , few refs w/ a pixel) , --seed s , --stall p , --lat lo:hi , --wait p , --long (long retire delays : many drains) , --fwd (GUEST_FWD 1)
 //    , --ring bytes , -v , +verilator+...
 #include "tb.h"
 #include "tb_ddr3.h"
@@ -172,10 +172,14 @@ struct pref
 	u32 slot, ss;
 	std::vector<u8> qa, qb;//quads still to read
 	const xref* x;
+	bool hid = false;//no pixel
 };
 static std::deque<pref> fq;//the front (isp_raster , isp_hsr's open batch , tsp_att)
 static std::deque<std::pair<u64, pref>> bq;//behind the front , retire times
+static u32 hidp = 25;//% of the refs w/o a pixel (each segment its own , 0 - 98) : the tsp never reads them , the pe never sees them
+static bool farm = false;//--far : a state for 150 refs , every 70th ref has a pixel and the pe is 4000 clocks behind : many rounds of the setup ring w/o an idle pipe
 static u32 bmax = 8, inflight[4];
+static int pe_take = -1;//the pe took a quad of this setup slot the clock before
 static u64 eots_done, swaps, swap_at;
 static u32 ie, ir_;//the tile the issue is at , its next ref
 //read pipelines (PR_LAT 2)
@@ -338,6 +342,7 @@ static void stub_reset()
 {
 	fq.clear();
 	bq.clear();
+	pe_take = -1;
 	memset(inflight, 0, sizeof(inflight));
 	eots_done = swaps = swap_at = 0;
 	busy_to = 0;
@@ -347,6 +352,18 @@ static void stub_reset()
 		pa_p[i].v = pb_p[i].v = false;
 	if (cy_st)
 		cy_st = 0;
+}
+
+//the front's first batch is closed : a flush or an eot behind it , or bmax refs
+static bool front_closed()
+{
+	u32 nr = 0;
+	for (const pref& q : fq)
+		if (q.kind != 0)
+			return true;
+		else
+			nr++;
+	return nr >= bmax;
 }
 
 //============================================================ one clock
@@ -368,7 +385,11 @@ static void step()
 	V->pf_rdy = !R.pct(stall) && fq.size() < 24;
 	V->front_idle = fq.empty();
 	V->pipe_idle = fq.empty() && bq.empty();
-	//setup store reads : the oldest front ref w/ quads to read
+	V->batch_only = bq.empty() && (fq.empty() || !front_closed());
+	V->pe_v = pe_take >= 0;
+	V->pe_p = pe_take >= 0 ? (u32)pe_take : R.u32n(64);
+	pe_take = -1;
+	//setup store reads : the oldest front ref w/ quads to read (the tsp's port : its batch closed , not a ref w/o a pixel)
 	V->pra_re = 0;
 	V->prb_re = 0;
 	pa_p[0].v = pb_p[0].v = false;
@@ -387,7 +408,7 @@ static void step()
 	for (pref& p : fq)
 		if (p.kind == 0 && !p.qb.empty())
 		{
-			if (R.pct(stall))
+			if (R.pct(stall) || !front_closed())
 				break;
 			V->prb_re = 1;
 			V->prb_slot = p.slot;
@@ -646,7 +667,7 @@ static void step()
 				if (pf_prim >= SETUP_SLOTS)
 					fail("pf_prim %u", pf_prim);
 				for (const pref& q : fq)
-					if (q.kind == 0 && q.slot == pf_prim)
+					if (q.kind == 0 && q.slot == pf_prim && !(q.qa.empty() && q.qb.empty()))
 						fail("setup slot %u given out while the front holds it", pf_prim);
 				check_state(pf_slot, x->hdr);
 				for (u32 q = 0; q < 6; q++)
@@ -658,6 +679,11 @@ static void step()
 						any |= present(x, q * 4 + j);
 					if (any)
 						p.qb.push_back((u8)q);
+				}
+				if (farm ? n_refs % 70 != 0 : R.pct(hidp))
+				{
+					p.hid = true;
+					p.qb.clear();
 				}
 				//read in random order
 				for (size_t i = p.qa.size(); i > 1; i--)
@@ -673,20 +699,9 @@ static void step()
 	if (!fq.empty())
 	{
 		pref& h = fq.front();
-		bool closed = h.kind != 0;
-		u32 nr = 0;
-		for (const pref& q : fq)
+		if (h.qa.empty() && h.qb.empty() && front_closed() && !R.pct(stall))
 		{
-			if (q.kind != 0)
-				closed = true;
-			else
-				nr++;
-		}
-		if (nr >= bmax)
-			closed = true;
-		if (h.qa.empty() && h.qb.empty() && closed && !R.pct(stall))
-		{
-			u64 t = now + R.u32n(longd ? 400 : 24) * dmul;
+			u64 t = now + (farm ? 4000 : R.u32n(longd ? 400 : 24) * dmul);
 			if (!bq.empty() && bq.back().first > t)
 				t = bq.back().first;
 			bq.push_back({ t, h });
@@ -699,7 +714,11 @@ static void step()
 	{
 		pref& p = bq.front().second;
 		if (p.kind == 0 && p.ss < 4)
+		{
 			inflight[p.ss]--;
+			if (!p.hid)
+				pe_take = (int)p.slot;
+		}
 		if (p.kind == 1)
 		{
 			eots_done++;
@@ -1045,6 +1064,7 @@ static void sim_init(u64 seed, const tb_ddr3::cfg& dc)
 		v->rg_rd = v->rg_wr = 0;
 		v->pf_rdy = 0;
 		v->pra_re = v->prb_re = 0;
+		v->pe_v = 0;
 		v->tc_rdy = 0;
 		v->busy = 0;
 		v->te_rdy = 0;
@@ -1052,7 +1072,7 @@ static void sim_init(u64 seed, const tb_ddr3::cfg& dc)
 		v->cy_rdy = v->cy_done = 0;
 		v->ts_re = v->ts_we = v->fl_v = 0;
 		v->inv_rdy = 0;
-		v->front_idle = v->pipe_idle = 1;
+		v->front_idle = v->pipe_idle = v->batch_only = 1;
 		v->m_wait = 1;
 		v->m_rv = 0;
 		v->wr_idle = 1;
@@ -1570,12 +1590,14 @@ enum
 	X_FLAGS,
 	X_PALIGN,
 	X_VTX,
+	X_VTXST,
 	X_N
 };
 static const char* x_name[X_N] = { "none", "tile 340", "tile twice", "chunk misaligned", "n 0", "next pointer 0",
                                    "prim past PRIM_SIZE", "ncol 3", "ntex 9", "bbox misses the tile", "header past STATE_SIZE",
                                    "group address byte", "group past STATE_SIZE", "PRIM_BASE misaligned", "ntiles 0",
-                                   "SEGMENT flags", "prim not on 4 words", "vertex past PRIM_SIZE" };
+                                   "SEGMENT flags", "prim not on 4 words", "vertex past PRIM_SIZE",
+                                   "vertex past PRIM_SIZE and a bad state" };
 struct gprim
 {
 	u32 ref, x0, y0, x1, y1;
@@ -1638,8 +1660,14 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 	u32 nst = 1 + R.u32n(safe ? 3 : 9), h0 = su;
 	suc_draw dr[9];
 	std::vector<u32> vl[9];//the vertices of each , 8 byte units
+	//some states' headers 256 apart (the header cache's sets)
+	u32 hst[9];
+	bool al = brk == X_NONE && R.pct(30);
 	for (u32 s = 0; s < nst; s++)
 	{
+		if (al && s)
+			su += 255;
+		hst[s] = su;
 		u32 isp = safe ? gv_isp_word(bp) : (u32)R.next(), wm = safe ? gv_wmask(0, 0) : rnd24();
 		put32(SB + su * 32, isp);
 		put32(SB + su * 32 + 4, wm);
@@ -1664,6 +1692,11 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		put32(SB + su * 32 + 28, dw[1]);
 		su++;
 	}
+	//a prim w/ a bad vertex and a bad state (the vertex's error is the one) ; x_rep's bit 0 : a good prim of that state
+	//before it (the state's)
+	u32 bst = su;
+	if (brk == X_VTXST)
+		su += 1 + GV_TEVC_WORDS / 8;
 	u32 ssize = su * 32 + (R.pct(50) ? 0 : R.u32n(64));
 	//a group past STATE_SIZE whose words are good (only the bound catches it) : a copy of a tex group after the arena ,
 	//or a good one's pointer w/ a bit 23-31 set (x_rep's bit 0)
@@ -1723,7 +1756,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		for (u32 j = 0; j < nr; j++)
 		{
 			int use = -1;
-			if (R.pct(30))
+			if (!farm && R.pct(30))
 				for (u32 k = 0; k < pr.size() && k < 64; k++)
 				{
 					const gprim& g = pr[pr.size() - 1 - k];
@@ -1750,7 +1783,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 					std::swap(g.x0, g.x1);
 				if (g.y0 > g.y1)
 					std::swap(g.y0, g.y1);
-				u32 hs = R.u32n(nst);
+				u32 hs = farm ? (u32)(pr.size() / 150) % nst : R.u32n(nst);
 				suc_prim c;
 				//(the arm culls the triangles w/o area)
 				auto area = [&]() {
@@ -1781,7 +1814,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 				c.x1 = g.x1 + (bx && tx < 19 ? 64 : 0);
 				c.y0 = g.y0 + (bx && tx == 19 ? 64 : 0);
 				c.y1 = g.y1 + (bx && tx == 19 ? 64 : 0);
-				c.st = h0 + hs;
+				c.st = hst[hs];
 				if (brk == X_HDR && pr.size() == 2)
 					c.st = ssize / 32 + R.u32n(3);
 				if ((brk == X_NCOL3 || brk == X_NTEX9) && pr.size() == 1)
@@ -1810,11 +1843,26 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 	u32 psize = cur * 4 + (R.pct(50) ? 0 : R.u32n(32));
 	if (brk == X_PSIZE)
 		psize = lp * 4 + 12, x_ref = lp;
-	if (brk == X_VTX || (brk == X_NONE && R.pct(30)))
+	if (brk == X_VTX || brk == X_VTXST || (brk == X_NONE && R.pct(30)))
 	{
 		//the last prim's last vertex ends at PRIM_SIZE ; or a word past it
 		u32 v, o[2] = { D->r32(PB + (lp + 2) * 4) & 0x1FFFFF, 0 };
 		o[1] = (u32)((D->r32(PB + (lp + 2) * 4) | (u64)D->r32(PB + (lp + 3) * 4) << 32) >> 21) & 0x1FFFFF;
+		if (brk == X_VTXST)
+		{
+			//the good prim : the last one's copy , both of the new header
+			u32 a = PB + (lp + 1) * 4;
+			put32(a, (D->r32(a) & ~0x7FFF00u) | bst << 8);
+			u32 gp0 = cur = (cur + 3) & ~3u;
+			for (u32 k = 0; k < 4; k++)
+				put32(PB + (cur + k) * 4, D->r32(PB + (lp + k) * 4));
+			cur += 4;
+			for (std::vector<u32>& l : refs)
+				if (x_rep & 1)
+					for (size_t k = 0; k < l.size(); k++)
+						if (l[k] == lp)
+							l.insert(l.begin() + (long)k++, gp0);
+		}
 		for (;;)
 		{
 			v = vput(lh);
@@ -1827,9 +1875,17 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		q |= (u64)v << 42;
 		put32(PB + (lp + 2) * 4, (u32)q);
 		put32(PB + (lp + 3) * 4, (u32)(q >> 32));
-		psize = cur * 4 - (brk == X_VTX ? 4 : 0);
+		psize = cur * 4 - (brk == X_VTX || brk == X_VTXST ? 4 : 0);
 		if (brk == X_VTX)
 			x_ref = lp;
+		if (brk == X_VTXST)
+		{
+			u32 h = SB + hst[lh] * 32;
+			for (u32 i = 0; i < 8; i++)
+				put32(SB + bst * 32 + i * 4, i == 3 ? bst + 1 : D->r32(h + i * 4) + (i == 6));//ntex 1 : the good prim doesn't wait for the load
+			for (u32 i = 0; i < GV_TEVC_WORDS; i++)
+				put32(SB + (bst + 1) * 32 + i * 4, D->r32(SB + (D->r32(h + 12) & 0x7FFFFF) * 32 + i * 4) ^ (i == 40 ? 0x01000000 : 0));
+		}
 	}
 	//chunks , the table
 	u32 ca = CH;
@@ -1968,6 +2024,8 @@ static int rnd_segs(u32 n, bool big)
 			x.pre = tsm[x.t];
 		if (R.pct(10))
 			bmax = 1 + R.u32n(16);
+		static const u32 hp[4] = { 0, 25, 60, 98 };
+		hidp = hp[R.u32n(4)];
 		seg_begin(cmd);
 		u32 st = dut_cmd(cmd, 9);
 		if (st & 4)
@@ -2103,7 +2161,7 @@ static int directed_t()
 				fail("SEGMENT , %s : error 0x%02X (ERR_INFO %X , ERR_DATA %08X) , model 0x%02X (%s)", x_name[b], c, ei, reg_rd(R_EDATA), ec,
 				     MX->errs);
 			mdl_term(MX);
-			if ((b != X_GPTR && b != X_VTX) || rep)//both kinds
+			if ((b != X_GPTR && b != X_VTX && b != X_VTXST) || rep)//both kinds
 				break;
 		}
 	}
@@ -2562,6 +2620,8 @@ int main(int argc, char** argv)
 			directed = true;
 		else if (!strcmp(argv[i], "--big"))
 			big = true;
+		else if (!strcmp(argv[i], "--far"))
+			farm = true;
 		else if (!strcmp(argv[i], "--seed") && i + 1 < argc)
 			seed = (u32)strtoul(argv[++i], 0, 0);
 		else if (!strcmp(argv[i], "--stall") && i + 1 < argc)
