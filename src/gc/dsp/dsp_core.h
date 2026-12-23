@@ -25,8 +25,9 @@ struct dsp_core
 	void (*cpu_int)();
 };
 
-//the core in use (hle for now)
-extern const dsp_core dsp_core_hle;
+//the cores , --dsp hle|lle picks one (gc_cfg.dsp_lle)
+extern const dsp_core dsp_core_hle;//answers for the ucodes , none runs (dsp_hle.cpp)
+extern const dsp_core dsp_core_lle;//an interpreter that runs them (dsp_lle.cpp)
 
 //core -> interface
 //dsp side of the cpu mailbox : peek w/o reading , take = the dsp read the lo half (valid drops)
@@ -35,9 +36,19 @@ u32 dspif_cpu_mail_take();
 //dsp mailbox to the cpu , false (nothing posted) if the cpu has not read the last one
 bool dspif_mail_post(u32 mail);
 bool dspif_mail_busy();
+//the registers as the dsp has them : the cpu's mail w/o taking it (bit 31 = valid) , a mail over whatever is there
+u32 dspif_cpu_mail_peek();
+u32 dspif_mail_peek();
+void dspif_mail_set(u32 mail);
+//the dsp stopped itself (its halt instruction)
+void dspif_halt();
 //DSPINT to the cpu
 void dspif_raise_int();
 //started and not halted , the core runs only then
 bool dspif_running();
 //aram , for the init code boot
 const u8* dspif_aram();
+//an ai dma buffer starts , for --dsp-stats only
+void dsp_lle_stats_aid();
+//the accelerator's writes
+u8* dspif_aram_rw();
