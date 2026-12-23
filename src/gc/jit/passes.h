@@ -34,8 +34,14 @@ extern const jit_pass P_cse;
 struct cse_stats
 {
 	u64 pure, mem;//nodes that went
+	u64 guards;//ranges a region looks at on entry
 };
 extern cse_stats cse_st;
+//--jit-alias-guard on|off : a region looks once , on entry , if what it loads and what it stores off other pointers are apart ,
+//loaded values then stay over those stores . they aren't : EK_PRECOND , nothing has run
+extern bool jit_alias_guard;
+//a guard of the region at pc failed : true the first time , the region has to go (the next one takes nothing for granted)
+bool cse_guard_failed(u32 pc);
 //D15 off : event heads read every flag
 extern bool gdead_strict;
 //seed const track w/ runtime values (+ entry guards) , NGC_JIT_NOSEED=1 clears it

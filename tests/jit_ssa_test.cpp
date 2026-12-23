@@ -156,6 +156,10 @@ static u32 diff(const snap& a, const snap& b, bool print, bool noflags = false)
 				memcpy(&y, b.ctx + o, 8);
 				if ((x > y ? x - y : y - x) <= 2ull << 29)
 					continue;
+				//(fctiwz : the high word is undefined , a32_fsctiw's is all ones)
+				u32 xh = (u32)(x >> 32), yh = (u32)(y >> 32);
+				if ((u32)x == (u32)y && (xh == 0xFFF80000 || xh == 0xFFFFFFFF) && (yh == 0xFFF80000 || yh == 0xFFFFFFFF))
+					continue;
 			}
 			if (print && n < 8)
 			{
@@ -1138,6 +1142,94 @@ static u32 rg_overlap(u32 iters)
 	CHECK(cse_st.mem > m0);
 	return bad;
 }
+//--jit-alias-guard : loads off two pointers , stores to a constant place and off a third , apart and over each other by any
+//number of bytes . a guard that fails leaves w/ nothing done , the region after it has none
+static u32 rg_guard(u32 iters)
+{
+	u32 w[40], bad = 0, held = 0, failed = 0;
+	bool was = jit_alias_guard;
+	const u32 T = FZ_WIN + 0x400, HI = (T + 0x8000) >> 16;
+	u64 g0 = cse_st.guards;
+	for (u32 it = 0; it < iters; it++)
+	{
+		fz_prog_state();
+		C()->fpscr = 0;
+		C()->snext = C()->scyc + 100000;
+		//apart , touching , over each other , the same place through the other segment
+		for (u32 k = 28; k < 31; k++)
+		{
+			C()->gpr[k] = T + (fz_rnd() % 2 ? 0x200 * (k - 26) : 4 * (fz_rnd() % 33) - 64);
+			if (fz_rnd() % 8 == 0)
+				C()->gpr[k] ^= 0x40000000;
+		}
+		for (u32 i = 0; i < 0x300; i++)//(no nans : an lfs quiets them)
+			g_w32((T & 0x01FFFFFF) - 0x100 + 4 * i, 0x40000000 | (fz_rnd() & 0x00FFFFFF));
+		for (u32 i = 0; i < 4; i++)
+			set_fpr(i, (f64)(s32)fz_rnd());
+		u32 n = 0, k = 20 + fz_rnd() % 19;
+		w[n++] = 0x3C000000 | 9 << 21 | HI;//lis r9
+		while (n < k)
+		{
+			static const u32 ld[] = { 32, 48, 48, 48, 48, 32, 48, 50, 40, 34 }, sto[] = { 36, 52, 52, 54, 44, 38 };
+			bool st = fz_rnd() % 4 == 0;
+			u32 o = st ? sto[fz_rnd() % 6] : ld[fz_rnd() % 10], d = 4 * (fz_rnd() % (st ? 8 : 4));
+			u32 b = st ? (fz_rnd() % 3 ? 9 : 30) : 28 + fz_rnd() % 2;
+			if (b == 9)
+				d = (d + T - (HI << 16)) & 0xFFFF;
+			w[n++] = o << 26 | (o >= 48 ? fz_rnd() % 4 : fz_rnd() % 8) << 21 | b << 16 | d;
+		}
+		w[n++] = I_B_SELF;
+		put_code(PC0, w, n);
+		take(s0);
+		hint_clear();
+		rt_flush();
+		u64 end = C()->scyc + n - 1;
+		jit_alias_guard = false;
+		bool ok = tier1_to(end);
+		take(s1);
+		put(s0);
+		rt_flush();
+		jit_alias_guard = true;
+		u64 g = cse_st.guards;
+		ok = ok && jit_compile(kJitA32Rgn, PC0, RF_RAN, err, sizeof(err));
+		g = cse_st.guards - g;
+		u32 ek = 0, why = ok ? rt_step(&ek) : 0;
+		if (ok && why == RT_EXIT && ek == EK_PRECOND)
+		{
+			C()->npc = ((gc_context*)s0.ctx)->npc;//(any way out sets it)
+			take(s2);
+			ok = g && !diff(s0, s2, bad < 3, false) && cse_guard_failed(PC0) && !cse_guard_failed(PC0);
+			rt_flush();
+			g = cse_st.guards;
+			ok = ok && jit_compile(kJitA32Rgn, PC0, RF_RAN, err, sizeof(err)) && g == cse_st.guards;
+			why = ok ? rt_step(&ek) : 0;
+			ok = ok && !(why == RT_EXIT && ek == EK_PRECOND);
+			failed++;
+		}
+		else
+			held += g != 0;
+		if (ok)
+		{
+			interp_to(end);
+			take(s2);
+			ok = !diff(s1, s2, bad < 3, false);
+		}
+		put(s0);
+		if (ok)
+			continue;
+		if (bad++ < 3)
+		{
+			printf("  jit_region guard (r28 %08X r29 %08X r30 %08X , step %u %u) :", C()->gpr[28], C()->gpr[29], C()->gpr[30], why, ek);
+			for (u32 i = 0; i < n; i++)
+				printf(" %08X", w[i]);
+			printf("\n");
+		}
+	}
+	jit_alias_guard = was;
+	printf("  jit_region guard : %u held , %u failed , %llu ranges , %u mismatches\n", held, failed, (unsigned long long)(cse_st.guards - g0), bad);
+	CHECK(held > iters / 20 && failed > iters / 60);
+	return bad;
+}
 //a way out to no ram isn't looked at , the region is made
 static void rg_noram()
 {
@@ -1325,6 +1417,8 @@ static int t_jit_region()
 	bool of = jit_fp_fast;
 	jit_dbg o = jit_debug;
 	jit_debug.validate = true;
+	//(the fuzz w/ it too , off in the tests before)
+	bool ag = jit_alias_guard;
 	bool mine = !rt_ready() && rt_init();
 	memset(&pin_st, 0, sizeof(pin_st));
 	const char* e = getenv("NGC_FUZZ_ITERS");
@@ -1340,14 +1434,17 @@ static int t_jit_region()
 		rg_noram();
 		rg_dcst();
 		fails += rg_overlap(2 * it);
+		fails += rg_guard(2 * it);
 	}
 #endif
+	jit_alias_guard = true;
 	gdead_strict = true;
 	u32 bad = rg_fuzz(it, false);
 	bad += rg_fuzz(it, true);
 	gdead_strict = false;
 	bad += rg_fuzz(it / 3, false);
 	bad += rg_fuzz(it / 3, true);
+	jit_alias_guard = ag;
 	jit_debug = o;
 	jit_fp_fast = of;
 	printf("jit_region : %llu regions , %llu pins , %llu loads , %llu stores , %llu moves , %llu joined , %llu copies", (unsigned long long)pin_st.regions, (unsigned long long)pin_st.pins, (unsigned long long)pin_st.loads, (unsigned long long)pin_st.flushes, (unsigned long long)pin_st.moves, (unsigned long long)pin_st.joined, (unsigned long long)pin_st.copies);

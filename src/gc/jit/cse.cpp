@@ -5,7 +5,7 @@
 //    written them : the value there , moved between the register files where the types differ (stfd , lwz : the int casts)
 //    . only accesses the fastmem rows do (ram : an insn that ever hit mmio is hinted) in guest blocks that ran on their own
 //    before (GF_RAN) , or off the stack and small data pointers and constant ram addresses .
-//    a store off another root may be to anything (a gather pipe one too , it was the pipe before , not always) . calls ,
+//    a store off another root may be to anything unless the region looked on entry (--jit-alias-guard , cs_plan) (a gather pipe one too , it was the pipe before , not always) . calls ,
 //    interp , whatever may leave or trap forget everything
 //the uses in other blocks see the first node too (it dominates them , it is in the same block)
 #include "passes.h"
@@ -21,6 +21,8 @@ struct cs_mem
 	u32 k;
 	u16 ld;//the load op it answers as it is (OP_*)
 	u8 n;//bytes from k on , 0 free
+	u8 rt;//cs_plan's root , 0xFF none
+	u32 pm;//cs_plan : the pairs it takes to be apart
 	opnd v;
 };
 struct cs_st
@@ -32,6 +34,7 @@ struct cs_st
 };
 static_assert(sizeof(cs_st) <= NIR_SCRATCH, "cse state fits the scratch");
 cse_stats cse_st;
+bool jit_alias_guard = false;
 
 static opnd cs_rep(const cs_st& C, opnd o)
 {
@@ -180,6 +183,220 @@ static opnd cs_conv(nfn& f, const cs_mem& m, u32 op, u32 k, u16 gi)
 	return 0;
 }
 
+//---- ranges that are apart (--jit-alias-guard) ----
+//roots : what the preheader loads (the region's live ins , the same all through it) and constants near each other . a dry run
+//counts the loads that would go if two of them were , the best pairs get a guard at the preheader's end
+#define CS_ROOTS 12
+#define CS_PAIRS 16
+#define CS_GUARDS 4
+#define CS_GAIN 4//loads a guard (5 insns or so) has to save
+#define CS_KREACH 2048
+struct cs_rt
+{
+	opnd root;//0 : constants around base
+	u32 base;
+	s32 lo, hi;//bytes [lo , hi) off root / base
+};
+struct cs_pair
+{
+	u8 a, b;
+	bool on;
+	u32 gain;
+};
+struct cs_al
+{
+	cs_rt r[CS_ROOTS];
+	cs_pair p[CS_PAIRS];
+	u32 nr, np, ng;
+};
+static cs_al al;
+
+static u8 al_root(const nfn& f, opnd r, u32 k, u32 n, bool add)
+{
+	for (u32 i = 0; i < al.nr; i++)
+	{
+		cs_rt& x = al.r[i];
+		if (x.root != r || (!r && k - x.base + CS_KREACH > 2 * CS_KREACH))
+			continue;
+		s32 d = (s32)(k - x.base);
+		if (add)
+		{
+			x.lo = d < x.lo ? d : x.lo;
+			x.hi = d + (s32)n > x.hi ? d + (s32)n : x.hi;
+		}
+		return (u8)i;
+	}
+	if (!add || al.nr == CS_ROOTS)
+		return 0xFF;
+	if (r)
+	{
+		bool in = false;
+		for (u32 i = blk_beg(f, 0); i < blk_lim(f, 0) && !in; i++)
+			in = f.seq[i] == val_id(r);
+		if (!in || f.n[val_id(r)].op != OP_ld_slot)
+			return 0xFF;
+	}
+	cs_rt& x = al.r[al.nr];
+	x.root = r;
+	x.base = r ? 0 : k;
+	x.lo = (s32)(k - x.base);
+	x.hi = x.lo + (s32)n;
+	return (u8)al.nr++;
+}
+static u32 al_pair(u32 a, u32 b, bool add)
+{
+	if (a == 0xFF || b == 0xFF || a == b)
+		return CS_PAIRS;
+	for (u32 i = 0; i < al.np; i++)
+		if ((al.p[i].a == a && al.p[i].b == b) || (al.p[i].a == b && al.p[i].b == a))
+			return i;
+	if (!add || al.np == CS_PAIRS)
+		return CS_PAIRS;
+	al.p[al.np] = { (u8)a, (u8)b, false, 0 };
+	return al.np++;
+}
+static bool al_apart(u32 a, u32 b)
+{
+	u32 i = al_pair(a, b, false);
+	return i < CS_PAIRS && al.p[i].on;
+}
+static void cs_plan(nfn& f, cs_st& C)
+{
+	memset(&al, 0, sizeof(al));
+	const irn& t = f.n[f.seq[blk_lim(f, 0) - 1]];
+	if (!jit_alias_guard || f.nb < 2 || (f.b[0].fl & BF_GHEAD) || hint_has(f.pc0, HINT_ALIAS))
+		return;
+	//(a cbr there : ctrack's guards)
+	if (t.op != OP_br && t.op != OP_cbr)
+		return;
+	for (u32 b = 1; b < f.nb; b++)
+	{
+		C.nm = 0;
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+		{
+			const irn& n = f.n[f.seq[i]];
+			u32 k, bytes;
+			s32 d;
+			bool st;
+			if (!cs_acc(n.op, &bytes, &d, &st))
+			{
+				if (n.op != OP_gblk && (cs_barrier(n.op) || (kOps[n.op].fl & OF_MEMW)) && n.op != OP_gp_w8 && n.op != OP_gp_w16 && n.op != OP_gp_w32)
+					C.nm = 0;
+				continue;
+			}
+			opnd r = cs_root(f, n.a[0], &k);
+			k += (u32)d;
+			u8 rt = al_root(f, r, k, bytes, true);
+			if (!st)
+			{
+				bool hit = false;
+				for (u32 q = 0; q < C.nm && !hit; q++)
+					if (C.m[q].root == r && k - C.m[q].k < C.m[q].n && k - C.m[q].k + bytes <= C.m[q].n)
+					{
+						hit = true;
+						for (u32 p = 0; p < al.np; p++)
+							al.p[p].gain += (C.m[q].pm >> p) & 1;
+					}
+				if (hit)
+					continue;
+			}
+			else
+			{
+				u32 w = 0;
+				for (u32 q = 0; q < C.nm; q++)
+				{
+					cs_mem& m = C.m[q];
+					if (m.root == r)
+					{
+						if (k - m.k < m.n || m.k - k < bytes)
+							continue;
+					}
+					else
+					{
+						u32 p = al_pair(m.rt, rt, true);
+						if (p == CS_PAIRS)
+							continue;
+						m.pm |= 1u << p;
+					}
+					C.m[w++] = m;
+				}
+				C.nm = w;
+			}
+			if (C.nm == CS_MEM)
+				memmove(C.m, C.m + 1, --C.nm * sizeof(C.m[0]));
+			C.m[C.nm++] = { r, k, 0, (u8)bytes, rt, 0, 0 };
+		}
+	}
+	C.nm = 0;
+	while (al.ng < CS_GUARDS)
+	{
+		u32 best = CS_PAIRS;
+		for (u32 p = 0; p < al.np; p++)
+		{
+			const cs_rt &a = al.r[al.p[p].a], &b = al.r[al.p[p].b];
+			if (!al.p[p].on && al.p[p].gain >= CS_GAIN && a.hi - a.lo <= 0x10000 && b.hi - b.lo <= 0x10000 && (best == CS_PAIRS || al.p[p].gain > al.p[best].gain))
+				best = p;
+		}
+		if (best == CS_PAIRS)
+			break;
+		al.p[best].on = true;
+		al.ng++;
+	}
+}
+static opnd al_k(nfn& f, u32 v)
+{
+	return mk_val(nb_add(f, OP_const, T_I32, 0, 0, 0, v, NIR_NOGI), 0);
+}
+//at the preheader's end : a , b apart <=> (a.hi - 1 - b.lo) mod 1 gb (the segments are the same ram) >= both lengths - 1
+static void cs_guards(nfn& f, u16 term)
+{
+	opnd bad = 0;
+	for (u32 p = 0; p < al.np; p++)
+	{
+		if (!al.p[p].on)
+			continue;
+		const cs_rt *a = &al.r[al.p[p].a], *b = &al.r[al.p[p].b];
+		if (!a->root)
+		{
+			const cs_rt* x = a;
+			a = b;
+			b = x;
+		}
+		opnd x = a->root;
+		if (b->root)
+			x = mk_val(nb_add(f, OP_sub, T_I32, x, b->root, 0, 0, NIR_NOGI), 0);
+		x = mk_val(nb_add(f, OP_add, T_I32, x, al_k(f, (u32)(a->hi - 1 - b->lo) + a->base - b->base), 0, 0, NIR_NOGI), 0);
+		x = mk_val(nb_add(f, OP_and, T_I32, x, al_k(f, 0x3FFFFFFF), 0, 0, NIR_NOGI), 0);
+		opnd c = mk_val(nb_add(f, OP_cmp4u, T_CR4, x, al_k(f, (u32)(a->hi - a->lo + b->hi - b->lo - 1)), mk_imm(0), 0, NIR_NOGI), 0);
+		c = mk_val(nb_add(f, OP_crbit, T_I1, c, mk_imm(0), 0, 0, NIR_NOGI), 0);
+		bad = bad ? mk_val(nb_add(f, OP_select, T_I1, bad, mk_imm(1), c, 0, NIR_NOGI), 0) : c;
+		cse_st.guards++;
+	}
+	irn& t = f.n[term];
+	if (t.op == OP_cbr)
+	{
+		t.a[0] = mk_val(nb_add(f, OP_select, T_I1, bad, mk_imm(0), t.a[0], 0, NIR_NOGI), 0);
+		nb_keep(f, term);
+		return;
+	}
+	opnd to = t.a[0];
+	u16 cur = nb_cur(f), x = nir_blk(f, 0);
+	if (f.oflow)
+		return;
+	f.b[x].fl = BF_EXIT;
+	nb_add(f, OP_cbr, T_NONE, bad, mk_blk(x), to, 0, NIR_NOGI);
+	nb_at(f, x);
+	nb_add(f, OP_exit, T_NONE, mk_imm(EK_PRECOND), 0, 0, f.pc0, NIR_NOGI);
+	nb_at(f, cur);
+}
+bool cse_guard_failed(u32 pc)
+{
+	if (hint_has(pc, HINT_ALIAS))
+		return false;
+	hint_bump(pc, HINT_ALIAS);
+	return true;
+}
+
 static void cse_run(nfn& f, const jit_profile& p)
 {
 	if (!(f.props & P_SSA))
@@ -187,10 +404,15 @@ static void cse_run(nfn& f, const jit_profile& p)
 	cs_st& C = *(cs_st*)nir_scratch(f);
 	memset(C.rp, 0, sizeof(C.rp));
 	bool any = false, mem = p.pins && jit_fp_fast && rt_fm_on;
+	al.np = al.ng = al.nr = 0;
 	if (mem)
+	{
 		nir_count_uses(f);
+		cs_plan(f, C);
+	}
+	u32 nb = f.nb;
 	nb_begin(f);
-	for (u32 b = 0; b < f.nb && !f.oflow; b++)
+	for (u32 b = 0; b < nb && !f.oflow; b++)
 	{
 		nb_at(f, (u16)b);
 		u32 np = 0;
@@ -203,6 +425,11 @@ static void cse_run(nfn& f, const jit_profile& p)
 			if (n.op == OP_phi)
 			{
 				nb_keep(f, id);
+				continue;
+			}
+			if (!b && al.ng && i == blk_lim(f, 0) - 1)
+			{
+				cs_guards(f, id);
 				continue;
 			}
 			for (u32 j = 0; j < 3; j++)
@@ -253,6 +480,7 @@ static void cse_run(nfn& f, const jit_profile& p)
 				u32 k, gi = f.gidx[id], pc = gi < f.ng ? f.g[gi].gpc : 0;
 				opnd r = cs_root(f, n.a[0], &k);
 				k += (u32)d;
+				u8 rt = al.ng ? al_root(f, r, k, bytes, false) : 0xFF;
 				bool ok = gi < f.ng && !hint_has(pc, HINT_SLOWMEM) && (((f.g[gi].gfl & GF_RAN) && !hint_lost()) || cs_ram(f, r, k));
 				if (!st && ok)
 				{
@@ -276,7 +504,7 @@ static void cse_run(nfn& f, const jit_profile& p)
 				{
 					u32 w = 0;
 					for (u32 q = 0; q < C.nm; q++)
-						if (C.m[q].root == r && k - C.m[q].k >= C.m[q].n && C.m[q].k - k >= bytes)
+						if (C.m[q].root == r ? k - C.m[q].k >= C.m[q].n && C.m[q].k - k >= bytes : al.ng && al_apart(C.m[q].rt, rt))
 							C.m[w++] = C.m[q];
 					C.nm = w;
 				}
@@ -289,6 +517,7 @@ static void cse_run(nfn& f, const jit_profile& p)
 					m.root = r;
 					m.k = k;
 					m.n = (u8)bytes;
+					m.rt = rt;
 					m.ld = (u16)lop;
 					m.v = st ? n.a[1] : mk_val(id, 0);
 				}
@@ -317,4 +546,4 @@ static void cse_run(nfn& f, const jit_profile& p)
 				n.a[j] = cs_rep(C, n.a[j]);
 	}
 }
-const jit_pass P_cse = { "cse", cse_run, P_MIR, 0, P_USES };
+const jit_pass P_cse = { "cse", cse_run, P_MIR, 0, P_USES | P_CFG };
