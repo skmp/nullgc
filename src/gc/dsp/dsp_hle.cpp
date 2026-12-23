@@ -7,6 +7,7 @@
 //for an answer)
 #include "dsp.h"
 #include "dsp_core.h"
+#include "dsp_hle.h"
 #include "gc/gc_context.h"
 #include "gc/sched.h"
 #include "gc/host/video_out.h"
@@ -31,6 +32,7 @@ enum
 	EV_BOOT,
 	EV_POST,
 	EV_TAKE,
+	EV_WORK,
 };
 
 //timing , gekko core cycles
@@ -49,8 +51,6 @@ enum
 #define ROM_DRAM_ADDR 4
 #define ROM_IRAM_ADDR 5
 #define ROM_ENTRY 6
-//ucode task protocol : the mail a ucode sends when it is up (w/ DSPINT)
-#define TASK_INIT 0xDCD10000
 //generic ucode : its answer to a polled command (any mail , the drivers that poll only wait for one)
 #define GEN_ACK 0x80000001
 
@@ -58,31 +58,20 @@ enum
 //init code boot : the bytes hashed from aram 0 , the size of the bootstrap dma libogc/sdk do there
 #define INIT_CODE_LEN 0x20
 
-//per ucode hle , identified by the crc32 of the iram image
-struct hle_ucode
-{
-	u32 crc;
-	const char* name;
-	void (*init)();
-	void (*mail)(u32 m);
-	void (*cpu_int)();
-	void (*poll)();//the cpu polls the dsp mailbox (empty)
-};
-
 static void gen_init();
 static void gen_mail(u32 m);
 static void gen_cpu_int();
 static void gen_poll();
 
-//no ucode has its own hle yet
-static const hle_ucode hle_ucodes[] = {
-	{ 0, 0, 0, 0, 0, 0 },
+static const hle_ucode* const hle_ucodes[] = {
+	&hle_f355,
 };
-static const hle_ucode hle_generic = { 0, "generic", gen_init, gen_mail, gen_cpu_int, gen_poll };
+#define HLE_UCODES (sizeof(hle_ucodes) / sizeof(hle_ucodes[0]))
+static const hle_ucode hle_generic = { 0, "generic", gen_init, gen_mail, gen_cpu_int, gen_poll, 0 };
 
 static const hle_ucode* hle_cur()
 {
-	return hle.ucode >= 0 ? &hle_ucodes[hle.ucode] : &hle_generic;
+	return hle.ucode >= 0 ? hle_ucodes[hle.ucode] : &hle_generic;
 }
 
 //unknown images are logged once each
@@ -109,7 +98,7 @@ static void hle_sched(u32 what, u64 cyc)
 }
 
 //queue a mail to the cpu
-static void hle_send(u32 mail, bool irq)
+void hle_send(u32 mail, bool irq)
 {
 	if (hle.outq_n == 8)
 	{
@@ -121,9 +110,20 @@ static void hle_send(u32 mail, bool irq)
 	hle.outq[hle.outq_n++] = mail;
 }
 
+void hle_work(u32 cyc)
+{
+	hle.work = sched_now() + cyc;
+}
+
 //what the core does next , if it runs and nothing is pending
 static void hle_kick()
 {
+	//mails don't wait for the work , a ucode takes them in its interrupt handler
+	if (hle.ev && hle.ev_what == EV_WORK)
+	{
+		sched_cancel(hle.ev);
+		hle.ev = 0;
+	}
 	if (hle.ev || hle.st == HLE_OFF || !dspif_running())
 		return;
 	if (hle.st == HLE_ROM_BOOT || hle.st == HLE_INIT_BOOT || hle.st == HLE_UCODE_BOOT)
@@ -132,6 +132,11 @@ static void hle_kick()
 		hle_sched(EV_POST, DSP_MAIL_CYC);
 	else if (dspif_cpu_mail_valid())
 		hle_sched(EV_TAKE, DSP_MAIL_CYC);
+	else if (hle.work)
+	{
+		u64 now = sched_now();
+		hle_sched(EV_WORK, hle.work > now ? hle.work - now : 1);
+	}
 }
 
 static void rom_launch()
@@ -148,15 +153,15 @@ static void rom_launch()
 	g_copy_out(img, mm, len);
 	hle.hash = vo_crc32(0, img, len);
 	hle.ucode = -1;
-	for (u32 i = 0; hle_ucodes[i].name; i++)
+	for (u32 i = 0; i < HLE_UCODES; i++)
 	{
-		if (hle_ucodes[i].crc == hle.hash)
+		if (hle_ucodes[i]->crc == hle.hash)
 			hle.ucode = (s32)i;
 	}
 	if (hle.ucode < 0)
 		hle_log_once("ucode", hle.hash, len, hle.boot[ROM_IRAM_MM], "no hle for it , generic");
 	else
-		printf("dsp: ucode %s\n", hle_ucodes[hle.ucode].name);
+		hle_log_once("ucode", hle.hash, len, hle.boot[ROM_IRAM_MM], hle_ucodes[hle.ucode]->name);
 	hle.st = HLE_UCODE_BOOT;
 	hle.polled = 0;
 	hle.taken = 0;
@@ -251,6 +256,10 @@ static void hle_event(u32 what, u32 late)
 				hle_cur()->mail(m);
 			//the init code ignores mails
 		}
+		break;
+	case EV_WORK:
+		hle.work = 0;
+		hle_cur()->work();
 		break;
 	}
 	hle_kick();
