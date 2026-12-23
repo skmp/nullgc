@@ -388,7 +388,8 @@ static u16 ifx_rd(dsp_lle_state& s, u32 r)
 		s.acc_at = std::max(s.cyc, s.acc_at) + 4;
 		return dsp_acc_sample(s);
 	case IFX_DMBH:
-		return (u16)(dspif_mail_peek() >> 16);
+		//what was written last , w/ the valid bit of the mail that waits
+		return (u16)((s.ifx[r] & 0x7FFF) | (dspif_mail_busy() ? 0x8000 : 0));
 	case IFX_DMBL:
 		return (u16)dspif_mail_peek();
 	case IFX_CMBH:
