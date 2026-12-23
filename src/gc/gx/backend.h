@@ -60,10 +60,13 @@ struct gx_backend
 	//draw's first one , 0 : nothing is drawn w/ this state (then no pend) ; pend : after its last
 	gx_psink* (*pbegin)(const gx_snap* st);
 	void (*pend)();
+
+	bool nodraw;//draws end at the cp : their vertices are stepped over , no loader , no xf
 };
 
 //the backends , gc_cfg.gx_backend picks one (--gx-backend name) , default sw
-extern gx_backend gx_be_null;
+extern gx_backend gx_be_null;//the xf runs , its triangles are dropped
+extern gx_backend gx_be_nodraw;
 extern gx_backend gx_be_sw;
 extern gx_backend gx_be_clipper;//clipper/ : clipper-rtl-lite , the de10-nano's fpga (--clipper-io)
 #ifdef NGC_GX_WEBGPU

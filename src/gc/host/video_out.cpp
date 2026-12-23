@@ -1,6 +1,8 @@
 #include "video_out.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
+#include "gc/gx/gx.h"
+#include "gc/gx/gx_act.h"
 #include "gc/mem/gmem.h"
 #include "platform/plat.h"
 #include "gc/sched.h"
@@ -145,6 +147,18 @@ static void speed_field(const vo_field* f)
 	       (u32)(dc * 100000 / ((u64)GEKKO_CLOCK / 1000 * dt)), (u32)(khz / 1000), (u32)(khz % 1000 / 100),
 	       (u32)(nf * 1000000ull / dt), (u32)(nf * 10000000ull / dt % 10), (u32)(nfr * 1000000ull / dt),
 	       (u32)(nfr * 10000000ull / dt % 10), dc ? (u32)(di * 100 / dc) : 0u);
+	//the cpu thread's waits for the gx thread (room in the fifo , sync) , the gx thread w/ nothing to do , at the hw
+	static gx_act_cnt last;
+	gx_act_cnt a = gx_act_since(&last);
+	if (a.n)
+	{
+		f64 k = 100.0 / a.n;
+		if (gx_is_inline())
+			printf("threads : gx inline , at the core %.1f%%\n", a.core * k);
+		else
+			printf("threads : cpu waits for gx %.1f%% (room %.1f%% , sync %.1f%%) , gx idle %.1f%% , gx at the core %.1f%%\n",
+			       (a.room + a.sync) * k, a.room * k, a.sync * k, a.idle * k, a.core * k);
+	}
 	fflush(stdout);
 	t0 = now;
 	c0 = sched_now();

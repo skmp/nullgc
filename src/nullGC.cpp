@@ -61,7 +61,7 @@ static void usage()
 	printf("  --fp fast|exact     jit , irint : the cpu's floating point : the host's plain ops (default on 32 bit arm) , or\n");
 	printf("                      the hw's results and flags to the bit (default elsewhere , w/ --test and lockstep)\n");
 	printf("  --disc-speed N      the disc drive N times faster than the real one (1 , default , .. 1000)\n");
-	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped\n");
+	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped ; the threads' waits\n");
 	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted) ,\n");
 	printf("                      jit (x86-64 and armv7 (A32) hosts)\n");
 	printf("  --jit-lockstep      --cpu jit , every block checked against the interpreter (stops at a divergence , exit 3)\n");
@@ -84,7 +84,7 @@ static void usage()
 	printf("                      arm , not w/ --frame-crc) or strict (deterministic , the default elsewhere)\n");
 	printf("  --gx-spin US        threaded gx : spin up to US us (<= 10000) before sleeping on a handoff (default : auto ; A32 never sleeps)\n");
 	printf("  --pe-finish-delay N cycles from a draw done the cpu syncs w/ to the pe finish (default %u , 0 none)\n", PE_FINISH_DELAY);
-	printf("  --gx-backend name   gx backend : sw (default) , null , clipper , webgpu , sw+webgpu (compare , webgpu builds)\n");
+	printf("  --gx-backend name   gx backend : sw (default) , null , nodraw (null , vertices skipped) , clipper , webgpu , sw+webgpu (compare , webgpu builds)\n");
 	printf("  --gx-compare m      sw+webgpu : compare the efbs after every draw/op/sync (every) or sync (sync , default)\n");
 	printf("  --gx-compare-dump p sw+webgpu : dump both efbs as p_sw.ppm , p_webgpu.ppm (+ _z) on the first mismatch\n");
 	printf("  --gx-trace file     sw backend : write the render trace there (docs/fpga/TRACE.md)\n");
