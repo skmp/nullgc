@@ -342,6 +342,17 @@ static u32 draw_more(gx_src* s)
 {
 	u32 vsz = dr.vsz;
 	u32 k = dr.count - dr.done, nb = k * vsz;
+	if (gx_be->nodraw)
+	{
+		//as many as may start , across the ring end too
+		u32 a = s->avail / vsz, l = (s->lim + vsz - 1) / vsz;
+		k = a < k ? a : k;
+		k = l < k ? l : k;
+		dr.done += k;
+		if (k && dr.done == dr.count)
+			draw_end();
+		return k * vsz;
+	}
 	gx_stream st;
 	//all of them in one piece , mostly
 	if (nb <= s->lim && nb <= s->avail && s->pos + nb <= s->top)
@@ -412,8 +423,14 @@ static void draw_begin(u32 op, u32 count, bool lag, u32 base)
 		lag_end();
 		return;
 	}
-	vtx_begin(dr.vat);
 	dr.on = true;
+	if (gx_be->nodraw)
+	{
+		if (!dr.vsz)
+			draw_end();
+		return;
+	}
+	vtx_begin(dr.vat);
 	dr.how = dr.vsz ? xf_open(dr.prim, vtx_plan_of(dr.vat)) : XF_WHOLE;
 	//(raw reads a bit before the vertices , not before ram's start)
 	if (dr.how == XF_RAW && base < 4)

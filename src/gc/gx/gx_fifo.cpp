@@ -8,6 +8,7 @@
 #include "gx.h"
 #include "gx_cp.h"
 #include "gx_fifo.h"
+#include "gx_act.h"
 #include "backend.h"
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
@@ -437,6 +438,7 @@ static u32 gx_thread(void* param)
 	for (;;)
 	{
 		st_sc(&sh.busy, 0);
+		gx_act_set(&gx_act.idle, 1);
 		if (!NO_SLEEP && ld(&sh.cpu_waiting))
 			plat_cond_broadcast(cpu_cv);
 		//nothing to do : spins unlocked (the cpu can sync/park) w/o announcing sleep , so the producer
@@ -481,6 +483,7 @@ static u32 gx_thread(void* param)
 		if (ld(&sh.stop))
 			break;
 		st_sc(&sh.busy, 1);
+		gx_act_set(&gx_act.idle, 0);
 		plat_mutex_unlock(gx_mtx);
 		gx_drain();
 		plat_mutex_lock(gx_mtx);
@@ -494,6 +497,7 @@ static u32 gx_thread(void* param)
 void gx_start()
 {
 	quiet = false;
+	gx_act_start();
 	if (gx_running || gx_inline)
 		return;
 	st(&sh.stop, 0);
@@ -512,6 +516,7 @@ void gx_stop()
 {
 	gp_settle();
 	quiet = false;
+	gx_act_stop();
 	if (!gx_running)
 		return;
 	plat_mutex_lock(gx_mtx);
@@ -559,16 +564,20 @@ void gx_fifo_reserve()
 		{
 			//(cpu_waiting : it publishes after every command)
 			st_sc(&sh.cpu_waiting, CPUW_ROOM);
+			gx_act_set(&gx_act.cpu, ACTC_ROOM);
 			WAIT_WHILE(!ring_room() && can_run());
+			gx_act_set(&gx_act.cpu, 0);
 			st(&sh.cpu_waiting, 0);
 			continue;
 		}
+		gx_act_set(&gx_act.cpu, ACTC_ROOM);
 		SPIN_WHILE(!ring_room() && can_run());
 		plat_mutex_lock(gx_mtx);
 		st_sc(&sh.cpu_waiting, CPUW_ROOM);
 		if (!ring_room() && can_run())
 			plat_cond_wait(cpu_cv, gx_mtx);
 		st(&sh.cpu_waiting, 0);
+		gx_act_set(&gx_act.cpu, 0);
 		plat_mutex_unlock(gx_mtx);
 	}
 	if (!warn_ovf)
@@ -588,10 +597,14 @@ static void hi_wait()
 #define HI_OVER() (dist_rd() + GP_BURST > lim && gx_active())
 	if (NO_SLEEP)
 	{
+		gx_act_set(&gx_act.cpu, ACTC_ROOM);
 		WAIT_WHILE(HI_OVER());
+		gx_act_set(&gx_act.cpu, 0);
 		return;
 	}
+	gx_act_set(&gx_act.cpu, ACTC_ROOM);
 	SPIN_WHILE(HI_OVER());
+	gx_act_set(&gx_act.cpu, 0);
 	if (HI_OVER())
 	{
 		idle_wait();
@@ -733,7 +746,7 @@ static bool gx_active()
 //threaded : waits until the consumer did all it can , the state the cpu then sees is the one inline mode
 //has after its drain at every burst . spins unlocked first (the consumer takes the lock to go idle) ,
 //returns w/ the lock held
-static void idle_wait()
+static void idle_wait_run()
 {
 	while (NO_SLEEP)
 	{
@@ -751,6 +764,12 @@ static void idle_wait()
 		plat_cond_wait(cpu_cv, gx_mtx);
 	}
 	st(&sh.cpu_waiting, 0);
+}
+static void idle_wait()
+{
+	gx_act_set(&gx_act.cpu, ACTC_SYNC);
+	idle_wait_run();
+	gx_act_set(&gx_act.cpu, 0);
 }
 
 //the lock is held from park to unpark , the consumer sleeps in between
@@ -944,6 +963,8 @@ bool gx_init()
 		gx_be = &gx_be_sw;
 	else if (strcmp(b, "null") == 0)
 		gx_be = &gx_be_null;
+	else if (strcmp(b, "nodraw") == 0)
+		gx_be = &gx_be_nodraw;
 	else if (strcmp(b, "clipper") == 0)
 		gx_be = &gx_be_clipper;
 #ifdef NGC_GX_WEBGPU

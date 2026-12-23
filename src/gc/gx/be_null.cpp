@@ -64,3 +64,21 @@ gx_backend gx_be_null = {
 	null_bbox_set,
 	null_bbox_get,
 };
+
+//the draws' vertices aren't even looked at (gx_cp.cpp) : what the cpu side alone can do
+gx_backend gx_be_nodraw = {
+	"nodraw",
+	null_init,
+	null_reset,
+	null_term,
+	null_draw,
+	null_op,
+	null_sync,
+	null_peek,
+	null_poke,
+	null_bbox_set,
+	null_bbox_get,
+	0,
+	0,
+	true,
+};
