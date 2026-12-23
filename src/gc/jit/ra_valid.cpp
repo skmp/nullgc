@@ -442,6 +442,12 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 				{
 					u64 e = f.pool[p + 1 + j];
 					u32 c = 0, s = sm_slot(e), loc = sm_loc(e);
+					//(a compare of slots , and its second word : P_dse's , done on the context)
+					if (sm_kind(e) == SMK_CMP)
+					{
+						j++;
+						continue;
+					}
 					//a pin : its register has the slot's value
 					u32 pn = v_pin(f, s);
 					if (pn != 0xFF)

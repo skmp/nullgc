@@ -25,13 +25,43 @@
 #include "pass.h"
 
 extern const jit_pass P_ossa;
+//a block only one other leads to , w/ nothing else to go to : part of that one (long straight code is cut at GISA_BLK_CAP ,
+//a leaf call , its return) . its gblk stays where it was : the tail of an event leaves for good , so values and pointers
+//may live across it . not into the preheader
+extern const jit_pass P_join;
+//dse.cpp : stores of guest slots nothing reads (regions)
+extern const jit_pass P_dse;
+struct dse_stats
+{
+	u64 regs, flags;//stores that went
+	u64 cmp;//compares that aren't stored where they are made
+	u64 lazy, made, again;//event heads that do them , stores before a reader of the context , compares made again
+};
+extern dse_stats dse_st;
+//--jit-irq-regs keep|drop : registers the guest writes again before it reads them are right at events too (keep)
+extern bool jit_irq_regs;
+//the state map entries (pool list) of the event head of insn gi , NIR_NOSMAP
+u16 dse_lazy(u32 gi);
+//guest slots (a bit each) the guest may read from the block head at insn gi on (P_gdead , profile.pins)
+const u64* gd_live(u32 gi);
+//slots holding a value at a block head : tracked for the guest slots of the first OS_VB blocks (values , OS_NONE , 0 : not reached)
+#define OS_VB 128
+#define OS_NONE 0x1FFF//(an opnd that is none : K_NONE w/ a payload) a value w/o a name
+void nir_slots(nfn& f, opnd (*in)[S_GUEST_END]);
+void nir_slot_step(const nfn& f, u32 id, opnd* c);
 //cse.cpp : block local , pure ops and ram loads (A32)
 extern const jit_pass P_cse;
 struct cse_stats
 {
 	u64 pure, mem;//nodes that went
+	u64 guards;//ranges a region looks at on entry
 };
 extern cse_stats cse_st;
+//--jit-alias-guard on|off : a region looks once , on entry , if what it loads and what it stores off other pointers are apart ,
+//loaded values then stay over those stores . they aren't : EK_PRECOND , nothing has run
+extern bool jit_alias_guard;
+//a guard of the region at pc failed : true the first time , the region has to go (the next one takes nothing for granted)
+bool cse_guard_failed(u32 pc);
 //D15 off : event heads read every flag
 extern bool gdead_strict;
 //seed const track w/ runtime values (+ entry guards) , NGC_JIT_NOSEED=1 clears it
@@ -45,7 +75,7 @@ struct pass_stats
 	u32 gdead_rc, gdead_ca, gdead_ov;//NF_NO* set
 	u32 folded, copies, cbr, seeds, guards;//ctrack
 	u32 dce;//nodes dropped
+	u32 joins;//blocks joined
 	u32 names;//ossa synthetic names
-	u32 sunk;//compares moved to the way out that reads them
 };
 extern pass_stats pass_st;

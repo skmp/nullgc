@@ -55,6 +55,8 @@ static void usage()
 	printf("                      loads still drop the blocks they change) , after an icache flash invalidate (default , as\n");
 	printf("                      the hw) , at every entry (default w/ --test)\n");
 	printf("  --jit-regions on|off  jit on 32 bit arm : hot code as regions of several blocks w/ guest registers kept in host ones\n");
+	printf("  --jit-irq-regs keep|drop  regions : registers the code writes again before it reads them , right when an interrupt comes or not (default drop)\n");
+	printf("  --jit-alias-guard on|off  regions : loaded values stay over stores to other places , checked once on entry (default off)\n");
 	printf("  --fp fast|exact     jit , irint : the cpu's floating point : the host's plain ops (default on 32 bit arm) , or\n");
 	printf("                      the hw's results and flags to the bit (default elsewhere , w/ --test and lockstep)\n");
 	printf("  --disc-speed N      the disc drive N times faster than the real one (1 , default , .. 1000)\n");
@@ -249,6 +251,10 @@ int main(int argc, char* argv[])
 			fpf = strcmp(argv[++i], "fast") == 0;
 		else if (strcmp(a, "--jit-regions") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
 			jit_regions = strcmp(argv[++i], "on") == 0;
+		else if (strcmp(a, "--jit-irq-regs") == 0 && more && (strcmp(argv[i + 1], "keep") == 0 || strcmp(argv[i + 1], "drop") == 0))
+			jit_irq_regs = strcmp(argv[++i], "keep") == 0;
+		else if (strcmp(a, "--jit-alias-guard") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
+			jit_alias_guard = strcmp(argv[++i], "on") == 0;
 		else if (strcmp(a, "--disc-speed") == 0 && more)
 		{
 			long n = atol(argv[++i]);

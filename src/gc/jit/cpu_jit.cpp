@@ -128,6 +128,12 @@ static u32 exit_c(u32 ek)
 	{
 		//as irint : the guest block by the interpreter , a few failures drop the speculation (recompile)
 		cpu_jit_st.guards++;
+		if (jit_alias_guard && cse_guard_failed(c->pc))
+		{
+			jblock* b = rt_lookup(c->pc, c->mtag);
+			if (b && b->rgn)
+				rt_retire((u32)(b - rt.blk));
+		}
 		if (ctrack_guard_failed(c->pc))
 		{
 			jit_flush_all_blocks();

@@ -408,11 +408,33 @@ static u32 rmask(u32 mb, u32 me)
 	return mb > me ? ~m : m;
 }
 //rlwinm : copy , and , slwi , srwi , rotl , else rotlmask
+//one bit of an mfcr : that field's , the others aren't put together for it
+static opnd crcat_bit(lctx& L, opnd s, u32 sh, u32 m)
+{
+	if (!m || (m & (m - 1)))
+		return 0;
+	u32 p = (u32)__builtin_ctz(m), q = (p - sh) & 31;
+	for (u32 i = 0;; i++)
+	{
+		if (okind(s) != K_VAL || val_res(s) || L.f.n[val_id(s)].op != OP_crcat)
+			return 0;
+		const irn& n = L.f.n[val_id(s)];
+		if (i == q / 4)
+		{
+			opnd cr = n.a[1];
+			opnd b = l_emit(L, OP_crbit, T_I1, cr, mk_imm((s32)(3 - (q & 3))));
+			return l_emit(L, OP_select, T_I32, b, l_k32(L, m), mk_imm(0));
+		}
+		s = n.a[0];
+	}
+}
 static bool l_rlwinm(lctx& L)
 {
 	u32 sh = fSH(L.op), mb = fMB(L.op), me = fME(L.op), m = rmask(mb, me);
 	opnd s = rg(L, fD(L.op)), r;
-	if (m == 0xFFFFFFFF)
+	if (opnd x = crcat_bit(L, s, sh, m))
+		r = x;
+	else if (m == 0xFFFFFFFF)
 		r = sh ? e32(L, OP_rotl, s, mk_imm((s32)sh)) : s;
 	else if (!sh)
 		r = e32(L, OP_and, s, l_k32(L, m));

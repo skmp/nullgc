@@ -158,7 +158,9 @@ enum : u32
 	SMK_SPILL,//loc = spill slot
 	SMK_WORD,//loc = hreg , it holds the context's 32 bit word (a pinned cr field)
 	SMK_F32,//loc = hreg | (1 + n) << 8 , an f32 the slot is the f64 of . n : the frame's flag n is 0 , nothing to store (0 : always)
-	SMK_HOME//in the context (written back) , listed for the validator only
+	SMK_HOME,//in the context (written back) , listed for the validator only
+	SMK_CMP//a cr field : a compare of slots once the others are stored , loc = sm_cmp , the entry after it (SMK_HOME) has b in
+	//its slot part
 };
 static INLINE u64 sm_ent(u32 slot, u32 kind, u32 loc)
 {
@@ -175,6 +177,12 @@ static INLINE u32 sm_kind(u64 e)
 static INLINE u32 sm_loc(u64 e)
 {
 	return (u32)e & 0xFFFF;
+}
+
+//a : slot . uns : cmpl . kb : b is a constant . so : 0 1 , 2 the slot's
+static INLINE u32 sm_cmp(u32 a, bool uns, bool kb, u32 so)
+{
+	return a | (u32)uns << 8 | (u32)kb << 9 | so << 10;
 }
 
 //---- checks shared by the validators ----

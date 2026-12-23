@@ -485,6 +485,11 @@ void ev_fsstq(u64* r, const u64* a, u32 aux)
 }
 void ev_fp2(u64* r, const u64* a, u32 aux)
 {
+	if (aux == 4)
+	{
+		r[0] = P2(s2(0, HI(a[0]), LO(a[0])), s2(0, HI(a[1]), LO(a[1])));
+		return;
+	}
 	r[0] = P2(s2(aux, HI(a[0]), HI(a[1])), s2(aux, LO(a[0]), LO(a[1])));
 }
 void ev_fp2x(u64* r, const u64* a, u32 aux)

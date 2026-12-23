@@ -338,6 +338,21 @@ static opnd cr_word(sctx& S, opnd c)
 	return x && x->op == OP_ld_slot && cr_slot(slot_of(x->a[0])) ? S.map[val_id(c)][1] : (opnd)0;
 }
 
+//and w/ constant bits put in it
+static opnd cr_wform(sctx& S, opnd c)
+{
+	if (opnd w = cr_word(S, c))
+		return w;
+	const irn* x = m_def(S, c);
+	if (!x || x->op != OP_crins || !isk(S, x->a[1]))
+		return 0;
+	opnd w = cr_wform(S, x->a[0]);
+	if (!w)
+		return 0;
+	u32 b = 1u << (8 * (kval(S, x->a[2], T_I8) & 3));
+	return s_op2(S, kval(S, x->a[1], T_I1) ? OP_a32_orr : OP_a32_bic, T_I32, w, mk_imm((s32)b));
+}
+
 //the condition (flags + cc) under which i1 M operand c is 1 , CC_K | value for constants
 static u32 s_cond(sctx& S, opnd c);
 static u32 s_cond_val(sctx& S, opnd c)
@@ -478,8 +493,8 @@ static bool sel_st_slot(sctx& S, u32 id, const irn& n)
 		w = s_crcmp(S, *d, true);
 	else if (d && a32_sel_isfc(d->op))
 		w = a32_sel_fcrw(S, *d);
-	else if (cr_word(S, n.a[1]))
-		w = cr_word(S, n.a[1]);
+	else if (opnd x = cr_wform(S, n.a[1]))
+		w = x;
 	else
 		w = s_op1(S, OP_a32_crunpk, T_I32, s_op(S, n.a[1]));
 	s_add(S, OP_h_stctx, T_I32, n.a[0], w, 0, 0);
@@ -947,6 +962,7 @@ static bool sel_ovadd(sctx& S, u32 id, const irn& n)
 	return true;
 }
 
+static bool sel_crins(sctx& S, u32 id, const irn& n);
 //---- deferred : cmp4s / cmp4u , cmpeq , crbit , i1 select ----
 static void s_mat(sctx& S, u32 id)
 {
@@ -961,6 +977,9 @@ static void s_mat(sctx& S, u32 id)
 	case OP_cmp4s:
 	case OP_cmp4u:
 		s_def(S, id, 0, s_crcmp(S, d, false));
+		return;
+	case OP_crins:
+		sel_crins(S, id, d);
 		return;
 	case OP_select: {
 		//i1 selects w/ constants are logic ops
@@ -1347,7 +1366,7 @@ static void sel_init()
 	sel_reg(OP_crbit, sel_defer);
 	sel_reg(OP_select, sel_defer);
 	sel_reg(OP_select, sel_select);
-	sel_reg(OP_crins, sel_crins);
+	sel_reg(OP_crins, sel_defer);
 	sel_reg(OP_bcond, sel_bcond);
 	sel_reg(OP_brtgt, sel_brtgt);
 	sel_reg(OP_crlog, sel_crlog);

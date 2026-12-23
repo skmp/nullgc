@@ -123,6 +123,11 @@ static void t_rows()
 	hint_clear();
 	f = low(c, 6, 0);
 	CHECK(f && count_ops(*f, OP_a32_hptr) == 1 && count_ops(*f, OP_a32_hld32) == 1 && count_ops(*f, OP_a32_hld8) == 1 && count_ops(*f, OP_a32_hld16) == 1 && count_ops(*f, OP_a32_hst32) == 1 && count_ops(*f, OP_a32_fld16) == 1);
+	//globals : a pointer for all of them
+	static const u32 g[] = { 0x3CA08016, STW(6, 5, 0x700), STFS(1, 5, 0x704), LWZ(7, 5, 0x710), STFS(2, 5, 0x708), I_B_SELF };
+	hint_clear();
+	f = low(g, 6, 0);
+	CHECK(f && count_ops(*f, OP_a32_hptr) == 1 && count_ops(*f, OP_a32_hst32) == 3 && count_ops(*f, OP_a32_hld32) == 1);
 	a32_mem_hp = 0;
 	hint_clear();
 	f = low(c, 6, 0);
