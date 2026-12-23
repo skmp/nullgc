@@ -1,6 +1,6 @@
 //--xf-fast on neon : 4 vertices at once , the same math as the scalar code (xf.cpp , xf_prim.cpp) but for the last bits
 //of the divides and square roots (estimates + 2 newton steps , only worth it 4 at a time on an a9) . what isn't here
-//(emboss , matrix indices in the vertex , filled in attributes) takes the scalar way . included by xf.cpp
+//(emboss , the attributes of vertices w/ matrix indices) takes the scalar way . included by xf.cpp
 typedef float32x4_t vf4;
 typedef int32x4_t vs4;
 typedef uint32x4_t vu4;
@@ -130,6 +130,29 @@ static INLINE vf4 v_row4(u32 a, const v43& v)
 	return vaddq_f32(vmlaq_lane_f32(vmulq_lane_f32(v.x, l, 0), v.y, l, 1), vmlaq_lane_f32(vdupq_lane_f32(h, 1), v.z, h, 0));
 }
 
+//row k of 4 matrices , transposed
+static INLINE void pm_row(const f32* const m[4], u32 k, vf4 o[4])
+{
+	o[0] = vld1q_f32(m[0] + k * 4);
+	o[1] = vld1q_f32(m[1] + k * 4);
+	o[2] = vld1q_f32(m[2] + k * 4);
+	o[3] = vld1q_f32(m[3] + k * 4);
+	tr4(o[0], o[1], o[2], o[3]);
+}
+static INLINE vf4 pm_mul(const vf4 m[4], const v43& v)
+{
+	return vaddq_f32(vmlaq_f32(vmulq_f32(v.x, m[0]), v.y, m[1]), vmlaq_f32(m[3], v.z, m[2]));
+}
+//the pos matrices of 4 vertices by their own index
+static INLINE void pm_of(const gx_vtx* const* s, const f32* m[4])
+{
+	for (u32 k = 0; k < 4; k++)
+		m[k] = (const f32*)&gx_xf.mem[XF_POS_MTX + (s[k]->pnmtx & 63) * 4];
+}
+static INLINE void pm_of(const rvtx* const*, const f32**)
+{
+}
+
 static INLINE vu4 v_bit(vu4 m, u32 b)
 {
 	return vandq_u32(m, vdupq_n_u32(1u << b));
@@ -149,9 +172,9 @@ static INLINE void v4_put(su_fv* q, vf4 cp, vf4 wn, const void*)
 	vst1q_f32((f32*)&q->code, wn);
 }
 
-//xf_vertex , ORTHO : the projection's kind . V : xf_vert , or su_fv (xf_dir.h) : the codes , su x | y , z in integers
+//xf_vertex , ORTHO : the projection's kind , PM : a matrix index in each vertex (gx_vtx) . V : xf_vert , or su_fv (xf_dir.h) : the codes , su x | y , z in integers
 //and 1 / w in its second half
-template<bool ORTHO, class S, class V>
+template<bool ORTHO, bool PM, class S, class V>
 static void xf_vertex4(const S* v, u32 n, V* o)
 {
 	const bool DIR = sizeof(V) == sizeof(su_fv);
@@ -173,7 +196,25 @@ static void xf_vertex4(const S* v, u32 n, V* o)
 		__builtin_prefetch((const u8*)v_at(v, i + 8));
 		__builtin_prefetch((const u8*)v_at(v, i + 9));
 		v43 p = get_pos(s);
-		vf4 ex = v_row4(pm, p), ey = v_row4(pm + 4, p), ez = v_row4(pm + 8, p);
+		vf4 ex, ey, ez;
+		if (PM)
+		{
+			const f32* m[4] = {};
+			vf4 r[4];
+			pm_of(s, m);
+			pm_row(m, 0, r);
+			ex = pm_mul(r, p);
+			pm_row(m, 1, r);
+			ey = pm_mul(r, p);
+			pm_row(m, 2, r);
+			ez = pm_mul(r, p);
+		}
+		else
+		{
+			ex = v_row4(pm, p);
+			ey = v_row4(pm + 4, p);
+			ez = v_row4(pm + 8, p);
+		}
 		vf4 x, y, w, z = vaddq_f32(vmulq_n_f32(ez, pj[4]), vdupq_n_f32(pj[5]));
 		if (ORTHO)
 		{
@@ -237,6 +278,22 @@ static void xf_vertex4(const S* v, u32 n, V* o)
 		for (u32 k = 0; k < 4; k++)
 			v4_put(&o[ix[k]], cp[k], wn[k], s[k]);
 	}
+}
+
+template<class V>
+static void xf_vertices(const gx_vtx* v, u32 n, V* o)
+{
+	if (VCD_PNMTXIDX(d.vcd_lo))
+	{
+		if (d.ortho)
+			xf_vertex4<true, true>(v, n, o);
+		else
+			xf_vertex4<false, true>(v, n, o);
+	}
+	else if (d.ortho)
+		xf_vertex4<true, false>(v, n, o);
+	else
+		xf_vertex4<false, false>(v, n, o);
 }
 
 struct xf_eye4

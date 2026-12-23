@@ -448,27 +448,13 @@ static void dir_keep(u32 k, bool all)
 static INLINE void dir_xf(const rvtx* v, u32 n, su_fv* o)
 {
 	if (d.ortho)
-		xf_vertex4<true>(v, n, o);
+		xf_vertex4<true, false>(v, n, o);
 	else
-		xf_vertex4<false>(v, n, o);
+		xf_vertex4<false, false>(v, n, o);
 }
 static void dir_xf(const gx_vtx* v, u32 n, su_fv* o)
 {
-	if (d.v4)
-	{
-		if (d.ortho)
-			xf_vertex4<true>(v, n, o);
-		else
-			xf_vertex4<false>(v, n, o);
-		return;
-	}
-	xf_vert x;
-	for (u32 i = 0; i < n; i++)
-	{
-		xf_vertex(&v[i], &x);
-		fv_put(&x, &o[i]);
-		o[i].code |= SU_PEND;
-	}
+	xf_vertices(v, n, o);
 }
 
 //the next n vertices , S : gx_vtx or rvtx
