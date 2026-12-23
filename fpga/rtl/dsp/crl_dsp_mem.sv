@@ -23,6 +23,7 @@ module crl_dsp_mem (
   output logic        a_io1,
   output logic        a_ios,
   output logic [15:0] sa,      // in A: the store's address
+  output logic        a_io3,   // it ends in 3
   output logic [7:0]  a_ioa,   // in A and R: the register to read
   output logic [7:0]  r_ioa,
   // stores: r_st, e_st valid in R and E
@@ -59,6 +60,7 @@ module crl_dsp_mem (
   assign a_io1 = ld1 && ea3_io;
   assign a_ios = ssw ? ea3_io : ea0_io;
 
+  assign a_io3 = (a_io0 && l0[3:0] == 4'h3) || (a_io1 && ea3[3:0] == 4'h3);
   assign a_ioa = a_io0 ? l0[7:0] : ea3[7:0];
 
   logic u0, u3, g0, g3, s0, s3;

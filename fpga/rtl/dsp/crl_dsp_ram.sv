@@ -1,5 +1,6 @@
 // crl_dsp_ram: a block RAM of D words of W bits, one write and one read port, registered read. A read in the clock of a
-// write to the word isn't defined (no_rw_check): the callers forward, or don't do it.
+// write to the word isn't defined (no_rw_check): the callers forward, or don't do it. In
+// simulation it is garbage.
 module crl_dsp_ram #(
   parameter  int W = 16,
   parameter  int D = 1024,
@@ -17,5 +18,8 @@ module crl_dsp_ram #(
   always_ff @(posedge clk) begin
     if (we) mem[wa] <= wd;
     if (re) rd <= mem[ra];
+`ifndef SYNTHESIS
+    if (re && we && wa == ra) rd <= W'({3{32'h9E3779B9}}) ^ ~mem[ra];
+`endif
   end
 endmodule

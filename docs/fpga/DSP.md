@@ -1,0 +1,197 @@
+# The audio DSP core (crl_dsp)
+
+The GameCube's audio DSP in SystemVerilog: the whole instruction set, its memories, DMA, the ADPCM accelerator, the
+mailboxes. It is a unit by itself: nothing instantiates it yet. What the DSP does is in `docs/hw/DSP.md`; the
+reference is our C++ core (`src/gc/dsp`), which it is compared with instruction by instruction. Nothing here has run on
+hardware.
+
+- RTL: `fpga/rtl/dsp`, top `crl_dsp_top` (`crl_dsp` without the CPU side's clock crossing)
+- bench: `fpga/sim/dsp`, `ctest -R '^dsp_'`
+- fit: `fpga/synth/quartus.sh --dsp [--seed n]`
+
+## 1. Structure
+
+Five stages: fetch, D (decode, flow control), A (addresses, memory reads), R (memory data, operands), E (arithmetic,
+stores); the flags are written a clock after E. One instruction a clock when nothing has to wait.
+
+| File | What |
+|---|---|
+| `crl_dsp_seq` | fetch, D, hazards, the four stacks (`crl_dsp_stk`), loops, exceptions |
+| `crl_dsp_dec` | decode |
+| `crl_dsp_agu`, `crl_dsp_step` | address registers, circular buffers |
+| `crl_dsp_mem` | DRAM and coefficient ROM, forwarding, the check against a DMA |
+| `crl_dsp_alu`, `crl_dsp_sh` | accumulators, product, flags; the shifter in two DSP blocks |
+| `crl_dsp_io` | hardware registers, mailboxes, control register, boot |
+| `crl_dsp_acc`, `crl_dsp_cache` | accelerator, its cache of ARAM |
+| `crl_dsp_dma`, `crl_dsp_port` | DMA, the memory port and its arbiter |
+| `crl_dsp_cdc` | the CPU side's clock crossing |
+
+The two ROMs are RAMs without contents, filled through the load port (6). Their contents are nowhere in the RTL, the
+tests or the bitstream.
+
+## 2. What follows a DMA
+
+Real programs start a DMA and go on at once, right behind it, without looking at the busy bit: the original moves 32
+bits a clock from about the 8th clock on, and they are written for that. DDR3 is later than the original's memory, so
+this breaks (one of the local recordings did). Therefore DRAM that a DMA hasn't moved yet can't be touched: a load or
+store there waits in A (`a_dma`, blocks of 32 bytes). A DMA to main memory starts to read DRAM within 8 clocks. A start
+while another DMA is running waits for its end. IRAM has no such check: programs wait for the busy bit there.
+
+## 3. Clocks
+
+A turn of a loop with these in it, one clock of it the loop's own, from `dsp_tb --programs`, whose bounds are part of the
+test. The C++ core's counts are the original's as measured on a Wii (`docs/hw/DSP.md`).
+
+| In the loop | C++ core | here |
+|---|---|---|
+| 4 MACs with two loads each | 4 | 4 |
+| load and store a word | 2 | 2 |
+| 4 adds | 4 | 4 |
+| an accumulator, then a multiplier operand from it | 2 | 3 |
+| address register from memory or an accumulator, then used | 2 | 3 |
+| jump | 3 | 3 |
+| test and conditional jump, taken | 4 | 8 |
+| test and conditional jump, not taken | 6 | 9 |
+| call and return | 5 | 5 |
+| `loopi` of 10 | 11 | 11 |
+| `bloopi` of 2 | 6 | 8 |
+| write of a product register | 3 | 6 |
+| hardware register read | 2 | 3 |
+| hardware register write | 2 | 2 |
+| ADPCM sample to memory | 2 | 4.2 |
+| raw sample to memory | 2 | 5.9 |
+
+**Recordings.** `dsp_rec` records what the DSP gets from outside in a real game; `dsp_tb --replay` runs it through the RTL
+in lock step with the C++ core. Local only: they hold game data. Clocks of the busiest audio buffer, DMA waits included,
+memory ready 75% of the time, read latency at random from the number given to 1.5 times it:
+
+| Game | C++ core | 20 clocks | 100 clocks |
+|---|---|---|---|
+| Burnout 2 | 371,435 | 405,256 | 423,950 |
+| Super Monkey Ball | 415,496 | 529,052 | 547,748 |
+| Crazy Taxi | 65,082 | 81,213 | 94,362 |
+| Animal Crossing | 95,955 | 143,409 | 188,517 |
+
+**Burnout 2 decides.** Its buffer is 5 ms, 450,000 clocks at 90 MHz. The recording's busiest one is 91.7% of what the
+original has at 81 MHz; the busiest known (`docs/hw/DSP.md`) is 95.5%, 386,787 clocks with its DMA waits. The last column
+takes that one times the recording's ratio, so it is an estimate; the other is measured in simulation.
+
+| Read latency, clocks (at 90 MHz) | Clocks | against the C++ core | recording's load | 95.5% buffer's load |
+|---|---|---|---|---|
+| 10 (0.11 us) | 404,007 | 1.088 | 89.8% | 93.5% |
+| 20 (0.22 us) | 405,256 | 1.091 | 90.1% | 93.8% |
+| 40 (0.44 us) | 408,492 | 1.100 | 90.8% | 94.5% |
+| 60 (0.67 us) | 412,841 | 1.111 | 91.7% | 95.5% |
+| 100 (1.1 us) | 423,950 | 1.141 | 94.2% | 98.1% |
+| 200 (2.2 us) | 462,693 | 1.246 | 102.8%, late | 107.1%, late |
+
+DDR3 latency from the fabric is said to be 100-200 ns (BOARD.md, a secondary source), 9-18 clocks. The latency next to a
+busy renderer hasn't been measured. Most of the 9% at low latency is in five places: a sample read and stored, an address
+loaded and used at once, flags before a conditional jump, loops whose count is in a register, the start of a loop.
+
+**Down to 81 MHz?** Not needed for speed, and it can't be afforded: 9% more clocks at 81 MHz is over 100% in Burnout 2.
+The CPU sees the DSP's time through mails, interrupts and the ends of DMAs; on average those come about as early as
+the original's here, a short piece of code can be up to 11% early. If a game turns out to mind, D can be held one clock in
+ten (`run` in `crl_dsp_seq`, a small counter, switchable); it isn't built.
+
+## 4. The accelerator's cache
+
+`crl_dsp_cache`: 2 ways of 16 sets, lines of 64 bytes: 2 KB, 2 M10K of data and 2 of tags (two bits of each are used, but
+there are enough of them). After each lookup the next line is looked up too and read ahead. What the accelerator or an
+ARAM DMA writes goes out of the cache; what the CPU side writes to ARAM has to be reported (6).
+
+The recordings with other sizes, 64 byte lines, latency 20 / 100. "there" is the part of the lookups (8 bytes each) that
+found their line, "waits" the clocks all of them took, 2 or 3 each at least.
+
+| Recording | Data | lines read | there | waits | busiest buffer |
+|---|---|---|---|---|---|
+| Burnout 2, 9,327 lookups | 256 bytes | 1,511 | 97.5% / 94.2% | 27.1K / 58.1K | 405,256 / 423,950 |
+| | **2 KB (2 M10K)** | 1,511 | 97.5% / 94.2% | 27.1K / 58.1K | 405,256 / 423,950 |
+| | 8 KB (8 M10K) | 1,491 | 97.6% / 94.6% | 26.6K / 55.9K | 405,137 / 423,042 |
+| Super Monkey Ball, 1,955 | 256 bytes | 772 | 84.8% / 83.1% | 15.2K / 47.0K | 530,828 / 555,313 |
+| | **2 KB** | 512 | 91.5% / 90.3% | 10.1K / 28.2K | 529,052 / 547,748 |
+| | 8 KB | 252 | 98.1% / 97.7% | 5.3K / 9.8K | 527,153 / 541,118 |
+| Crazy Taxi, 327 | 256 bytes | 141 | 82.6% / 82.3% | 2.8K / 8.7K | 81,137 / 94,726 |
+| | **2 KB** | 74 | 94.2% / 93.9% | 1.4K / 3.4K | 81,213 / 94,362 |
+| | 8 KB | 49 | 97.6% / 97.6% | 1.0K / 1.8K | 81,191 / 94,202 |
+
+- In Burnout 2 the size makes no difference: 1,229 of the 1,511 lines are read once only, and a line that comes back does so
+  after 317 or more others. 4 KB gives the same as 2 KB. What helps is the read ahead and the length of a line: with 32
+  byte lines the same buffer took 16,000 clocks more at 20 and 28,000 more at 100 (an earlier version of the RTL, both
+  sizes of line measured on it).
+- 2 M10K are enough. 8 would save Super Monkey Ball half its waits, but it is at 11% load.
+- At a loop's end the line of the start address isn't read ahead: that is one miss a turn of a voice's loop.
+
+## 5. The memory port
+
+One 64 bit Avalon port on the DSP's clock, made for an F2SDRAM port of its own (BOARD.md 6.2), whose FIFOs do the clock
+crossing. DMA and accelerator writes share it with the cache's reads, which go first.
+
+| Port | | |
+|---|---|---|
+| `mem_a[31:3]`, `mem_n[7:0]` | out | address, beats: 1 to 128, never 0 |
+| `mem_rd`, `mem_wr` | out | a command, held as it is till `mem_wait` is low, never withdrawn |
+| `mem_wd`, `mem_be` | out | a write's beats, one after the other |
+| `mem_wait` | in | not taken in this clock |
+| `mem_rv`, `mem_q` | in | read data, in the order of the reads |
+
+- Two reads at most are on their way, one of the DMA, one of the cache.
+- Main memory lies upside down below `GUEST_TOP` as in COMMANDS.md 3.3, ARAM the right way up at `ARAM_BASE`, 16 MB.
+  0x33000000 is free in that map; nothing reserves it yet.
+- `rst` must not come while a command waits or a read is on its way: it needs a terminator like `crl_de10_term`. The
+  reset in the control register needs none.
+
+## 6. The CPU side
+
+On a clock of its own (`h_clk`, any frequency). `h_v` holds `h_we`, `h_a`, `h_d` till `h_ack`, `h_q` is valid with it. A request
+takes 8 to 10 clocks of the slower side. `h_irq` is a level.
+
+| `h_a` | | |
+|---|---|---|
+| 0, 1 | r/w | mail to the DSP, high and low half |
+| 2, 3 | r | mail from the DSP, high and low half; reading the low half takes it |
+| 5 | r/w | control register |
+| 8 | w | ROM load: `d[15:0]` a word, `d[27:16]` its address, `d[28]` 0 IROM, 1 coefficients |
+| 9 | w | ARAM was written: `d[17:0]` the first 64 byte line, `d[31:24]` how many, 0 all of them |
+
+The ROMs have to be loaded before the DSP is taken out of reset.
+
+## 7. How it is checked
+
+`ctest -R '^dsp_'`: 34 tests, about a minute each at most, none needs the ROMs.
+
+- **Lock step**: the C++ core runs along, and every register, flag, stack and memory write is compared after each instruction.
+  Each opcode by itself from random states (`dsp_single_*`), random programs (`dsp_random_*`: 350,000, at latency 0 to 150),
+  random initial registers (`dsp_xr_*`). They cover 125 of 125 instructions, 25 of 25 parallel halves, all 1,574 pairs, and
+  exceptions 1, 3, 4, 5 and 7; the coverage is part of what the random tests have to show.
+- **Measured on a Wii**: the 1,772 vectors in `tests/data/dsp_wii_ops.bin`, none differs.
+- **Our own programs**: mails, interrupts, DMA, reset, accesses right behind a DMA, the table in 3.
+- **Clock crossing**: `dsp_cdc*`, two unrelated clocks with jitter, 20 pairs of them. A simulation doesn't show
+  metastability; the synchronizers and the fit's bounds on the crossing paths (10 ns) are there for it.
+- **Planted bugs**: `fpga/sim/dsp/dsp_mut.py build-dir`. @MUT@
+- **Recordings**: the four above, all bit exact: every register, and every word that leaves by DMA.
+
+Not compared, on purpose: undefined opcodes; jumps and loops inside `loop` / `loopi`; a parallel operation whose two
+addresses are both hardware registers. Random programs start no DMA; the programs and recordings do.
+
+One known difference: a program that writes only the high half of the DMA's DSP address changes it at once here, and in
+the C++ core with the next write of the low half. Which is right is not measured.
+
+## 8. Size and speed
+
+@FIT@
+
+## 9. What an integration needs
+
+- A PLL output of 90 MHz, and a second F2SDRAM port (1 or 2, tied off in `crl_de10`) with its clocks on it, behind a
+  terminator.
+- The registers of 6 on the CPU's bridge, `h_irq` to an interrupt or polled.
+- The emulator to load the ROM files, to put ARAM at `ARAM_BASE`, and to send register 9 after it writes ARAM: after the
+  data is out of its write buffers. The bridge isn't coherent: guest RAM the DSP reads by DMA must be cleaned from the caches,
+  and what it writes invalidated.
+- The 10 ns bounds between the two clocks, as in `quartus.sh`.
+
+## 10. Open
+
+- Nothing has run on an FPGA. The load of Burnout 2 depends on the real latency next to the renderer; measure that first.
+- For a console: which half of the DMA address counts when, what a DMA start during a DMA does, and undefined opcodes.

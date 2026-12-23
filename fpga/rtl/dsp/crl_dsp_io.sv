@@ -184,13 +184,14 @@ module crl_dsp_io #(
     // reset: what is on its way to and from memory comes to its end first
     bc <= bs == B_CLR ? bc + 1'b1 : 8'd0;
     unique case (bs)
-      B_WAIT: if (!m_busy && a_idle) bs <= B_CLR;
-      B_CLR: if (bc == 8'hFF) bs <= B_HALT;
+      B_WAIT: if (a_idle) bs <= B_CLR;
+      B_CLR: if (bc == 8'hFF && !m_busy) bs <= B_HALT;   // one may have started right at the reset
       B_HALT: if (!hlt) bs <= bootrom ? B_RUN : B_DMA;
       B_DMA: bs <= B_DMAW;
       B_DMAW: if (!m_busy) bs <= B_RUN;
       default: ;
     endcase
+    if (bs == B_CLR) d_v <= 1'b0;   // one that was in the pipeline at the reset
     if (res) begin
       bs  <= B_WAIT;
       c_v <= 1'b0;

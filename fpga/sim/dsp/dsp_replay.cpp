@@ -344,7 +344,8 @@ int dsp_replay(dsp_dut& d, const char* name, u32 check)
 		wmhz = std::max(wmhz, b);
 	}
 	fprintf(out, "ai buffers %zu : the busiest %.0f cycles c++ , %.0f clocks rtl ; worst ratio %.3f\n", bufs[0].size() ? bufs[0].size() - 1 : 0, cmhz, wmhz, worst);
-	fprintf(out, "accelerator : %llu lines read , it waited %llu times , %llu clocks\n", (unsigned long long)d.n_line, (unsigned long long)d.n_need, (unsigned long long)d.clk_need);
+	fprintf(out, "accelerator : %llu lines read , %llu lookups , %llu of them not there yet , %llu clocks\n", (unsigned long long)d.n_line, (unsigned long long)d.n_need, (unsigned long long)d.n_late,
+	        (unsigned long long)d.clk_need);
 	if (getenv("NGC_DSP_COST"))
 		costs();
 	return (int)d.fails;

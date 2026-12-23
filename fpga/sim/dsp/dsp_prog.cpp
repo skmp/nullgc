@@ -1,5 +1,6 @@
 //programs of our own (dsp_tb.cpp) : the cpu side through its registers , dma , boot , and how many clocks things take
 #include "dsp_dut.h"
+#include <algorithm>
 #include <string>
 
 #define CSR_RES 0x0001
@@ -100,6 +101,19 @@ static const char* const p_race = VEC
     "v:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz v\n"
     "\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
 
+//the accelerator and a dma at once : 4 mails : a step , main memory address , control , an aram address (16 bit samples) ;
+//8 times 4 samples to 0x800 , the step further each time
+static const char* const p_both = VEC
+    "e1:\ne7:\thalt\n"
+    "g:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz g\n\tlr $ac0.l, @0xFFFF\n\tandi $ac0.m, #0x7FFF\n\tret\n"
+    "start:\tset16\n\tsi @0xFFD1, #2\n\tsi @0xFFD6, #0x7F\n\tlri $ar2, #0xFFD3\n"
+    "l:\tcall g\n\tmrr $ax1.l, $ac0.l\n\tcall g\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFCD, #0x200\n"
+    "\tcall g\n\tsr @0xFFC9, $ac0.l\n\tcall g\n\tlri $ar3, #0x800\n\tsi @0xFFCB, #0x400\n"
+    "\tbloopi #8, c\n\tsi @0xFFD8, #0\n\tsr @0xFFD9, $ac0.l\n\tbloopi #4, b\n\tlrr $ix3, @$ar2\nb:\tsrri @$ar3, $ix3\n"
+    "\taddaxl $ac0, $ax1.l\nc:\tnop\n"
+    "w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
+    "\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
+
 static void t_echo(dsp_dut& d)
 {
 	d.what = "mails";
@@ -151,6 +165,10 @@ static void t_dma(dsp_dut& d, u32 n)
 	static u16 m[2][0x1000];
 	for (u8& b : d.ram)
 		b = (u8)r.next();
+	//aram ends where main memory does : what goes past the 24 MB would be found there
+	for (u8& b : d.aram)
+		b = (u8)r.next() | 1;
+	std::vector<u8> aram = d.aram;
 	boot(d, p, 0);
 	send(d, 0), send(d, 0), send(d, 0), send(d, 0);
 	recv(d);
@@ -183,6 +201,8 @@ static void t_dma(dsp_dut& d, u32 n)
 		}
 		if (memcmp(ram.data(), d.ram.data(), ram.size()))
 			d.fail("main memory", ctl, len);
+		if (memcmp(aram.data(), d.aram.data(), aram.size()))
+			d.fail("aram , by a dma", ctl, len);
 		for (u32 i = 0; i < 0x1000; i++)
 			if (m[0][i] != d.dram(i) || m[1][i] != d.iram(i))
 			{
@@ -220,6 +240,50 @@ static void t_race(dsp_dut& d)
 			d.fail("a dma out of what was written behind it", a, b);
 	}
 	d.lat = lat;
+}
+
+static void t_both(dsp_dut& d)
+{
+	d.what = "accelerator and dma";
+	std::vector<u16> p = asm_(p_both);
+	u32 lat = d.lat, stall = d.stall, ans = 0x5678;
+	for (u8& b : d.aram)
+		b = (u8)d.r.next();
+	boot(d, p, 0);
+	d.inval(0, 0);
+	for (u32 k = 0; k < 6000 && !d.fails; k++)
+	{
+		static const u16 steps[8] = { 0x200, 0x220, 0x1E0, 0xFE00, 0xFE20, 0xFDE0, 0x20, 0x3E0 };
+		d.lat = k % 5 * 12;
+		//often lines of the same few sets , back and forth : one that goes out is asked for again
+		u32 step = d.r.pct(80) ? steps[d.r.u32n(8)] : d.r.u32n(0x80), at = 0x1000 + d.r.u32n(6) * 0x200 + d.r.u32n(0x40), a = d.r.u32n(0x800000) & ~3u, ctl = d.r.u32n(2);
+		bool res = d.r.pct(4);
+		if (res && d.r.pct(50))
+			d.lat = 500;
+		d.stall = res && d.r.pct(50) ? 95 : stall;
+		send(d, step), send(d, a), send(d, ctl), send(d, at);
+		//a reset in the middle of it , to a program that answers something else
+		if (res)
+		{
+			for (u32 i = d.r.u32n(400); i--;)
+				d.tick();
+			std::vector<u16>::iterator q = std::find(p.begin(), p.end(), (u16)ans);
+			if (q == p.end())
+				return d.fail("no answer in the program", ans, 0);
+			*q = (u16)(ans = 0x5678 + k);
+			boot(d, p, 0);
+			continue;
+		}
+		d.eq("answer", 0x92340000 | ans, recv(d));
+		for (u32 i = 0; i < 32 && !d.fails; i++)
+		{
+			u32 w = (((at + i / 4 * step) & 0xFFFF) + i % 4) * 2;
+			d.eq("a sample", (u32)d.aram[w] << 8 | d.aram[w + 1], d.dram(0x800 + i));
+		}
+		for (u32 i = 0; i < 0x200 && !d.fails; i++)
+			d.eq("a dma's word", (u32)d.ram[a + i * 2] << 8 | d.ram[a + i * 2 + 1], d.dram(0x200 + i));
+	}
+	d.lat = lat, d.stall = stall;
 }
 
 //every register as reset leaves it , vs the c++ core's
@@ -340,6 +404,7 @@ int dsp_programs(dsp_dut& d)
 	t_echo(d);
 	t_dma(d, 400);
 	t_race(d);
+	t_both(d);
 	t_reset(d);
 	t_rate(d);
 	return (int)d.fails;

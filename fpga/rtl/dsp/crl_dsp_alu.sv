@@ -159,7 +159,7 @@ module crl_dsp_alu
   // the low 2 bits carry cn into the sum
   assign s  = {2'b00, xv, {2{cn != 0}}} + {2'b00, yv ^ {40{yn}}, cn[1], cn != 0} + {2'b00, zv, cn[1], 1'b0};
   assign tie = s[17:2] == 16'h0;
-  crl_dsp_sh u_sh (.clk, .en(r_go), .n, .v(e.x[0] ? ac[1] : ac[0]), .ar(e.ar), .q(sh));
+  crl_dsp_sh u_sh (.clk, .en(r_go), .n, .vs(r.x[0]), .v0(ac[0]), .v1(ac[1]), .ar(e.ar), .q(sh));
   always_comb begin
     unique case (e.lg)
       L_AND: lg = xv[31:16] & (yv[31:16] ^ {16{yn}});

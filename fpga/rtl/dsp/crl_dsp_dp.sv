@@ -1,5 +1,6 @@
 // crl_dsp_dp: a true dual port block RAM of D 16 bit words: port 1 writes or reads, port 2 reads. A word one port reads
-// in the clock the other writes it isn't defined (no_rw_check): the callers forward, or don't do it.
+// in the clock the other writes it isn't defined (no_rw_check): the callers forward, or don't do it. In
+// simulation it is garbage.
 module crl_dsp_dp #(
   parameter  int D = 512,
   localparam int A = $clog2(D)
@@ -17,6 +18,10 @@ module crl_dsp_dp #(
   always_ff @(posedge clk)
     if (we) mem[wa] <= wd;
     else wq <= mem[wa];
-  always_ff @(posedge clk)
+  always_ff @(posedge clk) begin
     if (re) rd <= mem[ra];
+`ifndef SYNTHESIS
+    if (re && we && wa == ra) rd <= 16'h79B9 ^ ~mem[ra];
+`endif
+  end
 endmodule

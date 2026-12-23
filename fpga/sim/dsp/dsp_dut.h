@@ -70,7 +70,8 @@ struct dsp_dut
 	u32 wl = 0, wa = 0;//beats of a write to come , where
 	bool held = false;//a command that wasn't taken
 	u64 h_c = 0, h_d = 0;
-	u64 n_line = 0, n_dma = 0, clk_need = 0, n_need = 0;//lines read , dma bursts , clocks the accelerator waited , times
+	u64 n_line = 0, n_dma = 0, clk_need = 0, n_need = 0, n_late = 0;//lines read , dma bursts , clocks the accelerator waited , times , those of a line that wasn't there
+	u32 need_n = 0;
 	bool need_was = false;
 	void (*on_step)(dsp_dut& d, u16 pc) = 0;
 	void (*on_dma)(dsp_dut& d, bool start) = 0;//written DSBL , over
@@ -219,6 +220,8 @@ struct dsp_dut
 		bool nd = P(u_hw__DOT__u_acc__DOT__need) && !P(u_hw__DOT__u_acc__DOT__got);
 		clk_need += nd;
 		n_need += nd && !need_was;
+		need_n = nd ? need_n + 1 : 0;
+		n_late += need_n == 4;//3 at most when it is there
 		need_was = nd;
 		if (P(e_v) && P(u_mem__DOT__e_dram))
 			dut_wr.push_back(P(e_sta));

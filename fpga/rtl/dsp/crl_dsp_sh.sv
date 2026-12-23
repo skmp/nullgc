@@ -1,11 +1,13 @@
 // crl_dsp_sh: the 40 bit shifter: left by n, or right by -n w/ zeros or the sign (n 7 bits, signed). Two DSP blocks: v
-// times 2^k's low part, k = n, or 40 + n and the upper half of 80 bits; the rest of k picks 40 bits of the product. n is
-// taken in R (en), v and q are E's.
+// times 2^k's low part, k = n, or 40 + n and the upper half of 80 bits; the rest of k picks 40 bits of the product. n and vs
+// are taken in R (en), v0, v1 and q are E's.
 module crl_dsp_sh (
   input  logic        clk,
   input  logic        en,
   input  logic [6:0]  n,
-  input  logic [39:0] v,
+  input  logic        vs,      // R's too: shifts v1, not v0
+  input  logic [39:0] v0,
+  input  logic [39:0] v1,
   input  logic        ar,
   output logic [39:0] q
 );
@@ -14,11 +16,15 @@ module crl_dsp_sh (
   logic        r;
   logic [1:0]  c;
   logic [15:0] m;
+  logic [39:0] v;
+  (* dont_merge *) logic vq;   // next to the multipliers
+  assign v = vq ? v1 : v0;
   assign k   = {n[5:3] + (n[6] ? 3'd5 : 3'd0), n[2:0]};
-  assign big = k[5] && (k[4] || (k[3] && (k[2:0] != 3'd0 || !n[6])));
+  assign big = k[5] && (k[4] || (k[3] && k[2:0] != 3'd0));
   always_ff @(posedge clk)
     if (en) begin
       r <= n[6];
+      vq <= vs;
       c <= big ? 2'd0 : k[5:4];
       m <= big ? {15'h0, n[6]} : 16'h1 << k[3:0];
     end

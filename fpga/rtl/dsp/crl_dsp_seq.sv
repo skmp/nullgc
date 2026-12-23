@@ -133,11 +133,23 @@ module crl_dsp_seq
   // for fin's clock
   assign skip = pd.k == K_IF ? !tk : (pd.k == K_LOOP || pd.k == K_LOOPI) && bn;
   assign seq2 = pd.two || skip;
+  // where to, if it goes on (fin): w/o fin, which is late
+  always_comb begin
+    unique case (pd.k)
+      K_J, K_CALL, K_RET:    jmp = ir_v && tk;
+      K_RTI, K_JR, K_CALLR:  jmp = ir_v && ph != 0;
+      default:               jmp = 1'b0;
+    endcase
+    unique case (pd.k)
+      K_RET, K_RTI:  rd_a = st[0];
+      K_JR, K_CALLR: rd_a = r_a;
+      default:       rd_a = q;
+    endcase
+  end
   assign sbm  = 16'h0040 << ir[2:0];
   always_comb begin
     fin   = 1'b0;
     iss   = 1'b0;
-    jmp   = 1'b0;
     ph_n  = ph;
     d     = u;
     push  = '0;
@@ -146,7 +158,6 @@ module crl_dsp_seq
     halt  = 1'b0;
     sr_we = 1'b0;
     sr_d  = st[1];
-    rd_a  = q;
     sd[0] = pcn;
     sd[1] = sr;
     sd[2] = q;
@@ -158,17 +169,13 @@ module crl_dsp_seq
         K_IF: if (!(pd.cc && h_fl) && (tk || q_v)) fin = 1'b1;
         K_J, K_CALL: if (!(pd.cc && h_fl) && q2) begin
           fin = 1'b1;
-          jmp = tk;
           push[0] = tk && pd.k == K_CALL;
         end
         K_RET: if (!(pd.cc && h_fl)) begin
           fin = 1'b1;
-          jmp = tk;
-          rd_a = st[0];
           pop[0] = tk;
         end
         K_RTI: begin
-          rd_a = st[0];
           if (ph == 0) begin
             if (dr4) begin
               fin = !tk;
@@ -178,12 +185,10 @@ module crl_dsp_seq
             end
           end else begin
             fin = 1'b1;
-            jmp = 1'b1;
             pop[0] = 1'b1;
           end
         end
         K_JR, K_CALLR: begin
-          rd_a = r_a;
           if (ph == 0) begin
             if (!(pd.cc && h_fl) && !h_agu) begin
               fin = !tk;
@@ -192,7 +197,6 @@ module crl_dsp_seq
             end
           end else if (r_v && !a_v) begin
             fin = 1'b1;
-            jmp = 1'b1;
             push[0] = pd.k == K_CALLR;
           end
         end
@@ -302,7 +306,8 @@ module crl_dsp_seq
   assign adv  = !ir_v || eat;
   assign rd_v = (fin && jmp) || bad;
   assign fre  = rd_v || adv || il;
-  assign fa   = il ? il_a : fin ? (jmp ? rd_a : fnx) : bad ? npc : fnx;
+  // bad and fin exclude each other, and a jump that waits doesn't fetch
+  assign fa   = il ? il_a : bad ? npc : jmp ? rd_a : fnx;
   assign fnx  = fpc + 16'(f_in);
   // the last turn: the count may be going down right now
   assign last = st[3] == 16'd1 || (st[3] == 16'd2 && lend);
@@ -317,7 +322,7 @@ module crl_dsp_seq
       end
       ir_v <= !rd_v && q_v && !(eat && seq2);
       q_v  <= 1'b1;
-      q_pc <= rd_v ? fa : fnx;
+      q_pc <= bad ? npc : jmp ? rd_a : fnx;
       q_sq <= f_sq;
       fpc  <= !rd_v && lp ? st[0] : fa;
       f_in <= rd_v || !lp;
