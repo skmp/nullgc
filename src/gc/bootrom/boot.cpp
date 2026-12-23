@@ -66,6 +66,8 @@ void bootrom_fakeboot()
 #define P_BCTRL 0x4E800421
 #define P_BCTR 0x4E800420
 #define P_BLR 0x4E800020
+#define P_DCBI(ra, rb) (0x7C0003AC | ((ra) << 16) | ((rb) << 11))
+#define P_SYNC 0x7C0004AC
 #define P_B(rel) ((18u << 26) | ((u32)(rel) & 0x03FFFFFC))
 #define P_BEQ(rel) ((16u << 26) | (12 << 21) | (2 << 16) | ((u32)(rel) & 0xFFFC))
 #define P_BNE(rel) ((16u << 26) | (4 << 21) | (2 << 16) | ((u32)(rel) & 0xFFFC))
@@ -74,15 +76,17 @@ void bootrom_fakeboot()
 //word indices of the labels , checked by boot_stub_build
 #define BS_LOOP 18
 #define BS_WAIT 43
-#define BS_DONE 55
-#define BS_REPORT 61
-#define BS_WORDS 62
+#define BS_INV 55
+#define BS_SYNC 61
+#define BS_DONE 63
+#define BS_REPORT 69
+#define BS_WORDS 70
 #define BS_REL(from, to) (((to) - (from)) * 4)
 
 //the runner , r31 = BOOT_STUB_DATA , r30 = di regs
 //  entry(&init , &main , &close) ; init(report)
 //  while (main(&dst , &len , &ofs)) di dma read (cmd 0xA8 , ofs>>2 , len -> dst) , wait for TSTART to drop ,
-//    ack DISR , a DEINT stops it
+//    ack DISR , a DEINT stops it , dcbi what it wrote (the apploader looks through the cache)
 //  close() -> entry , jump there
 static const u32 boot_stub[] = {
 	P_LI32(1, BOOT_STUB_STACK),//0
@@ -135,24 +139,34 @@ static const u32 boot_stub[] = {
 	P_LI(7, DI_SR_INTS),
 	P_STW(7, DI_SR, 30),
 	P_CMPWI(8, 0),
-	P_BEQ(BS_REL(51, BS_LOOP)),
+	P_BEQ(BS_REL(51, BS_INV)),
 	P_LI(7, 1),//52
 	P_STW(7, BSD_FAIL, 31),
 	P_B(0),//54 : stop , the di printed why
-	//done : 55
+	//inv : 55
+	P_CMPWI(4, 0),
+	P_BEQ(BS_REL(56, BS_SYNC)),
+	P_DCBI(0, 5),
+	P_ADDI(5, 5, 32),
+	P_ADDI(4, 4, -32),
+	P_B(BS_REL(60, BS_INV)),
+	P_SYNC,//61
+	P_B(BS_REL(62, BS_LOOP)),
+	//done : 63
 	P_LWZ(12, BSD_CLOSE, 31),
 	P_MTCTR(12),
 	P_BCTRL,
 	P_STW(3, BSD_GAME, 31),
 	P_MTCTR(3),
 	P_BCTR,
-	//report : 61
+	//report : 69
 	P_BLR,
 };
 
 u32 boot_stub_build(u32* code, u32 max)
 {
 	static_assert(sizeof(boot_stub) / 4 == BS_WORDS, "boot stub label table");
+	static_assert(BS_WORDS * 4 <= BOOT_STUB_DATA - BOOT_STUB, "boot stub over its variables");
 	u32 n = BS_WORDS;
 	if (n > max)
 		return 0;

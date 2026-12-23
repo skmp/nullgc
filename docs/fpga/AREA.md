@@ -40,9 +40,13 @@ corner; `de10_tev4` , `de10_full_tev4`: w/ crl_tev at LANES 4).
 | de10 | 100.0 MHz , seed 1 | 33,053 / 41,910 | 44092 | 372 / 553 | 20 / 112 | 101.18 MHz |
 | de10_full | 100.0 MHz , seed 3 | 34,736 / 41,910 | 46826 | 383 / 553 | 33 / 112 | 105.67 MHz |
 | de10_full_tev4 | 100.0 MHz , seed 1 | 36,709 / 41,910 | 47924 | 380 / 553 | 33 / 112 | 104.1 MHz |
+| de10_fullfat | 100.0 MHz , seed 1 | 38,385 / 41,910 | 46989 | 464 / 553 | 38 / 112 | 101.36 MHz |
 | de10_su | 100.0 MHz , seed 1 | 35,528 / 41,910 | 46681 | 376 / 553 | 35 / 112 | 94.21 MHz |
 | de10_tev4 | 100.0 MHz , seed 1 | 34,987 / 41,910 | 45472 | 376 / 553 | 20 / 112 | 98.22 MHz |
 | quartus_board | crl_board (SYNTH_1CLK=1 CORE_STUB=0) | 38,617 / 41,910 | 48407 | 446 / 553 | 30 / 112 | 70.4 MHz |
 | quartus_core | crl_core | 38,012 / 41,910 | 47126 | 435 / 553 | 30 / 112 | 69.1 MHz |
 | quartus_crl_tev | crl_tev | 5,319 / 41,910 | 4287 | 17 / 553 | 0 / 112 | 114.7 MHz |
+| quartus_dsp | crl_dsp_fit | 2,576 / 41,910 | 2092 | 51 / 553 | 5 / 112 | 93.8 MHz |
+| quartus_dsp_s2 | crl_dsp_fit | 2,593 / 41,910 | 2117 | 51 / 553 | 5 / 112 | 91.3 MHz |
+| quartus_dsp_s3 | crl_dsp_fit | 2,581 / 41,910 | 2103 | 51 / 553 | 5 / 112 | 93.7 MHz |
 | quartus_su | crl_su_fit | 2,221 / 41,910 | 3410 | 6 / 553 | 13 / 112 | 121.0 MHz |

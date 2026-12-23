@@ -67,7 +67,7 @@
 //where the hle ipl puts things (the real ipl lives at 0x81300000 , apploaders stay clear of it)
 #define BOOT_APPLOADER 0x81200000//apploader code , up to BOOT_STUB
 #define BOOT_STUB 0x81300000//runner code
-#define BOOT_STUB_DATA (BOOT_STUB + 0x100)//runner variables , BSD_*
+#define BOOT_STUB_DATA (BOOT_STUB + 0x200)//runner variables , BSD_*
 #define BOOT_STUB_STACK 0x81380000
 #define BOOT_BI2_ADDR (BOOT_MEM_TOP - GCM_BI2_SIZE)//fst right below it , arena hi below that
 #define BOOT_LOW_LIMIT 0x81400000//the fst may not reach down to the runner

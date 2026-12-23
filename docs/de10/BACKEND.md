@@ -28,6 +28,8 @@ says what was built, where it differs from the design, and how it is tested.
 | `--clipper-mhz f` | The core's clock, for the board io's timeouts and the stats (default: the board's CLK_KHZ of the clock running, BOARD_REV 2; else 75): an override |
 | `--clipper-clock base\|oc` | The core clock the board runs (CLK, `docs/fpga/BOARD.md` 9.4; default base). oc: the PLL's overclock, not timing closed. The switch resets crl_core, so it is done at open, before the start registers. A bitstream w/o the switch (BOARD_REV 1): a line, the clock as it is |
 | `--stats-band` | The VI's stats band (VI_BAND, 640 x 30 over the output's top 60 lines): speed % of the field rate, VI fields / s, XFB copies / s, core busy % (PERF 0 against the clock), the ARM's longest wait on the core (idle, ring room) and the most core busy time in a field (ms), the clock, the cpu core, and what the threads do (sampled, `gx_act.h`: the cpu thread waiting for the gx thread, the gx thread idle, at the core); drawn by the ARM (`cb_stats.cpp`, nullGC's own 5x7 font) once a second, uploaded to 0x30080000 |
+| `--dsp fpga` | The audio DSP of the bitstream (CAPS, `docs/fpga/DSP.md` 9 and 10) instead of HLE. Needs the window mode, `--dsp-rom` and `--dsp-coef`; else a line that says what is missing, and HLE |
+| `--dsp-stats` | With it: the counters (latency on its DDR3 port, busy time, deadlines) every 4 s, not only at exit |
 
 Off arm, no `--clipper-io`: init fails with a line that names the choices (exit 2).
 

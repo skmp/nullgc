@@ -143,15 +143,19 @@ crossing. DMA and accelerator writes share it with the cache's reads, which go f
 ## 6. The CPU side
 
 On a clock of its own (`h_clk`, any frequency). `h_v` holds `h_we`, `h_a`, `h_d` till `h_ack`, `h_q` is valid with it. A request
-takes 8 to 10 clocks of the slower side. `h_irq` is a level.
+takes 8 to 10 clocks of the slower side. `h_irq` and `h_st` are levels on `h_clk`, read without a request.
 
 | `h_a` | | |
 |---|---|---|
 | 0, 1 | r/w | mail to the DSP, high and low half |
 | 2, 3 | r | mail from the DSP, high and low half; reading the low half takes it |
+| 3 | w | takes the DSP's interrupt back and nothing else: a write of 5 would also write HALT, and undo one the CPU didn't see yet |
+| 6 | w | the deadline that the counters of 9 use, in units of 1,024 clocks (10 bits) |
+| 7 | r/w | counter `d[4:0]` of 9 (32 bits); a write clears all of them |
 | 5 | r/w | control register |
 | 8 | w | ROM load: `d[15:0]` a word, `d[27:16]` its address, `d[28]` 0 IROM, 1 coefficients |
 | 9 | w | ARAM was written: `d[17:0]` the first 64 byte line, `d[31:24]` how many, 0 all of them |
+| 10, 11 | r | mail from the DSP, high and low half, not taken |
 
 The ROMs have to be loaded before the DSP is taken out of reset.
 
@@ -203,21 +207,89 @@ What was traded for ALMs, from 2,836 in the first version with this port: DRAM t
 shifter in two DSP blocks, address registers and stacks in MLABs, the mails and hardware registers in block RAM. Clocks were traded only
 in the rare flows of 3.
 
-**Next to the renderer** there are about 1,000 to 2,500 ALMs for it. At about 2,450 this fits at the top of that range only,
-with nothing left over. M10K and DSP blocks are no problem. Smaller still, not done: decode in block RAM (80-100 ALMs,
-estimated), and a slower multiplier operand or accumulator write, which costs clocks Burnout 2 doesn't have.
+**Next to the renderer** (BOARD.md 9.8) it takes 3,330 ALMs, 53 M10K and 5 DSP blocks, 214 ALMs and 2 M10K of them for the
+counters of 9, and closes 90 MHz on two of three seeds with 0.22 and 0.31 ns. The fitter makes it
+larger than alone, the synthesized logic is about the same size. Smaller still, not done: decode in block RAM (80-100 ALMs, estimated), and a
+slower multiplier operand or accumulator write, which costs clocks Burnout 2 doesn't have.
 
-## 9. What an integration needs
+## 9. On the board
 
-- A PLL output of 90 MHz, and a second F2SDRAM port (1 or 2, tied off in `crl_de10`) with its clocks on it, behind a
-  terminator.
-- The registers of 6 on the CPU's bridge, `h_irq` to an interrupt or polled.
-- The emulator to load the ROM files, to put ARAM at `ARAM_BASE`, and to send register 9 after it writes ARAM: after the
-  data is out of its write buffers. The bridge isn't coherent: guest RAM the DSP reads by DMA must be cleaned from the caches,
-  and what it writes invalidated.
-- The 10 ns bounds between the two clocks, as in `quartus.sh`.
+In the DE10-Nano's bitstream (BOARD.md 9) the DSP runs on `clk_dsp`, 90 MHz from a PLL of its own, which the core clock's
+switch doesn't touch, and has F2SDRAM port 1 (64 bits) to itself behind a `crl_de10_term`: a reset waits for the command and
+the beats that are out. `crl_de10_dsp` is the wrapper. `BOARD_REV` is 3.
 
-## 10. Open
+Registers, offsets from the bridge's 0xFF200000:
 
-- Nothing has run on an FPGA. The load of Burnout 2 depends on the real latency next to the renderer; measure that first.
+| Offset | Name | | |
+|---|---|---|---|
+| 0x12C | CAPS | r | bit 0: there is a DSP. 0 on a core without one, and before `BOARD_REV` 3 |
+| 0x130 | DSP_KHZ | r | its clock, 90000 |
+| 0x140, 0x144 | CMB | r/w | mail to the DSP, high and low half |
+| 0x148 | DMB_H | r | mail from the DSP, high half |
+| 0x14C | DMB_L | r | the low half; this takes the mail |
+| 0x14C | | w | takes the DSP's interrupt back (6) |
+| 0x150 | STAT | r | levels: bit 0 mail to the DSP waits, 1 mail from it is there, 2 halted, 3 interrupt, 4 in reset or starting, 5 DMA, 6 idle, 7 runs |
+| 0x154 | CSR | r/w | the control register, 0xCC00500A's bits |
+| 0x158 | DEADLINE | w | 1,024 clocks a unit, 10 bits; the largest after a reset |
+| 0x160 | ROM | w | a word of a ROM (6, register 8) |
+| 0x164 | ARAM | w | ARAM was written (6, register 9) |
+| 0x168, 0x16C | PEEK | r | the mail from the DSP, not taken |
+| 0x180-0x1FC | CNT | r/w | the 32 counters below; a write to any clears all |
+
+STAT is answered in the bridge's clock. The others cross into `clk_dsp` and hold the bridge for about 10 clocks. `f2h_irq[2]`
+(GIC 74) is the interrupt's level; the emulator polls STAT instead.
+
+**Counters**, in clocks of 90 MHz:
+
+| | |
+|---|---|
+| 0 | reads (bursts) |
+| 1 | sum of their latencies |
+| 2 | clocks a command waited for the port |
+| 3 | beats, both ways |
+| 4 | busy clocks |
+| 5 | clocks that it ran |
+| 6 | busy clocks past the deadline |
+| 7 | busy stretches that passed the deadline |
+| 8 | the largest latency (12 bits, stays at 4,095) |
+| 9 | the longest busy stretch (24 bits) |
+| 16-31 | reads by latency, 16 clocks each; the last one takes all from 240 |
+
+A latency runs from the clock the port takes the read to its first beat. When a second read is taken behind one that is still
+sending, the wait for that one is in it. A wait before the port takes a command is in 2 and not in the latency.
+
+Busy is what isn't idle, and idle is a loop on the mailboxes: two reads that found nothing within 32 clocks. A busy stretch so
+ends up to 32 clocks late, and a program that waits in another way counts as busy all the time.
+
+**ARAM** is 0x33000000-0x33FFFFFF. Nothing of the renderer's layout is there (COMMANDS.md 3.2). `clipper-dumpload --selftest`
+uses 64 KB of it as scratch, so not while the emulator runs.
+
+**Crossings**: requests by toggles with their payload held, levels through two flops. `clipper.sdc` bounds each way between
+`clk` and `clk_dsp` with 10 ns.
+
+## 10. The emulator
+
+`--dsp fpga` (`src/gc/dsp/dsp_fpga.cpp`), next to `hle` (the default) and `lle`. It needs `--gx-backend clipper` with guest RAM in
+the window (docs/de10/DE10.md 3.1), CAPS bit 0, and both `--dsp-rom` and `--dsp-coef`. If one is missing it says which, and HLE
+stays. The ROM images are the user's files, loaded at every start; no bitstream holds them.
+
+- **Mail, control**: the guest's accesses go to the registers. An event reads STAT every 10 us of guest time while the DSP
+  is busy and every 100 us while it is idle, and raises the guest's interrupt.
+- **Time**: the DSP runs in real time. A guest that is ahead of it waits while it is busy. With a program that never looks idle
+  the emulator is held to real time.
+- **Guest RAM**: before a mail or a start the caches are cleaned where the guest's own cache instructions said so, as for the
+  renderer. The JIT doesn't see a DMA over code it has translated, only the guest's `icbi`.
+- **ARAM** is mapped write combined. After a write by the emulator the buffers are drained, then ARAM is told the lines.
+- **Counters** are printed at exit, with `--dsp-stats` every 4 seconds too: reads, average and largest latency, the histogram,
+  command waits, busy time, and the stretches past the deadline (the length of the guest's AI DMA buffer).
+
+It is checked without a board: `ff_emu_sim` runs this file against the RTL behind the same registers and compares it with the
+LLE core, `nullGC_dspsim` and `nullGC_ffsim` are the emulator linked to the RTL.
+
+## 11. Open
+
+- Nothing has run on an FPGA. The latency next to a busy renderer has never been measured: the numbers in 9's counters are
+  what to look at first. Burnout 2's deadline fails somewhere above 100 clocks.
+- The memory models of the benches give 42 to 97 clocks on average with both on it, up to 999. They say that nothing locks up
+  and nothing is wrong, not how fast the real DDR3 is.
 - For a console: which half of the DMA address counts when, what a DMA start during a DMA does, and undefined opcodes.
