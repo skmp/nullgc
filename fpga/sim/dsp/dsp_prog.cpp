@@ -58,6 +58,7 @@ static void boot(dsp_dut& d, const std::vector<u16>& p, u16 csr)
 		d.ram[0x01000001 + i * 2] = (u8)w;
 	}
 	d.cpu_w(5, (u16)(csr | CSR_HALT | CSR_RES));
+	d.eq("in reset", CSR_RES, d.cpu_r(5) & CSR_RES);
 	wait(d, 5, CSR_RES, 0);
 	d.cpu_w(5, csr);
 }
@@ -67,52 +68,52 @@ static void boot(dsp_dut& d, const std::vector<u16>& p, u16 csr)
 
 //echo : mail out = mail in + 1 , and an interrupt
 static const char* const p_echo = VEC
-    "e1:\n\trti\n"
-    "e7:\tsr @0xF10, $ac1.m\n\tlr $ac1.m, @0xF07\n\taddis $ac1, #1\n\tsr @0xF07, $ac1.m\n\tlr $ac1.m, @0xF10\n\trti\n"
-    "start:\tset16\n\tlri $ac0.m, #0\n\tsr @0xF07, $ac0.m\n\tlri $cr, #0xFF\n\tsbset #9\n\tsbset #11\n"
-    "l:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz l\n\tlr $ac0.l, @0xFFFF\n"
-    "\tandi $ac0.m, #0x7FFF\n\tincm $ac0\n"
-    "o:\tlr $ac1.m, @0xFFFC\n\tandf $ac1.m, #0x8000\n\tjlnz o\n"
-    "\tsr @0xFFFC, $ac0.m\n\tsr @0xFFFD, $ac0.l\n\tsi @0xFFFB, #1\n\tjmp l\n";
+"e1:\n\trti\n"
+"e7:\tsr @0xF10, $ac1.m\n\tlr $ac1.m, @0xF07\n\taddis $ac1, #1\n\tsr @0xF07, $ac1.m\n\tlr $ac1.m, @0xF10\n\trti\n"
+"start:\tset16\n\tlri $ac0.m, #0\n\tsr @0xF07, $ac0.m\n\tlri $cr, #0xFF\n\tsbset #9\n\tsbset #11\n"
+"l:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz l\n\tlr $ac0.l, @0xFFFF\n"
+"\tandi $ac0.m, #0x7FFF\n\tincm $ac0\n"
+"o:\tlr $ac1.m, @0xFFFC\n\tandf $ac1.m, #0x8000\n\tjlnz o\n"
+"\tsr @0xFFFC, $ac0.m\n\tsr @0xFFFD, $ac0.l\n\tsi @0xFFFB, #1\n\tjmp l\n";
 
 //5 mails : main memory address , dsp address , control , bytes ; answers when it is over
 static const char* const p_dma = VEC
-    "e1:\ne7:\thalt\n"
-    "g:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz g\n\tlr $ac0.l, @0xFFFF\n\tret\n"
-    "start:\tset16\n"
-    "l:\tcall g\n\tandi $ac0.m, #0x7FFF\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n"
-    "\tcall g\n\tsr @0xFFCD, $ac0.l\n\tcall g\n\tsr @0xFFC9, $ac0.l\n\tcall g\n\tsr @0xFFCB, $ac0.l\n"
-    "w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
-    "\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
+"e1:\ne7:\thalt\n"
+"g:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz g\n\tlr $ac0.l, @0xFFFF\n\tret\n"
+"start:\tset16\n"
+"l:\tcall g\n\tandi $ac0.m, #0x7FFF\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n"
+"\tcall g\n\tsr @0xFFCD, $ac0.l\n\tcall g\n\tsr @0xFFC9, $ac0.l\n\tcall g\n\tsr @0xFFCB, $ac0.l\n"
+"w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
+"\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
 
 //a dma and the program right behind it , as real ones do : 1 K in to 0x200 , copied to 0x600 while it comes ; 0x200 out ,
 //cleared while it goes . the original moves 32 bits a clock from the 8th clock on
 static const char* const p_race = VEC
-    "e1:\ne7:\thalt\n"
-    "g:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz g\n\tlr $ac0.l, @0xFFFF\n\tret\n"
-    "start:\tset16\n"
-    "l:\tcall g\n\tandi $ac0.m, #0x7FFF\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFCD, #0x200\n\tsi @0xFFC9, #0\n"
-    "\tlri $ar0, #0x200\n\tlri $ar3, #0x600\n\tlri $ac1.m, #0\n\tsi @0xFFCB, #0x400\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n"
-    "\tbloopi #0xFF, c\n\tlrri $ac0.l, @$ar0\nc:\tsrri @$ar3, $ac0.l\n"
-    "w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
-    "\tcall g\n\tandi $ac0.m, #0x7FFF\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFC9, #1\n"
-    "\tlri $ar0, #0x200\n\tsi @0xFFCB, #0x400\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n"
-    "\tloopi #0xFF\n\tsrri @$ar0, $ac1.m\n"
-    "v:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz v\n"
-    "\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
+"e1:\ne7:\thalt\n"
+"g:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz g\n\tlr $ac0.l, @0xFFFF\n\tret\n"
+"start:\tset16\n"
+"l:\tcall g\n\tandi $ac0.m, #0x7FFF\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFCD, #0x200\n\tsi @0xFFC9, #0\n"
+"\tlri $ar0, #0x200\n\tlri $ar3, #0x600\n\tlri $ac1.m, #0\n\tsi @0xFFCB, #0x400\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n"
+"\tbloopi #0xFF, c\n\tlrri $ac0.l, @$ar0\nc:\tsrri @$ar3, $ac0.l\n"
+"w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
+"\tcall g\n\tandi $ac0.m, #0x7FFF\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFC9, #1\n"
+"\tlri $ar0, #0x200\n\tsi @0xFFCB, #0x400\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n"
+"\tloopi #0xFF\n\tsrri @$ar0, $ac1.m\n"
+"v:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz v\n"
+"\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
 
 //the accelerator and a dma at once : 4 mails : a step , main memory address , control , an aram address (16 bit samples) ;
 //8 times 4 samples to 0x800 , the step further each time
 static const char* const p_both = VEC
-    "e1:\ne7:\thalt\n"
-    "g:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz g\n\tlr $ac0.l, @0xFFFF\n\tandi $ac0.m, #0x7FFF\n\tret\n"
-    "start:\tset16\n\tsi @0xFFD1, #2\n\tsi @0xFFD6, #0x7F\n\tlri $ar2, #0xFFD3\n"
-    "l:\tcall g\n\tmrr $ax1.l, $ac0.l\n\tcall g\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFCD, #0x200\n"
-    "\tcall g\n\tsr @0xFFC9, $ac0.l\n\tcall g\n\tlri $ar3, #0x800\n\tsi @0xFFCB, #0x400\n"
-    "\tbloopi #8, c\n\tsi @0xFFD8, #0\n\tsr @0xFFD9, $ac0.l\n\tbloopi #4, b\n\tlrr $ix3, @$ar2\nb:\tsrri @$ar3, $ix3\n"
-    "\taddaxl $ac0, $ax1.l\nc:\tnop\n"
-    "w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
-    "\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
+"e1:\ne7:\thalt\n"
+"g:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz g\n\tlr $ac0.l, @0xFFFF\n\tandi $ac0.m, #0x7FFF\n\tret\n"
+"start:\tset16\n\tsi @0xFFD1, #2\n\tsi @0xFFD6, #0x7F\n\tlri $ar2, #0xFFD3\n"
+"l:\tcall g\n\tmrr $ax1.l, $ac0.l\n\tcall g\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFCD, #0x200\n"
+"\tcall g\n\tsr @0xFFC9, $ac0.l\n\tcall g\n\tlri $ar3, #0x800\n\tsi @0xFFCB, #0x400\n"
+"\tbloopi #8, c\n\tsi @0xFFD8, #0\n\tsr @0xFFD9, $ac0.l\n\tbloopi #4, b\n\tlrr $ix3, @$ar2\nb:\tsrri @$ar3, $ix3\n"
+"\taddaxl $ac0, $ax1.l\nc:\tnop\n"
+"w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
+"\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
 
 static void t_echo(dsp_dut& d)
 {

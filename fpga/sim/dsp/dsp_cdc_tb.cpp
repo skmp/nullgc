@@ -9,13 +9,13 @@
 
 //mail : command , value . 1 dram / coefs at the value , 2 aram at value * 2 , as it is , 3 an interrupt . answers w/ 0x8001 , what it read
 static const char* const prog =
-    ".org 0x8000\n\tset16\n\tlri $cr, #0xFF\n"
-    "l:\tclr $ac0\n\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz l\n\tlr $ax0.l, @0xFFFF\n\tlri $ac0.l, #0\n\tandi $ac0.m, #0x7FFF\n"
-    "\tcmpi $ac0, #2\n\tjl mem\n\tjz ar\n\tsi @0xFFFB, #1\n\tjmp l\n"
-    "mem:\tmrr $ar0, $ax0.l\n\tnop\n\tlrr $ac1.m, @$ar0\n\tjmp o\n"
-    "ar:\tsi @0xFFD1, #0x0A\n\tsi @0xFFD4, #0\n\tsi @0xFFD5, #0\n\tlri $ac1.m, #0xFFFF\n\tsr @0xFFD6, $ac1.m\n\tsr @0xFFD7, $ac1.m\n"
-    "\tsi @0xFFD8, #0\n\tsr @0xFFD9, $ax0.l\n\tlr $ac1.m, @0xFFD3\n"
-    "o:\tlr $ac0.m, @0xFFFC\n\tandf $ac0.m, #0x8000\n\tjlnz o\n\tsi @0xFFFC, #0x8001\n\tsr @0xFFFD, $ac1.m\n\tjmp l\n";
+".org 0x8000\n\tset16\n\tlri $cr, #0xFF\n"
+"l:\tclr $ac0\n\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz l\n\tlr $ax0.l, @0xFFFF\n\tlri $ac0.l, #0\n\tandi $ac0.m, #0x7FFF\n"
+"\tcmpi $ac0, #2\n\tjl mem\n\tjz ar\n\tsi @0xFFFB, #1\n\tjmp l\n"
+"mem:\tmrr $ar0, $ax0.l\n\tnop\n\tlrr $ac1.m, @$ar0\n\tjmp o\n"
+"ar:\tsi @0xFFD1, #0x0A\n\tsi @0xFFD4, #0\n\tsi @0xFFD5, #0\n\tlri $ac1.m, #0xFFFF\n\tsr @0xFFD6, $ac1.m\n\tsr @0xFFD7, $ac1.m\n"
+"\tsi @0xFFD8, #0\n\tsr @0xFFD9, $ax0.l\n\tlr $ac1.m, @0xFFD3\n"
+"o:\tlr $ac0.m, @0xFFFC\n\tandf $ac0.m, #0x8000\n\tjlnz o\n\tsi @0xFFFC, #0x8001\n\tsr @0xFFFD, $ac1.m\n\tjmp l\n";
 
 struct bench
 {

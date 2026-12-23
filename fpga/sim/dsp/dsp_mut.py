@@ -35,7 +35,7 @@ muts = [
 	("crl_dsp.sv", "(a_v && a_dma)", "1'b0", P),
 	("crl_dsp.sv", "(a_ior && (acc_end || w_ioq))", "1'b0", R),
 	("crl_dsp_dma.sv", "&& !ov}}, {4", "}}, {4", P),
-	("crl_dsp_dma.sv", "8'd254", "8'd255", P),
+	("crl_dsp_dma.sv", "{8'h0, x[2]} : ", "9'd0 : ", P),
 	("crl_dsp_dma.sv", "& {32{!ovq}}", "", P),
 	("crl_dsp_port.sv", "(mem_wait || (d_wr && !d_last))", "1'b0", P + R),
 	("crl_dsp_port.sv", "if (fl) fc <= !fc;", "if (fl && od && oc) fc <= !fc;", P + R),

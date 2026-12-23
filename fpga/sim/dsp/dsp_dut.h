@@ -390,13 +390,19 @@ struct dsp_dut
 	void load(bool mem)
 	{
 		const dsp_lle_state& s = REF;
+		auto &ar = P(u_agu__DOT__ar), &ax = P(u_alu__DOT__ax);
+		auto& ac = P(u_alu__DOT__ac);
+		auto& sh = P(u_hw__DOT__u_sh__DOT__mem);
+		auto &cc = P(u_hw__DOT__u_cc__DOT__mem), &cd = P(u_hw__DOT__u_cd__DOT__mem), &dc = P(u_hw__DOT__u_dc__DOT__mem);
 		for (u32 i = 0; i < 4; i++)
 		{
-			P(u_agu__DOT__ar)[i] = s.ar[i];
-#define X(c) P(u_agu__DOT__u_##c##__DOT__mem)[i] = s.ix[i], P(u_agu__DOT__u_##c##__DOT__mem)[i + 4] = s.wr[i];
-			X(xi) X(xw) X(xr)
+			ar[i] = s.ar[i];
+#define X(c) P(u_agu__DOT__u_##c##__DOT__mem)[i] = s.ix[i], P(u_agu__DOT__u_##c##__DOT__mem)[i + 4] = s.wr[i]
+			X(xi);
+			X(xw);
+			X(xr);
 #undef X
-			P(u_alu__DOT__ax)[i] = (u16)(i & 2 ? s.ax[i & 1] >> 16 : s.ax[i & 1]);
+			ax[i] = (u16)(i & 2 ? s.ax[i & 1] >> 16 : s.ax[i & 1]);
 			for (u32 k = 0; k < (i ? 4 : 8); k++)
 				ring(i, k) = s.stk[i][k];
 		}
@@ -406,8 +412,8 @@ struct dsp_dut
 		P(u_agu__DOT__ix3) = s.ix[3];
 		P(u_agu__DOT__wr3) = s.wr[3];
 		P(u_agu__DOT__cr_q) = (u8)s.cr;
-		P(u_alu__DOT__ac)[0] = (u64)s.ac[0] & 0xFFFFFFFFFFull;
-		P(u_alu__DOT__ac)[1] = (u64)s.ac[1] & 0xFFFFFFFFFFull;
+		ac[0] = (u64)s.ac[0] & 0xFFFFFFFFFFull;
+		ac[1] = (u64)s.ac[1] & 0xFFFFFFFFFFull;
 		P(u_alu__DOT__pb) = (u64)s.ph << 32 | (u64)s.pm1 << 16 | s.pl;
 		P(u_alu__DOT__pm) = (u64)s.pm2 << 16;
 		P(u_alu__DOT__pmn) = 0;
@@ -435,12 +441,12 @@ struct dsp_dut
 		ACC(stop) = s.acc_stop != 0;
 		ACC(u_c__DOT__qv) = 0;
 		for (u32 i = 0; i < 256; i++)
-			P(u_hw__DOT__u_sh__DOT__mem)[i] = i == 0xFD ? (u16)CPU_DSP.dmb : s.ifx[i];
-		P(u_hw__DOT__u_cc__DOT__mem)[0] = P(u_hw__DOT__u_cd__DOT__mem)[0] = (u16)(CPU_DSP.cmb >> 16);
-		P(u_hw__DOT__u_cc__DOT__mem)[1] = P(u_hw__DOT__u_cd__DOT__mem)[1] = (u16)CPU_DSP.cmb;
+			sh[i] = i == 0xFD ? (u16)CPU_DSP.dmb : s.ifx[i];
+		cc[0] = cd[0] = (u16)(CPU_DSP.cmb >> 16);
+		cc[1] = cd[1] = (u16)CPU_DSP.cmb;
 		P(u_hw__DOT__c_v) = CPU_DSP.cmb_valid != 0;
-		P(u_hw__DOT__u_dc__DOT__mem)[0] = (u16)(CPU_DSP.dmb >> 16);
-		P(u_hw__DOT__u_dc__DOT__mem)[1] = (u16)CPU_DSP.dmb;
+		dc[0] = (u16)(CPU_DSP.dmb >> 16);
+		dc[1] = (u16)CPU_DSP.dmb;
 		P(u_hw__DOT__d_v) = CPU_DSP.dmb_valid != 0;
 		P(u_hw__DOT__di) = (CPU_DSP.csr & DSP_CSR_DSPINT) != 0;
 		if (mem)
@@ -463,6 +469,8 @@ struct dsp_dut
 	void compare(bool full)
 	{
 		const dsp_lle_state& s = REF;
+		auto& ac = P(u_alu__DOT__ac);
+		auto &sh = P(u_hw__DOT__u_sh__DOT__mem), &dc = P(u_hw__DOT__u_dc__DOT__mem);
 		char n[32];
 #define NM(...) (snprintf(n, sizeof(n), __VA_ARGS__), n)
 		for (u32 i = 0; i < 4; i++)
@@ -478,8 +486,8 @@ struct dsp_dut
 		ST_ALL(X)
 #undef X
 		eq("cr", s.cr, P(u_agu__DOT__cr_q));
-		eq("ac0", (u64)s.ac[0] & 0xFFFFFFFFFFull, P(u_alu__DOT__ac)[0]);
-		eq("ac1", (u64)s.ac[1] & 0xFFFFFFFFFFull, P(u_alu__DOT__ac)[1]);
+		eq("ac0", (u64)s.ac[0] & 0xFFFFFFFFFFull, ac[0]);
+		eq("ac1", (u64)s.ac[1] & 0xFFFFFFFFFFull, ac[1]);
 		u16 q[4];
 		prod(q);
 		eq("prod.l", s.pl, q[0]);
@@ -504,9 +512,9 @@ struct dsp_dut
 			//those have registers of their own , or none (FD)
 			if ((i >= 0xD8 && i <= 0xDD) || i == 0xFD)
 				continue;
-			eq(NM("register FF%02X", i), s.ifx[i], P(u_hw__DOT__u_sh__DOT__mem)[i]);
+			eq(NM("register FF%02X", i), s.ifx[i], sh[i]);
 		}
-		eq("mail out , low", CPU_DSP.dmb & 0xFFFF, P(u_hw__DOT__u_dc__DOT__mem)[1]);
+		eq("mail out , low", CPU_DSP.dmb & 0xFFFF, dc[1]);
 		eq("interrupt to the cpu", (CPU_DSP.csr & DSP_CSR_DSPINT) != 0, P(u_hw__DOT__di));
 		for (const std::vector<u16>* l : { &dut_wr, &ref_wr })
 			for (u16 a : *l)

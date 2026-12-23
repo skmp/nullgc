@@ -61,9 +61,9 @@ static u16 addr(tb_rng& r)
 static u16 wrap(tb_rng& r)
 {
 	u32 k = r.u32n(4);
-	return k == 0 ? 0xFFFF : k == 1 ? (u16)((1 << r.u32n(17)) - 1)
-	                     : k == 2   ? (u16)r.u32n(64)
-	                                : r16(r);
+	return k == 0 ? 0xFFFF : k == 1   ? (u16)((1 << r.u32n(17)) - 1)
+	                         : k == 2 ? (u16)r.u32n(64)
+	                                  : r16(r);
 }
 static u16 step(tb_rng& r)
 {
@@ -157,7 +157,8 @@ static bool skipped(const dsp_lle_state& s)
 		u32 e = dsp_ext_of[x];
 		if (e >= DEX_LS)
 		{
-			u32 a = e < DEX_LDAX ? 0 : e < DEX_LD ? x >> 5 & 1 : x & 3;
+			u32 a = e < DEX_LDAX ? 0 : e < DEX_LD ? x >> 5 & 1
+			                                      : x & 3;
 			//one access , but the c++ core does both reads . a load w/ a store : what the read starts loses the store
 			if (s.ar[a] >> 10 == 0x3F && s.ar[3] >> 10 == 0x3F)
 				return true;

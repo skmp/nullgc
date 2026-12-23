@@ -171,9 +171,7 @@ int dsp_replay(dsp_dut& d, const char* name, u32 check)
 	static dsp_lle_state s0;
 	static u16 im[0x1000], dm[0x1000], ir[DSP_IROM_N], cf[DSP_COEF_N];
 	std::vector<u8> ar(ARAM_SIZE);
-	if (!f || fread(&h, sizeof(h), 1, f) != 1 || h.magic != DR_MAGIC || h.state_n != sizeof(s0) || fread(&s0, sizeof(s0), 1, f) != 1 ||
-	    fread(im, 1, sizeof(im), f) != sizeof(im) || fread(dm, 1, sizeof(dm), f) != sizeof(dm) || fread(ir, 1, sizeof(ir), f) != sizeof(ir) ||
-	    fread(cf, 1, sizeof(cf), f) != sizeof(cf) || fread(ar.data(), 1, ar.size(), f) != ar.size())
+	if (!f || fread(&h, sizeof(h), 1, f) != 1 || h.magic != DR_MAGIC || h.state_n != sizeof(s0) || fread(&s0, sizeof(s0), 1, f) != 1 || fread(im, 1, sizeof(im), f) != sizeof(im) || fread(dm, 1, sizeof(dm), f) != sizeof(dm) || fread(ir, 1, sizeof(ir), f) != sizeof(ir) || fread(cf, 1, sizeof(cf), f) != sizeof(cf) || fread(ar.data(), 1, ar.size(), f) != ar.size())
 		return 1;
 	for (;;)
 	{
@@ -275,8 +273,7 @@ int dsp_replay(dsp_dut& d, const char* name, u32 check)
 					d.cpu_w(1, (u16)r.e.a);
 					CPU_DSP.cmb = r.e.a;
 					break;
-				case DR_DMB:
-				{
+				case DR_DMB: {
 					u16 hi = d.cpu_r(2), lo = d.cpu_r(3);
 					d.eq("mail", CPU_DSP.dmb & 0x7FFFFFFF, (u32)(hi & 0x7FFF) << 16 | lo);
 					break;

@@ -39,8 +39,7 @@ while another DMA is running waits for its end. IRAM has no such check: programs
 
 ## 3. Clocks
 
-A turn of a loop with these in it, one clock of it the loop's own, from `dsp_tb --programs`, whose bounds are part of the
-test. The C++ core's counts are the original's as measured on a Wii (`docs/hw/DSP.md`).
+What these take in a loop, the loop's own clock taken off, from `dsp_tb --programs`, whose bounds are part of the test. The C++ core's counts are the original's as measured on a Wii (`docs/hw/DSP.md`).
 
 | In the loop | C++ core | here |
 |---|---|---|
@@ -96,8 +95,8 @@ ten (`run` in `crl_dsp_seq`, a small counter, switchable); it isn't built.
 
 ## 4. The accelerator's cache
 
-`crl_dsp_cache`: 2 ways of 16 sets, lines of 64 bytes: 2 KB, 2 M10K of data and 2 of tags (two bits of each are used, but
-there are enough of them). After each lookup the next line is looked up too and read ahead. What the accelerator or an
+`crl_dsp_cache`: 2 ways of 16 sets, lines of 64 bytes: 2 KB, 2 M10K of data and 2, almost
+empty, of tags. After each lookup the next line is looked up too and read ahead. What the accelerator or an
 ARAM DMA writes goes out of the cache; what the CPU side writes to ARAM has to be reported (6).
 
 The recordings with other sizes, 64 byte lines, latency 20 / 100. "there" is the part of the lookups (8 bytes each) that
@@ -158,17 +157,21 @@ The ROMs have to be loaded before the DSP is taken out of reset.
 
 ## 7. How it is checked
 
-`ctest -R '^dsp_'`: 34 tests, about a minute each at most, none needs the ROMs.
+`ctest -R '^dsp_'`: 35 tests, under a minute each, none needs the ROMs. A block RAM that reads a word in the clock it is written
+gives garbage in simulation, as it may in the FPGA.
 
 - **Lock step**: the C++ core runs along, and every register, flag, stack and memory write is compared after each instruction.
   Each opcode by itself from random states (`dsp_single_*`), random programs (`dsp_random_*`: 350,000, at latency 0 to 150),
   random initial registers (`dsp_xr_*`). They cover 125 of 125 instructions, 25 of 25 parallel halves, all 1,574 pairs, and
   exceptions 1, 3, 4, 5 and 7; the coverage is part of what the random tests have to show.
 - **Measured on a Wii**: the 1,772 vectors in `tests/data/dsp_wii_ops.bin`, none differs.
-- **Our own programs**: mails, interrupts, DMA, reset, accesses right behind a DMA, the table in 3.
+- **Our own programs**: mails, interrupts, DMA, also past the end of main memory, accesses right behind one, the accelerator and a
+  DMA at once, resets in the middle of both, the table in 3.
 - **Clock crossing**: `dsp_cdc*`, two unrelated clocks with jitter, 20 pairs of them. A simulation doesn't show
   metastability; the synchronizers and the fit's bounds on the crossing paths (10 ns) are there for it.
-- **Planted bugs**: `fpga/sim/dsp/dsp_mut.py build-dir`. @MUT@
+- **Planted bugs**: `fpga/sim/dsp/dsp_mut.py build-dir`. 37 of them, 36 are
+  seen. The other takes away the guard that keeps the cache from looking a tag up while it is written: the lookup then nearly always
+  misses and the line is read again, so nothing goes wrong that a program could see.
 - **Recordings**: the four above, all bit exact: every register, and every word that leaves by DMA.
 
 Not compared, on purpose: undefined opcodes; jumps and loops inside `loop` / `loopi`; a parallel operation whose two
@@ -179,7 +182,30 @@ the C++ core with the next write of the low half. Which is right is not measured
 
 ## 8. Size and speed
 
-@FIT@
+`quartus.sh --dsp`: `crl_dsp_top` alone on the 5CSEBA6U23I7 with registers around it, 90 MHz (11.111 ns), `h_clk` 100 MHz,
+Quartus 25.1 Lite, optimized for area (`fpga/synth/results/quartus_dsp*.txt`). Worst of the four corners:
+
+| Seed | ALMs of the core | registers, wrapper's too | M10K | DSP blocks | setup slack | hold slack | Fmax |
+|---|---|---|---|---|---|---|---|
+| 1 | 2,441 | 2,092 | 51 | 5 | +0.452 ns | +0.118 ns | 93.8 MHz |
+| 2 | 2,458 | 2,117 | 51 | 5 | +0.161 ns | +0.065 ns | 91.3 MHz |
+| 3 | 2,442 | 2,103 | 51 | 5 | +0.441 ns | +0.083 ns | 93.7 MHz |
+
+The wrapper's 135 ALMs aren't in the second column. `h_clk` has 4.8 ns to spare. The margin is thin, and a full chip is
+harder to route than an empty one: seed 2's path is an address register through the check against a DMA to the fetch's
+enable, then come the accumulators.
+
+ALMs by unit (seed 1): arithmetic 673 (the shifter 38), fetch, D and stacks 604 (decode 154), addresses 311, accelerator 297
+(its cache 81), DMA 149, memory and forwarding 136, hardware registers 99, port 14, clock crossing 16, the rest between the
+stages 142.
+
+What was traded for ALMs, from 2,836 in the first version with this port: DRAM twice for the second read port, the
+shifter in two DSP blocks, address registers and stacks in MLABs, the mails and hardware registers in block RAM. Clocks were traded only
+in the rare flows of 3.
+
+**Next to the renderer** there are about 1,000 to 2,500 ALMs for it. At about 2,450 this fits at the top of that range only,
+with nothing left over. M10K and DSP blocks are no problem. Smaller still, not done: decode in block RAM (80-100 ALMs,
+estimated), and a slower multiplier operand or accumulator write, which costs clocks Burnout 2 doesn't have.
 
 ## 9. What an integration needs
 
