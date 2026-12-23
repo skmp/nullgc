@@ -406,6 +406,14 @@ static int t_golden()
 	bp(BP_COPY_SIZE, 63 | 62 << 10);
 	op_clr(1 << 14 | 1 << 11);
 	more();
+	//a texture stage and no texcoord : (0 , 0) , between two draws w/ one (the core waited for the coordinate forever)
+	{
+		u32 g = S.bp[BP_GENMODE];
+		bp(BP_GENMODE, g & ~15u);
+		rect(420, 380, 520, 470, 0.05f * 0xFFFFFF);
+		bp(BP_GENMODE, g);
+		rect(480, 400, 560, 450, 0.04f * 0xFFFFFF);
+	}
 	gx_be_sw.sync();
 	//reset , a draw after it
 	gx_be_sw.reset();

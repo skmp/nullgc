@@ -464,7 +464,27 @@ static INLINE void bin(u32 o, u32 x0, u32 y0, u32 x1, u32 y1)
 	s_nprim++;
 }
 
-static void prim_put(const gx_prim* p, u32 hdr)
+//the state has texture requests , its prims no texcoord : the core starts a quad's requests w/ its last coordinate , w/o any
+//it would wait forever (the tev for the texels) . such a record gets one that is 0 everywhere , which is what a missing one
+//reads as
+static bool tex_no_tc(const gx_snap* st)
+{
+	u32 g = st->bp[BP_GENMODE], e = (g >> 16) & 7;
+	if (g & 15)
+		return false;
+	for (u32 i = 0; i <= ((g >> 10) & 15); i++)
+		e |= (st->bp[BP_TEV_ORDER + i / 2] >> (i & 1 ? 18 : 6)) & 1;
+	return e != 0;
+}
+#define TC0_WORDS 18
+static INLINE u32 tc0_put(u32* w, u32 n)
+{
+	w[11] |= 1 | GX_PF_TC0;
+	memset(w + n, 0, TC0_WORDS * 4);
+	return n + TC0_WORDS;
+}
+
+static void prim_put(const gx_prim* p, u32 hdr, bool tc0)
 {
 	u32 ncol = (p->flags >> GX_PF_NCOL_SH) & 3, ntex = p->flags & GX_PF_NTEX;
 	u32 *w = pr_room(), o = s_prim.n;
@@ -487,6 +507,8 @@ static void prim_put(const gx_prim* p, u32 hdr)
 	i += ncol * 12;
 	memcpy(w + i, p->t, ntex * 18 * 4);
 	i += ntex * 18;
+	if (tc0)
+		i = tc0_put(w, i);
 	pr_put(i);
 	bin(o, (u32)p->x0, (u32)p->y0, (u32)p->x1, (u32)p->y1);
 }
@@ -535,11 +557,12 @@ void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu)
 		e_tmp = m;
 		e_ntmp = n;
 	}
-	u32 m = 0, w = 0, r = 0;
+	bool tc0 = tex_no_tc(st);
+	u32 m = 0, w = 0, r = 0, x = tc0 ? TC0_WORDS : 0;
 	for (u32 i = 0; i < n; i++)
 		if (gx_prim_setup(&rs, &t[i], &e_tmp[m], false))
 		{
-			w += prim_words(&e_tmp[m]);
+			w += prim_words(&e_tmp[m]) + x;
 			r += prim_tiles(&e_tmp[m]);
 			m++;
 		}
@@ -550,13 +573,13 @@ void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu)
 		crl_enc_close(0);
 	for (u32 i = 0; i < m; i++)
 	{
-		if (!fits(prim_words(&e_tmp[i]), prim_tiles(&e_tmp[i])))
+		if (!fits(prim_words(&e_tmp[i]) + x, prim_tiles(&e_tmp[i])))
 		{
 			s_flags |= GV_SI_SPLIT;
 			crl_enc_close(0);
 		}
 		u32 h = state_hdr(st);
-		prim_put(&e_tmp[i], h);
+		prim_put(&e_tmp[i], h, tc0);
 		s_flags |= tu;
 	}
 	s_ndraw++;
@@ -567,10 +590,13 @@ static gx_rs p_rs;
 static gx_psink p_sink;
 static const gx_snap* p_st;
 static u32 p_tu, p_n;
+static bool p_tc0;
 
 static void p_put(gx_psink* ps, u32 nw, u32 p0, u32 p1)
 {
 	u32 o = s_prim.n;
+	if (p_tc0)
+		nw = tc0_put(ps->w, nw);
 	pr_put(nw);
 	bin(o, p0 & 0xFFFF, p0 >> 16, p1 & 0xFFFF, p1 >> 16);
 	s_flags |= p_tu;
@@ -601,6 +627,7 @@ gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu)
 	p_st = st;
 	p_tu = tu;
 	p_n = 0;
+	p_tc0 = tex_no_tc(st);
 	p_sink.rs = &p_rs;
 	p_sink.put = p_put;
 	p_sink.hdr = state_hdr(st);
