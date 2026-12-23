@@ -1,5 +1,6 @@
 //the jit's compile driver (jit.h) , core
 #include "jit.h"
+#include "jit_prof.h"
 #include "passes.h"
 #include "region.h"
 #include "ra.h"
@@ -64,11 +65,13 @@ bool jit_init()
 {
 	if (!ar)
 		ar = nir_arena_new();
+	jp_init();
 	return ar != 0;
 }
 
 void jit_term()
 {
+	jp_term();
 	nir_arena_free(ar);
 	ar = 0;
 }
@@ -118,6 +121,8 @@ jblock* jit_compile(const jit_target& t, u32 pc, u32 rfl, char* err, u32 errcap)
 		jit_st.fails++;
 		return 0;
 	}
+	if (jp_on)
+		jp_end(*f, *jb);
 	jit_st.emitted++;
 	jit_st.ginsns += f->ng;
 	jit_st.hbytes += jb->len;
