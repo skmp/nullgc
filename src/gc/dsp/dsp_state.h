@@ -21,6 +21,40 @@ struct dsp_hle_state
 	u32 taken;//generic ucode : mails taken since its last answer
 };
 
+//lle core (dsp_lle.cpp , dsp_exec.cpp) , the memories are outside
+//accumulators are kept sign extended (40 bit values) , ax as h << 16 | l
+struct dsp_lle_state
+{
+	alignas(8) s64 ac[2];
+	u32 ax[2];
+	u16 ar[4], ix[4], wr[4];
+	u16 pl, pm1, ph, pm2;//product , (ph << 32) + ((pm1 + pm2) << 16) + pl
+	u16 cr, sr, pc;
+	u16 st[4];//st0 call , st1 data , st2 loop end , st3 loop count : the top of each stack
+	u16 stk[4][8];//rings , what is under it
+	u8 pt[4], sp[4];//the top's place , values in use
+	u16 rep;//loop / loopi : runs of the next instruction left , 0 = no loop
+	u16 exc;//pending exceptions , bit n = vector n
+	u8 exc_wait;//instructions the stack exception waits
+	u8 lp_new;//just after a bloop
+
+	//everything above is what an instruction sees , the idle loop check compares it
+	u16 ifx[0x100];//0xFF00.. as written
+	u16 acc_val;//the next ACDSAMP , if acc_ready
+	u32 acc_ready;
+	u32 acc_stop;//ACDSAMP ran past the end , till YN2 is written
+	u32 stall;//cycles over one per word of the last instruction
+	u32 st_run;//LLE_* in dsp_lle.cpp
+	u32 rom_st;//native boot loader : where it is
+	u32 rom_cmd;
+	u32 boot[8];
+	alignas(8) u64 cyc;//dsp cycles run since the last reset
+	alignas(8) u64 t0;//gekko cycle of dsp cycle 0 , moves when the dsp was halted
+	alignas(8) u64 dma_end;//dsp cycle the running dma is done
+	alignas(8) u64 acc_at;//dsp cycle the next ACDSAMP is ready
+	alignas(8) u64 ev;
+};
+
 struct dsp_state
 {
 	//mailboxes , bit 31 of the stored value is data , the valid flags are separate
@@ -55,4 +89,5 @@ struct dsp_state
 	u64 aid_ev;
 
 	dsp_hle_state hle;
+	dsp_lle_state lle;
 };

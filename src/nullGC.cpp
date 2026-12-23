@@ -112,6 +112,12 @@ static void usage()
 	printf("  --stats-band        the clipper VI's stats band above the picture (speed , fields / s , copies / s ,\n");
 	printf("                      core busy , max wait , max core frame , clock , cpu)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
+	printf("  --dsp core          audio dsp : hle (default , answers for the ucodes , no sound) , lle (runs them , slow)\n");
+	printf("  --dsp-rom file      lle : an instruction rom image of yours , else our own boot loader\n");
+	printf("  --dsp-coef file     lle : a coefficient rom image of yours , else our own table\n");
+	printf("  --dsp-stats         lle : what ran , at the end\n");
+	printf("  --dsp-trace file    lle : every instruction w/ the registers (large)\n");
+	printf("  --dsp-dump prefix   lle : writes the images loaded into iram\n");
 	printf("  --wav file          write the audio output there\n");
 }
 
@@ -401,6 +407,18 @@ int main(int argc, char* argv[])
 			cfg->disc_file = argv[++i];
 		else if (strcmp(a, "--wav") == 0 && more)
 			cfg->wav_file = argv[++i];
+		else if (strcmp(a, "--dsp") == 0 && more && (strcmp(argv[i + 1], "hle") == 0 || strcmp(argv[i + 1], "lle") == 0))
+			cfg->dsp_lle = strcmp(argv[++i], "lle") == 0;
+		else if (strcmp(a, "--dsp-rom") == 0 && more)
+			cfg->dsp_rom = argv[++i];
+		else if (strcmp(a, "--dsp-coef") == 0 && more)
+			cfg->dsp_coef = argv[++i];
+		else if (strcmp(a, "--dsp-stats") == 0)
+			cfg->dsp_stats = true;
+		else if (strcmp(a, "--dsp-trace") == 0 && more)
+			cfg->dsp_trace = argv[++i];
+		else if (strcmp(a, "--dsp-dump") == 0 && more)
+			cfg->dsp_dump = argv[++i];
 		else if (strcmp(a, "--known-fail") == 0 && more)
 		{
 			char* p = argv[++i];
