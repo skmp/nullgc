@@ -264,6 +264,7 @@ module crl_cp
 
   // ============================================================ segment
   logic        seg_go, seg_on;
+  (* dont_merge *) logic seg_gw;  // seg_go for E_SEGW alone (merged , one flop of fan-out 122 went across the die and back : -0.3 ns)
   logic [31:0] s_pb, s_ps, s_sb, s_ss, s_tt;
   logic [8:0]  s_nt;
   logic        s_zd;
@@ -718,6 +719,7 @@ module crl_cp
   always_ff @(posedge clk) begin
     x_err_v  <= 1'b0;
     seg_go   <= 1'b0;
+    seg_gw   <= 1'b0;
     r_fl     <= 1'b0;
     sl_done  <= 1'b0;
     fl_done  <= 1'b0;
@@ -916,11 +918,12 @@ module crl_cp
             x_err_d <= hdr;
           end else begin
             seg_go <= 1'b1;
+            seg_gw <= 1'b1;
             p_seg  <= 1'b1;
             es     <= E_SEGW;
           end
         E_SEGW:
-          if (q_done && is_idle && rc_idle && !seg_go) begin
+          if (q_done && is_idle && rc_idle && !seg_gw) begin
             zd_pend <= s_zd;
             es      <= E_RET;
           end
