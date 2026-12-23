@@ -8,6 +8,7 @@ gx_act_t gx_act;
 static gx_act_cnt cnt;//the sampler's
 static plat_thread* thr;
 static u32 quit;
+bool gx_act_rt;
 
 static INLINE u32 look(u32* p)
 {
@@ -20,6 +21,8 @@ static INLINE void inc(u32* p, u32 v)
 
 static u32 sampler(void* param)
 {
+	//w/o it the sampler gets a core when one of the two yields , that is while it waits : the waits read far too high
+	__atomic_store_n(&gx_act_rt, plat_thread_urgent(), __ATOMIC_RELAXED);
 	while (!look(&quit))
 	{
 		plat_sleep_us(GX_ACT_US);
