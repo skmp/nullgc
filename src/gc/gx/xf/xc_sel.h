@@ -930,6 +930,7 @@ static void xc_piece(const gx_stream* st, u32 n, bool last)
 	const u32 sz = xe.sz, prim = xw_d.prim;
 	xs = 0;
 	xs_on = false;
+	xe_ep++;
 	do
 	{
 		u32 m = n < XF_CHUNK ? n : XF_CHUNK, kn = xw_d.kn;
@@ -952,8 +953,8 @@ static void xc_piece(const gx_stream* st, u32 n, bool last)
 			xc_pofs = xo.pofs;
 			XC_MARK(xo.pos);
 			xo.pos(s, r, xb_pos, XC_FIRST);
-			memset(&xw.at[XC_FIRST], 0xFF, XF_CHUNK * 4);
-			memset(xe_h, 0, sizeof(xe_h));
+			for (u32 i = 0; i < r; i += 4)
+				vst1q_u32(&xw.at[XC_FIRST + i], vdupq_n_u32(XC_NONE));
 		}
 		//what there is : [v , e)
 		u32 v = XC_FIRST - kn, e = XC_FIRST + m, nt = 0, keep = 0;

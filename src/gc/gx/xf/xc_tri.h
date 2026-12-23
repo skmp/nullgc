@@ -191,7 +191,18 @@ static struct
 	u8* o;//and where it's written
 	const u8* s[XC_WIN + 4];
 } xe;
-static u8 xe_h[64];//window index + 1 by the position's bits
+//the vertices of the piece that are in the segment , by the position's bits (the last one in each place) . the same bytes
+//in the stream are the same vertex , in any window of it
+#define XC_VH 256
+struct xc_vh
+{
+	u32 h;
+	u32 ep;//xe_ep : not from an earlier piece or segment (s is gone)
+	const u8* s;
+	u32 at;
+};
+alignas(16) static xc_vh xe_h[XC_VH];
+static u32 xe_ep;
 
 static bool xc_begin();//xc_sel.h
 //the backend's side of the draw , from its first triangle on , false : nothing is drawn
@@ -237,15 +248,14 @@ static __attribute__((noinline)) u32 xc_new(u32 i)
 	const u8* s = xw.s[i];
 	if (xe.hash)
 	{
-		u8* h = &xe_h[(v[0] * 0x9E3779B1u ^ v[1] * 0x85EBCA77u) >> 26];
-		u32 c = *h;
-		if (c--)
-		{
-			const u32* u = xw.v[c];
-			if (!((u[0] ^ v[0]) | (u[1] ^ v[1]) | (u[3] ^ v[3])) && xc_same(xw.s[c], s, xe.sz))
-				return xw.at[i] = xw.at[c];
-		}
-		*h = (u8)(i + 1);
+		const u32 h = v[0] * 0x9E3779B1u ^ v[1] * 0x85EBCA77u;
+		xc_vh* e = &xe_h[h / (0x80000000u / (XC_VH / 2))];
+		if (e->h == h && e->ep == xe_ep && xc_same(e->s, s, xe.sz))
+			return xw.at[i] = e->at;
+		e->h = h;
+		e->ep = xe_ep;
+		e->s = s;
+		e->at = xe.at;
 	}
 	u32 a = xe.at;
 	u8* o = xe.o;
@@ -266,8 +276,7 @@ static INLINE u32 xc_at(u32 i)
 static void xc_forget()
 {
 	memset(xw.at, 0xFF, sizeof(xw.at));
-	if (xe.hash)
-		memset(xe_h, 0, sizeof(xe_h));
+	xe_ep++;
 }
 
 //room for np prims and nv vertices w/ nr references , then the prims go to the words from the returned place on (*o : its
