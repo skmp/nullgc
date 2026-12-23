@@ -404,16 +404,52 @@ void mdl_fuzz_tri(gx_tri* t, gx_rs* r)
 		rthin(t, r);
 }
 
+//mdl_su_prim's record vs gx_prim_setup's , the planes cut to the unit's widths
+static void su_check(const gx_rs* rs, const gx_prim* p, const gx_prim* o, u32 it)
+{
+	gx_prim z = *p;
+	cut64(z.z.k, MDL_ZW);
+	cut64(z.z.sx, MDL_ZW);
+	cut64(z.z.sy, MDL_ZW);
+	for (u32 c = 0; c < rs->ncol * 4; c++)
+	{
+		gx_plc* l = &z.c[c >> 2][c & 3];
+		l->k = cuts(l->k, MDL_CW);
+		l->sx = cuts(l->sx, MDL_CW);
+		l->sy = cuts(l->sy, MDL_CW);
+	}
+	for (u32 c = 0; c < rs->ntex * 3; c++)
+		cut64(z.t[c / 3][c % 3].k, MDL_TW);
+	if (memcmp(&z, o, sizeof(z)))
+	{
+		char e[200];
+		u32 i = 0;
+		while (((u32*)&z)[i] == ((u32*)o)[i])
+			i++;
+		snprintf(e, sizeof(e), "setup iter %u : word %u : setup.cpp %08X unit %08X", it, i, ((u32*)&z)[i], ((u32*)o)[i]);
+		fail(e);
+	}
+}
+
 static void fuzz_su(u32 iters)
 {
 	for (u32 i = 0; i < iters * 8; i++)
 	{
 		gx_tri t;
 		gx_rs r;
-		gx_prim p;
+		gx_prim p, o;
+		memset(&p, 0, sizeof(p));
+		//(the triangles that need the slope sums' top bits : 6.8)
 		mdl_fuzz_ext(&t, &r);
 		gx_prim_setup(&r, &t, &p);
 		suc_check(&r, &t, &p, i);
+		//(only the halves of lines reach outside 0 .. GX_SU_MAX , thin ones : the area has 29 bits)
+		const gx_svtx* v = t.v;
+		if (llabs((s64)(v[1].x - v[0].x) * (v[2].y - v[0].y) - (s64)(v[2].x - v[0].x) * (v[1].y - v[0].y)) >= 1 << 28)
+			continue;
+		if (!mdl_su_prim(&r, &t, &o))
+			fail("setup : the model drops a triangle");
+		su_check(&r, &p, &o, i);
 	}
 	for (u32 q = 1 << 20; q < 1 << 21; q++)
 		if (mdl_rcp21(q) != gx_rcp_px(q))
@@ -435,7 +471,6 @@ static void fuzz_su(u32 iters)
 		if (!rn(3))
 			rthin(&t, &rs);
 		gx_prim p, o;
-		char e[200];
 		memset(&p, 0, sizeof(p));
 		bool ok = gx_prim_setup(&rs, &t, &p);
 		if (mdl_su_prim(&rs, &t, &o) != ok)
@@ -445,29 +480,8 @@ static void fuzz_su(u32 iters)
 		if (!ok)
 			continue;
 		su_tri++;
-		//the planes cut to the unit's widths
-		gx_prim z = p;
 		suc_check(&rs, &t, &p, it);
-		cut64(z.z.k, MDL_ZW);
-		cut64(z.z.sx, MDL_ZW);
-		cut64(z.z.sy, MDL_ZW);
-		for (u32 c = 0; c < rs.ncol * 4; c++)
-		{
-			gx_plc* l = &z.c[c >> 2][c & 3];
-			l->k = cuts(l->k, MDL_CW);
-			l->sx = cuts(l->sx, MDL_CW);
-			l->sy = cuts(l->sy, MDL_CW);
-		}
-		for (u32 c = 0; c < rs.ntex * 3; c++)
-			cut64(z.t[c / 3][c % 3].k, MDL_TW);
-		if (memcmp(&z, &o, sizeof(z)))
-		{
-			u32 i = 0;
-			while (((u32*)&z)[i] == ((u32*)&o)[i])
-				i++;
-			snprintf(e, sizeof(e), "setup iter %u : word %u : setup.cpp %08X unit %08X", it, i, ((u32*)&z)[i], ((u32*)&o)[i]);
-			fail(e);
-		}
+		su_check(&rs, &p, &o, it);
 		for (u32 n = 0; n < 3; n++)
 		{
 			s32 X0 = (p.x0 + (s32)rn((u32)(p.x1 - p.x0 + 1))) & ~31, Y0 = (p.y0 + (s32)rn((u32)(p.y1 - p.y0 + 1))) & ~31;
@@ -524,6 +538,7 @@ static void fuzz_su(u32 iters)
 			}
 			if (nb)
 			{
+				char e[200];
 				snprintf(e, sizeof(e), "planes iter %u : tile %d,%d : %u values differ", it, X0, Y0, nb);
 				fail(e);
 			}
