@@ -29,8 +29,6 @@ static struct
 	u32 count, done;
 	u32 vsz;
 	u32 skips;//vtx_stats.skipped at the start
-	u32 t0;//--gx-profile : triangles , clocks at the start
-	u64 c0;
 	u32 how;//xf_open's
 	bool lag;//decoding w/ the old vat a (vl) , the new one goes back at the end
 } dr;
@@ -341,18 +339,6 @@ static void draw_xf()
 		gx_prf_draw(dr.prim, dr.vat, dr.count, dr.vsz, gx_stats.tris + tcount - t0, gx_prf_clk() - gx_prf_be_clk - c0);
 }
 
-//--gx-profile , a draw that comes in pieces starts / is done (its clocks have the backend's in them : they're one)
-static void prf_piece(bool end)
-{
-	if (end)
-		gx_prf_draw(dr.prim, dr.vat, dr.count, dr.vsz, gx_stats.tris + tcount - dr.t0, gx_prf_clk() - dr.c0);
-	else
-	{
-		dr.t0 = gx_stats.tris + tcount;
-		dr.c0 = gx_prf_clk();
-	}
-}
-
 //the next run of vertices : whole vertices only , in place up to the ring end , one through the bounce buffer
 static u32 draw_more(gx_src* s)
 {
@@ -413,11 +399,7 @@ static u32 draw_more(gx_src* s)
 			draw_xf();
 	}
 	if (last)
-	{
-		if (gx_prf && dr.how != XF_WHOLE)
-			prf_piece(true);
 		draw_end();
-	}
 	return k * vsz;
 }
 
@@ -454,8 +436,6 @@ static void draw_begin(u32 op, u32 count, bool lag)
 	//(records don't come from a draw w/o vertex data)
 	dr.how = dr.vsz || gx_be->cbegin ? xf_open(dr.prim, vtx_plan_of(dr.vat)) : XF_WHOLE;
 	vtx_stats.raw += dr.how == XF_RAW;
-	if (gx_prf)
-		prf_piece(false);
 	//no vertex data at all : all there already
 	if (!dr.vsz)
 	{
@@ -464,8 +444,6 @@ static void draw_begin(u32 op, u32 count, bool lag)
 		if (dr.how == XF_RAW)
 		{
 			xf_piece_raw(&st, count, true);
-			if (gx_prf)
-				prf_piece(true);
 			draw_end();
 			return;
 		}

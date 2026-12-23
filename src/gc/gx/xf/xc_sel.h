@@ -978,6 +978,7 @@ static void xc_reset()
 }
 
 //xf_open
+//(--gx-profile is the sw backend's alone , it has no cbegin)
 static bool xc_ok()
 {
 	return gx_be->cbegin && !xf_no_raw;
