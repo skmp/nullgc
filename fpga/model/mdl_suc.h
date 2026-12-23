@@ -44,3 +44,4 @@ void suc_ref(gx_prim* p);
 //the fuzz's random triangles (mdl_fuzz.cpp) , for the bench
 void mdl_fuzz_seed(u64 s);
 void mdl_fuzz_tri(gx_tri* t, gx_rs* rs);
+void mdl_fuzz_ext(gx_tri* t, gx_rs* rs);

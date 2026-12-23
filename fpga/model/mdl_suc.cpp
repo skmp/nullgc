@@ -148,13 +148,14 @@ static void plane(const suc_su* t, const s32 q[3], bool col, bool tc, s64 o[3])
 	u32 lo = 0;
 	for (u32 a = 0; a < 2; a++)
 	{
-		//slopes : 50 bits , colors 33 and 16 more fraction bits ; one shifter : << 5 , then >> ex
-		s64 n = mdl_sx((u64)(mul(u, d1, 27, t->w[a * 2], 26) + mul(u, d2, 27, t->w[a * 2 + 1], 26)), 50);
-		n = col ? mdl_sx((u64)n << 16, 50) : n;
-		s64 f = mdl_sx((u64)n << 5, 55) >> t->ex, s = col ? f >> 16 : f;
+		//slopes : 51 bits (the values +-2^24 , an edge up to 16893 , 1/area under 2^25 >> 15) , colors 34 and 16 more fraction
+		//bits ; one shifter : << 5 , then >> ex , a sliver's take 56
+		s64 n = mdl_sx((u64)(mul(u, d1, 27, t->w[a * 2], 26) + mul(u, d2, 27, t->w[a * 2 + 1], 26)), 51);
+		n = col ? mdl_sx((u64)n << 16, 51) : n;
+		s64 f = (n * 32) >> t->ex, s = col ? f >> 16 : f;
 		s32 c = t->b[a] + (tc ? 0 : 6);
-		//s c : 27 + 27 bits of s and its sign
-		acc += (s64)((u64)mul(u, s & 0x7FFFFFF, -27, c, 16) + ((u64)mul(u, s >> 27 & 0x7FFFFFF, -27, c, 16) << 27) - (s >> 54 & 1 ? (u64)(s64)c << 54 : 0));
+		//s c : 27 + 27 bits of s and its top 2
+		acc += (s64)((u64)mul(u, s & 0x7FFFFFF, -27, c, 16) + ((u64)mul(u, s >> 27 & 0x7FFFFFF, -27, c, 16) << 27) + ((u64)((s >> 54) * c) << 54));
 		//what the cut to 2^-1 at v0 takes
 		lo += (u32)mul(u, s & 0x3FFF, -14, t->v0[a] & 0x3FFF, -14);
 		r += col ? mul(u, f & 0xFFFF, -16, t->v0[a], 16) : 0;

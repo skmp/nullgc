@@ -356,6 +356,47 @@ void mdl_fuzz_seed(u64 s)
 {
 	rs = 0x9E3779B97F4A7C15ull ^ s;
 }
+//both ends of every range at once , the whole space or a sliver : the slope sums' and the slopes' top bits
+void mdl_fuzz_ext(gx_tri* t, gx_rs* r)
+{
+	static const s32 e[] = { -255, 0, 1, GX_SU_MAX - 1, GX_SU_MAX, GX_SU_MAX + 255 };
+	gx_prim p;
+	do
+	{
+		rtri(t, r);
+		s32 a = (s32)rn(GX_SU_MAX), b = (s32)rn(GX_SU_MAX);
+		bool th = rn(2), wy = rn(2);
+		for (u32 k = 0; k < 3; k++)
+		{
+			gx_svtx* v = &t->v[k];
+			s32 l = e[rn(6)], h = th ? (l > a ? a + 1 : a) + (s32)rn(3) - 1 : e[rn(6)];
+			v->x = wy ? h : l;
+			v->y = wy ? l : h;
+			v->z = rn(8) ? (f32)(rn(2) * 0xFFFFFF) : (f32)b;
+			v->w = 1;
+			for (u32 i = 0; i < 8; i++)
+			{
+				v->clr[i >> 2][i & 3] = (f32)(rn(2) * 255);
+				for (u32 j = 0; j < 2; j++)
+				{
+					//the most of a K : just under a power of 2 , either sign
+					f32 m = (f32)(1 << rn(17)) * (rn(2) ? 1.0f : 0.99999994f);
+					v->tex[i][j] = rn(2) ? m : -m;
+				}
+				v->tex[i][2] = rn(16) ? 1.0f : -1.0f;
+			}
+		}
+		if (rn(2))
+			for (u32 i = 0; i < 16; i++)
+			{
+				f32 m = t->v[0].tex[i >> 1][i & 1];
+				m = m < 0 ? -m : m;
+				for (u32 k = 0; k < 3; k++)
+					t->v[k].tex[i >> 1][i & 1] = rn(2) ? m : -m;
+			}
+	}
+	while (!gx_prim_setup(r, t, &p));
+}
 void mdl_fuzz_tri(gx_tri* t, gx_rs* r)
 {
 	rtri(t, r);
@@ -365,6 +406,15 @@ void mdl_fuzz_tri(gx_tri* t, gx_rs* r)
 
 static void fuzz_su(u32 iters)
 {
+	for (u32 i = 0; i < iters * 8; i++)
+	{
+		gx_tri t;
+		gx_rs r;
+		gx_prim p;
+		mdl_fuzz_ext(&t, &r);
+		gx_prim_setup(&r, &t, &p);
+		suc_check(&r, &t, &p, i);
+	}
 	for (u32 q = 1 << 20; q < 1 << 21; q++)
 		if (mdl_rcp21(q) != gx_rcp_px(q))
 		{
