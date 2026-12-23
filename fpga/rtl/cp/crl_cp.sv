@@ -157,8 +157,9 @@ module crl_cp
   // 0 none , 1 gate (no new request ; sgate ; wait for the reads and writes in flight) , 2 reset (16 clocks)
   logic [1:0] sr_s;
   logic [8:0] sr_n;
-  logic       ir, mm_idle, hold;
-  always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;  // the units' reset , a flop (a clock after)
+  (* preserve, dont_merge, dont_retime *) logic ir;  // the units' reset , a flop (a clock after) left alone (crl_core)
+  logic       mm_idle, hold;
+  always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;
   always_ff @(posedge clk) srst <= !rst && sr_s == 2'd2;
   assign sgate = hold;
   // hold : sr_s != 0 a flop (set w/ the request , cleared a clock after sr_s)

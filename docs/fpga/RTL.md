@@ -1678,7 +1678,7 @@ Who drives what between the units, in crl_core (6.16). Every port below is named
 | tex_l1 `inv_*` | cp, or the copy while a COPY runs | a mux on the copy's busy; `inv_rdy` to the owner |
 | tex_l1 `guest_top`, `guest_fwd`, `tmem_base` | cp's registers | static while RUN |
 | mem masters 0-4 | board VI (`vi_*`), tile engine, tex_l1 `m_*`, cp, copy | 4.11, 6.13 |
-| every unit's `rst` | `rst \|\| srst` | the cp's soft reset (6.12): `srst` 16 clocks, only after the gate saw mem's `idle` (`sgate` to mem's `gate` holds tex_l1's and the copy's new bursts back till then); mem, the cp's registers and the board use `rst` only |
+| every unit's `rst` | a register of `rst \|\| srst` of its own (mem's: of `rst`) | the cp's soft reset (6.12): `srst` 16 clocks, only after the gate saw mem's `idle` (`sgate` to mem's `gate` holds tex_l1's and the copy's new bursts back till then); mem, the cp's registers and the board use `rst` only. The registers (`preserve`, `dont_merge`, `dont_retime`: one net for all, retimed into the units, was a fit's critical path, SETUP.md 8.4) make a unit's reset a clock late: it comes out a clock after the cp, which offers nothing in that clock (an assertion in `crl_core`) |
 | `front_idle`, `pipe_idle` | the units' `idle` (4.16) | the glue adds an `idle` output to isp_raster, isp_hsr, tsp_att, tex_addr, tex_filt, tev and pe (tex_l1 has one): a few flops each, in the units' own files, by the core agent |
 
 What the wave 1 units assume and the cp now guarantees: a state slot is loaded only with none of its words in any
@@ -1692,7 +1692,7 @@ the z port (6.12's tile sequence); `pf_flush` only when the cp needs isp_hsr to 
 All units in one clock: what the board instantiates and what `core_sim` (7.5) runs.
 
 - **File:** `fpga/rtl/core/crl_core.sv` (the core agent's, after wave 2), the wiring of 6.15 and nothing else (no
-  logic but the `zb` inverter, the idle ANDs, the inv mux and the reset OR).
+  logic but the `zb` inverter, the idle ANDs, the inv mux and the units' reset registers).
 - **Ports:** `clk`, `rst`; the register port and `irq` (4.15); the F2SDRAM master (`av_*`, 6.13); the VI master
   as a client port (`vi_rd`, `vi_a`, `vi_n`, `vi_wait`, `vi_rv`, `vi_d`: master 0); `guest_top`, `guest_fwd` (to
   the board's VI); `dbg_ev_v`, `dbg_ev_op` 8, `dbg_ev_end` (the cp: a command started / retired, for the bench;
