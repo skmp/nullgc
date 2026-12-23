@@ -2075,11 +2075,12 @@ The full core (crl_su with 16 vertex slots, `LANES` 4), three seeds each round:
 |---|---|---|---|---|---|---|
 | each unit's reset its own, merged with the `LANES` 4 changes (a7a4aca) | 36,679 / 36,720 / 36,691 | 380 | 33 | -0.359 / -0.140 / -0.569 | -0.060 / 0.114 / -0.051 | 96.5 / 98.6 / 94.6 MHz |
 | + the paths below (6e33f2e) | 36,709 / 36,683 / 36,702 (88%) | 380 | 33 | **0.394 / 0.117 / 0.300** | 0.078 / 0.086 / 0.077 | **104.1 / 101.2 / 103.1 MHz**, all close (`results/de10_full_tev4.txt`) |
+| the same at `LANES` 2, the default (ca7d211) | 34,778 / 34,704 / 34,752 (83%) | 376 | 33 | 0.095 / **0.481 / 0.654** | -0.005 / 0.068 / 0.071 | 101.0 / 105.1 / **107.0 MHz**, seeds 2 and 3 close (`results/de10_full.txt`) |
 
 The paths: the PE's tile buffer read into the factor select (a stage of its own now, 6.8), isp_raster's record RAM into
 the end compares, copy_xfb's limits, the TEV's written bits into the operand select; for hold, 0.1 ns more
 uncertainty on the core clock in the fitter only (`clipper.sdc`: the sign-off is as before). At 140 MHz it is 2.46 to 2.74
-ns short. Nearest after: cp_mm's credits to cp_list's `lr_ok` (0.117), isp_raster's divide (0.300), tex_addr's level (0.363).
+ns short (2.20 to 2.76 at `LANES` 2, whose seed 1 misses hold on one path, a setup store word into isp_raster's DSP). Nearest after: cp_mm's credits to cp_list's `lr_ok` (0.117), isp_raster's divide (0.300), tex_addr's level (0.363).
 
 ## 10. What comes from polly2-rtl
 
