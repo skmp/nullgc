@@ -155,7 +155,8 @@ struct gx_prim
 #define GX_PRIM_W_T 48
 
 //false : nothing to draw (degenerate , outside the scissor)
-bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p);
+//all : the colors and texcoords past ncol / ntex are 0 , else they're not written (the clipper encoder doesn't read them)
+bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p, bool all = true);
 
 //tile lists : tile b's prims are idx[start[b] .. start[b] + count[b]) , in prim order
 struct gx_bins

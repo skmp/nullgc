@@ -6,8 +6,9 @@
 //cmp r , #0 (the flags of adds / subs / ands would give a wrong signed condition : V) ; C after subs / sbcs / rsbs /
 //cmp is ppc CA (no inversion , sec. 10.4) . every operand of a flags producer is materialized before it : nothing
 //between a cmp c , #1 and its adcs writes the flags
-#include "a32.h"
+#include "a32_sel.h"
 #include "a32_enc.h"
+#include "a32_sel.h"
 #include "gc/gc_context.h"
 #include "gc/gekko/spr.h"
 
@@ -40,7 +41,7 @@ static void legal_run(nfn& f, const jit_profile& p)
 			u32 at = n.op == OP_const || o.at[k] == T_ANY ? n.ty : o.at[k];
 			if (okind(a) == K_VAL)
 				bad |= ty_wide(res_ty(f.n[val_id(a)], val_res(a)));
-			else if (okind(a) == K_POOL && at != T_F64 && (f.pool[pool_idx(a)] >> 32))
+			else if (okind(a) == K_POOL && at != T_F64 && at != T_V2F32 && (f.pool[pool_idx(a)] >> 32))
 				bad = true;
 			if (ak == AK_VAL && okind(a) != K_NONE)
 				bad |= ty_wide(at);
@@ -52,21 +53,7 @@ static void legal_run(nfn& f, const jit_profile& p)
 const jit_pass P_a32_legal = { "a32_legal", legal_run, P_MIR, 0, 0 };
 
 //---- select ----
-//map turns an M value into the H operand that holds it (0 : a deferred node not materialized yet) . uses : M uses of
-//each result (dead pure nodes are skipped , a dead sum w/ a live carry keeps its def used) . flags : what the last
-//flags writer selected in this block compared (cmp / tst of two H operands) , so a cr store and its branch share
-//one compare ; any HF_WF / HF_CALL row clears it
-struct sctx
-{
-	nfn* f;
-	opnd map[NIR_MAXN][2];
-	u16 uses[NIR_MAXN][2];
-	u8 dfr[NIR_MAXN];
-	u16 gi, fop;
-	u8 fok, fty;
-	opnd fa, fb;
-};
-static_assert(sizeof(sctx) <= NIR_SCRATCH, "select state fits the scratch");
+//sctx : a32_sel.h
 
 static INLINE u32 ty_mask(u32 ty)
 {
@@ -93,12 +80,12 @@ static INLINE bool kdef(const nfn& f, opnd o)
 {
 	return okind(o) == K_VAL && f.n[val_id(o)].op == OP_const && !f.n[val_id(o)].a[0] && !val_res(o);
 }
-static INLINE bool isk(const sctx& S, opnd o)
+bool isk(const sctx& S, opnd o)
 {
 	return is_kop(o) || kdef(*S.f, o);
 }
 //a constant operand's value masked to ty
-static u32 kval(const sctx& S, opnd o, u32 ty)
+u32 kval(const sctx& S, opnd o, u32 ty)
 {
 	const nfn& f = *S.f;
 	u64 v = okind(o) == K_POOL ? f.pool[pool_idx(o)] : okind(o) == K_VAL ? f.aux[val_id(o)]
@@ -134,26 +121,22 @@ static bool field(u32 m, u32* p, u32* w)
 	return true;
 }
 
-static u16 s_add(sctx& S, u16 op, u8 ty, opnd a0, opnd a1, opnd a2, u32 aux)
+u16 s_add(sctx& S, u16 op, u8 ty, opnd a0, opnd a1, opnd a2, u32 aux)
 {
 	u32 hf = is_hop(op) ? hopi(op).hf : 0;
 	if (hf & (HF_WF | HF_CALL))
 		S.fok = 0;
 	return nb_add(*S.f, op, ty, a0, a1, a2, aux, S.gi);
 }
-static INLINE opnd vo(u16 h, u32 r = 0)
-{
-	return mk_val(h, r);
-}
 //the H operand of an immediate v (ty) : K_IMM if it fits , else a pool word
-static opnd s_kop(sctx& S, u32 v, u32 ty)
+opnd s_kop(sctx& S, u32 v, u32 ty)
 {
 	v &= ty_mask(ty);
 	s32 s = (s32)v;
 	return imm_fits(s) ? mk_imm(s) : mk_pool(nir_pool(*S.f, v));
 }
 //a register value holding v
-static opnd s_const(sctx& S, u32 v, u32 ty)
+opnd s_const(sctx& S, u32 v, u32 ty)
 {
 	return vo(s_add(S, OP_h_const, (u8)ty, 0, 0, 0, v & ty_mask(ty)));
 }
@@ -166,13 +149,26 @@ static opnd s_k(sctx& S, u16 op, u32 v, u32 ty)
 
 static void s_mat(sctx& S, u32 id);
 //the H operand of M operand o (a deferred value gets materialized here)
-static opnd s_op(sctx& S, opnd o)
+opnd s_op(sctx& S, opnd o)
 {
 	if (okind(o) != K_VAL)
 		return o;
 	u32 id = val_id(o), r = val_res(o);
 	if (!S.map[id][r] && S.dfr[id])
+	{
+		opnd m0 = S.map[id][0], m1 = S.map[id][1];
 		s_mat(S, id);
+		//made in another block than its own : this one's only (it may not dominate the other uses)
+		if (S.sb[id] != S.cb)
+		{
+			opnd v = S.map[id][r];
+			//(a cr field's context word stays , it was made in its block)
+			S.map[id][0] = m0;
+			S.map[id][1] = m1;
+			S.dfr[id] = 1;
+			return v & ~(OV_KILL | OV_WEAK);
+		}
+	}
 	return S.map[id][r] & ~(OV_KILL | OV_WEAK);
 }
 //operand 1 of row op : an imm it encodes , else a register
@@ -183,18 +179,14 @@ static opnd s_in(sctx& S, u16 op, opnd o, u32 ty)
 	return s_k(S, op, kval(S, o, ty), ty);
 }
 //an operand in a register (an M const : its h_const)
-static opnd s_reg(sctx& S, opnd o, u32 ty)
+opnd s_reg(sctx& S, opnd o, u32 ty)
 {
 	if (is_kop(o))
 		return s_const(S, kval(S, o, ty), ty);
 	return s_op(S, o);
 }
-static INLINE void s_def(sctx& S, u32 id, u32 r, opnd v)
-{
-	S.map[id][r] = v;
-}
 //the M node that defines o , 0 if o isn't a value
-static const irn* m_def(sctx& S, opnd o)
+const irn* m_def(sctx& S, opnd o)
 {
 	if (okind(o) != K_VAL)
 		return 0;
@@ -335,6 +327,17 @@ static u32 s_cmpcc(sctx& S, opnd a, opnd b, u32 cc, u32 ty)
 	return cc;
 }
 
+static INLINE bool cr_slot(u32 s)
+{
+	return s >= S_CR && s < S_CR + 8;
+}
+//cr4 M operand c is a field as loaded : the context's word (a byte per bit) , else 0
+static opnd cr_word(sctx& S, opnd c)
+{
+	const irn* x = m_def(S, c);
+	return x && x->op == OP_ld_slot && cr_slot(slot_of(x->a[0])) ? S.map[val_id(c)][1] : (opnd)0;
+}
+
 //the condition (flags + cc) under which i1 M operand c is 1 , CC_K | value for constants
 static u32 s_cond(sctx& S, opnd c);
 static u32 s_cond_val(sctx& S, opnd c)
@@ -363,8 +366,15 @@ static u32 s_cond(sctx& S, opnd c)
 				return s_cond(S, x->a[2]);
 			return s_cmpcc(S, x->a[0], x->a[1], (x->op == OP_cmp4s ? cc_s : cc_u)[k], T_I32);
 		}
+		if (x && a32_sel_isfc(x->op))
+			return a32_sel_fcc(S, *x, k);
 		if (isk(S, d->a[0]))
 			return CC_K | ((kval(S, d->a[0], T_CR4) >> (3 - k)) & 1);
+		if (opnd w = cr_word(S, d->a[0]))
+		{
+			s_cmp(S, OP_a32_tst, T_I32, w, mk_imm(1 << (8 * k)));
+			return AC_NE;
+		}
 		//a bit test : eq / ne only (tst's V / C aren't a compare's)
 		opnd h = s_op(S, d->a[0]);
 		s_cmp(S, OP_a32_tst, T_CR4, h, mk_imm(8 >> k));
@@ -389,7 +399,6 @@ static opnd s_cond_reg(sctx& S, u32 cc)
 //---- rows ----
 //a row : true when it lowered node id (false : the next row for the op is tried , none left -> the evcall fallback ,
 //then nir_fail)
-typedef bool sel_fn(sctx& S, u32 id, const irn& n);
 
 static bool sel_nop(sctx& S, u32 id, const irn& n)
 {
@@ -406,18 +415,14 @@ static bool sel_copy(sctx& S, u32 id, const irn& n)
 	s_def(S, id, 0, s_reg(S, n.a[0], n.ty));
 	return true;
 }
-static INLINE bool cr_slot(u32 s)
-{
-	return s >= S_CR && s < S_CR + 8;
-}
 static bool sel_ld_slot(sctx& S, u32 id, const irn& n)
 {
 	u32 s = slot_of(n.a[0]);
 	if (cr_slot(s))
 	{
-		//the field's word , packed
-		opnd w = vo(s_add(S, OP_h_ldctx, T_I32, n.a[0], 0, 0, 0));
-		s_def(S, id, 0, s_op1(S, OP_a32_crpack, T_CR4, w));
+		//the field's word , packed when a use wants the nibble (its bits are tested in the word)
+		S.map[id][1] = vo(s_add(S, OP_h_ldctx, T_I32, n.a[0], 0, 0, 0));
+		S.dfr[id] = 1;
 		return true;
 	}
 	s_def(S, id, 0, vo(s_add(S, OP_h_ldctx, n.ty, n.a[0], 0, 0, 0)));
@@ -471,6 +476,10 @@ static bool sel_st_slot(sctx& S, u32 id, const irn& n)
 	}
 	else if (d && (d->op == OP_cmp4s || d->op == OP_cmp4u))
 		w = s_crcmp(S, *d, true);
+	else if (d && a32_sel_isfc(d->op))
+		w = a32_sel_fcrw(S, *d);
+	else if (cr_word(S, n.a[1]))
+		w = cr_word(S, n.a[1]);
 	else
 		w = s_op1(S, OP_a32_crunpk, T_I32, s_op(S, n.a[1]));
 	s_add(S, OP_h_stctx, T_I32, n.a[0], w, 0, 0);
@@ -679,6 +688,14 @@ static bool sel_mul(sctx& S, u32 id, const irn& n)
 		r = s_op2(S, OP_a32_add, T_I32, ha, ha, shf(AS_LSL, ctz(k - 1)));
 	else if (pow2(k + 1))
 		r = s_op2(S, OP_a32_rsb, T_I32, ha, ha, shf(AS_LSL, ctz(k + 1)));
+	else if (pow2((k >> ctz(k)) - 1) || pow2((k >> ctz(k)) + 1))
+	{
+		//(2^n +- 1) << z : two insns , no constant
+		u32 z = ctz(k), m = k >> z;
+		bool up = pow2(m - 1);
+		r = s_op2(S, up ? OP_a32_add : OP_a32_rsb, T_I32, ha, ha, shf(AS_LSL, ctz(up ? m - 1 : m + 1)));
+		r = s_shi(S, OP_a32_lsl, T_I32, r, z);
+	}
 	else
 		r = s_op2(S, OP_a32_mul, T_I32, ha, s_const(S, k, T_I32));
 	s_def(S, id, 0, r);
@@ -938,6 +955,9 @@ static void s_mat(sctx& S, u32 id)
 	S.dfr[id] = 0;
 	switch (d.op)
 	{
+	case OP_ld_slot:
+		s_def(S, id, 0, s_op1(S, OP_a32_crpack, T_CR4, S.map[id][1]));
+		return;
 	case OP_cmp4s:
 	case OP_cmp4u:
 		s_def(S, id, 0, s_crcmp(S, d, false));
@@ -980,6 +1000,8 @@ static void s_mat(sctx& S, u32 id)
 		return;
 	}
 	default:
+		if (a32_sel_fp_mat(S, id, d))
+			return;
 		if (d.op == OP_crbit)
 		{
 			u32 k = kval(S, d.a[1], T_I8) & 3;
@@ -992,7 +1014,12 @@ static void s_mat(sctx& S, u32 id)
 				return;
 			}
 			//a bit of a cr4 register : ubfx (no flags)
-			if (!cmp && !isk(S, d.a[0]))
+			if (!cmp && cr_word(S, d.a[0]))
+			{
+				s_def(S, id, 0, s_ubfx(S, T_I1, cr_word(S, d.a[0]), 8 * k, 1));
+				return;
+			}
+			if (!cmp && !(x && a32_sel_isfc(x->op)) && !isk(S, d.a[0]))
 			{
 				s_def(S, id, 0, s_ubfx(S, T_I1, s_op(S, d.a[0]), 3 - k, 1));
 				return;
@@ -1215,7 +1242,7 @@ static bool sel_stspr(sctx& S, u32 id, const irn& n)
 //r2 , the result in r0) : an operand or result wider than that has no evcall
 static INLINE bool ty_word(u32 ty)
 {
-	return ty != T_I64 && ty != T_F64 && ty != T_V2F64;
+	return ty != T_I64 && ty != T_F64 && ty != T_V2F64 && ty != T_V2F32;
 }
 static bool sel_evcall(sctx& S, u32 id, const irn& n)
 {
@@ -1256,7 +1283,7 @@ struct sel_tab
 static sel_tab st;
 static bool st_done;
 
-static void sel_reg(u32 op, sel_fn* fn)
+void sel_reg(u32 op, sel_fn* fn)
 {
 	for (u32 i = 0; i < SEL_MAX; i++)
 		if (!st.f[op][i])
@@ -1334,6 +1361,9 @@ static void sel_init()
 	sel_reg(OP_xer_bcw, sel_xer_bcw);
 	sel_reg(OP_ldspr, sel_ldspr);
 	sel_reg(OP_stspr, sel_stspr);
+	//---- step 0 : the memory rows (a32_sel_mem.cpp) , the fp rows (a32_sel_fp.cpp) ----
+	a32_sel_mem_reg(sel_reg);
+	a32_sel_fp_reg(sel_reg);
 	st_done = true;
 }
 
@@ -1359,12 +1389,14 @@ static void sel_run(nfn& f, const jit_profile& p)
 	{
 		nb_at(f, (u16)b);
 		S.fok = 0;
+		S.cb = (u16)b;
 		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && !f.fail && !f.oflow; i++)
 		{
 			u32 id = f.seq[i];
 			const irn n = f.n[id];
 			const op_info& o = kOps[n.op];
 			S.gi = f.gidx[id];
+			S.sb[id] = (u16)b;
 			a32_st.sel_nodes++;
 			//dead pure nodes (dce leaves none , a pass may)
 			if ((o.fl & OF_PURE) && o.nr && !S.uses[id][0] && (o.nr < 2 || !S.uses[id][1]))

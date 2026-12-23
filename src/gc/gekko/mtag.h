@@ -13,7 +13,7 @@
 #define MT_PSE 0x0010	//hid2[pse]
 #define MT_LSQE 0x0020	//hid2[lsqe]
 #define MT_LCE 0x0040	//hid2[lce]
-#define MT_FPX0 0x0080	//fpscr ve oe ue ze xe ni all 0 (fp ops can't trap , ieee mode)
+#define MT_FPX0 0x0080	//fpscr ve oe ue ze xe all 0 (fp ops can't trap) and rn = 0 (round to nearest) . ni either way
 #define MT_QID 0xFF00	//interned gqr0-7 set , 0 = not interned (table full) , psq must read the gqrs
 #define MT_QID_SHIFT 8
 

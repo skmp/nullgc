@@ -584,6 +584,7 @@ Details:
   On x86, polarity is tracked symbolically and `cmc`/`setnc` is emitted only when CA is materialized (FEX `CFInverted`, reversed).
 
 ### 10.5 FP on A32: accuracy levels A (exact) / **B (default)** / C (fast) [A sec. 11.5]
+> **Landing 1 ("B exact", as built).** The first landing of level B is bit exact with the interpreter instead of the plan below : each insn is lanes (pure M ops , the interpreter's `fp_lane` fast path w/ rn = 0 , each w/ a status word : FAIL or FI/FR/XX) and one commit (`fpx*`) that updates FPSCR in software (FI FR FPRF , XX sticky w/ FX) or , on FAIL , runs the interpreter for that insn on the flushed operands. No host flag harvest , no lazy FI/FR/FPRF , no `FA_SINGLE` analysis (deferred to landing 2). Compiled only under `MT_FP` and `MT_FPX0` (enables + NI == 0 **and rn == 0**) ; Rc = 1 , estimates , `fsel` , `mffs`/`mtfs*` , double `fdiv` , psq and a pc whose commit failed `FPX_MAXFAIL` times (`HINT_FPX`) stay interp. On A32 the fast paths are inline and every edge case is a cold tail (`s_evall` : all registers saved , the M op's eval , restored).
 - **Single ops:** `vadd.f64`, then `vcvt.f32.f64` + `vcvt.f64.f32` (`rnd_s`). The result is written to both lane slots, matching `fp_store(D,1,v)`.
 - **`fp_round_c` on every single multiply** (`#define FPCS` in `cpu_ops_fp.cpp`): `fmuls`, `fmadds`/`fmsubs`/`fnmadds`/`fnmsubs`, `ps_mul`, `ps_muls0/1`, the `ps_madd` family and `ps_madds0/1`. All of them see frC rounded to 25 bits unless M7 proves `FA_SINGLE(c)`. The lowering source of truth is `cpu_ops_fp.cpp`, not the host or PPC ISA manual.
 - **`fmadds` / `ps_madd`** (VFPv3 has no FMA):
@@ -867,6 +868,11 @@ The prior decision was a 512 MB window. Both designs found the same problem: a `
     | 1, 3, 5, 7, 9, B, D, F | 0x1xxxxxxx / 0x3xxxxxxx (`PROT_NONE`) | faults to the slow path; correct | unmapped |
 
     `NGC_JIT_FORCECHECK=1` (a debug flag) forces explicit checks so the deviations can be compared.
+  - **As landed (A32, P3 fastmem):** `GMEM_WINDOW_SIZE` is 1 GB on armv7 builds with `NGC_FASTMEM_WINDOW` (512 MB
+    elsewhere), reserved as `[64 KB guard][window: pa 0x3FFFFFFF .. 0][context)` with `mem_base = ram_top - 4`; only
+    RAM (24 MB) and the context are committed. Any `bic`-folded pa with N <= 8 lands in `[ram_top - 1 GB - 8,
+    ram_top)`, never in the context. The locked cache is not mapped yet, so 0xE (and 2 / 6 / A) always fault to the
+    slow path; segment 0x4 is the one live deviation. A failed reservation leaves the check form everywhere.
 - **PS3 / wasm / no-window:** explicit checks (sec. 15.4).
 
 ### 15.2 A32 access forms (LE negative addressing, no byte swaps)
@@ -915,6 +921,21 @@ stub_slowmem (generic, one per host): push all GPRs (+ vpush d0-d31 / xmm) ; cal
   - The running block leaves immediately through the precise exit above.
 - An in-place `ldr -> bl stub` rewrite ([B]) remains a possible later optimization if retire latency ever matters (sec. 25 D5).
 - The GX thread writes through `gptr` and never touches `PROT_NONE` pages, so faults come only from the CPU thread [IF C5].
+
+**A32 amendment (as landed in P3): resume, not a precise exit.** The precise exit above needs a full state map at
+every access; the P2/P4 code has none (ssa flushes at `l_sync` and terminators only, ra's smaps cover weak operands).
+A32 instructions are 4 bytes and the fm row's access is its last word, so the fault path **resumes** instead:
+- handler: pc in the TCB, `rt_find_host`, a bsearch of the block's fm sites (`rt.fm[]`, by TCB offset) -> `rt.fm_cur`,
+  `rt.fm_ret = pc + 4`, `uc.pc = s_fmslow`. Anything else chains to the previous action (or restores it and returns,
+  so the access faults again with the default action).
+- `s_fmslow`: `rt_a32_save_all` (r0-r12, lr, APSR, FPSCR, d0-d31), `ctx.dc = r10`, `rt_c_fmslow`, `restore_all`,
+  `ldr pc,[sp,#RET]`. `rt_c_fmslow` runs the site's evcall record exactly as `rt_c_evt` (sched_cyc / pc / npc before,
+  the block end after, r10 written back into the frame), a load's result into its register in the frame.
+- Then `hint_bump(gpc, HINT_SLOWMEM)` and `rt_retire(blk)` (only for a pa outside RAM). The retired block runs on to
+  its exit (code is reclaimed only by a flush, at compile time); a loop in it faults again until it leaves
+  (`fm_refaults`). The recompile lowers hinted sites to the check form (`ram_fast` + the evcall).
+- Nothing leaves the block: non-RAM accesses raise no guest exception and are not smc; `gp_burst` may block on the GX
+  mutex, which is fine in normal context. x86-64 keeps the precise-exit text above for when it gets fastmem.
 
 ### 15.4 Explicit-check form (PS3, wasm, no window)
 - Inline `mem_ram_pa` (segment test with `0x51 >> (ea>>29)` plus a bound), about 4 instructions plus a cold call [IF sec. 1.5].
@@ -1238,6 +1259,21 @@ ctest registers there passes on `--cpu jit` with the interpreter's frame CRCs, a
 has the numbers; under an emulator ctest leaves out unlimited3d, 400 fields, and swiss's lockstep as on x64). The
 MiSTer launcher defaults to `--cpu jit` in a new config; the board numbers (speed, compile budget next to the GX
 thread) are still to come.
+
+### 23.7 P3 fastmem (A32) as landed
+
+The A32 half of sec. 15.1 - 15.3 (spec: `docs/dynarec/A32.md` A.17): the 1 GB window with a guard, `a32_fld*` /
+`a32_fst*` rows for `ld8 ld16 ld16s ld32 st8 st16 st32` (`bic ip,ea,#0xC0000000` + one access below r11, flag
+neutral, no call clobbers), SIGSEGV / SIGBUS -> `s_fmslow` -> resume (sec. 15.3 A32 amendment), per-pc
+`HINT_SLOWMEM` + retire -> the check form on recompile. Byte-reversed accesses, `lwarx` / `stwcx.`, `dcbz` and `al4`
+stay evcalls; hptr / constant-address forms (sec. 15.2) and the locked cache mapping are later steps. x86-64 is
+unchanged (512 MB window, check form). Merge note for the guest-RAM-window work (`gmem_fast`, a WC view for 0xC):
+while `gmem_fast == 0` either mprotect the RAM part of the window (RAM faults then go through `rt_c_fmslow` into
+`mem_*`, with no hint / retire, which is why hints are only set for a pa outside RAM) or compile every site in the
+check form (`a32_fm_ok` is the one predicate, keyed by rfl, with `rt_flush` on change). The `bic` fold maps 0xC onto
+the cached RAM view, so 0xC can't reach a WC view through the window: keep known-0xC bases on the check form, or a
+2 GB window with `bic #0x80000000` (8 -> 0, C -> 0x40000000 = a memfd second mapping of RAM, E -> 0x60000000) if 2 GB
+reserves on the DE10.
 
 ## 24. Risks
 1. **A32 register pressure:** 12 GPRs minus up to 6 pins; K is adaptive, to be measured. FP: 32 D registers hold 16 lane pairs.

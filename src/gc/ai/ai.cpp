@@ -1,4 +1,5 @@
 #include "ai.h"
+#include "gc/mem/gmem.h"
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
 #include "gc/sched.h"
@@ -28,6 +29,7 @@ static u64 ai_elapsed(u64 now)
 
 u32 ai_sample_count()
 {
+	mem_io_timed++;
 	return ai.cnt_base + (u32)ai_elapsed(sched_now());
 }
 

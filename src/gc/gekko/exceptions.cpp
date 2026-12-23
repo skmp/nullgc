@@ -46,6 +46,13 @@ u32 ext_irq_pending()
 	return pi_irq_active();
 }
 
+//the checks between blocks : --gx-sync relaxed doesn't wait
+static u32 ext_irq_check()
+{
+	gx_poll_irq();
+	return pi_irq_active();
+}
+
 void ext_irq_changed()
 {
 	if (msr & MSR_EE)
@@ -58,7 +65,7 @@ bool check_interrupts()
 	if (!(msr & MSR_EE))
 		return false;
 	u32 vec;
-	if (ext_irq_pending())
+	if (ext_irq_check())
 		vec = EXC_EXT;
 	else if (gc_ctx()->exc_pending & EXC_PEND_DEC)
 	{
@@ -80,7 +87,9 @@ void msr_write(u32 v)
 	u32 old = msr;
 	msr = v;
 	mtag_update();
-	if (!(old & MSR_EE) && (v & MSR_EE))
+	//ee on : what check_interrupts would take now (the same ext_irq_check , at the same point : the gx is synced
+	//there either way) . nothing pending , no break (the os' disable/restore pairs , millions a second)
+	if (!(old & MSR_EE) && (v & MSR_EE) && ((gc_ctx()->exc_pending & EXC_PEND_DEC) || ext_irq_check()))
 		sched_break();
 	if (!(old & (MSR_FE0 | MSR_FE1)) && (v & (MSR_FE0 | MSR_FE1)) && (fpscr & FPSCR_FEX))
 		raise_exception(EXC_PROGRAM, npc, SRR1_PROG_FPE | SRR1_PROG_NEXT);

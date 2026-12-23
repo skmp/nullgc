@@ -12,8 +12,19 @@
 #define RAM_SIZE (24*1024*1024)
 #define RAM_MASK ((32*1024*1024)-1)
 
-//gc physical space , reserved as one window when the host can (fastmem)
-#define GMEM_WINDOW_SIZE (512*1024*1024)
+//gc physical space , reserved as one window when the host can (fastmem) . A32 jit hosts : 2 gb , ea
+//w/o its top bit (gmem_ea_mask , a bic in the jit , design sec. 15.1) : 0x0 / 0x8 in the low gb , 0x4 / 0xC in the high
+//one (unmapped : the slow path knows the uncached segment) ; 1 gb when 2 aren't free in one piece , ea w/o its top two
+//bits , 0xC is 0x8 then . a guard below it (an access at its last pa of up to 8 bytes reaches under the window) . the
+//window maps ram only , the rest is PROT_NONE
+#if defined(__arm__) && !defined(__aarch64__) && NGC_FASTMEM_WINDOW
+#define GMEM_WINDOW_SIZE (2048u*1024*1024)
+#define GMEM_WINDOW_MIN (1024u*1024*1024)
+#else
+#define GMEM_WINDOW_SIZE (512u*1024*1024)
+#define GMEM_WINDOW_MIN GMEM_WINDOW_SIZE
+#endif
+#define GMEM_GUARD (64*1024)
 
 //bytes reserved for gc_context (gc/gc_context.h , gc_ctx())
 #define GC_CTX_SIZE 0x8000
@@ -119,6 +130,8 @@ static INLINE void gmem_dirty(u32 pa, u32 len)
 }
 //dynarec , cpu thread : pages [pa , pa+len) hold translated code / no page does
 void gmem_code_mark(u32 pa, u32 len);
+//a page of [pa , pa+len) (ram) has translated code
+bool gmem_code_in(u32 pa, u32 len);
 void gmem_code_clear();
 //true if a code page got dirty since the last drain
 bool gmem_dirty_pending();
@@ -143,6 +156,8 @@ static INLINE u8* gptr_uc(u32 pa, u32 n)
 //gmem_ram_lo the cached view's
 u8* gmem_ram_lo();
 void gmem_views(u8* uc_lo);
+//two views set (gmem_ipl_begin's one view for a while doesn't count) : fastmem only where 0xC faults (gmem_ea_mask)
+bool gmem_two_views();
 //a barrier after write combining stores , before the cached view or another master reads (dsb on arm)
 void gmem_uc_barrier();
 //the hle ipl and the loaders (gc_reset , bootrom_boot) store as the ipl's cpu would : the cached view for
@@ -298,6 +313,10 @@ static INLINE u32 mem_fast_pa(u32 ea, u32 n)
 
 //slow path , everything that isn't ram (mmio , gather pipe , unmapped) , takes any ea
 //one entry per size/direction , dynarec thunks call these
+//mem_io_timed : counts the mmio reads whose value is a function of the time , not only of what events did (vi beam
+//position , ai sample counter , dsp csr's reset / init windows , the rtc) : the idle skip (jit/idle.h) doesn't skip
+//a poll of one . every other register changes only when an event (or a store) changes it
+extern u32 mem_io_timed;
 u8 mem_slow_r8(u32 ea);
 u16 mem_slow_r16(u32 ea);
 u32 mem_slow_r32(u32 ea);
@@ -319,5 +338,8 @@ static INLINE u32 g_fetch32(u32 ea)
 //alloc/free the window (or ram+context) , sets mem_base
 bool gmem_init();
 void gmem_term();
-//true if the 512mb window got reserved (else just ram + context)
+//true if the window got reserved (else just ram + context) , its size (0 : none)
 bool gmem_has_window();
+u32 gmem_window_size();
+//the ea bits fastmem drops (A32) : ea & ~mask = the window offset
+u32 gmem_ea_mask();

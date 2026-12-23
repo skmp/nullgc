@@ -426,6 +426,36 @@ static void t_link()
 	c->gpr[3] = 0;
 	CHECK(rt_run(&ek) == RT_MISS && c->pc == PA && c->scyc == 1000 && c->gpr[3] == 0 && rt_st.stale == st + 1);
 	CHECK(rt_lookup(PA, c->mtag) == 0);
+	//--smc flush / none : no entry check , the old code runs on a plain store . flush : the icache flash invalidate
+	//retires what changed (and only that) , none : an inval over it (icbi , dma) does , nothing else
+	for (u32 k = 0; k < 2; k++)
+	{
+		jit_smc = k ? SMC_NONE : SMC_FLUSH;
+		rt_flush();
+		jblock* s = mk_a();
+		b = mk_b(EK_STOPB);
+		CHECK(s && b);
+		if (!s || !b)
+			break;
+		start(PA, 1000, 5000);
+		CHECK(rt_run(&ek) == RT_EXIT);
+		u32 was = g_r32(pa(PA) + 4);
+		g_w32(pa(PA) + 4, was ^ 1);
+		start(PA, 1000, 5000);
+		c->gpr[3] = 0;
+		CHECK(rt_run(&ek) == RT_EXIT && c->pc == PSTOP && c->gpr[3] == 3);
+		rt_icfi();
+		CHECK((rt_lookup(PA, c->mtag) == 0) == (k == 0) && rt_lookup(PB, c->mtag) == b);
+		if (k)
+			rt_inval(pa(PA), 32);
+		start(PA, 1000, 5000);
+		c->gpr[3] = 0;
+		CHECK(rt_run(&ek) == RT_MISS && c->pc == PA && c->gpr[3] == 0);
+		g_w32(pa(PA) + 4, was);
+	}
+	jit_smc = SMC_FULL;
+	rt_flush();
+	b = mk_b(EK_STOPB);
 	//indirect exits look the target up
 	const u32 w[] = { ADDI(3, 3, 1), B(PB - (PC + 4)) };
 	CHECK(begin(PC, w, 2));
@@ -654,7 +684,7 @@ static void t_smc()
 	static const u32 synced[] = { BL(0x80), SMC_ST, e_x(0, 0, 5, 54), 0x7C0004AC, e_x(0, 0, 5, 982), 0x4C00012C, BL(0x80 - 0x28), I_B_SELF };
 	static const u32 dma[] = { BL(0x80), I_B_SELF };
 	static const u32 self[] = { ADDIS(4, 0, SMC_NEW >> 16), ORI(4, 4, SMC_NEW & 0xFFFF), ADDIS(5, 0, 0x8000), ORI(5, 5, 0x3114), STW(4, 5, 0), ADDI(3, 3, 1), I_B_SELF };
-	//the same through a sync store (stfd , interp in P2) : f1 = { addi r3,r3,2 , b . } over the words at +0x14
+	//the same through stfd (a sync store while it was interp , P2) : f1 = { addi r3,r3,2 , b . } over the words at +0x14
 	//lis r5,0x8000 ; ori r5,r5,0x3200 ; lfd f1,0(r5) ; stfd f1,-0xEC(r5) ; addi r3,r3,1 ; addi r3,r3,1 ; b .
 	static const u32 selff[] = { ADDIS(5, 0, 0x8000), ORI(5, 5, 0x3200), e_d(50, 1, 5, 0), e_d(54, 1, 5, -0xEC), ADDI(3, 3, 1), ADDI(3, 3, 1), I_B_SELF };
 	//over the 'b .' the region stops before (test mode) : the new addi runs , then the 'b .' after it
@@ -672,7 +702,9 @@ static void t_smc()
 		{ "dcbst/icbi/isync", synced, sizeof(synced) / 4, 0, 3, 3 },
 		{ "dma", dma, sizeof(dma) / 4, 1, 3, 3 },
 		{ "own later word", self, sizeof(self) / 4, 2, 4, 3 },
-		{ "own later words , stfd", selff, sizeof(selff) / 4, 2, 6, 6 },
+		//stfd is lifted where the profile has fp (acc 2 , A32 : lift_fp , two st32) : a plain store , the old words run
+		//as w/ stw
+		{ "own later words , stfd", selff, sizeof(selff) / 4, 2, 6, NGC_JIT_A32 ? 5u : 6u },
 		{ "own 'b .' , stfd", selfb, sizeof(selfb) / 4, 2, 8, 8 },
 	};
 	for (u32 k = 0; k < sizeof(cases) / sizeof(cases[0]); k++)

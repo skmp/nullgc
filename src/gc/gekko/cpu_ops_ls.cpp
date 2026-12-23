@@ -2,6 +2,9 @@
 #include "gc/mem/l2cache.h"
 #include "gc/mem/gpipe.h"
 
+//--fp fast : icfi only looks at what was written back (jit/rt.h) , here too
+bool rt_icfi_lazy();
+
 //update forms : ea = (ra) + d / (ra) + (rb) , then ra = ea
 //invalid forms (ra=0 , or ra=rd for loads) are boundedly undefined (pem) , we run them as written :
 //ea uses gpr[0] when ra=0 , and ra gets ea after rd is loaded , so ra=rd ends up holding ea
@@ -629,6 +632,8 @@ cpu_op(dcbz_l)
 //dcbst 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 0 1 1 0 1 1 0 0
 cpu_op(dcbst)
 {
+	if (rt_icfi_lazy())
+		ls_code_inval(ea_x);
 	if (gmem_cm_fn)
 		gmem_cm_ea(ea_x, GMEM_CM_CLEAN);
 }
@@ -636,6 +641,8 @@ cpu_op(dcbst)
 //dcbf 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 1 0 1 0 1 1 0 0
 cpu_op(dcbf)
 {
+	if (rt_icfi_lazy())
+		ls_code_inval(ea_x);
 	if (gmem_cm_fn)
 		gmem_cm_ea(ea_x, GMEM_CM_FLUSH);
 }
@@ -652,12 +659,45 @@ cpu_op(dcbt)
 
 //dcbi 0 1 1 1 1 1 0 0 0 0 0 A B 0 1 1 1 0 1 0 1 1 0 0
 //supervisor , would drop dirty data , ram is never stale here (but the host's lines of the cached view are)
+//w/ two views it runs right away (never left in the queue : fastmem doesn't look at it , a store after the dcbi would be
+//dropped w/ the line , a load read the old one) . a call into the kernel a line is slow : the usual loop (dcbi ; addi rX ,
+//rX , 32 ; bdnz) does all its lines at the first , the others are done then (dcbi_run : the next one)
+static struct
+{
+	u32 at, ea, n;
+} dcbi_run;
+
+static u32 dcbi_lines(u32 op, u32 pa)
+{
+	u32 cpa = mem_ram_pa(pc, 12), n = ctr;
+	if (cpa == 0xFFFFFFFF || !n || n > (RAM_SIZE - pa) >> 5)
+		return 1;
+	u32 a = (op >> 16) & 31, b = (op >> 11) & 31, i = g_r32(cpa + 4), x = (i >> 21) & 31;
+	//addi x , x , 32 , x one of the ea's (once) ; bdnz -8 (either hint)
+	if ((i & 0xFC00FFFF) != 0x38000020 || ((i >> 16) & 31) != x || !x || a == b || (x != a && x != b))
+		return 1;
+	return (g_r32(cpa + 8) & ~0x00200000u) == 0x4200FFF8 ? n : 1;
+}
+
 cpu_op(dcbi)
 {
 	if (priv_check())
 		return;
-	if (gmem_cm_fn)
-		gmem_cm_ea(ea_x, GMEM_CM_INV);
+	if (!gmem_cm_fn)
+		return;
+	u32 ea = ea_x & ~31, pa = mem_ram_pa(ea, 32);
+	if (pa == 0xFFFFFFFF)
+		return;
+	if (dcbi_run.n && dcbi_run.at == pc && dcbi_run.ea == ea && dcbi_run.n == ctr)
+	{
+		dcbi_run.ea += 32;
+		dcbi_run.n--;
+		return;
+	}
+	u32 n = dcbi_lines(op, pa);
+	gmem_cm_add(pa, n * 32, GMEM_CM_INV);
+	gmem_cm_flush();
+	dcbi_run = { pc, ea + 32, n - 1 };
 }
 
 //icbi 0 1 1 1 1 1 0 0 0 0 0 A B 1 1 1 1 0 1 0 1 1 0 0

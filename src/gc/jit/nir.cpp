@@ -18,18 +18,19 @@ static constexpr bool c_eq(const char* s, u32 n, const char* w)
 }
 static constexpr u8 c_ty(const char* s, u32 n)
 {
-	return c_eq(s, n, "i1") ? T_I1 : c_eq(s, n, "i8")                      ? T_I8
-	                                 : c_eq(s, n, "i16")                   ? T_I16
-	                                   : c_eq(s, n, "i32")                 ? T_I32
-	                                     : c_eq(s, n, "i64")               ? T_I64
-	                                       : c_eq(s, n, "f32")             ? T_F32
-	                                         : c_eq(s, n, "f64")           ? T_F64
-	                                           : c_eq(s, n, "v2f64")       ? T_V2F64
-	                                             : c_eq(s, n, "cr4")       ? T_CR4
-	                                               : c_eq(s, n, "ptr")     ? T_PTR
-	                                                 : c_eq(s, n, "*")     ? T_ANY
-	                                                   : c_eq(s, n, "unk") ? T_UNK
-	                                                                       : 0xFF;
+	return c_eq(s, n, "i1") ? T_I1 : c_eq(s, n, "i8")                        ? T_I8
+	                                 : c_eq(s, n, "i16")                     ? T_I16
+	                                   : c_eq(s, n, "i32")                   ? T_I32
+	                                     : c_eq(s, n, "i64")                 ? T_I64
+	                                       : c_eq(s, n, "f32")               ? T_F32
+	                                         : c_eq(s, n, "f64")             ? T_F64
+	                                           : c_eq(s, n, "v2f64")         ? T_V2F64
+	                                             : c_eq(s, n, "v2f32")       ? T_V2F32
+	                                               : c_eq(s, n, "cr4")       ? T_CR4
+	                                                 : c_eq(s, n, "ptr")     ? T_PTR
+	                                                   : c_eq(s, n, "*")     ? T_ANY
+	                                                     : c_eq(s, n, "unk") ? T_UNK
+	                                                                         : 0xFF;
 }
 static constexpr sigp sig_parse(const char* s)
 {

@@ -33,6 +33,8 @@ static INLINE u64 sched_in(u64 cycles, sched_cb* cb, u32 param)
 bool sched_cancel(u64 id);
 //true if id is still pending
 bool sched_pending(u64 id);
+//the earliest event's cycle w/o event id (~0 : none)
+u64 sched_first_except(u64 id);
 //return from the cpu loop asap (interrupt check , stop) , next is recomputed by sched_run_due
 static INLINE void sched_break()
 {

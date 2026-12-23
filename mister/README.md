@@ -55,9 +55,11 @@ left), except over ssh.
 3. The menu. Launch: `clipper-load nullGC/clipper.rbf`, `clipper-load --post` (stops when it fails: not
    the clipper bitstream, or the core does not answer), then
 
+       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-mhz <clipper.mhz> [--pad-map /tmp/nullGC/pads.cfg]
+         --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint] [--clipper-mem mirror]
+         --disc <image>
        nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc [--stats-band]
-         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint]
-         [--clipper-mem mirror] --disc <image>
+         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint] --disc <image>
 
    (`--pad-map` only when a device is mapped) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has

@@ -10,6 +10,8 @@
 #include "irint.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
+#include "gc/mem/gpipe.h"
+#include "gc/mmio.h"
 #include "gc/gekko/cpu_ops.h"
 
 #if NGC_JIT_HOST
@@ -260,7 +262,20 @@ RT_NOSP static rt_word evm_t(rt_word a0, rt_word a1, rt_word a2, u32 idx)
 {
 	u32 pa = mem_fast_pa((u32)a0, N);
 	if (pa == 0xFFFFFFFF)
+	{
+		//the gather pipe w/o a burst : only an append , no time in it
+		if (K == MK_ST && gp_hit((u32)a0) && gc_ctx()->gp_fill + N < GP_BURST && !mmio_trace)
+		{
+			if (N == 4)
+				gp_append<u32>((u32)a1);
+			else if (N == 2)
+				gp_append<u16>((u16)a1);
+			else
+				gp_append<u8>((u8)a1);
+			return 0;
+		}
 		return evt_t<E>(a0, a1, a2, idx);
+	}
 	if (K == MK_LD || K == MK_LDS || K == MK_LDBR)
 	{
 		u32 v = N == 4 ? g_r32(pa) : (u32)(N == 2 ? g_r16(pa) : g_r8(pa));
@@ -355,5 +370,27 @@ RT_NOSP rt_ret rt_c_call(rt_word a0, rt_word a1, rt_word a2, u32 idx)
 	}
 	return rt_ret_mk(ov, 0);
 }
+
+//---- fp ----
+rt_rec* rt_rec_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr, bool fpx)
+{
+	const op_info& o = kOps[op];
+	rt_rec* r = o.eval ? rec_new(b, gi, 0) : 0;
+	if (!r)
+	{
+		b.bad = 1;
+		return 0;
+	}
+	r->ev = o.eval;
+	r->aux = aux;
+	r->fl = RR_EVALL | (fpx ? RR_FPX : 0);
+	r->xop = (u16)op;
+	for (u32 j = 0; j < 3; j++)
+		r->xa[j] = j < o.na ? ha[j] : HR_NONE;
+	for (u32 j = 0; j < 2; j++)
+		r->xr[j] = j < o.nr ? hr[j] : HR_NONE;
+	return r;
+}
+
 
 #endif

@@ -151,8 +151,8 @@ class ConfigStoreTests(Sandbox):
         g = L.global_view(store)
         for opt, val in ((L.CPU_OPT, "irint"), (L.GX_OPT, "inline"),
                          (L.PADS_OPT, "4"), (L.OVERCLOCK_OPT, "on"),
-                         (L.CLIPPER_CLOCK_OPT, "oc"), (L.STATS_OPT, "on"),
-                         (L.GRAM_OPT, "mirror")):
+                         (L.GRAM_OPT, "mirror"),
+                         (L.CLIPPER_CLOCK_OPT, "oc"), (L.STATS_OPT, "on")):
             L.set_option_value(g, opt, val)
         g.add_section("input0")
         g.set("input0", "DeviceId", "x")

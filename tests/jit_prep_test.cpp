@@ -161,6 +161,9 @@ static void t_mtag()
 	fpscr_write(FPSCR_ZE);
 	CHECK(!(c->mtag & MT_FPX0));
 	fpscr_write(FPSCR_NI);
+	CHECK(c->mtag & MT_FPX0);
+	//---- fp ----
+	fpscr_write(1);//rn = toward zero
 	CHECK(!(c->mtag & MT_FPX0));
 	fpscr_write(0);
 	CHECK(c->mtag & MT_FPX0);

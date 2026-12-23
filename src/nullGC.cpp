@@ -10,6 +10,11 @@
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
 #include "gc/host/pad_evdev.h"
+#include "gc/jit/idle.h"
+#include "gc/jit/rt.h"
+#include "gc/jit/cpu_jit.h"
+#include "gc/jit/pass.h"
+#include "gc/jit/jit.h"
 #ifndef __PSL1GHT__
 #include <signal.h>
 #endif
@@ -43,6 +48,17 @@ static void usage()
 	printf("  --known-fail ids    with --test , these failing check ids (and only these) still count as a pass\n");
 	printf("  --halt-on-invalid   log + stop on an invalid/unimplemented opcode instead of a program exception , exit 4 (--test does this)\n");
 	printf("  --cpu-exact-events  deliver events/interrupts after any instruction , not only between guest blocks\n");
+	printf("  --idle-skip off|normal|aggressive  irint / jit : an idle loop (loads , compares , a branch back) skips to the\n");
+	printf("                      next event (normal , the default) ; aggressive also jumps 1000 cycles a time\n");
+	printf("                      dependent iteration (vi position polls ..) , not interpreter exact\n");
+	printf("  --smc none|flush|full  jit : when a block checks that its guest code didn't change : never (icbi and disc\n");
+	printf("                      loads still drop the blocks they change) , after an icache flash invalidate (default , as\n");
+	printf("                      the hw) , at every entry (default w/ --test)\n");
+	printf("  --jit-regions on|off  jit on 32 bit arm : hot code as regions of several blocks w/ guest registers kept in host ones\n");
+	printf("  --fp fast|exact     jit , irint : the cpu's floating point : the host's plain ops (default on 32 bit arm) , or\n");
+	printf("                      the hw's results and flags to the bit (default elsewhere , w/ --test and lockstep)\n");
+	printf("  --disc-speed N      the disc drive N times faster than the real one (1 , default , .. 1000)\n");
+	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped\n");
 	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted) ,\n");
 	printf("                      jit (x86-64 and armv7 (A32) hosts)\n");
 	printf("  --jit-lockstep      --cpu jit , every block checked against the interpreter (stops at a divergence , exit 3)\n");
@@ -61,6 +77,8 @@ static void usage()
 	printf("  --ipl-font-off      no ipl rom fonts (the whole rom reads 0)\n");
 	printf("  --wii-fifo          pi/cp fifo regs w/ the wii's widths (29 bit , wrap flag bit 29) , default 26 / bit 26\n");
 	printf("  --gx-inline         run the gx fifo consumer on the cpu thread (deterministic)\n");
+	printf("  --gx-sync m         threaded gx : relaxed (interrupt checks don't wait for the gx thread ; the default on 32 bit\n");
+	printf("                      arm , not w/ --frame-crc) or strict (deterministic , the default elsewhere)\n");
 	printf("  --gx-spin US        threaded gx : spin up to US us (<= 10000) before sleeping on a handoff (default : auto)\n");
 	printf("  --pe-finish-delay N cycles from a draw done the cpu syncs w/ to the pe finish (default %u , 0 none)\n", PE_FINISH_DELAY);
 	printf("  --gx-backend name   gx backend : sw (default) , null , clipper , webgpu , sw+webgpu (compare , webgpu builds)\n");
@@ -72,6 +90,8 @@ static void usage()
 	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --gx-profile file   gx workload profile + fpga cache models , report there (gx/prof/prf.h , implies --gx-inline)\n");
 	printf("  --gx-profile-from F --gx-profile-to G  profile vi fields F..G (G 0 : to the end)\n");
+	printf("  --xf-fast           transform/lighting in plain f32 (faster , not the hw's bits ; the default on 32 bit arm)\n");
+	printf("  --xf-exact          transform/lighting w/ the hw's bits (the default elsewhere)\n");
 	printf("  --gx-sw-generic     sw backend : no fast paths (the same bits , slower , to check them)\n");
 	printf("  --gx-sw-threads n   sw backend : raster threads (deferred , tile parallel , the same bits) , 1 serial ,\n");
 	printf("                      default the host cpus left after the cpu (and gx) thread , at most 8\n");
@@ -185,6 +205,14 @@ int main(int argc, char* argv[])
 	u32 known_cnt = 0;
 	gc_config* cfg = &gc_cfg;
 	gc_config_init(cfg);
+	//t&l : plain f32 by default on 32 bit arm (mister , rpi) , the hw's bits elsewhere and for --test (the hw tests
+	//check the hw's results) ; --xf-fast / --xf-exact say which
+	s32 xf = -1;
+	//--smc , -1 : not given
+	s32 smc = -1;
+	//--fp , -1 : not given
+	s32 fpf = -1;
+	s32 gxs = -1;
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -205,6 +233,30 @@ int main(int argc, char* argv[])
 			halt_invalid = true;
 		else if (strcmp(a, "--cpu-exact-events") == 0)
 			gc_set_exact_events(true);
+		else if (strcmp(a, "--idle-skip") == 0 && more && (strcmp(argv[i + 1], "off") == 0 || strcmp(argv[i + 1], "normal") == 0 || strcmp(argv[i + 1], "aggressive") == 0))
+		{
+			i++;
+			jit_idle_skip = strcmp(argv[i], "off") == 0 ? IDLE_OFF : strcmp(argv[i], "normal") == 0 ? IDLE_NORMAL
+			                                                                                        : IDLE_AGGR;
+		}
+		else if (strcmp(a, "--smc") == 0 && more && (strcmp(argv[i + 1], "none") == 0 || strcmp(argv[i + 1], "flush") == 0 || strcmp(argv[i + 1], "full") == 0))
+		{
+			i++;
+			smc = strcmp(argv[i], "none") == 0 ? SMC_NONE : strcmp(argv[i], "flush") == 0 ? SMC_FLUSH
+			                                                                              : SMC_FULL;
+		}
+		else if (strcmp(a, "--fp") == 0 && more && (strcmp(argv[i + 1], "fast") == 0 || strcmp(argv[i + 1], "exact") == 0))
+			fpf = strcmp(argv[++i], "fast") == 0;
+		else if (strcmp(a, "--jit-regions") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
+			jit_regions = strcmp(argv[++i], "on") == 0;
+		else if (strcmp(a, "--disc-speed") == 0 && more)
+		{
+			long n = atol(argv[++i]);
+			gc_cfg.disc_speed = n < 1 ? 1 : n > 1000 ? 1000
+			                                         : (u32)n;
+		}
+		else if (strcmp(a, "--speed-log") == 0 && more)
+			gc_cfg.speed_log = (u32)atoi(argv[++i]);
 		else if (strcmp(a, "--cpu") == 0 && more && (strcmp(argv[i + 1], "interp") == 0 || strcmp(argv[i + 1], "irint") == 0))
 			core = strcmp(argv[++i], "irint") == 0 ? GC_CPU_IRINT : GC_CPU_INTERPRETER;
 		else if ((strcmp(a, "--cpu") == 0 && more && strcmp(argv[i + 1], "jit") == 0) || strcmp(a, "--jit-lockstep") == 0)
@@ -234,6 +286,8 @@ int main(int argc, char* argv[])
 			cfg->wii_fifo = true;
 		else if (strcmp(a, "--gx-inline") == 0)
 			cfg->gx_inline = true;
+		else if (strcmp(a, "--gx-sync") == 0 && more && (strcmp(argv[i + 1], "strict") == 0 || strcmp(argv[i + 1], "relaxed") == 0))
+			gxs = strcmp(argv[++i], "relaxed") == 0;
 		else if (strcmp(a, "--gx-spin") == 0 && more && num_arg(argv[i + 1], &n) && n <= 10000)
 		{
 			cfg->gx_spin = (s32)n;
@@ -275,6 +329,10 @@ int main(int argc, char* argv[])
 		}
 		else if (strcmp(a, "--gx-sw-generic") == 0)
 			cfg->gx_sw_generic = true;
+		else if (strcmp(a, "--xf-fast") == 0)
+			xf = 1;
+		else if (strcmp(a, "--xf-exact") == 0)
+			xf = 0;
 		else if (strcmp(a, "--gx-sw-threads") == 0 && more && num_arg(argv[i + 1], &n) && n >= 1 && n <= 64)
 		{
 			cfg->gx_sw_threads = (u32)n;
@@ -363,6 +421,20 @@ int main(int argc, char* argv[])
 		usage();
 		return 2;
 	}
+#if defined(__arm__)
+	jit_fp_fast = fpf < 0 ? !test && !jit_lockstep : fpf != 0;
+#else
+	jit_fp_fast = fpf > 0;
+#endif
+	jit_smc = smc >= 0 ? (u32)smc : test ? SMC_FULL
+	                                     : SMC_FLUSH;
+#if defined(__arm__)
+	cfg->xf_fast = xf < 0 ? !test : xf != 0;
+	cfg->gx_relaxed = gxs < 0 ? !test && !jit_lockstep && !cfg->frame_crc : gxs != 0;
+#else
+	cfg->xf_fast = xf > 0;
+	cfg->gx_relaxed = gxs > 0;
+#endif
 
 	//sw raster threads : the cpus the cpu thread (and the gx consumer) leave , 1 (serial) w/ 1-2 cpus inline ,
 	//1-3 threaded (mister's 2 cores : the sw backend is a fallback there , serial stays lean) ; at most 8 (a frame

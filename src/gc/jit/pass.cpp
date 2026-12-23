@@ -99,9 +99,9 @@ static const jit_pass* const pipe_full[] = { &P_gdead, &P_lift, &P_ctrack, &P_dc
 #define NPIPE(a) (u8)(sizeof(a) / sizeof(a[0]))
 
 const jit_profile kIrintInterp = { "irint_interp", GISA_BLK_CAP, 1, false, false, true, false, 0, pipe_lift, NPIPE(pipe_lift) };
-const jit_profile kIrintNoOpt = { "irint_noopt", GISA_BLK_CAP, 1, false, false, false, false, 0, pipe_lift, NPIPE(pipe_lift) };
-const jit_profile kIrint = { "irint", GISA_BLK_CAP, 1, false, false, false, false, 0, pipe_light, NPIPE(pipe_light) };
-const jit_profile kIrintFull = { "irint_full", 255, 16, true, true, false, false, 0, pipe_full, NPIPE(pipe_full) };
+const jit_profile kIrintNoOpt = { "irint_noopt", GISA_BLK_CAP, 1, false, false, false, false, 2, pipe_lift, NPIPE(pipe_lift) };
+const jit_profile kIrint = { "irint", GISA_BLK_CAP, 1, false, false, false, false, 2, pipe_light, NPIPE(pipe_light) };
+const jit_profile kIrintFull = { "irint_full", 255, 16, true, true, false, false, 2, pipe_full, NPIPE(pipe_full) };
 
 static const jit_profile* const profiles[] = { &kIrint, &kIrintNoOpt, &kIrintInterp, &kIrintFull };
 

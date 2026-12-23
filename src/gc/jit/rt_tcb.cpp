@@ -2,10 +2,19 @@
 //the stubs (rt_host_stubs : rt_x64.cpp , rt_a32.cpp) are emitted at tcb offset 0 by the host's encoder (no asm file)
 //and survive flushes . translated code runs on the frame the enter stub builds
 #include "rt.h"
+#include "pass.h"
+#include "a32_enc.h"
+#include "jit_hint.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
 
 rt_stats rt_st;
+
+u32 jit_smc = SMC_FULL;
+bool rt_icfi_lazy()
+{
+	return NGC_JIT_A32 && jit_fp_fast && jit_smc == SMC_FLUSH;
+}
 
 #if NGC_JIT_HOST
 #include <sys/mman.h>
@@ -30,6 +39,7 @@ asm(".pushsection .text.ngc_rt_tcb,\"ax\",%progbits\n"
     ".fill 6291456,4,0xE7F000F0\n"
     ".popsection\n");
 static_assert((RT_A32_ALLOC & 7) == 0, "sp stays 8 aligned");
+static_assert(a32_modimm(RT_A32_ALLOC) >= 0, "the frame size a modimm");
 //b / bl between any two tcb addresses reach (+-32 MB)
 static_assert(RT_TCB_SIZE <= (32u << 20) - 8, "the tcb in b / bl reach");
 #endif
@@ -138,7 +148,12 @@ bool rt_init()
 	rt.wd = (u64*)map_rw((u64)sizeof(u64) * RT_MAXWD);
 	rt.site = (u32*)map_rw((u64)sizeof(u32) * RT_MAXSITE);
 	rt.sm = (u64*)map_rw((u64)sizeof(u64) * RT_MAXSM);
-	if (!rt.tab || !rt.blk || !rt.rec || !rt.lnk || !rt.wd || !rt.site || !rt.sm)
+	//---- fastmem ----
+	rt.fm = (rt_fm*)map_rw((u64)sizeof(rt_fm) * RT_MAXFM);
+	rt.nfm = 0;
+	rt.nrgn = 0;
+	memset(rt.rgnpg, 0, sizeof(rt.rgnpg));
+	if (!rt.tab || !rt.blk || !rt.rec || !rt.lnk || !rt.wd || !rt.site || !rt.sm || !rt.fm)
 	{
 		ngc_log("rt: no memory for the tables");
 		rt.ready = 1;
@@ -154,9 +169,13 @@ bool rt_init()
 	rt.maxng = 1;
 	rt.rfl = 0;
 	rt.in_code = rt.flush_pend = rt.step = 0;
+	rt_dc.step = 0;
+	rt_dc_clear();
 	rt.refs = 1;
 	rt.ready = 1;
 	rt_st.tcb_used = rt.used;
+	//---- fastmem ----
+	rt_fm_install();
 	return true;
 }
 
@@ -166,6 +185,13 @@ void rt_term()
 		return;
 	if (rt_st.blocks)
 		ngc_log("rt : %llu blocks , %llu KB tcb , %llu flushes , %llu links , %llu unlinks , %llu retired (%llu stale , %llu smc) , %llu runs , %llu timeouts , %llu misses , %llu calls , %llu invals , %llu icfi , %llu iflush", (unsigned long long)rt_st.blocks, (unsigned long long)(rt_st.tcb_used >> 10), (unsigned long long)rt_st.flushes, (unsigned long long)rt_st.links, (unsigned long long)rt_st.unlinks, (unsigned long long)rt_st.retired, (unsigned long long)rt_st.stale, (unsigned long long)rt_st.smc, (unsigned long long)rt_st.runs, (unsigned long long)rt_st.timeouts, (unsigned long long)rt_st.misses, (unsigned long long)rt_st.calls, (unsigned long long)rt_st.invals, (unsigned long long)rt_st.icfi, (unsigned long long)rt_st.iflush);
+	//---- fastmem ----
+	if (rt_st.fm_emitted)
+		ngc_log("rt : fastmem %llu sites , %llu faults , %llu sites hinted , %llu refaults", (unsigned long long)rt_st.fm_emitted, (unsigned long long)rt_st.fm_faults, (unsigned long long)rt_st.fm_sites, (unsigned long long)rt_st.fm_refaults);
+	rt_fm_remove();
+	//---- fp ----
+	if (rt_st.fpx || rt_st.evall)
+		ngc_log("rt : fp %llu commit fallbacks (the interpreter) , %llu other evals (fpev rows , tails) , %u pcs hinted (HINT_FPX)", (unsigned long long)rt_st.fpx, (unsigned long long)rt_st.evall, hint_count(HINT_FPX));
 	gmem_code_clear();
 	gmem_dirty_drain(0);
 #define UNMAP(n, cnt)                                \
@@ -179,6 +205,7 @@ void rt_term()
 	UNMAP(wd, RT_MAXWD)
 	UNMAP(site, RT_MAXSITE)
 	UNMAP(sm, RT_MAXSM)
+	UNMAP(fm, RT_MAXFM)
 #undef UNMAP
 	if (tcb_map)
 		munmap(tcb_map, RT_TCB_SIZE);
@@ -213,7 +240,11 @@ void rt_flush()
 	for (u32 i = 0; i < rt.nblk; i++)
 		rt.tab[rt.blk[i].pa >> 2] = 0;
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;
+	rt.nfm = 0;
+	rt.nrgn = 0;
+	memset(rt.rgnpg, 0, sizeof(rt.rgnpg));
 	rt.maxng = 1;
+	rt_dc_clear();
 	//the old code back to the trap
 	rt_tcb_trap(rt.stub_end, dirty);
 	rt.used = dirty = rt.stub_end;
@@ -280,8 +311,10 @@ u32 rt_step(u32* ek)
 	for (u32 i = 0; i < b->nexit; i++)
 		rt_unlink_site(rt.site[b->s0 + i]);
 	rt.step = 1;
+	rt_dc.step = 1;
 	u32 r = run(b, ek);
 	rt.step = 0;
+	rt_dc.step = 0;
 	return r;
 }
 
