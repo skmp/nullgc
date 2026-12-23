@@ -11,6 +11,7 @@
 //    ea's , the others lie above it : a group that runs over the top of a segment ends in the guard below the window (the
 //    slow path wraps it , rt_fault.cpp hp_ea) , never in the context above ram . constant ram eas (globals) share one too ,
 //    a multiple of 1 kb : two insns at most , the accesses on both sides of it
+//  copies (--fp fast) : a single loaded only for its bits (the pipe takes words , vstr can't) is loaded into a gpr
 //then the pure rows nobody uses any more (the sums of the eas) go
 #include "a32_sel.h"
 #include "a32_enc.h"
@@ -502,6 +503,66 @@ static void dup_run(nfn& f, mstate& S)
 	}
 }
 
+//a loaded single that only goes to memory , its bits through a gpr somewhere (fsbits , gppf32) : ldr , str
+static void copy_run(nfn& f, mstate& S)
+{
+	enum
+	{
+		CP_NO = 1,
+		CP_BITS = 2
+	};
+	memset(S.act, 0, f.nn * sizeof(S.act[0]));
+	bool any = false;
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		const irn& n = f.n[f.seq[i]];
+		for (u32 k = 0; k < kOps[n.op].na; k++)
+			if (okind(n.a[k]) == K_VAL)
+			{
+				const bool bits = n.op == OP_a32_fsbits || (n.op == OP_a32_gppf32 && k == 1);
+				const bool st = (n.op == OP_a32_hst32 || n.op == OP_a32_fst32) && k == 1;
+				S.act[val_id(n.a[k])] |= bits ? CP_BITS : st ? 0
+				                                             : CP_NO;
+				any |= bits;
+			}
+	}
+	if (!any)
+		return;
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		const u32 id = f.seq[i];
+		irn& n = f.n[id];
+		//(a constant ea's fmld has no gpr row)
+		const bool ld = n.op == OP_a32_hld32 || n.op == OP_a32_fld32 || (n.op == OP_a32_fmld && okind(n.a[0]) == K_VAL);
+		if (!ld || n.ty != T_F32 || S.act[id] != CP_BITS)
+		{
+			S.act[id] = 0;
+			continue;
+		}
+		if (n.op == OP_a32_fmld)
+		{
+			n.op = OP_a32_fld32;
+			f.aux[id] &= ~((1u << FMA_GO_SHIFT) - 1);
+		}
+		n.ty = T_I32;
+		a32_mst.copies++;
+	}
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		irn& n = f.n[f.seq[i]];
+		if (n.op == OP_a32_gppf32 && S.act[val_id(n.a[1])] == CP_BITS)
+			n.op = OP_a32_gpp32;
+		//the word itself , the fsbits goes w/ the unused rows
+		for (u32 k = 0; k < kOps[n.op].na; k++)
+			if (okind(n.a[k]) == K_VAL)
+			{
+				const irn& d = f.n[val_id(n.a[k])];
+				if (d.op == OP_a32_fsbits && okind(d.a[0]) == K_VAL && S.act[val_id(d.a[0])] == CP_BITS)
+					n.a[k] = vo(val_id(d.a[0])) | (n.a[k] & OV_WEAK);
+			}
+	}
+}
+
 static bool gp_on()
 {
 	static s32 off = -1;
@@ -615,6 +676,7 @@ static void mem_run(nfn& f, const jit_profile& p)
 	if (f.oflow)
 		return;
 	dup_run(f, S);
+	copy_run(f, S);
 	//pure rows w/o a use , backward (a sum's operand after it)
 	uses_of(f, S);
 	bool any = false;

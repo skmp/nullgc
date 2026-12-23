@@ -138,6 +138,15 @@ static void t_rows()
 	hint_clear();
 	f = low(e, 7, 0x38);
 	CHECK(f && count_ops(*f, OP_a32_al4) + count_ops(*f, OP_a32_al4g) <= 2 && count_ops(*f, OP_a32_gptst) == 1);
+	//singles that only go to the pipe : ldr , str . the last one is f1's value after the block , it stays an f32
+	static const u32 h[] = { LFS(1, 5, 0), STFS(1, 4, 0), LFS(1, 5, 4), STFS(1, 4, 0), LFS(1, 5, 8), STFS(1, 4, 0), I_B_SELF };
+	const bool ff = jit_fp_fast;
+	jit_fp_fast = true;
+	hint_clear();
+	u64 c0 = a32_mst.copies;
+	f = low(h, 7, 0x2A);
+	CHECK(f && a32_mst.copies == c0 + 2 && count_ops(*f, OP_a32_fsbits) + count_ops(*f, OP_a32_gppf32) == 1 && count_ops(*f, OP_a32_hld32) == 3 && count_ops(*f, OP_a32_gpp32) + count_ops(*f, OP_a32_gppf32) == 3);
+	jit_fp_fast = ff;
 	hint_clear();
 	rt_fm_on = fm0;
 	a32_mem_hp = hp0;
@@ -277,7 +286,7 @@ static void t_random(u32 seeds)
 			tab[3 * i + 1] = i < 12 || quiet ? DATA + 0x200 : lb[rnd(5)];
 			tab[3 * i + 2] = i < 12 || quiet ? DATA + 0x400 : sb[rnd(5)];
 		}
-		u32 w[96], k = 0;
+		u32 w[160], k = 0;
 		w[k++] = MTMSR(31);
 		w[k++] = ADDI(6, 0, 60);
 		w[k++] = MTCTR(6);
@@ -311,6 +320,9 @@ static void t_random(u32 seeds)
 				break;
 			case 8:
 				w[k++] = rnd(2) ? LFS(rnd(8), 5, (s32)o) : LFS(rnd(8), 3, (s32)o);
+				//(copied , to the pipe or ram too)
+				for (u32 c = jit_fp_fast ? rnd(3) : 0; c--;)
+					w[k] = STFS(w[k - 1] >> 21 & 31, rnd(4) ? 4 : 5, 0), k++;
 				break;
 			case 9:
 				w[k++] = rnd(2) ? LWZ(d, 5, (s32)o - 64) : LHA(d, 5, (s32)o + 2);
@@ -380,6 +392,14 @@ static void t_run()
 		{
 			t_sizes();
 			t_random(n);
+			//singles in s registers , the copied ones in gprs
+			const bool ff = jit_fp_fast;
+			const u64 c0 = a32_mst.copies;
+			jit_fp_fast = true;
+			t_random(n);
+			jit_fp_fast = ff;
+			CHECK(a32_mst.copies > c0);
+			printf("  a32_mem : %llu singles copied in gprs\n", (unsigned long long)(a32_mst.copies - c0));
 		}
 		t_edges();
 	}
