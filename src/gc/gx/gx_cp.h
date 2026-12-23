@@ -14,6 +14,7 @@ struct gx_cp_regs
 	u32 vat[8][3];//a , b , c per vat
 	u32 array_base[16];//physical , as written
 	u32 array_stride[16];
+	u32 arr_gen;//writes of these two that changed them
 };
 
 //xf memory + regs (LOAD_XF_REG , LOAD_INDX_*) , floats stored as their bits

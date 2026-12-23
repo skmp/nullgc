@@ -60,8 +60,7 @@ static vtx_op* add(vtx_plan* p, u32 kind, u32 mode, u32 slot)
 	return o;
 }
 
-//stream bytes of op
-static u32 op_size(const vtx_op* o)
+u32 vtx_op_size(const vtx_op* o)
 {
 	if (o->kind == VOP_PNMTX || o->kind == VOP_TEXMTX)
 		return 1;
@@ -75,7 +74,9 @@ void vtx_plan_build(vtx_plan* p, const u32* key)
 	if (b_plan == p)
 		b_plan = 0;
 	memcpy(p->key, key, sizeof(p->key));
+	static u32 builds;
 	p->valid = true;
+	p->build = ++builds;
 	p->nops = 0;
 	u32 lo = key[0], hi = key[1];
 	const u32* v = key + 2;
@@ -134,7 +135,7 @@ void vtx_plan_build(vtx_plan* p, const u32* key)
 	}
 	p->size = 0;
 	for (u32 i = 0; i < p->nops; i++)
-		p->size += op_size(&p->op[i]);
+		p->size += vtx_op_size(&p->op[i]);
 	p->load = vtx_load_pick(p);
 	p->w_nrm = p->w_clr = p->w_tex = p->ntex = 0;
 	if (p->load == vtx_load_generic)
@@ -149,7 +150,7 @@ void vtx_plan_build(vtx_plan* p, const u32* key)
 			p->w_clr = (u8)w;
 		else if (o->kind == VOP_TEX && !p->ntex++)
 			p->w_tex = (u8)w;
-		w += op_size(o) / 4;
+		w += vtx_op_size(o) / 4;
 	}
 }
 

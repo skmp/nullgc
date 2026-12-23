@@ -72,13 +72,21 @@ static struct
 	bool lit, emb;//a channel w/ lighting , an emboss texgen
 	xf_light lt[8];
 	u32 post_id;//bit i : texgen i's post matrix is the identity , not normalized
-	bool v4, a4;//the 4 vertex code does the positions , the attributes (xf_neon.h)
+	bool a4;//the 4 vertex code does the attributes (xf_neon.h)
 	u32 vclr;//bit c : channel c uses the vertex's color
 	u32 q1;//bit i : q of texgen i is 1 everywhere
 	u32 vcd_hi;
 } d;
 //written since they were decoded (xf_changed) : the light words , anything else decode() reads
 static bool lt_new, xf_new;
+static u32 d_gen;//decodes of it
+#if XF_FAST_TU && defined(__ARM_NEON)
+#define XF_XC 1//the kernels of xc.h
+static void xc_mem(u32 addr, u32 n);
+static void xc_reset();
+#else
+#define XF_XC 0
+#endif
 
 static INLINE f32 xmem(u32 a)
 {
@@ -127,6 +135,7 @@ static void decode()
 	if (!xf_new && !lt_new && d.vcd_lo == gx_cpr.vcd[0] && d.vcd_hi == gx_cpr.vcd[1])
 		return;
 	xf_new = false;
+	d_gen++;
 	d.vcd_lo = gx_cpr.vcd[0];
 	d.vcd_hi = gx_cpr.vcd[1];
 	d.vin = (u32)(VCD_CLR0(d.vcd_lo) != 0) | (u32)(VCD_NRM(d.vcd_lo) != 0) << 1;
@@ -196,8 +205,7 @@ static void decode()
 #ifdef __ARM_NEON
 	if (XF_FAST_TU)
 	{
-		d.v4 = !VCD_PNMTXIDX(d.vcd_lo);
-		d.a4 = d.v4 && !d.emb && !(d.vcd_lo & 0x1FF);
+		d.a4 = !d.emb && !(d.vcd_lo & 0x1FF);
 		d.post_id = d.q1 = 0;
 		for (u32 i = 0; i < xf_st.ntex; i++)
 		{
@@ -461,6 +469,7 @@ static struct
 	f32 nrm[3], tex[8][2];
 } sv;
 
+#if !(XF_FAST_TU && defined(__ARM_NEON))
 static const gx_vtx* stale(const gx_vtx* v, gx_vtx* t)
 {
 	u32 in = d.vin, tc = in >> 8;
@@ -488,6 +497,7 @@ static const gx_vtx* stale(const gx_vtx* v, gx_vtx* t)
 			memcpy(t->tex[i], sv.tex[i], 8);
 	return t;
 }
+#endif
 
 //stale() of n vertices that have all they need : only what's kept
 static void stale_n(const gx_vtx* v, u32 n)
@@ -528,6 +538,7 @@ static void stale_fill(gx_vtx* v, u32 n)
 static bool dir_draw(u32 prim, const gx_vtx* v, u32 n);//xf_dir.h
 #endif
 
+#if !(XF_FAST_TU && defined(__ARM_NEON))
 static void xf_vertex(const gx_vtx* v, xf_vert* o)
 {
 	u32 pn = VCD_PNMTXIDX(d.vcd_lo) ? v->pnmtx & 63 : d.midx_a & 63;
@@ -554,6 +565,7 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 	o->src = v;
 	xf_codes(o);
 }
+#endif
 
 void xf_attr(xf_vert* o)
 {
@@ -616,6 +628,9 @@ void XFN(reset)()
 	memset(&xf_st, 0, sizeof(xf_st));
 	memset(&sv, 0, sizeof(sv));
 	lt_new = xf_new = true;
+#if XF_XC
+	xc_reset();
+#endif
 }
 
 void XFN(fifo_reset)()
@@ -626,6 +641,9 @@ void XFN(fifo_reset)()
 void XFN(changed)(u32 addr, u32 n)
 {
 	addr &= 0xFFFF;
+#if XF_XC
+	xc_mem(addr, n);
+#endif
 	lt_new = lt_new || (addr < XF_LIGHTS + 0x80 && addr + n > XF_LIGHTS);
 	xf_new = xf_new || addr + n > XF_REG_BASE || (addr < XF_POST_MTX + 0x100 && addr + n > XF_POST_MTX);
 }
@@ -647,19 +665,12 @@ void XFN(draw)(u32 prim, const gx_vtx* v, u32 n)
 #if XF_FAST_TU && defined(__ARM_NEON)
 	if (dir_draw(prim, v, n))
 		return;
-	if (d.v4)
-	{
-		stale_n(v, n);
-		if (d.fill)
-			stale_fill((gx_vtx*)v, n);
-		if (d.ortho)
-			xf_vertex4<true>(v, n, xbuf);
-		else
-			xf_vertex4<false>(v, n, xbuf);
-		xf_assemble(prim, xbuf, n);
-		return;
-	}
-#endif
+	stale_n(v, n);
+	if (d.fill)
+		stale_fill((gx_vtx*)v, n);
+	xf_vertices(v, n, xbuf);
+	xf_assemble(prim, xbuf, n);
+#else
 	gx_vtx t;
 	if (!d.fill)
 	{
@@ -678,4 +689,5 @@ void XFN(draw)(u32 prim, const gx_vtx* v, u32 n)
 			xf_attr(&xbuf[i]);
 	}
 	xf_assemble(prim, xbuf, n);
+#endif
 }

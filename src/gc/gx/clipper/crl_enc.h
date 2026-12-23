@@ -57,6 +57,9 @@ bool crl_enc_unfenced();
 void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu);
 //the same as records from the xf (backend.h) , 0 : nothing is drawn w/ st . not w/ compact prims
 gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu);
+struct gx_csink;
+//and as compact ones (only then) , cnt , flags : backend.h's cbegin
+gx_csink* crl_enc_cbegin(const gx_snap* st, u32 cnt, u32 flags, u32 tu);
 void crl_enc_pend();
 //closes the open segment , zr : the ZDEAD rect (x0 y0 x1 y1 , efb clamped) or 0
 void crl_enc_close(const s32* zr);

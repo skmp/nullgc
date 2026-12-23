@@ -8,6 +8,17 @@ bool xf_no_raw;
 #include "gc/gx/gx_stream.h"
 #include "gc/gx/vtx/vtx.h"
 #include "xf_dir.h"
+#if HOST_BIG_ENDIAN
+#error the kernels read the stream as le hosts have it
+#endif
+#include "xc.h"
+#include "xc_rd.h"
+#include "xc_pos.h"
+#include "xc_lit.h"
+#include "xc_tg.h"
+#include "xc_tri.h"
+#include "xc_clip.h"
+#include "xc_sel.h"
 #endif
 #include "gc/gc_config.h"
 
@@ -19,6 +30,9 @@ void xf_x_term();
 void xf_x_draw(u32 prim, const gx_vtx* v, u32 n);
 
 static bool fast;
+#ifdef __ARM_NEON
+static bool f_xc;//the draw goes to compact prims (xc.h)
+#endif
 
 bool xf_init()
 {
@@ -83,7 +97,10 @@ u32 xf_open(u32 prim, const vtx_plan* p)
 {
 #ifdef __ARM_NEON
 	if (fast)
-		return dir_begin_draw(prim, p);
+	{
+		f_xc = xc_ok();
+		return f_xc ? xc_open(prim, p) : dir_begin_draw(prim, p);
+	}
 #endif
 	return XF_WHOLE;
 }
@@ -98,6 +115,9 @@ void xf_piece(const gx_vtx* v, u32 n, bool last)
 void xf_piece_raw(const gx_stream* s, u32 n, bool last)
 {
 #ifdef __ARM_NEON
-	dir_raw(s, n, last);
+	if (f_xc)
+		xc_piece(s, n, last);
+	else
+		dir_raw(s, n, last);
 #endif
 }
