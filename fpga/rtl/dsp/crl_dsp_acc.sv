@@ -1,9 +1,10 @@
 // crl_dsp_acc: the accelerator (docs/hw/DSP.md, dsp_lle.cpp dsp_acc_sample): samples out of ARAM as they are (ACDRAW, a word
 // can be written too) or decoded (ACDSAMP: ADPCM, PCM w/ a gain), one ahead: val is there when its read comes, the next is 3
 // clocks after that. The coefficients, GAIN, ACIN and ACSA are in the registers' RAM (s_*); the first three are kept here
-// till a register is written or a frame's header takes others (cv). ARAM comes in 32 byte lines, 2 of them: the one in use
-// and the one after it. busy: the registers may still be read, no access till it is over.
-module crl_dsp_acc (
+// till a register is written or a frame's header takes others (cv). ARAM comes through crl_dsp_cache. busy: the registers may still be read, no access till it is over.
+module crl_dsp_acc #(
+  parameter int SETS = 32
+) (
   input  logic        clk,
   input  logic        rst,
   // register writes (all of them go to s's RAM too)
@@ -26,15 +27,20 @@ module crl_dsp_acc (
   output logic        s_re,
   output logic [7:0]  s_a,
   input  logic [15:0] s_q,
-  // aram: a line of 8 words of 32 bits, bits 31:16 first, or a 16 bit write. ar_a in 16 bit words
-  input  logic        inv,
+  // aram: lines for the cache, a 16 bit write (ar_v held till ar_rdy) at ar_a in words. iv: crl_dsp_cache
+  input  logic        iv,
+  output logic        iv_rdy,
+  input  logic [18:0] iv_a,
+  input  logic [7:0]  iv_n,
+  output logic        c_rd,
+  input  logic        c_rdy,
+  output logic [18:0] c_a,
+  input  logic        c_rv,
+  input  logic [63:0] rq,
   output logic        ar_v,
   input  logic        ar_rdy,
-  output logic        ar_we,
   output logic [22:0] ar_a,
   output logic [15:0] ar_d,
-  input  logic        ar_rv,
-  input  logic [31:0] ar_q,
   output logic        ar_idle
 );
   typedef enum logic [4:0] { S_IDLE, S_SAMP, S_RAW, S_WR, S_NEXT, S_WAIT, S_SA0, S_SA1, S_SA2, S_HEAD, S_C0, S_C1, S_C2, S_C3, S_C4, S_F, S_P, S_V } st_t;
@@ -55,84 +61,29 @@ module crl_dsp_acc (
 
   // the 16 bits at ca
   logic [27:0] ba;
-  logic [18:0] cl, nl, fl;
-  logic        v0, v1, need, got, oor, hit;
-  assign ba  = s == S_HEAD ? {2'b00, ca[26:1]} : fmt[1] ? {ca[26:0], 1'b0} : fmt[0] ? {1'b0, ca[26:0]} : {2'b00, ca[26:1]};
-  assign oor = ba[27:24] != 0;
-  assign hit = v0 && cl == ba[23:5];
-  assign got = oor || hit;
-  logic [31:0] bw;
+  logic        need /*verilator public_flat_rd*/, got /*verilator public_flat_rd*/, oor, hit, wd_i, wreq, wi_rdy, c_idle;
+  logic [63:0] cq;
   logic [15:0] bh, smp;
   logic [7:0]  bb;
-  logic        f_we;
-  logic [2:0]  fc;
-  crl_mlab #(.W(32), .D(16)) u_buf (.clk, .we(f_we), .wa({fl[0], fc}), .wd(ar_q), .ra(ba[5:2]), .rd(bw));
-  assign bh  = oor ? 16'h0 : ba[1] ? bw[15:0] : bw[31:16];
+  assign ba  = s == S_HEAD ? {2'b00, ca[26:1]} : fmt[1] || s == S_WR ? {ca[26:0], 1'b0} : fmt[0] ? {1'b0, ca[26:0]} : {2'b00, ca[26:1]};
+  assign oor = ba[27:24] != 0;
+  assign got = oor || hit;
+  assign bh  = oor ? 16'h0 : {cq[{ba[2:1], 4'h0}+:8], cq[{ba[2:1], 4'h8}+:8]};
   assign bb  = ba[0] ? bh[7:0] : bh[15:8];
   assign smp = fmt[1] ? bh : fmt[0] ? {8'h0, bb} : {12'h0, ca[0] ? bb[3:0] : bb[7:4]};
   assign need = s == S_RAW || s == S_HEAD || (s == S_F && !src[0]);
 
-  // lines
-  typedef enum logic [1:0] { F_IDLE, F_REQ, F_GET } fs_t;
-  fs_t  fs;
-  logic kill, zap, wreq;
-  assign zap     = inv || (w_v && w_a[7:1] == 7'h6C) || wreq;
-  assign f_we    = fs == F_GET && ar_rv;
-  assign ar_we   = wreq;
-  assign ar_v    = wreq || fs == F_REQ;
-  assign ar_a    = wreq ? ca[22:0] : {fl, 4'h0};
-  assign ar_d    = wd;
-  assign wreq    = s == S_WR && fs == F_IDLE;
-  assign ar_idle = fs == F_IDLE && s != S_WR;
+  assign wreq = s == S_WR && !wd_i;
+  assign ar_v = s == S_WR && wd_i;
+  assign ar_a = ca[22:0];
+  assign ar_d = wd;
+  crl_dsp_cache #(.SETS(SETS)) u_c (.clk, .rst, .need(need && !oor), .a(ba[23:3]), .ok(hit), .q(cq), .wi(wreq), .wi_rdy, .iv, .iv_rdy, .iv_a, .iv_n,
+    .rd(c_rd), .rd_rdy(c_rdy), .rd_a(c_a), .rv(c_rv), .rq, .idle(c_idle));
+  assign ar_idle = c_idle && s != S_WR;
+  // a write: out of the cache first, then to the port (which keeps the order)
   always_ff @(posedge clk) begin
-    unique case (fs)
-      F_IDLE: if (!wreq && !zap) begin
-        if (need && !got) begin
-          if (v1 && nl == ba[23:5]) begin
-            cl <= nl;
-            nl <= nl + 1'b1;
-            v0 <= 1'b1;
-            v1 <= 1'b0;
-          end else begin
-            cl <= ba[23:5];
-            nl <= ba[23:5] + 1'b1;
-            fl <= ba[23:5];
-            v0 <= 1'b0;
-            v1 <= 1'b0;
-            fs <= F_REQ;
-          end
-        end else if (v0 && !v1) begin
-          fl <= nl;
-          fs <= F_REQ;
-        end
-      end
-      F_REQ: if (ar_rdy) begin
-        fs <= F_GET;
-        fc <= '0;
-      end
-      default: if (ar_rv) begin
-        fc <= fc + 1'b1;
-        if (fc == 3'd7) begin
-          fs <= F_IDLE;
-          if (!kill) begin
-            if (fl == cl) v0 <= 1'b1;
-            else v1 <= 1'b1;
-          end
-          kill <= 1'b0;
-        end
-      end
-    endcase
-    if (zap) begin
-      v0 <= 1'b0;
-      v1 <= 1'b0;
-      if (fs != F_IDLE && !(ar_rv && fc == 3'd7 && fs == F_GET)) kill <= 1'b1;
-    end
-    if (rst) begin
-      fs   <= F_IDLE;
-      v0   <= 1'b0;
-      v1   <= 1'b0;
-      kill <= 1'b0;
-    end
+    if (s != S_WR) wd_i <= 1'b0;
+    else if (wi_rdy) wd_i <= 1'b1;
   end
 
   // val = (sample * gain + c1 * yn1 + c2 * yn2) >> 11 , 0 , 16 , 32: a DSP block for two of them and one for the other
@@ -219,7 +170,7 @@ module crl_dsp_acc (
       end
       S_SAMP: s <= S_IDLE;
       S_RAW: if (got) s <= S_NEXT;
-      S_WR: if (ar_v && ar_rdy && ar_we) s <= S_NEXT;
+      S_WR: if (ar_v && ar_rdy) s <= S_NEXT;
       // ca's next, and what comes after it
       S_NEXT: begin
         if (end_q) s <= S_SA0;

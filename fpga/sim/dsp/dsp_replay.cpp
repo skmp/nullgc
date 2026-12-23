@@ -157,6 +157,10 @@ static void on_dma(dsp_dut& d, bool start)
 		out_words += r.d.size() / 2;
 		if (r.e.a + r.d.size() > d.ram.size() || memcmp(d.ram.data() + r.e.a, r.d.data(), r.d.size()))
 			d.fail("dma to main memory", r.e.a, r.e.b);
+		if (getenv("NGC_DSP_EV") && d.fails)
+			for (size_t i = 0; i < r.d.size(); i++)
+				if (d.ram[r.e.a + i] != r.d[i])
+					fprintf(out, "  byte %zu of %zu differs\n", i, r.d.size());
 	}
 }
 
@@ -252,6 +256,8 @@ int dsp_replay(dsp_dut& d, const char* name, u32 check)
 					if (check && d.r.u32n(check) == 0 && !d.dma())
 					{
 						d.drain();
+						while (d.dma())
+							d.tick();
 						d.compare(true);
 					}
 					continue;
@@ -282,9 +288,10 @@ int dsp_replay(dsp_dut& d, const char* name, u32 check)
 				case DR_ARAM:
 					memcpy(dspif_aram_rw() + r.e.a, r.d.data(), r.d.size());
 					memcpy(d.aram.data() + r.e.a, r.d.data(), r.d.size());
-					d.v->ar_inv = 1;
-					d.tick();
-					d.v->ar_inv = 0;
+					{
+						u32 n = (u32)(((r.e.a & 31) + r.d.size() + 31) >> 5);
+						d.inval(r.e.a, n > 255 ? 0 : n);
+					}
 					break;
 				case DR_AID:
 					cut(bufs[1], last);
@@ -337,6 +344,7 @@ int dsp_replay(dsp_dut& d, const char* name, u32 check)
 		wmhz = std::max(wmhz, b);
 	}
 	fprintf(out, "ai buffers %zu : the busiest %.0f cycles c++ , %.0f clocks rtl ; worst ratio %.3f\n", bufs[0].size() ? bufs[0].size() - 1 : 0, cmhz, wmhz, worst);
+	fprintf(out, "accelerator : %llu lines read , it waited %llu times , %llu clocks\n", (unsigned long long)d.n_line, (unsigned long long)d.n_need, (unsigned long long)d.clk_need);
 	if (getenv("NGC_DSP_COST"))
 		costs();
 	return (int)d.fails;

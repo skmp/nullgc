@@ -3,7 +3,11 @@
 // uses all the time has registers of its own. A read takes 2 clocks (rd_go, then rd_ok w/ rd_d), one of ACDSAMP is over in
 // its first when there is a sample. Writes come from W, one a clock. busy: hold every access back; the caller also keeps an access
 // behind a write of YN2, DSBL or ACDRAW until that is through W.
-module crl_dsp_io (
+module crl_dsp_io #(
+  parameter int          SETS = 32,
+  parameter logic [31:0] GUEST_TOP = 32'h35800000,
+  parameter logic [31:0] ARAM_BASE = 32'h33000000
+) (
   input  logic        clk,
   input  logic        rst,
   // CPU side: 16 bit registers, h_a: 0 1 mail to the DSP, 2 3 mail from it (h_re of 3 takes it), 5 CSR
@@ -32,6 +36,10 @@ module crl_dsp_io (
   input  logic [7:0]  w_a,
   input  logic [15:0] w_d,
   output logic        busy,
+  output logic        m_busy,  // a DMA
+  output logic        dp_v,
+  output logic [7:0]  dp_a,
+  output logic [7:0]  dp_n,
   // data and instruction memory, a pair of words
   output logic        dm_v,
   input  logic        dm_rdy,
@@ -40,27 +48,21 @@ module crl_dsp_io (
   output logic [10:0] dm_a,
   output logic [31:0] dm_d,
   input  logic [31:0] dm_q,
-  // main memory: bursts of up to 8 words of 32 bits, bits 31:16 first, that don't cross 32 bytes
-  output logic        mm_v,
-  input  logic        mm_rdy,
-  output logic        mm_we,
-  output logic [25:2] mm_a,
-  output logic [3:0]  mm_n,
-  output logic        mm_wv,
-  input  logic        mm_wrdy,
-  output logic [31:0] mm_wd,
-  input  logic        mm_rv,
-  output logic        mm_rrdy,
-  input  logic [31:0] mm_rd,
-  // aram
-  input  logic        ar_inv,
-  output logic        ar_v,
-  input  logic        ar_rdy,
-  output logic        ar_we,
-  output logic [22:0] ar_a,
-  output logic [15:0] ar_d,
-  input  logic        ar_rv,
-  input  logic [31:0] ar_q
+  // aram lines that others wrote go out of the cache (crl_dsp_cache)
+  input  logic        iv,
+  output logic        iv_rdy,
+  input  logic [18:0] iv_a,
+  input  logic [7:0]  iv_n,
+  // memory (crl_dsp_port)
+  output logic [31:3] mem_a,
+  output logic [7:0]  mem_n,
+  output logic        mem_rd,
+  output logic        mem_wr,
+  output logic [63:0] mem_wd,
+  output logic [7:0]  mem_be,
+  input  logic        mem_wait,
+  input  logic        mem_rv,
+  input  logic [63:0] mem_q
 );
   // CPU side
   logic        c_v /*verilator public_flat_rw*/, d_v /*verilator public_flat_rw*/, hlt /*verilator public_flat_rw*/, bootrom, di /*verilator public_flat_rw*/, dimsk, res, hw_csr;
@@ -108,7 +110,7 @@ module crl_dsp_io (
     .re(1'b1), .ra(s_a), .rd(s_q));
 
   // reads
-  logic        g_s, g_r, a_ok, a_busy, a_idle, m_busy;
+  logic        g_s, g_r, a_ok, a_busy, a_idle;
   logic [15:0] a_d, y1, y2;
   logic [27:0] ca;
   logic [6:0]  ps;
@@ -138,98 +140,25 @@ module crl_dsp_io (
   end
   assign take = rd_go && rd_a == 8'hFF;
 
-  crl_dsp_acc u_acc (.clk, .rst(rst || bs == B_CLR), .w_v, .w_a, .w_d, .g_samp(g_s), .g_raw(g_r), .samp_ok, .samp, .raw_ok(a_ok), .raw(a_d), .busy(a_busy),
-    .x(ax), .acca(ca), .yn1(y1), .yn2(y2), .ps, .s_re(a_re), .s_a(a_a), .s_q, .inv(ar_inv), .ar_v, .ar_rdy, .ar_we, .ar_a, .ar_d,
-    .ar_rv, .ar_q, .ar_idle(a_idle));
+  crl_dsp_acc #(.SETS(SETS)) u_acc (.clk, .rst(rst || bs == B_CLR), .w_v, .w_a, .w_d, .g_samp(g_s), .g_raw(g_r), .samp_ok, .samp, .raw_ok(a_ok), .raw(a_d), .busy(a_busy),
+    .x(ax), .acca(ca), .yn1(y1), .yn2(y2), .ps, .s_re(a_re), .s_a(a_a), .s_q, .iv, .iv_rdy, .iv_a, .iv_n, .c_rd, .c_rdy,
+    .c_a, .c_rv, .rq(mem_q), .ar_v, .ar_rdy, .ar_a, .ar_d, .ar_idle(a_idle));
   assign x_set = {hw_csr && h_d[1] && !h_d[0] && bs == B_RUN && !h_d[2], 1'b0, ax & {3{ie}}, 3'b000};
 
-  // dma: words of 32 bits. req: asked for, mov: moved on the DSP's side, out: given to main memory
-  typedef enum logic [2:0] { M_IDLE, M_S0, M_S1, M_S2, M_S3, M_S4, M_RUN } m_t;
-  m_t          ms /*verilator public_flat_rd*/;
-  logic [25:2] ma;
-  logic [10:0] at;
-  logic [13:0] req, mov, wou;
-  logic [4:0]  fill;       // words of the fifo that are spoken for
-  logic        dir, im, rq, mv, f_push, f_v, f_full, start;
-  logic [3:0]  bn;
-  logic [31:0] f_q;
+  logic        start, m_boot, d_rd, d_wr, d_ar, d_rdy, d_last, d_rv, c_rd, c_rdy, c_rv, ar_v, ar_rdy;
+  logic [25:3] d_a;
+  logic [7:0]  d_n;
+  logic [18:0] c_a;
+  logic [22:0] ar_a;
+  logic [15:0] ar_d;
   assign start  = w_v && w_a == 8'hCB;
-  assign m_busy = ms != M_IDLE;
-  assign m_re   = ms == M_S0 || ms == M_S1 || ms == M_S2 || ms == M_S3;
-  always_comb
-    unique case (ms)
-      M_S0: m_a = 8'hCE;
-      M_S1: m_a = 8'hCF;
-      M_S2: m_a = 8'hCD;
-      default: m_a = 8'hC9;
-    endcase
-  assign busy = a_busy || (m_busy && ms != M_RUN) || start;
-  assign bn    = 4'd8 - {1'b0, ma[4:2]};
-  assign mm_v  = ms == M_RUN && req != 0;
-  assign mm_we = dir;
-  assign mm_a  = ma;
-  assign mm_n  = req < {10'h0, bn} ? req[3:0] : bn;
-  assign rq    = mm_v && mm_rdy;
-  assign dm_v  = ms == M_RUN && mov != 0 && (dir ? !fill[4] : f_v);
-  assign dm_we = !dir;
-  assign dm_i  = im;
-  assign dm_a  = at;
-  assign dm_d  = f_q;
-  assign mv    = dm_v && dm_rdy;
-  // one fifo both ways
-  logic [31:0] f_d;
-  logic        f_pop;
-  assign f_d     = dir ? dm_q : mm_rd;
-  assign mm_rrdy = !dir && !f_full;
-  assign mm_wv   = dir && f_v;
-  assign mm_wd   = f_q;
-  assign f_pop   = dir ? mm_wv && mm_wrdy : mv;
-  crl_fifo #(.W(32), .LG(4)) u_f (.clk, .rst(rst || ms == M_IDLE), .push(dir ? f_push : mm_rv), .d(f_d), .full(f_full),
-    .pop(f_pop), .v(f_v), .q(f_q));
-  always_ff @(posedge clk) begin
-    f_push <= dir && mv;
-    if (rq) begin
-      ma  <= ma + 24'(mm_n);
-      req <= req - 14'(mm_n);
-    end
-    if (mv) begin
-      at  <= at + 1'b1;
-      mov <= mov - 1'b1;
-    end
-    fill <= fill + 5'(dir && mv) - 5'(dir && f_pop);
-    if (dir && f_pop) wou <= wou - 1'b1;
-    unique case (ms)
-      M_IDLE: begin
-        fill <= '0;
-        if (start) begin
-          ms  <= M_S0;
-          req <= w_d[15:2];
-          mov <= w_d[15:2];
-          wou <= w_d[15:2];
-        end
-        if (bs == B_DMA) begin
-          ms  <= M_RUN;
-          ma  <= 24'h400000;
-          at  <= '0;
-          req <= 14'd256;
-          mov <= 14'd256;
-          dir <= 1'b0;
-          im  <= 1'b1;
-        end
-      end
-      M_S0: ms <= M_S1;
-      M_S1: begin ma[25:16] <= s_q[9:0]; ms <= M_S2; end
-      M_S2: begin ma[15:2] <= s_q[15:2]; ms <= M_S3; end
-      M_S3: begin at <= s_q[11:1]; ms <= M_S4; end
-      M_S4: begin {im, dir} <= s_q[1:0]; ms <= M_RUN; end
-      default: if (mov == 0 && (!dir || wou == 0)) ms <= M_IDLE;
-    endcase
-    if (rst) begin
-      ms     <= M_IDLE;
-      f_push <= 1'b0;
-      dir    <= 1'b0;
-    end
-  end
+  assign m_boot = bs == B_DMA || bs == B_DMAW;
+  assign busy   = a_busy || m_re || start;
+  crl_dsp_dma u_dma (.clk, .rst, .go(start || bs == B_DMA), .boot(m_boot), .len(m_boot ? 14'd256 : w_d[15:2]), .su(m_re), .su_a(m_a), .su_q(s_q),
+    .busy(m_busy), .dp_v, .dp_a, .dp_n, .dm_v, .dm_rdy, .dm_we, .dm_i, .dm_a, .dm_d, .dm_q, .aw(ar_v), .aw_a(ar_a[1:0]), .aw_d(ar_d), .aw_rdy(ar_rdy), .rd(d_rd),
+    .wr(d_wr), .ar(d_ar), .rdy(d_rdy), .a(d_a), .n(d_n), .wd(mem_wd), .be(mem_be), .rv(d_rv), .rq(mem_q), .last(d_last));
+  crl_dsp_port #(.GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_port (.clk, .rst, .d_rd, .d_wr, .d_ar, .d_rdy, .d_a, .d_aa(ar_a[22:2]), .d_n,
+    .d_last, .d_rv, .c_rd, .c_rdy, .c_a, .c_rv, .mem_a, .mem_n, .mem_rd, .mem_wr, .mem_wait, .mem_rv);
 
   always_ff @(posedge clk) begin
     if (h_we && h_a == 3'd0) cm[31:16] <= h_d;

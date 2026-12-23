@@ -56,26 +56,56 @@ struct dsp_dut
 	std::vector<u16> dut_wr;
 	u64 last_fin = 0;//clock
 	u32 cost = 0, ref_cost = 0;//of the last instruction , both
-	u64 clk_mm = 0, clk_ar = 0;
 	bool halt_dsp = false;//its halt instruction
-	//memory models
+	//the memory port , as an F2SDRAM one : guest ram from its top down , aram
+	static constexpr u32 GTOP = 0x35800000, ABASE = 0x33000000;
 	struct mreq
 	{
-		bool we;
 		u32 a, n;
 		u64 at;
 	};
-	std::deque<mreq> mq, aq;
-	u32 mi = 0, ai = 0;//words of the first done
+	std::deque<mreq> mq;
+	u32 mi = 0;//beats of the first done
+	u32 wl = 0, wa = 0;//beats of a write to come , where
+	bool held = false;//a command that wasn't taken
+	u64 h_c = 0, h_d = 0;
+	u64 n_line = 0, n_dma = 0, clk_need = 0, n_need = 0;//lines read , dma bursts , clocks the accelerator waited , times
+	bool need_was = false;
 	void (*on_step)(dsp_dut& d, u16 pc) = 0;
 	void (*on_dma)(dsp_dut& d, bool start) = 0;//written DSBL , over
 
-	explicit dsp_dut(u32 seed) : t([](Vcrl_dsp* m) { m->h_we = m->h_re = m->ld_we = m->mm_rdy = m->mm_wrdy = m->mm_rv = m->ar_rdy = m->ar_rv = m->ar_inv = 0; }), v(t.v), r(seed ^ 0xD59u), ram(RAM_SIZE), aram(ARAM_SIZE)
+	explicit dsp_dut(u32 seed) : t([](Vcrl_dsp* m) { m->h_we = m->h_re = m->ld_we = m->mem_rv = m->iv = m->iv_a = m->iv_n = 0; m->mem_wait = 1; }), v(t.v), r(seed ^ 0xD59u), ram(RAM_SIZE), aram(ARAM_SIZE)
 	{
 	}
-	u32 rd32(const std::vector<u8>& m, u32 a)
+	u8* at(u32 a)
 	{
-		return a + 4 <= m.size() ? (u32)(m[a] << 24 | m[a + 1] << 16 | m[a + 2] << 8 | m[a + 3]) : 0;
+		if (a - ABASE < aram.size())
+			return &aram[a - ABASE];
+		return GTOP - 1 - a < ram.size() ? &ram[GTOP - 1 - a] : 0;
+	}
+	u64 beat(u32 a)
+	{
+		u64 d = 0;
+		for (u32 i = 0; i < 8; i++)
+			d |= (u64)(at(a + i) ? *at(a + i) : (u8)r.next()) << (i * 8);
+		return d;
+	}
+	//lines of aram the bench wrote . 0 : all
+	void inval(u32 a, u32 n)
+	{
+		v->iv = 1;
+		v->iv_a = a >> 5;
+		v->iv_n = n;
+		bool g = false;
+		for (u32 i = 0; i < 20000 && !g; i++)
+		{
+			v->eval();
+			g = v->iv_rdy;
+			tick();
+		}
+		v->iv = 0;
+		if (!g)
+			fail("iv isn't taken", 1, 0);
 	}
 	void fail(const char* w, u64 a, u64 b)
 	{
@@ -145,50 +175,49 @@ struct dsp_dut
 	}
 	void tick()
 	{
-		//memories
-		v->mm_rdy = !r.pct(stall) && mq.size() < 8;
-		v->ar_rdy = !r.pct(stall) && aq.size() < 4;
-		bool mr = !mq.empty() && !mq[0].we && mq[0].at <= t.clk, ar = !aq.empty() && aq[0].at <= t.clk;
-		if (!v->mm_rv || !hold_mm)
-			v->mm_rv = mr && !r.pct(stall);
-		if (v->mm_rv)
-			v->mm_rd = rd32(ram, mq[0].a + mi * 4);
-		v->mm_wrdy = !mq.empty() && mq[0].we && !r.pct(stall);
-		v->ar_rv = ar && !r.pct(stall);
-		if (v->ar_rv)
-			v->ar_q = rd32(aram, aq[0].a + ai * 4);
+		//memory : up to 8 commands wait there
+		v->mem_wait = r.pct(stall) || mq.size() >= 8;
+		v->mem_rv = !mq.empty() && mq[0].at <= t.clk && !r.pct(stall);
+		v->mem_q = r.next() | (u64)r.next() << 32;
+		if (v->mem_rv)
+			v->mem_q = beat(mq[0].a + mi * 8);
 		v->eval();
-		hold_mm = v->mm_rv && !v->mm_rrdy;
-		//what this clock does
-		if (v->mm_v && v->mm_rdy)
-		{
-			if (!v->mm_n || v->mm_n > 8 || (v->mm_a & 7) + v->mm_n > 8)
-				fail("burst", 0, v->mm_n);
-			mq.push_back({ (bool)v->mm_we, (u32)v->mm_a << 2, v->mm_n, t.clk + lat + r.u32n(lat + 1) });
-		}
-		if (v->mm_rv && v->mm_rrdy && ++mi == mq[0].n)
+		u64 c = (u64)v->mem_a << 10 | (u64)v->mem_n << 2 | v->mem_rd << 1 | v->mem_wr;
+		if (held && (c != h_c || (v->mem_wr && (v->mem_wd != h_d))))
+			fail("a command changed while it waited", h_c, c);
+		if ((v->mem_rd && v->mem_wr) || ((v->mem_rd || v->mem_wr) && (v->mem_n < 1 || v->mem_n > 128)))
+			fail("a command", 0, c);
+		if (wl && v->mem_rd)
+			fail("a read in a write's beats", 0, c);
+		held = (v->mem_rd || v->mem_wr) && v->mem_wait;
+		h_c = c, h_d = v->mem_wd;
+		if (v->mem_rv && ++mi == mq[0].n)
 			mi = 0, mq.pop_front();
-		else if (v->mm_wv && v->mm_wrdy)
+		if (v->mem_rd && !v->mem_wait)
 		{
-			u32 a = mq[0].a + mi * 4, d = v->mm_wd;
-			for (u32 i = 0; i < 4 && a + 4 <= ram.size(); i++)
-				ram[a + i] = (u8)(d >> (24 - i * 8));
-			if (++mi == mq[0].n)
-				mi = 0, mq.pop_front();
+			u32 a = (u32)v->mem_a << 3;
+			(a < ABASE + ARAM_SIZE ? n_line : n_dma)++;
+			mq.push_back({ a, v->mem_n, t.clk + lat + r.u32n(lat / 2 + 1) });
 		}
-		if (v->ar_v && v->ar_rdy)
+		if (v->mem_wr && !v->mem_wait)
 		{
-			if (v->ar_we)
-			{
-				u32 a = (u32)v->ar_a << 1;
-				aram[a] = (u8)(v->ar_d >> 8);
-				aram[a + 1] = (u8)v->ar_d;
-			}
-			else
-				aq.push_back({ false, (u32)v->ar_a << 1, 8, t.clk + lat + r.u32n(lat + 1) });
+			if (!wl)
+				wl = v->mem_n, wa = (u32)v->mem_a << 3;
+			for (u32 i = 0; i < 8; i++)
+				if (v->mem_be >> i & 1)
+				{
+					u8* q = at(wa + i);
+					if (q)
+						*q = (u8)(v->mem_wd >> (i * 8));
+					else
+						fail("a write to nowhere", 0, wa + i);
+				}
+			wl--, wa += 8;
 		}
-		if (v->ar_rv && ++ai == 8)
-			ai = 0, aq.pop_front();
+		bool nd = P(u_hw__DOT__u_acc__DOT__need) && !P(u_hw__DOT__u_acc__DOT__got);
+		clk_need += nd;
+		n_need += nd && !need_was;
+		need_was = nd;
 		if (P(e_v) && P(u_mem__DOT__e_dram))
 			dut_wr.push_back(P(e_sta));
 		if (on_dma && (P(w_io) && P(w_ioa) == 0xCB))
@@ -238,7 +267,7 @@ struct dsp_dut
 		}
 		t.tick();
 	}
-	bool dma_was = false, hold_mm = false, io_late = false, fin = false;
+	bool dma_was = false, io_late = false, fin = false;
 	u64 xt_n = 0;
 	bool empty()
 	{
@@ -246,7 +275,7 @@ struct dsp_dut
 	}
 	bool dma()
 	{
-		return P(u_hw__DOT__ms) != 0;
+		return P(u_hw__DOT__u_dma__DOT__s) != 0 && !P(u_hw__DOT__u_dma__DOT__ar) != 0;
 	}
 	void hlt(bool h)
 	{
@@ -377,7 +406,7 @@ struct dsp_dut
 		ACC(cv) = 0;
 		ACC(rdy) = s.acc_ready != 0;
 		ACC(stop) = s.acc_stop != 0;
-		ACC(v0) = ACC(v1) = 0;
+		ACC(u_c__DOT__qv) = 0;
 		for (u32 i = 0; i < 256; i++)
 			P(u_hw__DOT__u_sh__DOT__mem)[i] = i == 0xFD ? (u16)CPU_DSP.dmb : s.ifx[i];
 		P(u_hw__DOT__cm) = CPU_DSP.cmb;

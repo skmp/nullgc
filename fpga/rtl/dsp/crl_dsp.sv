@@ -4,7 +4,11 @@
 // instruction a clock when nothing has to wait. The two ROMs are empty: ld_* fills them.
 module crl_dsp
   import crl_dsp_pkg::*;
-(
+#(
+  parameter int          SETS = 32,                 // of the accelerator's cache, 64 bytes each
+  parameter logic [31:0] GUEST_TOP = 32'h35800000,  // the end of guest RAM in DDR3 (docs/fpga/COMMANDS.md 3.3)
+  parameter logic [31:0] ARAM_BASE = 32'h33000000   // ARAM's 16 MB, in their order
+) (
   input  logic        clk,
   input  logic        rst,
   // CPU side registers (crl_dsp_io)
@@ -19,27 +23,21 @@ module crl_dsp
   input  logic        ld_c,
   input  logic [11:0] ld_a,
   input  logic [15:0] ld_d,
-  // main memory
-  output logic        mm_v,
-  input  logic        mm_rdy,
-  output logic        mm_we,
-  output logic [25:2] mm_a,
-  output logic [3:0]  mm_n,
-  output logic        mm_wv,
-  input  logic        mm_wrdy,
-  output logic [31:0] mm_wd,
-  input  logic        mm_rv,
-  output logic        mm_rrdy,
-  input  logic [31:0] mm_rd,
-  // aram
-  input  logic        ar_inv,
-  output logic        ar_v,
-  input  logic        ar_rdy,
-  output logic        ar_we,
-  output logic [22:0] ar_a,
-  output logic [15:0] ar_d,
-  input  logic        ar_rv,
-  input  logic [31:0] ar_q
+  // aram lines that the CPU side wrote: iv_n from iv_a, 0 all. held till iv_rdy
+  input  logic        iv,
+  output logic        iv_rdy,
+  input  logic [18:0] iv_a,
+  input  logic [7:0]  iv_n,
+  // memory: guest RAM and ARAM, an F2SDRAM port of 64 bits (Avalon-MM, bursts of mem_n)
+  output logic [31:3] mem_a,
+  output logic [7:0]  mem_n,
+  output logic        mem_rd,
+  output logic        mem_wr,
+  output logic [63:0] mem_wd,
+  output logic [7:0]  mem_be,
+  input  logic        mem_wait,
+  input  logic        mem_rv,
+  input  logic [63:0] mem_q
 );
   logic        c_rst, c_run, c_halt;
   logic [15:0] c_boot;
@@ -87,14 +85,15 @@ module crl_dsp
   // write too, it can raise an exception. behind a write that starts something (YN2, DSBL, ACDRAW) the next access waits
   logic        a_io0, a_io1, a_ios, a_ior, a_iow, a_raw, r_ior, r_ios, r_sp, r_raw, e_ios, e_sp, e_raw, w_io, w_sp, w_raw, io_go, io_ok /*verilator public_flat_rd*/, io_bz;
   logic [7:0]  a_ioa, r_ioa, w_ioa;
-  logic        io_q, samp_ok, r_smp;
+  logic        io_q, samp_ok, r_smp, m_busy, dp_v, a_dma;
+  logic [7:0]  dp_a, dp_n;
   logic [15:0] io_d /*verilator public_flat_rd*/, io_dq, samp;
   assign io_ok = io_q || samp_ok;
   assign io_d  = r_smp ? samp : io_dq;
   assign a_ior  = a_v && (a_io0 || a_io1);
   assign a_iow  = a_v && a_u.st && a_ios;
   assign a_raw  = a_iow && sa[3:0] == 4'h3;  // no other one with a 3 is worth the time to tell them apart
-  assign a_hold = (a_ior && ((r_v && r_ios) || e_ios || w_io || io_bz || (a_u.ld1 && ((r_v && r_u.st) || (e_v && e_u.st))))) || (a_iow && ((r_v && r_sp) || e_sp || w_sp || io_bz));
+  assign a_hold = (a_v && a_dma) || (a_iow && sa[3:0] == 4'hB && m_busy) || (a_ior && ((r_v && r_ios) || e_ios || w_io || io_bz || (a_u.ld1 && ((r_v && r_u.st) || (e_v && e_u.st))))) || (a_iow && ((r_v && r_sp) || e_sp || w_sp || io_bz));
   assign a_blk  = a_ior || a_raw || (r_v && r_ior) || r_raw || e_raw || w_raw;
   assign r_hold = r_v && ((r_ior && !io_ok) || (r_u.ilr && !il_ok));
   assign a_go   = a_v && !a_hold;
@@ -155,15 +154,15 @@ module crl_dsp
     end
   end
 
-  crl_dsp_mem u_mem (.clk, .ld0(a_u.ld0), .ld1(a_u.ld1), .lsw(a_u.lsw), .ssw(a_u.ssw), .ea0, .ea3, .ea0_io, .ea3_io, .r_hold, .m1, .m2, .io(io_d),
+  crl_dsp_mem u_mem (.clk, .ld0(a_u.ld0), .ld1(a_u.ld1), .lsw(a_u.lsw), .ssw(a_u.ssw), .st(a_u.st), .dp_v, .dp_a, .dp_n, .a_dma, .ea0, .ea3, .ea0_io, .ea3_io, .r_hold, .m1, .m2, .io(io_d),
     .a_io0, .a_io1, .a_ios, .sa, .a_ioa, .r_ioa, .r_sta, .r_st(r_v && r_u.st), .e_st(e_v && e_u.st), .e_sta, .w, .wq,
     .dm_v(dm_v && !dm_i), .dm_rdy(dm_rdyd), .dm_we, .dm_a, .dm_d, .dm_q(dm_qd), .cf_we(ld_we && ld_c), .cf_a(ld_a[10:0]), .cf_d(ld_d));
   assign dm_rdy = dm_i || dm_rdyd;
 
   crl_dsp_alu u_alu (.clk, .rst(c_rst), .r_go, .r(r_u), .r_a, .m1, .m2, .e_v, .e(e_u), .w, .wq, .rn, .sr_we, .sr_d, .sr, .p_sel, .p_q);
 
-  crl_dsp_io u_hw (.clk, .rst, .h_we, .h_re, .h_a, .h_d, .h_q, .h_irq, .c_rst, .c_boot, .c_run, .c_halt, .ie(sr[9]), .x_set,
-    .rd_go(io_go), .rd_n(a_ioa), .rd_a(r_ioa), .rd_ok(io_q), .rd_d(io_dq), .samp_ok, .samp, .w_v(w_io), .w_a(w_ioa), .w_d(wq), .busy(io_bz), .dm_v, .dm_rdy, .dm_we,
-    .dm_i, .dm_a, .dm_d, .dm_q(dm_iq ? dm_qi : dm_qd), .mm_v, .mm_rdy, .mm_we, .mm_a, .mm_n, .mm_wv, .mm_wrdy, .mm_wd, .mm_rv,
-    .mm_rrdy, .mm_rd, .ar_inv, .ar_v, .ar_rdy, .ar_we, .ar_a, .ar_d, .ar_rv, .ar_q);
+  crl_dsp_io #(.SETS(SETS), .GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_hw (.clk, .rst, .h_we, .h_re, .h_a, .h_d, .h_q, .h_irq, .c_rst, .c_boot, .c_run, .c_halt, .ie(sr[9]), .x_set,
+    .rd_go(io_go), .rd_n(a_ioa), .rd_a(r_ioa), .rd_ok(io_q), .rd_d(io_dq), .samp_ok, .samp, .w_v(w_io), .w_a(w_ioa), .w_d(wq), .busy(io_bz), .m_busy, .dp_v, .dp_a, .dp_n, .dm_v, .dm_rdy, .dm_we,
+    .dm_i, .dm_a, .dm_d, .dm_q(dm_iq ? dm_qi : dm_qd), .iv, .iv_rdy, .iv_a, .iv_n, .mem_a, .mem_n, .mem_rd, .mem_wr,
+    .mem_wd, .mem_be, .mem_wait, .mem_rv, .mem_q);
 endmodule

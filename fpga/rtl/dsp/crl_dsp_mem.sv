@@ -2,13 +2,15 @@
 // and the coefficient ROM, 2 banks of 1K. Two loads in the same 1K are one, at the first's address (docs/hw/DSP.md). A
 // reads: the data is there in R. The store writes in E; loads that read in the clocks before that are forwarded: from w
 // (the store is in E while the load is in R) or from wq (it was a clock before). DMA goes through the stores' port when
-// there is no store in its bank.
+// there is no store in its bank; what it hasn't moved yet can't be touched (programs run behind a DMA, at the original's
+// speed: 32 bits a clock).
 module crl_dsp_mem (
   input  logic        clk,
   input  logic        ld0,
   input  logic        ld1,
   input  logic        lsw,
   input  logic        ssw,
+  input  logic        st,
   input  logic [15:0] ea0,
   input  logic [15:0] ea3,
   input  logic        ea0_io,  // they are of a hardware register
@@ -30,6 +32,12 @@ module crl_dsp_mem (
   input  logic [15:0] e_sta,
   input  logic [15:0] w,
   input  logic [15:0] wq,
+  // a dma that isn't over: 32 bytes of DRAM each, from dp_a on, dp_n + 1 of them, its own still to come. a_dma: A's
+  // instruction touches one
+  input  logic        dp_v,
+  input  logic [7:0]  dp_a,
+  input  logic [7:0]  dp_n,
+  output logic        a_dma,
   // dma: a word pair, dm_q a clock after a read
   input  logic        dm_v,
   output logic        dm_rdy,
@@ -51,6 +59,14 @@ module crl_dsp_mem (
   assign a_ios = ssw ? ea3_io : ea0_io;
 
   assign a_ioa = a_io0 ? l0[7:0] : ea3[7:0];
+
+  logic       u0, u3;
+  logic [7:0] o0, o3;
+  assign o0    = ea0[11:4] - dp_a;
+  assign o3    = ea3[11:4] - dp_a;
+  assign u0    = (ld0 && !lsw) || (st && !ssw);
+  assign u3    = ld1 || (ld0 && lsw) || (st && ssw);
+  assign a_dma = dp_v && ((u0 && ea0[15:12] == 4'd0 && o0 <= dp_n) || (u3 && ea3[15:12] == 4'd0 && o3 <= dp_n));
 
   // stores
   logic e_dram /*verilator public_flat_rd*/;
