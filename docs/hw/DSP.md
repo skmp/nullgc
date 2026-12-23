@@ -127,7 +127,16 @@ The CPU sets CSR bit 0 (reset), then clears HALT.
 
 ## The ROMs
 
-Neither ROM is in the tree. `--dsp-rom` and `--dsp-coef` take images from outside. Without them a call into the ROM is logged once per address and returns, which leaves out what the routine does, and table reads give 0.
+Neither ROM is in the tree. `--dsp-rom` and `--dsp-coef` take images from outside. Without them a call into the ROM is logged once per address and returns, which leaves out what the routine does, and table reads give 0. With `--dsp-rom` the ROM's own boot loader runs in place of `rom_boot()`.
+
+The images are big endian words, all of each ROM. A **Wii's** have (M, read twice):
+
+| | bytes | CRC32 |
+|---|---|---|
+| `--dsp-rom` | 8192 | 47DAAA65 |
+| `--dsp-coef` | 4096 | D2777C90 |
+
+Whether a GameCube's are the same is not verified.
 
 The free replacement images that come with Dolphin work with both options too. Nothing of either is bundled here.
 
@@ -140,29 +149,31 @@ The core runs on the emulation thread from a scheduler event, 128 DSP cycles at 
 - Exception 7 on a Wii with sr bits 8 and 12 set (`dsp_prog.py int`, the programs are there), and all of it on a GameCube.
 - DMA and accelerator speed, address masks and ARAM writes on a GameCube. A Wii has 14 bits in ACxAH and 13 in DSMAH where the documents give 11 and 10.
 - The multiplier's split of m1 and m2.
+- The two ROMs of a GameCube against the checksums above.
 - Whether FORMAT's scale is latched on a GameCube too.
 
 ## Numbers for an FPGA core
 
-60 seconds of guest time per game from power on, inputs through the first menus, `--dsp-stats`. Idle is the part of the DSP cycles spent in loops the core recognises as idle. The two rates count executed instructions, with and without the ones of idle loops that were run rather than skipped. DMA in is from main memory. These runs had no ROM images.
+60 seconds of guest time per game from power on, inputs through the first menus, `--dsp-stats`. Idle is the part of the DSP cycles spent in loops the core recognises as idle. The two rates count executed instructions, with and without the ones of idle loops that were run rather than skipped. DMA in is from main memory. The four games marked ROM ran with both ROM images. A buffer is one AI DMA buffer: its length is the deadline of the audio frame, and the load is work plus DMA waits against it.
 
-| game | M instr/s | idle | busy M/s | IRAM words loaded / run | DMA in KB/s | DMA out KB/s | ARAM KB/s |
-|---|---|---|---|---|---|---|---|
-| Animal Crossing | 4.00 | 95.95% | 2.49 | 3328 / 1189 | 9840.3 | 138.9 | 1.8 |
-| Super Mario Sunshine | 17.21 | 76.81% | 16.62 | 3696 / 1724 | 2061.6 | 1464.7 | 207.0 |
-| Crazy Taxi | 9.55 | 86.33% | 8.97 | 3312 / 786 | 4313.9 | 2713.8 | 34.5 |
-| Burnout 2 | 8.07 | 88.29% | 7.38 | 3984 / 990 | 4828.9 | 3252.8 | 53.9 |
-| Crash Bandicoot | 5.61 | 91.49% | 5.04 | 3312 / 783 | 4313.9 | 2713.8 | 0.8 |
-| Rayman 3 | 5.94 | 90.96% | 5.32 | 3984 / 532 | 4365.0 | 2819.3 | 0.0 |
+| game | M instr/s | idle | busy M/s | IRAM words loaded / run | DMA in KB/s | DMA out KB/s | ARAM KB/s | buffer ms | average load | busiest: instructions | cycles + DMA waits | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Animal Crossing | 4.00 | 95.95% | 2.49 | 3328 / 1189 | 9840.3 | 138.9 | 1.8 | 17.5 | 7.1% | 82113 | 100744 + 44410 | 10.2% |
+| Super Mario Sunshine | 15.96 | 78.51% | 15.41 | 3696 / 1724 | 1901.0 | 1353.3 | 184.6 | 17.5 | 22.5% | 657104 | 744159 + 33075 | 54.8% |
+| Crazy Taxi (ROM) | 10.98 | 84.59% | 10.40 | 3312 / 786 | 4313.9 | 2713.8 | 34.5 | 5.0 | 16.6% | 62091 | 72909 + 4630 | 19.1% |
+| Burnout 2 (ROM) | 17.27 | 76.52% | 16.58 | 3984 / 1027 | 4828.6 | 3252.6 | 481.2 | 5.0 | 25.2% | 358305 | 381102 + 5685 | 95.5% |
+| Crash Bandicoot (ROM) | 5.61 | 91.49% | 5.04 | 3312 / 783 | 4313.9 | 2713.8 | 0.5 | 5.0 | 9.6% | 30307 | 39810 + 4585 | 11.0% |
+| Rayman 3 (ROM) | 5.94 | 90.96% | 5.32 | 3984 / 532 | 4365.0 | 2819.3 | 0.0 | 5.0 | 10.7% | 27564 | 37963 + 5180 | 10.7% |
 
-- Peak rate is one instruction a cycle at 81 MHz. The average need is far below, but audio frames are bursts: the budget is 81 MHz or a proof that a slower core meets every frame.
+- **Burnout 2 decides the clock.** In its demo race about 31 looping 16 bit voices and one ADPCM voice play, and the 5 ms buffers of the last 5 seconds take 92% of the cycles there are at 81 MHz on average, 95.5% at most. With the original's cycle counts that is 77.4 MHz at least. A slower clock needs fewer cycles an instruction, or misses the deadline in this scene (A: nothing here shows how the game would react). The other games stay below 55%.
+- These are the first minutes of six games. Races or levels with more voices were not measured.
 - Instructions seen in the six games: `abs` `add` `addarn` `addax` `addaxl` `addi` `addis` `addp` `addpaxz` `addr` `andcf` `andf` `andi` `andr` `asl` `asr` `asr16` `asrnrx` `bloop` `bloopi` `call` `callr` `clr` `clr15` `clrp` `cmp` `cmpaxh` `cmpi` `cmpis` `dar` `dec` `decm` `halt` `iar` `if` `ilrr` `ilrri` `inc` `incm` `j` `jr` `loop` `loopi` `lr` `lri` `lris` `lrr` `lrrd` `lrri` `lrrn` `lrs` `lsl` `lsl16` `lsr` `lsr16` `lsrn` `lsrnr` `lsrnrx` `m0` `m2` `madd` `maddc` `movax` `movp` `movpz` `movr` `mrr` `mul` `mulac` `mulc` `mulcac` `mulcmv` `mulmv` `mulmvz` `mulx` `mulxac` `mulxmv` `neg` `nop` `not` `nx` `ori` `orr` `ret` `rti` `sbclr` `sbset` `set15` `set16` `set40` `si` `sr` `srr` `srrd` `srri` `srs` `sub` `subax` `subr` `tst` `tstaxh` `xori`.
 - Parallel halves seen: `'l` `'ld` `'ldax` `'ln` `'ls` `'lsnm` `'mv` `'s` `'sl` `'slnm`.
 
 ## Sketch of an RTL core
 
 - **Pipeline**: fetch, decode and register read, execute with memory, write back. The cycle rules above (a word a cycle, 2 for flow, 3 for a jump not taken) suggest a short pipeline like this. A Cyclone V needs care for 81 MHz: a 40 bit add behind a 16 x 16 multiply in one cycle is the critical path. The hardware avoids it by keeping the product as sum and carry, and so should the core.
-- **Memories**: IRAM 8 KB and DRAM 8 KB in block RAM, about 7 M10K each. Two reads or a read and a write of DRAM a cycle fit a true dual port RAM, the bank rule means one port is enough for `'ld` in one bank. If ROM images are allowed, 8 KB + 4 KB more.
+- **Memories**: IRAM 8 KB and DRAM 8 KB in block RAM, about 7 M10K each. Two reads or a read and a write of DRAM a cycle fit a true dual port RAM, the bank rule means one port is enough for `'ld` in one bank. The ROMs' 8 KB + 4 KB more, loaded from the user's files.
 - **Arithmetic**: one DSP block for the multiplier, a 40 bit adder with a third input for the product's carries, a 40 bit barrel shifter.
 - **Address units**: two circular steps a cycle, each two adders and a compare.
 - **Accelerator**: a decoder of its own with one multiplier used three times, there are 4 cycles a sample. It needs a small ARAM cache: ARAM would live in DDR3, and a burst per 32 bytes per voice covers the measured rates easily. The latency is what matters: a prefetch line per stream position, or stalling the DSP on a miss.
