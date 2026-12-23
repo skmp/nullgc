@@ -37,6 +37,9 @@ static u64 rs64(const gisa::regset& r)
 //live after the G block b : everything if it may leave the region , else its in region succs' live ins
 static u64 gd_out(const nfn& f, u32 b, const u64* lin)
 {
+	//(b . : as gd_regs)
+	if (f.b[b].succ[0] == b && f.b[b].succ[1] == NIR_NOBLK)
+		return ~0ull;
 	const irb& x = f.b[b];
 	bool ex = (x.fl & BF_OUT) || (!x.tpc && !x.fpc) || (x.tpc && x.succ[0] == NIR_NOBLK) || (x.fpc && x.succ[1] == NIR_NOBLK);
 	if (ex)
