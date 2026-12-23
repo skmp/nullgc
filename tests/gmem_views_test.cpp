@@ -25,7 +25,10 @@ static int fails;
 #ifdef __linux__
 static_assert(sizeof(mem_wc_range) == 16 && offsetof(mem_wc_range, len) == 8 && offsetof(mem_wc_range, op) == 12, "mem_wc_range");
 static_assert(sizeof(mem_wc_batch) == 16 && offsetof(mem_wc_batch, n) == 8 && offsetof(mem_wc_batch, done) == 12, "mem_wc_batch");
+//(powerpc , mips and sparc number the directions another way , the module is the de10's)
+#if defined(__arm__) || defined(__aarch64__) || defined(__i386__) || defined(__x86_64__)
 static_assert(MEM_WC_IOC_ABI == 0x80045740u && MEM_WC_IOC_MAINT == 0xC0105741u, "the ioctl numbers");
+#endif
 static_assert(MEM_WC_ABI == 1 && MEM_WC_CLEAN == GMEM_CM_CLEAN && MEM_WC_INV == GMEM_CM_INV && MEM_WC_FLUSH == GMEM_CM_FLUSH, "ops");
 #endif
 
