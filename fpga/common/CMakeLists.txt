@@ -72,7 +72,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND (CMAKE_SYSTEM_PROCESSOR MATCHES "^ar
 	add_test(NAME gold_unit_sha COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden > /dev/null && $4 -E sha256sum \"$3\"" sh
 		$<TARGET_FILE:ngc_unit> "${gv_emu}" ${CMAKE_CURRENT_BINARY_DIR}/gold_unit_sha.ngv ${CMAKE_COMMAND})
 	set_tests_properties(gold_unit_sha PROPERTIES LABELS "unit;fpga" TIMEOUT 300
-		PASS_REGULAR_EXPRESSION "^5a8c2f8b1a4eda0bc508c95d1f947ff6e7efc36c335ff01535216648bb2f9855 ")
+		PASS_REGULAR_EXPRESSION "^e814e77bc4560e0781916fe22f2f5aa86dfb8f01104c4ced137203b96020b42e ")
 endif()
 
 #the clipper backend (gx/clipper/ , --gx-backend clipper) w/o a core : its tape (--clipper-io tape:) has the recorder's

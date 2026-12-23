@@ -9,7 +9,7 @@
 //   state port   one broadcast from the cp; bp_h, st_isp, st_wmask to the units that take them
 //   memory       mem's masters: 0 the VI (vi_*), 1 the tile engine (inside mem), 2 tex_l1, 3 the cp, 4 the copy
 module crl_core #(
-  parameter int LANES  = 2,                 // tev
+  parameter int LANES  = 4,                 // tev
   parameter int DIV    = 2,                 // tsp_att
   parameter int PIPES  = 2,                 // tex_addr , tex_l1 , tex_filt
   parameter int CPX    = 1,                 // copy PX (2: the plan's rate , an owner decision)
@@ -108,7 +108,7 @@ module crl_core #(
   logic          tl_we;
   logic [11:0]   tl_a;
   logic [15:0]   tl_d;
-  logic          front_idle, pipe_idle;
+  logic          front_idle, pipe_idle /*verilator public_flat_rd*/;
   // memory masters
   logic [4:0]          m_rd /*verilator public_flat_rd*/, m_wait /*verilator public_flat_rd*/;
   logic [4:0]          m_wr /*verilator public_flat_rd*/;
@@ -144,7 +144,7 @@ module crl_core #(
   logic [2:0]    rb_bx;
   logic [7:0]    rb_m;
   logic [191:0]  rb_z;
-  logic          ir_idle, ih_idle;
+  logic          ir_idle /*verilator public_flat_rd*/, ih_idle /*verilator public_flat_rd*/;
 
   crl_isp_raster #(.PR_LAT(2), .TYW(TYW)) u_isp_raster (
     .clk, .rst(r_isp), .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush, .pr_re(pra_re),
@@ -181,13 +181,13 @@ module crl_core #(
   logic [95:0]   q_z;
   logic [143:0]  q_zf;
   logic [255:0]  q_clr;
-  logic          c_v, c_rdy, c_last;
+  logic          c_v /*verilator public_flat_rd*/, c_rdy /*verilator public_flat_rd*/, c_last;
   logic [199:0]  c_tc;
   logic [2:0]    c_idx;
   logic [5:0]    c_prim;
   logic [1:0]    c_slot;
   logic [3:0]    c_sm;
-  logic          ta_idle;
+  logic          ta_idle /*verilator public_flat_rd*/;
 
   crl_tsp_att #(.DIV(DIV), .PR_LAT(2), .TYW(TYW)) u_tsp_att (
     .clk, .rst(r_att), .sp_v, .sp_rdy, .sp_prim, .sp_r, .sp_mask, .sp_pez, .sp_lastb, .sp_eot, .sp_lastp, .sp_fm,

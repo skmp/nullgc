@@ -180,6 +180,10 @@ static void run()
 	xfb_clear(528);
 	rect(10, 10, 200, 150, 0.5f * 0xFFFFFF);
 	rect(30, 20, 220, 160, 0.4f * 0xFFFFFF);
+	//a texture stage , no texcoord : the record gets one
+	bp(BP_GENMODE, S.bp[BP_GENMODE] & ~15u);
+	rect(40, 30, 90, 80, 0.3f * 0xFFFFFF);
+	bp(BP_GENMODE, S.bp[BP_GENMODE] | 1);
 	bp(BP_TLUT_ADDR, PAL >> 5);
 	op(BP_TLUT_LOAD, 0 | 16 << 10);
 	map(TF_CI8, 16, 16, CI, false, 0x80000);

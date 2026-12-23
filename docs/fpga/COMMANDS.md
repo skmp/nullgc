@@ -337,6 +337,11 @@ wraps to 25 bits and does not saturate. Golden files with these rules are GV_VER
 
 All values are exactly the fields `gx_prim_setup()` produced. The ARM packs; it does not change any value.
 
+**A state with texture requests needs a coordinate** (records, VERSION 1; compact prims: 5.4.1). The core starts a quad's requests
+with the quad's last coordinate. A prim with ntex 0 whose state has a TEV stage with a texture (or an indirect stage) would stop the
+core for good: no request is made and the TEV waits for the texels. The ARM gives such a record one coordinate with GX_PF_TC0 (18
+words of 0), which reads as 0 like the missing one.
+
 #### 5.4.1 Compact primitive (VERSION 2)
 
 The core sets the triangle up itself (`fpga/rtl/su`, SETUP.md), with the bits of `gx_prim_setup()`. The prim arena has 16-byte prims

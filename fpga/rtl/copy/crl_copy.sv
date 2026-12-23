@@ -265,7 +265,7 @@ module crl_copy
   // ---- the parts
   logic        dq_v, dq_pop, lr_v, lr_pop;
   logic [15:0] dq_d;
-  logic [33:0] lr_d;
+  logic [34:0] lr_d;
   logic [7:0]  rf_lseq, w_dseq, w_tile;
   logic [1:0][95:0] sets;
   logic [2:0][5:0]  rf_a;
