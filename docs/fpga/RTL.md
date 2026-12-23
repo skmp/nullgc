@@ -625,6 +625,9 @@ Texture requests and addresses: the fetch plan, the quad's LOD, filter and level
   while one drains: 9 clocks a step back to back, 11.3 on average in the bench; a stage whose coordinate is its
   `tc` and an indirect fetch w/o a scale a clock for all 4 pixels. The level builder rebuilds a dirty map in the
   background (11 clocks a map, 14 a level), the map a request waits for first.
+  Tags in flight (`tg_n`) are counted a clock late, from registers: the limit is `TAGS` - 1, compared with < (the
+  late take can step the count over it), and `idle` includes the late take. The plan makes a request every other
+  clock at most and the stages hold 12, so 16 tags are never used up; the bench has a build with `TAGS` 6.
 - **Tests:** random maps from random TEX words (as `mdl_fuzz`'s texture rounds: every format, sizes including
   non-2^n, wraps, filters, mips, LOD bias, min > max, levels outside RAM, TMEM maps) and random quads of
   coordinates over a wide range of LODs; every tap (line address, second line, n, bx, by, weights, level) and the
@@ -2058,8 +2061,10 @@ The `LANES` 4 fit (one seed) is 1,934 ALMs over the row before it, all of it crl
 M10K. The TEV has 0.504 ns left; the miss is one path outside it, tex_l1's round credits to its `t_rdy`
 (`crl_tex_l1_tag`'s `t2_nh`, `crt`, `w_last`) through tex_addr's enable and `rq_take` into its count of tags in flight
 (`tg_n`: bits 3, 1 and 4 fail, by 0.181, 0.115 and 0.007 ns at slow 100 C). tex_filt's TLUT misses by 0.017 and
-copy_fq's count by 0.046 (slow 0 C). Not changed here. For `tg_n` (not tried): count the tags taken and gone a
-clock late, from registers, w/ the limit one lower and the late take in `idle`; the other two are placement margin.
+copy_fq's count by 0.046 (slow 0 C). Changed since, not fitted yet: `tg_n` counts from registers, a clock late (6.4;
+the next path from tex_l1 into tex_addr had 0.960 ns left in this fit); tex_filt takes `guest_fwd` with the word at
+S0 (it went from the cp's register through the decode to the TLUT's address); the copy's load record has the strip's
+x - 2, one adder less before the read FIFO's pop. The last two change no clock.
 At 140 MHz it is 3.04 ns short at the slowest corner (2.74 before).
 
 ## 10. What comes from polly2-rtl
