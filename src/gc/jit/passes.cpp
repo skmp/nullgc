@@ -674,6 +674,92 @@ static void dce_run(nfn& f, const jit_profile& p)
 	nir_count_uses(f);
 }
 
+//---- P_join ----
+static void join_run(nfn& f, const jit_profile& p)
+{
+	static u16 to[NIR_MAXB], opred[NIR_MAXB * NIR_MAXPRED];
+	static u32 oofs[NIR_MAXB];
+	static u16 onp[NIR_MAXB], into[NIR_MAXB], osuc[NIR_MAXB][2];
+	cfg_build(f);
+	if (f.oflow || f.npred > NIR_MAXB * NIR_MAXPRED)
+		return;
+	u32 nb = f.nb, n = 0;
+	for (u32 b = 0; b < nb; b++)
+	{
+		to[b] = NIR_NOBLK;
+		into[b] = (u16)b;
+	}
+	for (u32 r = 0; r < f.nrpo; r++)
+	{
+		u32 b = f.rpo[r], t = f.b[b].succ[0];
+		if (t == NIR_NOBLK || f.b[b].succ[1] != NIR_NOBLK || t == b || f.b[t].npred != 1 || (!b && !(f.b[0].fl & BF_GHEAD)))
+			continue;
+		if (f.n[f.seq[blk_lim(f, b) - 1]].op != OP_br || f.n[f.seq[blk_beg(f, t)]].op == OP_phi)
+			continue;
+		to[b] = (u16)t;
+		into[t] = into[b];//(rpo : b has its own already)
+		n++;
+	}
+	if (!n)
+		return;
+	pass_st.joins += n;
+	for (u32 i = 0; i < f.npred; i++)
+		opred[i] = into[f.pred[i]];
+	for (u32 b = 0; b < nb; b++)
+	{
+		oofs[b] = f.b[b].pred_ofs;
+		onp[b] = (u16)f.b[b].npred;
+		osuc[b][0] = f.b[b].succ[0];
+		osuc[b][1] = f.b[b].succ[1];
+	}
+	nb_begin(f);
+	for (u32 b = 0; b < nb && !f.oflow; b++)
+	{
+		nb_at(f, (u16)b);
+		if (into[b] != b)
+		{
+			//nothing leads here any more
+			nb_add(f, OP_br, T_NONE, mk_blk(b), 0, 0, 0, NIR_NOGI);
+			continue;
+		}
+		for (u32 t = b; t != NIR_NOBLK; t = to[t])
+			for (u32 i = blk_beg(f, t), e = blk_lim(f, t) - (to[t] != NIR_NOBLK); i < e; i++)
+				nb_keep(f, f.seq[i]);
+	}
+	nb_end(f);
+	for (u32 b = 0; b < nb; b++)
+		if (into[b] == b)
+		{
+			u32 t = b;
+			while (to[t] != NIR_NOBLK)
+				t = to[t];
+			f.b[b].succ[0] = osuc[t][0];
+			f.b[b].succ[1] = osuc[t][1];
+		}
+	for (u32 b = 0; b < nb; b++)
+		if (into[b] != b)
+		{
+			f.b[b].succ[0] = (u16)b;
+			f.b[b].succ[1] = NIR_NOBLK;
+		}
+	//the phis' operands in the new pred order
+	cfg_build(f);
+	for (u32 b = 0; b < nb && !f.oflow; b++)
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && f.n[f.seq[i]].op == OP_phi; i++)
+		{
+			irn& x = f.n[f.seq[i]];
+			u32 l = pool_idx(x.a[0]), np = f.b[b].npred;
+			static opnd nv[NIR_MAXPRED];
+			if (okind(x.a[0]) != K_POOL || list_len(f, l) != onp[b] || np != onp[b])
+				continue;
+			for (u32 j = 0; j < np; j++)
+				for (u32 q = 0; q < np; q++)
+					if (opred[oofs[b] + q] == f.pred[f.b[b].pred_ofs + j])
+						nv[j] = list_at(f, l, q);
+			x.a[0] = mk_pool(nir_list(f, nv, np));
+		}
+}
+
 //---- P_ossa ----
 //slots holding a value at a block head : tracked for the guest slots of the first OS_VB blocks
 #define OS_VB 128
@@ -1140,4 +1226,5 @@ static void ossa_run(nfn& f, const jit_profile& p)
 const jit_pass P_gdead = { "gdead", gdead_run, P_GIR, P_DEADF, 0 };
 const jit_pass P_ctrack = { "ctrack", ctrack_run, P_MIR, 0, P_USES | P_CFG };
 const jit_pass P_dce = { "dce", dce_run, P_MIR, P_USES, P_CFG };
+const jit_pass P_join = { "join", join_run, P_MIR | P_SSA, 0, P_USES | P_CFG };
 const jit_pass P_ossa = { "ossa", ossa_run, P_MIR | P_SSA, 0, P_SSA | P_USES | P_CFG };

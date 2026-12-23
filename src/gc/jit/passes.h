@@ -25,6 +25,10 @@
 #include "pass.h"
 
 extern const jit_pass P_ossa;
+//a block only one other leads to , w/ nothing else to go to : part of that one (long straight code is cut at GISA_BLK_CAP ,
+//a leaf call , its return) . its gblk stays where it was : the tail of an event leaves for good , so values and pointers
+//may live across it . not into the preheader
+extern const jit_pass P_join;
 //cse.cpp : block local , pure ops and ram loads (A32)
 extern const jit_pass P_cse;
 struct cse_stats
@@ -45,6 +49,7 @@ struct pass_stats
 	u32 gdead_rc, gdead_ca, gdead_ov;//NF_NO* set
 	u32 folded, copies, cbr, seeds, guards;//ctrack
 	u32 dce;//nodes dropped
+	u32 joins;//blocks joined
 	u32 names;//ossa synthetic names
 	u32 sunk;//compares moved to the way out that reads them
 };

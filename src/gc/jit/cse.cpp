@@ -293,7 +293,8 @@ static void cse_run(nfn& f, const jit_profile& p)
 					m.v = st ? n.a[1] : mk_val(id, 0);
 				}
 			}
-			else if (cs_barrier(n.op) || (o.fl & OF_MEMW))
+			//(an event at a joined block's head leaves for good)
+			else if (n.op != OP_gblk && (cs_barrier(n.op) || (o.fl & OF_MEMW)))
 			{
 				if (n.op != OP_gp_w8 && n.op != OP_gp_w16 && n.op != OP_gp_w32)
 					C.nm = 0;

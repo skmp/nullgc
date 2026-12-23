@@ -123,6 +123,20 @@ static bool e_opt(ectx& E, u32 id)
 	nfn& f = *E.f;
 	const irn& n = f.n[id];
 	cbuf& c = *E.c;
+	if (n.op == OP_a32_hptr && okind(n.a[0]) == K_IMM)
+	{
+		//a constant pa , a multiple of 1 kb
+		u32 r = dreg(f, id), pa = (u32)imm_val(n.a[0]), p = A32_BASE;
+		for (u32 m = 0x3FC00; m <= 0x1FC0000; m = m == 0x3FC00 ? 0x1FC0000 : ~0u)
+			if (pa & m)
+			{
+				a_sub(c, r, p, a_imm(pa & m));
+				p = r;
+			}
+		if (p == A32_BASE)
+			a_mov(c, r, a_reg(A32_BASE));
+		return !(pa & ~0x1FFFC00u);
+	}
 	for (u32 k = 0; k < kOps[n.op].na; k++)
 		if (okind(n.a[k]) != K_VAL)
 			return false;

@@ -33,7 +33,7 @@ static void a32_stats_print()
 }
 const jit_target kJitA32 = { "a32", &kA32, &kJitA32Prof, a32_emit, a32_stats_print };
 //tier 2 : regions (irint_full's shape) w/ registers across the blocks (pins.h)
-static const jit_pass* const pipe_a32r[] = { &P_gdead, &P_lift, &P_ctrack, &P_cse, &P_dce, &P_ossa, &P_a32_legal, &P_a32_sel, &P_a32_mem, &P_pins, &P_ra, &P_a32_peep };
+static const jit_pass* const pipe_a32r[] = { &P_gdead, &P_lift, &P_ctrack, &P_join, &P_cse, &P_dce, &P_ossa, &P_a32_legal, &P_a32_sel, &P_a32_mem, &P_pins, &P_ra, &P_a32_peep };
 const jit_profile kJitA32RgnProf = { "jit_a32_rgn", 255, 24, true, true, false, false, 2, pipe_a32r, (u8)(sizeof(pipe_a32r) / sizeof(pipe_a32r[0])), true, true };
 const jit_target kJitA32Rgn = { "a32", &kA32, &kJitA32RgnProf, a32_emit, a32_stats_print };
 
