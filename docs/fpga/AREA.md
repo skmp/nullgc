@@ -15,7 +15,7 @@ done rule's 8 LUT levels or under its 80 MHz (RTL.md 6, item 3), else ok.
 | tex_addr | 1 | 3309 / 2800 | 30 / 30 | 0 / 0 | 3164 | 9.0 | 61.9 | over (alm) , slow (levels fmax) | texture : fetch plan , indirect chain , lod , level , wrap , texel lines |
 | tex_l1 | 1 | 3551 / 2600 | 48 / 52 | 0 / 0 | 2873 | 10.0 | 41.5 | over (alm) , slow (levels fmax) | texture : 32 KB 2-way l1 , 8 banks , miss queue , ddr3 reads |
 | tex_filt | 1 | 3914 / 3400 | 32 / 34 | 0 / 0 | 3565 | 8.0 | 87.8 | over (alm) | texture : decode , tlut , bilinear , trilinear |
-| tev | 1 | 5616 / 3100 | 20 / 18 | 0 / 0 | 4333 | 8.0 |  | over (alm m10k) | tev : LANES 4 (over : an owner decision) , a stage a clock , bump , z texture , alpha test |
+| tev | 1 | 5616 / 3100 | 20 / 18 | 0 / 0 | 4333 | 8.0 |  | over (alm m10k) | tev : LANES 2 (4 : a parameter ; the result is its) , a stage a clock , bump , z texture , alpha test |
 | pe | 1 | 5316 / 5800 | 24 / 24 | 0 / 0 | 3204 | 7.6 | 83.5 | ok | pe : 4 lanes , tile buffers , late z , blend , dither , format |
 | fog | 2 | 1319 / 700 | 1 / 1 | 0 / 0 | 1088 | 8.0 | 91.6 | over (alm) | fog factor , a quad a clock |
 | copy | 2 | 3925 / 2000 | 3 / 4 | 0 / 0 | 3659 | 13.0 | 63.7 | over (alm) , slow (levels fmax) | efb copies , clears |
@@ -33,12 +33,15 @@ done rule's 8 LUT levels or under its 80 MHz (RTL.md 6, item 3), else ok.
 
 The Quartus fits (RTL.md 9.4 , 9.5): `quartus.sh --save` (every port a virtual pin , fmax from the slow
 models' worst setup slack at 10 ns) and `de10` (the bitstream , build.sh : the core clock's fmax , slowest
-corner; `de10_tev4`: w/ crl_tev at LANES 4).
+corner; `de10_tev4` , `de10_full_tev4`: w/ crl_tev at LANES 4).
 
 | Fit | Top / clock | ALM | Registers | M10K | DSP | fmax |
 |---|---|---|---|---|---|---|
 | de10 | 100.0 MHz , seed 1 | 33,053 / 41,910 | 44092 | 372 / 553 | 20 / 112 | 101.18 MHz |
+| de10_full_tev4 | 100.0 MHz , seed 1 | 36,709 / 41,910 | 47924 | 380 / 553 | 33 / 112 | 104.1 MHz |
+| de10_su | 100.0 MHz , seed 1 | 35,528 / 41,910 | 46681 | 376 / 553 | 35 / 112 | 94.21 MHz |
 | de10_tev4 | 100.0 MHz , seed 1 | 34,987 / 41,910 | 45472 | 376 / 553 | 20 / 112 | 98.22 MHz |
 | quartus_board | crl_board (SYNTH_1CLK=1 CORE_STUB=0) | 38,617 / 41,910 | 48407 | 446 / 553 | 30 / 112 | 70.4 MHz |
 | quartus_core | crl_core | 38,012 / 41,910 | 47126 | 435 / 553 | 30 / 112 | 69.1 MHz |
 | quartus_crl_tev | crl_tev | 5,319 / 41,910 | 4287 | 17 / 553 | 0 / 112 | 114.7 MHz |
+| quartus_su | crl_su_fit | 2,221 / 41,910 | 3410 | 6 / 553 | 13 / 112 | 121.0 MHz |

@@ -733,7 +733,7 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   configuration per slot in MLAB / M10K (3.4); the colour registers per quad in flight; products in logic
   (`(* multstyle = "logic" *)`: the lerp 8 x 8); the bump alpha from the indirect texels (`ind_px`'s `bump`).
   No coordinates: tex_addr makes every request (4.7). Credits: the texel FIFO's free words (at least 20).
-- **Params:** `LANES` 4 (or 2: below), `QLG` 6 (a 64 quad FIFO, covers the miss latency), `TLG` 5,
+- **Params:** `LANES` 2 (or 4: below), `QLG` 6 (a 64 quad FIFO, covers the miss latency), `TLG` 5,
   `TYW` 5 (the tile's y bits, 4.6: `q_tile` / `o_tile` are `5 + TYW` bits as tsp_att's).
 - **Budget:** 3,100 ALM, 18 M10K (quad FIFO 64 x about 530 bits, 14; texel FIFO 4), 0 DSP.
 - **Tests:** random TEV states (all registers, 1-16 stages, 0-4 indirect stages, z texture, alpha tests) and
@@ -755,12 +755,12 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   from the write registers (a bypass); the write is registered because the write data's fanout to the copies was
   the critical route (47 MHz before). Each ALU component keeps its own copy of the stage's controls (t4-t6,
   `keep`): one copy's fanout to the sums and their shift picks was the next critical route.
-- **LANES:** a parameter, 4 (the default, an owner decision) or 2. 4: a context is a quad, a quad of n stages takes
+- **LANES:** a parameter, 2 (the default, an owner decision: the 4 wide one's ALMs go to the audio DSP) or 4. 4: a context is a quad, a quad of n stages takes
   n clocks. 2: a context is half a quad (pixels 0 1, then 2 3, both reading the quad's texel words), a quad takes 2n
   clocks, flat quads too (the quad FIFO takes one every 2 clocks), half 0's results wait for half 1 in t7.
   `tev_rate` / `tev_rate4` pin it (2n / n clocks a quad, no stalls). 4 costs about 1,780 ALMs and 4 M10K more in
   Quartus (Area, below).
-- **What it buys** (`core_sim2`, `LANES` 2, as it was, against `core_sim`, `LANES` 4 with the two changes below; the
+- **What it buys** (`LANES` 2 as it was against `LANES` 4 with the two changes below; the
   clocks of 2 frames; retail: numbers only):
 
   | Vectors | Stages a quad | `LANES` 2 | `LANES` 4 | Less |
@@ -796,7 +796,7 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   is in the TEV (its quad FIFO included); a colour register word holds the pipe a clock only when a
   stage's result is written in that clock (they share the register file's write port; it held it always: 1% of the
   level frames' clocks). No skid: the output is a register, the pipe holds on `!o_v || o_rdy`.
-- **Area** in Quartus, alone (9.4, `results/quartus_crl_tev.txt`): 5,319 ALMs, 4,287 registers, 17 M10K, 0 DSP,
+- **Area** in Quartus, alone (9.4, `results/quartus_crl_tev.txt`), `LANES` 4: 5,319 ALMs, 4,287 registers, 17 M10K, 0 DSP,
   114.7 MHz (the worst paths: the context's written bit through the register file to the operands, and the ALU's
   product). `LANES` 2: 3,539 ALMs, 3,022 registers, 13 M10K, 117.9 MHz. The flow's estimate
   (`results/tev.txt`): 5,314 ALMs (5,616 with whole LABs), 20 M10K, 8.0 levels; `LANES` 2 was 3,079 (3,356), 16
@@ -949,7 +949,7 @@ budget: 1,319 estimated ALMs against 700** (below).
   symmetric squarer (88 but 9 levels).
 - **What would fit, owner decisions** (6.9: the unit does not merge over its budget):
   - the budget moves to about 1,320 (the ledger then about 620 more over the 85% line);
-  - a quad every 2 clocks (the TEV's rate at `LANES` 2, 6.7; a loss now that it is 4) shares a R / m k,
+  - a quad every 2 clocks (the TEV's rate at `LANES` 2, 6.7; a loss at 4) shares a R / m k,
     the two normalizers and the two wide shifters: estimated 200 less, about 1,100 (not built);
   - Rayman 3 (3 level vectors run locally, 2 frames each; only counts): fog on 17-50% of the written pixels, all
     type 2 (linear), no range fog, no ortho. Range fog (377), exp / exp2 (about 150) are the unused parts there, but
@@ -1720,7 +1720,7 @@ All units in one clock: what the board instantiates and what `core_sim` (7.5) ru
   as a client port (`vi_rd`, `vi_a`, `vi_n`, `vi_wait`, `vi_rv`, `vi_d`: master 0); `guest_top`, `guest_fwd` (to
   the board's VI); `dbg_ev_v`, `dbg_ev_op` 8, `dbg_ev_end` (the cp: a command started / retired, for the bench;
   unconnected on the board).
-- **Params:** the units' r0 defaults (tev `LANES` 4, tsp_att `DIV` 2, tex `PIPES` 2, copy `PX` 1 (`PX` 2 is the
+- **Params:** the units' r0 defaults (tev `LANES` 2, tsp_att `DIV` 2, tex `PIPES` 2, copy `PX` 1 (`PX` 2 is the
   plan's rate at about 1.7x the unit's ALMs, 6.11: an owner decision), ...), passed
   through by name where the bench varies them.
 - **Synthesis:** `synth.sh core crl_core <files>` (area, `--hier` for each unit's share: the sum of the units'
@@ -1832,8 +1832,8 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
   may cost more per clock than the DDR3 model's tick (checks read the model's memory directly, the register port
   is polled, not watched).
 - **TEV counts:** the clocks it issues, is held, has no quad (and who has it: tex_addr, tsp_att, the isp, a copy, a
-  drain, the cp), no texels, or waits for the order; its quads by stages and covered pixels. `core_sim2` is the bench
-  at the TEV's `LANES` 2 (ctest `core_unit2`).
+  drain, the cp), no texels, or waits for the order; its quads by stages and covered pixels. `core_sim4` is the bench
+  at the TEV's `LANES` 4 (ctest `core_unit4`).
 - **ctests** (labels as 7.1): `core_lint` (fails on any warning: glue_lint's rule for the whole core),
   `core_board_lint` (crl_board with `CORE_STUB` 0 and the real core); `core_unit` (the `gx_golden` vectors, `unit`), `core_unit_slow`
   (`--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5`), `core_unit_fwd` (`--fwd 1`), `core_xr`, `core_sr_wr`
@@ -2069,6 +2069,18 @@ S0 (it went from the cp's register through the decode to the TLUT's address); th
 x - 2, one adder less before the read FIFO's pop. The last two change no clock.
 At 140 MHz it is 3.04 ns short at the slowest corner (2.74 before).
 
+The full core (crl_su with 16 vertex slots, `LANES` 4), three seeds each round:
+
+| RTL | ALM | M10K | DSP | Setup, seeds 1 / 2 / 3 (ns) | Hold | fmax |
+|---|---|---|---|---|---|---|
+| each unit's reset its own, merged with the `LANES` 4 changes (a7a4aca) | 36,679 / 36,720 / 36,691 | 380 | 33 | -0.359 / -0.140 / -0.569 | -0.060 / 0.114 / -0.051 | 96.5 / 98.6 / 94.6 MHz |
+| + the paths below (6e33f2e) | 36,709 / 36,683 / 36,702 (88%) | 380 | 33 | **0.394 / 0.117 / 0.300** | 0.078 / 0.086 / 0.077 | **104.1 / 101.2 / 103.1 MHz**, all close (`results/de10_full_tev4.txt`) |
+
+The paths: the PE's tile buffer read into the factor select (a stage of its own now, 6.8), isp_raster's record RAM into
+the end compares, copy_xfb's limits, the TEV's written bits into the operand select; for hold, 0.1 ns more
+uncertainty on the core clock in the fitter only (`clipper.sdc`: the sign-off is as before). At 140 MHz it is 2.46 to 2.74
+ns short. Nearest after: cp_mm's credits to cp_list's `lr_ok` (0.117), isp_raster's divide (0.300), tex_addr's level (0.363).
+
 ## 10. What comes from polly2-rtl
 
 | r0 module | polly2-rtl source (branch) | Taken |
@@ -2116,10 +2128,10 @@ CACHES.md 10 counts sample clocks per covered quad row (2 px/clk) and one clock 
 at 99%. These r0 choices cost clocks that it does not count. None changes a bit; each is a parameter or a later
 measurement, and all of them want the profiler (`gx_prf`) run on Rayman 3 before wave 2 is integrated:
 
-- **TEV stages.** The TEV does one stage a clock for 4 pixels (`LANES` 4: an owner decision; 2, half of it, up to
-  the first 100 MHz bitstream), so a flat quad of n stages takes n clocks. Measured, it is 0.1% to 9.8% of the clocks
+- **TEV stages.** The TEV does one stage a clock for 4 pixels at `LANES` 4 and for 2 at the default `LANES` 2 (an owner decision), so a
+  flat quad of n stages takes 2n clocks. Measured, it is 0.1% to 9.8% of the clocks
   of a frame (6.7), since the TEV is not what limits one. The C model's timing assumes 4 stages a clock
-  (`--tev-par 4`, MODEL.md 4); `--tev-par 1` is the RTL's.
+  (`--tev-par 4`, MODEL.md 4); `--tev-par 1` is `LANES` 4.
 - **TEV texel FIFO.** A quad holds its texel words from its entry to its retire, so the 32 word FIFO (`TLG` 5)
   bounds textured quads of many stages: with no texture latency at all, 16 textured stages take 44 clocks a quad
   instead of 32 at `LANES` 2 (43 for 16 at `LANES` 4, 12 for 8). Words in flight in tex_addr, tex_l1 and
@@ -2242,7 +2254,7 @@ shown: nextpnr-mistral cannot place wave 1 alone.
 
 **Open (owner decisions first):**
 
-1. (decided: `LANES` 4, 6.7.) TEV `LANES` 2 against 4: the 4 px/clk flat path and a stage a clock for a quad cost about 2,200 ALMs the
+1. (decided: `LANES` 2, 6.7; 4 is built and tested.) TEV `LANES` 2 against 4: the 4 px/clk flat path and a stage a clock for a quad cost about 2,200 ALMs the
    total does not have (6.7, 12). Without it Rayman 3 is over its frame (CACHES.md 10).
 2. The texture unit is 1,943 over: tex_l1's output crossbar (about 1,000: narrow the output to the texel bits,
    an interface change, 6.5), tex_filt's GUEST_FWD swap (221: do it once at tex_l1's fill), tex_addr's second

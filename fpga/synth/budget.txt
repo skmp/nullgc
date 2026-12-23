@@ -7,7 +7,7 @@ tsp_att 1 4200 72 13 tsp : span to quads , attributes , texcoord divide
 tex_addr 1 2800 30 0 texture : fetch plan , indirect chain , lod , level , wrap , texel lines
 tex_l1 1 2600 52 0 texture : 32 KB 2-way l1 , 8 banks , miss queue , ddr3 reads
 tex_filt 1 3400 34 0 texture : decode , tlut , bilinear , trilinear
-tev 1 3100 18 0 tev : LANES 4 (over : an owner decision) , a stage a clock , bump , z texture , alpha test
+tev 1 3100 18 0 tev : LANES 2 (4 : a parameter ; the result is its) , a stage a clock , bump , z texture , alpha test
 pe 1 5800 24 0 pe : 4 lanes , tile buffers , late z , blend , dither , format
 fog 2 700 1 0 fog factor , a quad a clock
 copy 2 2000 4 0 efb copies , clears

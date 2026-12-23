@@ -9,7 +9,7 @@
 //   state port   one broadcast from the cp; bp_h, st_isp, st_wmask to the units that take them
 //   memory       mem's masters: 0 the VI (vi_*), 1 the tile engine (inside mem), 2 tex_l1, 3 the cp, 4 the copy
 module crl_core #(
-  parameter int LANES  = 4,                 // tev
+  parameter int LANES  = 2,                 // tev
   parameter int DIV    = 2,                 // tsp_att
   parameter int PIPES  = 2,                 // tex_addr , tex_l1 , tex_filt
   parameter int CPX    = 1,                 // copy PX (2: the plan's rate , an owner decision)

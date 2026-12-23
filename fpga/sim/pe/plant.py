@@ -9,7 +9,7 @@ R = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'rtl', 
 B = os.path.abspath(sys.argv[1])
 P = B + '/fpga/sim/pe/'
 bugs = [
- ('no hazard wait on S', 'crl_pe4.sv', "a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fx || hz_fc || hz_fs) : a_v ? hz_ab || hz_ax || hz_ac || hz_as : f_v && (hz_fb || hz_fx || hz_fc || hz_fs);", "a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fx || hz_fc) : a_v ? hz_ab || hz_ax || hz_ac : f_v && (hz_fb || hz_fx || hz_fc);"),
+ ('no hazard wait on S', 'crl_pe4.sv', "a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fx || hz_fc || hz_fs) : a_v ? hz_ab || hz_ax || hz_ac || hz_as\n            : f_v && (hz_fb || hz_fx || hz_fc || hz_fs);", "a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fx || hz_fc) : a_v ? hz_ab || hz_ax || hz_ac : f_v && (hz_fb || hz_fx || hz_fc);"),
  ('no hazard wait on X', 'crl_pe4.sv', "assign hz_fx = x_v && x_k == f_k && |(x_pm & f_m);", "assign hz_fx = 1'b0;"),
  ('no hazard wait on X for the quad in A', 'crl_pe4.sv', "assign hz_ax = x_v && x_k == a_k && |(x_pm & a_m);", "assign hz_ax = 1'b0;"),
  ('no hazard wait on B', 'crl_pe4.sv', "assign hz_fa = a_k == f_k && |(a_m & f_m);", "assign hz_fa = 1'b0;"),

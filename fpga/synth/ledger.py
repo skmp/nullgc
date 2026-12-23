@@ -88,7 +88,7 @@ def main():
 		o += ['## Quartus', '',
 		      'The Quartus fits (RTL.md 9.4 , 9.5): `quartus.sh --save` (every port a virtual pin , fmax from the slow',
 		      'models\' worst setup slack at 10 ns) and `de10` (the bitstream , build.sh : the core clock\'s fmax , slowest',
-		      'corner; `de10_tev4`: w/ crl_tev at LANES 4).', '',
+		      'corner; `de10_tev4` , `de10_full_tev4`: w/ crl_tev at LANES 4).', '',
 		      '| Fit | Top / clock | ALM | Registers | M10K | DSP | fmax |', '|---|---|---|---|---|---|---|']
 		o += q
 		o.append('')
