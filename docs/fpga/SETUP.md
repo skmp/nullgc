@@ -71,7 +71,7 @@ with `GX_PF_TC0`, the q plane with `GX_PF_TCA`, colours and coordinates the prim
     memory <-> requests --+-> vertex   +-> crl_su_geo ------------------> weights ------+
                               store        area, 1/area, edges            header words -+
 
-- **crl_su_vc**: vertex cache. 8 slots, fully associative, given out in ring order; a slot a queued job still needs is
+- **crl_su_vc**: vertex cache. 16 slots (`VS`), fully associative, given out in ring order; a slot a queued job still needs is
   skipped. A miss reads the vertex's beats. The store is 64 bits wide (2 M10K).
 - **crl_su_rd**: reads a job's pairs in order: pair 0 of v0 v1 v2 v0 (positions to `geo`), then triples of pairs, 4 clocks
   each, with the largest exponent and g of the triple beside them.
@@ -177,7 +177,19 @@ Quartus 25.1 Lite, 5CSEBA6U23I7, the unit alone behind a register at each port (
 
 Seed 1 again with 3 threads instead of 4 (`fpga/synth/results/quartus_su.txt`): 1,935 ALMs, 121.0 MHz.
 
-By unit (seed 1): planes 673, geometry 449, products 411, vertex cache 298, reader 103 ALMs. The guess of section 6 was 1,300:
+**The cache at 16 vertices** (`VS`, 8.3 says why), against 8, the RTL of the core (since the table above some of its RAMs went from M10K to MLABs):
+
+| `VS`, seed | ALM (the unit) | of them the cache | M10K | Slack, worst slow model | fmax |
+|---|---|---|---|---|---|
+| 8, 1 | 1,957 | 315 | 3 | 1.102 ns | 112.4 MHz |
+| 8, 2 | 1,942 | 306 | 3 | 1.313 ns | 115.1 MHz |
+| 16, 1 | 2,038 | 384 | 3 | 1.657 ns | 119.9 MHz |
+| 16, 2 | 2,022 | 379 | 3 | 2.239 ns | 128.9 MHz |
+
+80 ALMs (0.2 % of the device), nothing else. The slots' last jobs are an MLAB now (`u_lu`): at 16 Quartus put the array into an M10K of its own, and the
+worst path began there (0.963 and 1.587 ns). 16 is the default.
+
+By unit (the first table's seed 1, 8 vertices): planes 673, geometry 449, products 411, vertex cache 298, reader 103 ALMs. The guess of section 6 was 1,300:
 the LUT RAMs, which take 360, were not counted. Two DSP blocks more than section 5: Quartus
 leaves two 18x18 pairs in 4 blocks while there are blocks. The worst paths are the cache's tag compare.
 
@@ -228,7 +240,7 @@ Core clocks a frame (the mean of 2, `core_sim`, the same frames), records -> com
 So the core itself is as fast as before; it gains where the port is short of beats and loses where each read takes long: the 8 slots of
 the vertex cache hold about 3 prims in flight, which a long read then waits for. 16 slots take most of that back in the
 same M10K: 1,095,031 (+1.0 %) at latency 20-200, and at 60-100, where 8 slots lose 2.3 % (777,167 -> 794,841), 776,791. At 30-60 there is no difference. The
-port's real latency is not measured (BOARD.md); if it is long, `VS` 16 is the change to make (simulated only, no fit).
+port's real latency is not measured (BOARD.md), so the core has 16 now (7.3 has the area; the table above is with 8).
 
 ### 8.4 The whole core on the DE10-nano
 
@@ -249,7 +261,7 @@ port's real latency is not measured (BOARD.md); if it is long, `VS` 16 is the ch
 
 | Paths | Slack | |
 |---|---|---|
-| the units' reset (`rst \|\| srst`): Quartus moved a register of it (named after `crl_copy_clr`'s `st`) and shares it, 21 loads across the chip, to tex_addr's context RAMs and copy_xfb's `r_d` | -0.615 | the 20 worst are all from it; outside the cp and the unit, not changed. The cure would be a registered reset for each unit in `crl_core`, kept from merging |
+| the units' reset (`rst \|\| srst`): Quartus moved a register of it (named after `crl_copy_clr`'s `st`) and shares it, 21 loads across the chip, to tex_addr's context RAMs and copy_xfb's `r_d` | -0.615 | the 20 worst are all from it; outside the cp and the unit, since then each unit has a registered reset of its own in `crl_core`, kept from merging and retiming (RTL.md 6.15); not fitted yet |
 | `crl_copy_fetch`'s `u_lr` read address (one of the worst before too) | -0.138 | the same |
 | `crl_tex_l1`'s `pq_v` and the PE's `c_v`, through `pipe_idle`, to the cp's executor | -0.115 | the cp: a COPY now waits on `pipe_idle` a clock old |
 

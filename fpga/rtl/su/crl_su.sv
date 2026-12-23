@@ -3,7 +3,7 @@
 // through a cache of VS. Quads of a prim come in any order but the last (o_last); o_we says which halves of a quad (words
 // 0-1 , 2-3) are written, the other may hold another plane's words.
 module crl_su #(
-  parameter  int VS = 8,
+  parameter  int VS = 16,
   localparam int VL = $clog2(VS)
 ) (
   input  logic         clk,

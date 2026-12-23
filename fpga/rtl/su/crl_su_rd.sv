@@ -3,7 +3,7 @@
 // into a buffer of 8 for crl_su_op, w/ an entry of what it is and the largest of bits 30-23 of its words (W: the exponent;
 // s , t: g in the top 3).
 module crl_su_rd #(
-  parameter  int VS = 8,
+  parameter  int VS = 16,
   localparam int VL = $clog2(VS)
 ) (
   input  logic            clk,

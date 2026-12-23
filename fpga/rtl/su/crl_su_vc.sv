@@ -4,7 +4,7 @@
 // of fills it has to see done. 2 clocks a vertex + 2.
 // inval: forget every vertex (a new segment), only while idle.
 module crl_su_vc #(
-  parameter  int VS = 8,
+  parameter  int VS = 16,
   localparam int VL = $clog2(VS)
 ) (
   input  logic          clk,
@@ -56,7 +56,7 @@ module crl_su_vc #(
   logic [4:0]     np;
   logic [20:0]    tag [VS];
   logic [VS-1:0]  vld, hit;
-  logic [3:0]     lu [VS];          // the last job that has the slot
+  logic [3:0]     lu_ap;            // slot ap's last job
   logic [3:0]     jn, jd, jf;       // jobs : this one , read , out
   logic [VL-1:0]  ap, hs, sl0, sl1, sl2, sn;
   logic [24:0]    va;
@@ -68,7 +68,7 @@ module crl_su_vc #(
     hs = '0;
     for (int i = 0; i < VS; i++) if (hit[i]) hs |= VL'(i);
   end
-  assign age  = lu[ap] - jd;
+  assign age  = lu_ap - jd;
   assign busy = vld[ap] && age <= 4'(jn - jd);
   assign miss = st == S_ACT && hit == 0;
   assign go   = miss && !busy && (!rq_v || rq_rdy) && !fq_full;
@@ -95,7 +95,6 @@ module crl_su_vc #(
     if (adv) begin
       {rf[1], rf[0]}  <= {rf[2], rf[1]};
       {sl0, sl1, sl2} <= {sl1, sl2, sn};
-      lu[sn]          <= jn;
     end
     if (go) begin
       tag[ap] <= rf[0];
@@ -134,6 +133,7 @@ module crl_su_vc #(
       if (inval) vld <= '0;
     end
   end
+  crl_mlab #(.W(4), .D(VS)) u_lu (.clk, .we(adv), .wa(sn), .wd(jn), .ra(ap), .rd(lu_ap));
   crl_fifo #(.W(3 * VL + 13), .LG(3)) u_jq (.clk, .rst, .push, .d({sl0, sl1, sl2, nc, nt, qo, fi}), .full(jq_full),
     .pop(q_pop), .v(q_v), .q(q_d));
   crl_mlab #(.W(88), .D(8)) u_cx (.clk, .we(push), .wa(jn[2:0]), .wd(cx), .ra(cx_a), .rd(cx_d));
