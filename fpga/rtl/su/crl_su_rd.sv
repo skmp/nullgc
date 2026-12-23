@@ -114,7 +114,7 @@ module crl_su_rd #(
   always_ff @(posedge clk)
     if (rst) bw <= '0;
     else if (mp) bw <= bw + 3'd1;
-  crl_su_lram #(.W(64)) u_tb (.clk, .we(v2 && a2.v != 2'd3), .wa({bw, a2.v}), .wd(vr_d), .ra({tr[2:0], t_v}), .rd(t_d));
+  crl_mlab #(.W(64)) u_tb (.clk, .we(v2 && a2.v != 2'd3), .wa({bw, a2.v}), .wd(vr_d), .ra({tr[2:0], t_v}), .rd(t_d));
   crl_fifo #(.W(14), .LG(3)) u_m (.clk, .rst, .push(mp), .d({a2.last, a2.kd, a2.hi, a2.c1, a2.col,
     a2.kd == K_T ? {ml[7:5], 2'd0, mh[7:5]} : a2.hi ? mh : ml}), .full(mf), .pop(m_pop), .v(m_v), .q(m_d));
 endmodule

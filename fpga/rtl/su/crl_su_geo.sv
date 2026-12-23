@@ -76,8 +76,8 @@ module crl_su_geo (
   end
   logic [1:0]  ra, rb;
   logic [15:0] ax, ay, bx, by;
-  crl_su_lram #(.W(32)) u_da (.clk, .we(dv), .wa({jd, di}), .wd({ddy, ddx}), .ra({je, ra}), .rd({ay, ax}));
-  crl_su_lram #(.W(32)) u_db (.clk, .we(dv), .wa({jd, di}), .wd({ddy, ddx}), .ra({jr, rb}), .rd({by, bx}));
+  crl_mlab #(.W(32)) u_da (.clk, .we(dv), .wa({jd, di}), .wd({ddy, ddx}), .ra({je, ra}), .rd({ay, ax}));
+  crl_mlab #(.W(32)) u_db (.clk, .we(dv), .wa({jd, di}), .wd({ddy, ddx}), .ra({jr, rb}), .rd({by, bx}));
 
   // ============================================================ the area , normalized
   logic signed [31:0] a0, a1, area;
@@ -116,7 +116,7 @@ module crl_su_geo (
     c3 <= 13'(cq) + {1'b0, cq, 1'b0};
     cc <= {c3, 3'd6} - (t[3] ? px : py);
   end
-  crl_su_lram #(.W(32), .D(16)) u_o (.clk, .we(t[4] || t[5]), .wa({jc, t[5]}), .wd({t[5] ? py : px, cc}), .ra(o_a),
+  crl_mlab #(.W(32), .D(16)) u_o (.clk, .we(t[4] || t[5]), .wa({jc, t[5]}), .wd({t[5] ? py : px, cc}), .ra(o_a),
     .rd(o_d));
 
   // ============================================================ the header words
@@ -181,7 +181,7 @@ module crl_su_geo (
     if (n2 && rx2) bias[wk] <= bb;
   end
   for (genvar i = 0; i < 2; i++) begin : g_h
-    crl_su_lram #(.W(32)) u_h (.clk, .we(we && wa[0] == 1'(i)), .wa({hw[1:0], wa[3:1]}), .wd, .ra(h_a), .rd(h_d[32*i+:32]));
+    crl_mlab #(.W(32)) u_h (.clk, .we(we && wa[0] == 1'(i)), .wa({hw[1:0], wa[3:1]}), .wd, .ra(h_a), .rd(h_d[32*i+:32]));
   end
 
   // ============================================================ 1/area: g the table's guess (15 bits) , m = g 2^10 + d g / 2^16
@@ -287,6 +287,6 @@ module crl_su_geo (
     .b((wn ^ {16{sn}}) + 16'(sn)), .p(wp));
   logic [2:0] jw;
   assign jw = wj[2:0];
-  crl_su_lram #(.W(31), .D(16)) u_w0 (.clk, .we(t[16] || t[18]), .wa({jw, t[18]}), .wd({ex, wp[40:15]}), .ra(w_a), .rd(w0_d));
-  crl_su_lram #(.W(26), .D(16)) u_w1 (.clk, .we(t[17] || t[19]), .wa({jw, t[19]}), .wd(wp[40:15]), .ra(w_a), .rd(w1_d));
+  crl_mlab #(.W(31), .D(16)) u_w0 (.clk, .we(t[16] || t[18]), .wa({jw, t[18]}), .wd({ex, wp[40:15]}), .ra(w_a), .rd(w0_d));
+  crl_mlab #(.W(26), .D(16)) u_w1 (.clk, .we(t[17] || t[19]), .wa({jw, t[19]}), .wd(wp[40:15]), .ra(w_a), .rd(w1_d));
 endmodule

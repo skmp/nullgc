@@ -128,7 +128,7 @@ module crl_su_pl (
   logic [7:0]  wa8, wa9, wab;
   logic        cl9, clb;
   logic [2:0]  po;       // the plane at p8
-  crl_su_lram #(.W(35), .D(8)) u_i (.clk, .we(ce && v[1] && !a[1]), .wa(pn1), .wd(ie), .ra(po), .rd(io));
+  crl_mlab #(.W(35), .D(8)) u_i (.clk, .we(ce && v[1] && !a[1]), .wa(pn1), .wd(ie), .ra(po), .rd(io));
   assign {wa8, q8} = io;
   assign ab = a[8] ? k9 : {{22{q8[26] && !col[8]}}, col[8] ? {19'd0, q8[23:16]} : q8, 15'd0};
   assign kb = k9 + {{46{ka[17]}}, ka};
@@ -173,7 +173,7 @@ module crl_su_pl (
       s6 <= {col[5] ? s5[31:0] : {{8{s5[55]}}, s5[55:32]}, s5[31:0]};
       if (b0) sx <= sr;
     end
-  crl_su_lram #(.W(64), .D(16)) u_sd (.clk, .we(ce && v[6]), .wa({px6, a[6]}), .wd(s6), .ra({pr, b1}), .rd(sr));
+  crl_mlab #(.W(64), .D(16)) u_sd (.clk, .we(ce && v[6]), .wa({px6, a[6]}), .wd(s6), .ra({pr, b1}), .rd(sr));
 
   // ============================================================ the words into their lanes: b0 , then b1
   logic [3:0]   en;

@@ -135,8 +135,8 @@ module crl_su_vc #(
   end
   crl_fifo #(.W(3 * VL + 13), .LG(3)) u_jq (.clk, .rst, .push, .d({sl0, sl1, sl2, nc, nt, qo, fi}), .full(jq_full),
     .pop(q_pop), .v(q_v), .q(q_d));
-  crl_su_lram #(.W(87), .D(8)) u_cx (.clk, .we(push), .wa(jn[2:0]), .wd(cx), .ra(cx_a), .rd(cx_d));
-  crl_su_lram #(.W(6), .D(8)) u_sl (.clk, .we(push), .wa(jn[2:0]), .wd(cx[65:60]), .ra(sl_a), .rd(sl_d));
+  crl_mlab #(.W(87), .D(8)) u_cx (.clk, .we(push), .wa(jn[2:0]), .wd(cx), .ra(cx_a), .rd(cx_d));
+  crl_mlab #(.W(6), .D(8)) u_sl (.clk, .we(push), .wa(jn[2:0]), .wd(cx[65:60]), .ra(sl_a), .rd(sl_d));
 
   // the fills: a pair a clock
   logic          f_v, half, fl;

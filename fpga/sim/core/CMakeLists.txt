@@ -5,8 +5,10 @@ if(NOT TARGET clipper)
 endif()
 #the whole core (docs/fpga/RTL.md 6.16 , 7.5) : core_sim runs crl_core against the golden vectors w/ the hps ddr3 in c
 #(tb_ddr3) and the ARM's side (registers , ring , INIT through DBG) , every check bit for bit
-set(core_rtl common/crl_fifo.sv common/crl_sdp.sv common/crl_skid.sv
+set(core_rtl common/crl_fifo.sv common/crl_sdp.sv common/crl_skid.sv common/crl_mlab.sv
 	cp/crl_cp_pkg.sv cp/crl_cp_ram.sv cp/crl_cp_bfifo.sv cp/crl_cp_mm.sv cp/crl_cp_ring.sv cp/crl_cp_list.sv
+	su/crl_su_m27.sv su/crl_su_m18.sv su/crl_su_vc.sv su/crl_su_rd.sv
+	su/crl_su_op.sv su/crl_su_geo.sv su/crl_su_pl.sv su/crl_su.sv
 	cp/crl_cp_rec.sv cp/crl_cp_st.sv cp/crl_cp_iss.sv cp/crl_cp_seq.sv cp/crl_cp_reg.sv cp/crl_cp.sv
 	isp_raster/crl_isp_raster_div.sv isp_raster/crl_isp_raster_mul.sv isp_raster/crl_isp_raster.sv
 	isp_hsr/crl_isp_hsr_pkg.sv isp_hsr/crl_isp_hsr_ram.sv isp_hsr/crl_isp_hsr_zl.sv isp_hsr/crl_isp_hsr_tbuf.sv
@@ -20,7 +22,7 @@ set(core_rtl common/crl_fifo.sv common/crl_sdp.sv common/crl_skid.sv
 	tex_l1/crl_tex_l1.sv
 	tex_filt/crl_tex_filt_pkg.sv tex_filt/crl_tex_filt_dec.sv tex_filt/crl_tex_filt_dec2.sv
 	tex_filt/crl_tex_filt_tlut.sv tex_filt/crl_tex_filt_bil.sv tex_filt/crl_tex_filt.sv
-	tev/crl_tev.sv tev/crl_tev_alu.sv tev/crl_tev_lram.sv common/crl_mlab.sv fog/crl_fog_rcp.sv fog/crl_fog.sv
+	tev/crl_tev.sv tev/crl_tev_alu.sv tev/crl_tev_lram.sv fog/crl_fog_rcp.sv fog/crl_fog.sv
 	pe/crl_pe4_pkg.sv pe/crl_pe4_buf.sv pe/crl_pe4.sv
 	copy/crl_copy_pkg.sv copy/crl_copy_ar.sv copy/crl_copy_fq.sv copy/crl_copy_gam.sv copy/crl_copy_walk.sv
 	copy/crl_copy_fetch.sv copy/crl_copy_rf.sv copy/crl_copy_xfb.sv copy/crl_copy_tex.sv copy/crl_copy_clr.sv
@@ -78,15 +80,21 @@ foreach(c "unit|core_sim|" "unit_slow|core_sim|--ddr-lat 100:200 --ddr-wait 30 -
 	list(GET c 0 n)
 	list(GET c 1 b)
 	list(GET c 2 a)
-	add_test(NAME core_${n} COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" \"$2\" -q $4" sh
+	add_test(NAME core_${n} COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" \"$2\" -q $4" sh
 		$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/core_${n}.ngv $<TARGET_FILE:${b}> "${a}")
 	set_tests_properties(core_${n} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
 		PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "core_sim: [^\n]* checks , [1-9][0-9]* mismatches")
 endforeach()
 
+#a vector of prim records on this core (VERSION 2) : said at its first SEGMENT , not run
+add_test(NAME core_records COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" \"$2\" -q" sh
+	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/core_records.ngv $<TARGET_FILE:core_sim>)
+set_tests_properties(core_records PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "the vector has prim records , the core .VERSION 2. doesn't take them")
+
 #a vector cut short fails (not "0 mismatches" on the checks before the cut) : cut inside a record (at half the file :
 #records are far smaller) , the END dropped (its 40 bytes , the last record)
-add_test(NAME core_cut COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && head -c $(($(wc -c < \"$2\") / 2)) \"$2\" > \"$2.a\" \
+add_test(NAME core_cut COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && head -c $(($(wc -c < \"$2\") / 2)) \"$2\" > \"$2.a\" \
 && head -c -40 \"$2\" > \"$2.b\" && \"$3\" \"$2.a\" -q | grep 'ends inside a record' && \"$3\" \"$2.b\" -q | grep 'no END record'"
 	sh $<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/core_cut.ngv $<TARGET_FILE:core_sim>)
 set_tests_properties(core_cut PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900)
@@ -103,7 +111,7 @@ foreach(c "cube_tex|opengx/cube_tex/cube_tex|31|20:2|--ddr-lat 20:200 --ddr-wait
 	list(GET c 3 fr)
 	list(GET c 4 a)
 	if(EXISTS ${NGC_HB}/${dol}.dol)
-		add_test(NAME core_${n} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $5 --gx-golden \"$2\" --gx-golden-frames $6 \"$3\" > /dev/null && \"$4\" \"$2\" -q $7" sh
+		add_test(NAME core_${n} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $5 --gx-prims compact --gx-golden \"$2\" --gx-golden-frames $6 \"$3\" > /dev/null && \"$4\" \"$2\" -q $7" sh
 			$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/core_${n}.ngv ${NGC_HB}/${dol}.dol
 			$<TARGET_FILE:core_sim> ${nf} ${fr} "${a}")
 		set_tests_properties(core_${n} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1800
@@ -117,14 +125,14 @@ endforeach()
 set(dl_pass "clipper-dumpload: .* checks , 0 mismatches")
 #ctest ignores the exit status once a pass regex is set : a failed step (an exit status , no xfb ppm) prints a fail line
 set(dl_fail "clipper-dumpload: [^\n]* checks , [1-9][0-9]* mismatches;srst w/ mem busy;dumpload_sim: a step failed")
-add_test(NAME dumpload_sim_unit COMMAND sh -c "(NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --ddr-lat 100:200 --ddr-wait 30 --dumpload \"$2\" -q) || echo dumpload_sim: a step failed" sh
+add_test(NAME dumpload_sim_unit COMMAND sh -c "(NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --ddr-lat 100:200 --ddr-wait 30 --dumpload \"$2\" -q) || echo dumpload_sim: a step failed" sh
 	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/dumpload_unit.ngv $<TARGET_FILE:core_sim>)
 add_test(NAME dumpload_sim_selftest COMMAND sh -c "\"$1\" --dumpload --selftest || echo dumpload_sim: a step failed" sh
 	$<TARGET_FILE:core_sim>)
 set_tests_properties(dumpload_sim_unit dumpload_sim_selftest PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
 	PASS_REGULAR_EXPRESSION "${dl_pass}" FAIL_REGULAR_EXPRESSION "${dl_fail}")
 if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
-	add_test(NAME dumpload_sim_cube_tex COMMAND sh -c "(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 31 --gx-golden \"$2\" --gx-golden-frames 20:2 \"$3\" > /dev/null && mkdir -p \"$2.d\" && rm -f \"$2.d\"/xfb_*.ppm && \"$4\" --dumpload \"$2\" -q --dump \"$2.d\" && test -s \"$2.d/xfb_1.ppm\") || echo dumpload_sim: a step failed" sh
+	add_test(NAME dumpload_sim_cube_tex COMMAND sh -c "(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 31 --gx-prims compact --gx-golden \"$2\" --gx-golden-frames 20:2 \"$3\" > /dev/null && mkdir -p \"$2.d\" && rm -f \"$2.d\"/xfb_*.ppm && \"$4\" --dumpload \"$2\" -q --dump \"$2.d\" && test -s \"$2.d/xfb_1.ppm\") || echo dumpload_sim: a step failed" sh
 		$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/dumpload_cube_tex.ngv ${NGC_HB}/opengx/cube_tex/cube_tex.dol
 		$<TARGET_FILE:core_sim>)
 	set_tests_properties(dumpload_sim_cube_tex PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1800
@@ -179,7 +187,7 @@ foreach(c "smoke_window|opengx/cube_tex/cube_tex|8||unit;fpga;sim" "smoke_window
 endforeach()
 #the backend's tape (no core) is a vector core_sim runs : the guest ram it sends , the arenas , the ring , no error
 if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
-	add_test(NAME gx_clipper_tape_core COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 8 --gx-backend clipper --clipper-io \"tape:$2\" \"$3\" > /dev/null && \"$4\" \"$2\" -q" sh
+	add_test(NAME gx_clipper_tape_core COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 8 --gx-prims compact --gx-backend clipper --clipper-io \"tape:$2\" \"$3\" > /dev/null && \"$4\" \"$2\" -q" sh
 		$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/clipper_tape.ngv ${NGC_HB}/opengx/cube_tex/cube_tex.dol
 		$<TARGET_FILE:core_sim>)
 	set_tests_properties(gx_clipper_tape_core PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900

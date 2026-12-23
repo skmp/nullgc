@@ -1149,14 +1149,13 @@ tile state, TMEM loads, the registers.
   - **SEGMENT:** reset the state slots' tags (header offsets are per segment); read the tile table (16 bytes an
     entry: t < 340 and not seen in this segment, else 0x06: an 8-bit segment tag a tile in the tile state RAM,
     all tags cleared every 256 segments); per tile, its chunk chain (64-byte chunks, 4 beats, 15 refs and the
-    next pointer; misaligned: 0x04) a tile ahead; per ref, the record: words 0-20 (the 21 fixed words, from a
-    word aligned address: up to 6 beats, realigned), then `12 ncol + 18 ntex` more (bounds against PRIM_SIZE and
-    `ncol <= 2`, `ntex <= 8`: 0x04; the tile inside the bbox's tiles: 0x04), unpacked into the `gx_prim` layout of
-    4.1 (packed 0-1 the bbox halves to words 0-3 zero-extended, 2-10 to 4-12, 11 to flags 15 and bias 13, 12 to
-    46, 13 to 14, 14 to 47, 15 .. 20 + 12 ncol to + 1, the rest to 48 + ...) and written into a free setup slot of
-    both stores (A: quads 0-5; B: quads 0-47; a quad written w/ word enables). `PRIM_OUT` (4) records in flight
-    hide the DDR3 latency.
-  - **State:** a ref's header offset (packed word 13, < STATE_SIZE else 0x04) picks the slot holding it, else a
+    next pointer; misaligned: 0x04) a tile ahead; per ref, its compact prim (COMMANDS.md 5.4.1): one beat, read ahead (up to 8 in
+    flight). In ref order: a free setup slot, the state slot (below) and its header's draw words (`crl_cp_st` keeps them a slot),
+    the checks (0x04: a ref not on 4 words or past PRIM_SIZE, the tile outside the bbox's tiles, `ncol <= 2`, `ntex <= 8`, a
+    vertex past PRIM_SIZE), then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 8,
+    forgotten at every SEGMENT) and writes the prim's quads into both stores (A: quads 0-5; B: quads 0-47; half quads with their own
+    write enable). The ref is given to the issue at once and leaves when the prim's last quad is written.
+  - **State:** a ref's header offset (the prim's `st`, < STATE_SIZE else 0x04) picks the slot holding it, else a
     slot is loaded: the header (2 beats), then each of its 4 groups, from the state store when a slot already
     holds a group at the same pointer (the store keeps every slot's raw group words: 4 x 192 words, 3 M10K), else
     from DDR3 (every word's address byte checked, 0x03). The load is a broadcast on the state port: first a header
@@ -1210,8 +1209,7 @@ tile state, TMEM loads, the registers.
     invalidated (kind 2). Power-on reset does the same.
   - The per tile state is a RAM of 340 x (74 + 8) bits (5 M10K at 512 x 20).
 - **Params:** `SETUP_SLOTS` 64, `PRIM_OUT` 8 (as built), `PR_LAT` 2, `TS_LAT` 2, `TYW` 5. STATE_SLOTS is 4 (every slot field
-  is 2 bits). **Rate:** a ref a clock out when records are ready; on an idle port a 51-word record every 14
-  clocks (its beats); a state load 50 clocks from DDR3 (2 + 48 beats), 20-190 of broadcast. The bench reports
+  is 2 bits). **Rate:** a ref a clock out when prims are set up; the setup 12 clocks for a prim w/o a texture coordinate, 18 w/ one divided (SETUP.md 7); a state load 50 clocks from DDR3 (2 + 48 beats), 20-190 of broadcast. The bench reports
   clocks a ref and drains a tile.
 - **Budget:** 3,000 ALM, 70 M10K (setup store 56: A 8, B 48; ring prefetch 4; state store 3; tile state 5; 2
   spare), 0 DSP.
@@ -1258,9 +1256,8 @@ tile state, TMEM loads, the registers.
     list's entry FIFOs, dq's free count, mem's route FIFO room): the ring asks for a burst at most every 2 clocks
     with room for 4 beats, the list for table entries every 3 clocks. A drain's `dr_ok` / `pipe_idle` are taken
     a clock late, the units' reset (`ir`) and mem's `hold` are flops.
-  - **`PRIM_OUT` 8:** phase 1 reads the two beats holding words 11-14 (ncol, ntex, the header), 8 refs in flight;
-    the body read waits for a setup slot and room in dq. dq (256 beats) is shared by the state loads, the bodies
-    and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
+  - **`PRIM_OUT` 8:** 8 prims (a beat each) in flight. The setup unit's vertex requests wait for room in dq. dq (256 beats) is
+    shared by the state loads, the vertices and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
   - **Tile state:** 4 RAMs of 512 words, a field each ({ZPEND, CPEND}, CMASK, CVAL, ZVAL) w/ its own write enable
     (a STORE or a flush writes the pending bits, DBG one field, neither reads first), and the list's 512 x 8 tag
     RAM apart; the power-on / SOFT_RESET pass sets every tile pending as EFB_RESET. The copy's reads and the cp's
@@ -1269,20 +1266,23 @@ tile state, TMEM loads, the registers.
   - **COPY** waits for `wr_idle` and `pipe_idle` (no tex_l1 idle input). PERF 31 counts mem's `beat` (every
     beat on the port).
     A PERF read waits 2 clocks (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
-  - **Rate:** a ref every 2-4 clocks from a loaded record (the dispatcher's states); a state slot resolved in 2
+  - **Prim records** (VERSION 1, up to `821f23d`): `crl_cp_rec` read a record twice and unpacked it, a beat a clock. The core of the
+    bitstreams of VERSION 1; this one takes compact prims only.
+  - **Rate:** the dispatcher takes 8 clocks a ref whose state slot is loaded, less than the setup unit's 12; a state slot resolved in 2
     clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` drain often (`cp_rand_big`: 130,866
     refs, 29,462 state drains, 14.2 M clocks).
 - **Tests** (`fpga/sim/cp/cp_tb.cpp`, ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
   refs, 1,518 checks); `cp_rand_s1` / `_long` / `_lat` / `_fwd` / `_big` (random segments: 1-340 random tiles,
-  shared and fresh prims of any alignment, ncol 0-2, ntex 0-8, random refs' upper bits, 1-9 states from shared
+  shared and fresh compact prims, vertices of ncol 0-2, ntex 0-8 w/ and w/o a q, shared by a draw's prims, other ones at the
+  same place in the next segment, the last one ending at PRIM_SIZE, random refs' upper bits, 1-9 states from shared
   groups, random tile states by DBG, ZDEAD rects (the screen exactly too) each followed by a COPY, the expected
   tile ops from `gold_prim`; stalls 30 %, long PE / tile engine delays, DDR3 latency 20-200 with 30 % waits,
   GUEST_FWD 1 w/ a 4 KB ring that wraps, 340-tile segments: 1,340 segments, 23,779 tiles, 264,659 refs together);
   `cp_directed` / `_lat` (every error code: unknown OP, NW of three ops, the address bytes of PRELOAD, TLUT_LOAD,
-  TEX_INVAL, COPY, JUMP misaligned and past the ring, 15 broken segments against `mdl_cmd`'s code (tile >= 340,
-  twice, a chunk misaligned, n 0, a next pointer 0, a record past PRIM_SIZE, ncol 3, ntex 9, the bbox off the
+  TEX_INVAL, COPY, JUMP misaligned and past the ring, 17 broken segments against `mdl_cmd`'s code (tile >= 340,
+  twice, a chunk misaligned, n 0, a next pointer 0, a prim past PRIM_SIZE or not on 4 words, a vertex a word past it, ncol 3, ntex 9, the bbox off the
   tile, a header and a group past STATE_SIZE, a group's address byte, PRIM_BASE misaligned, ntiles 0, SEGMENT
-  flags), ERR_INFO / ERR_DATA, IRQ_STATUS and `irq`, ZDEAD then a NOP or a Z24 COPY (0x05); 400 random FENCE /
+  flags), a SEGMENT of records, ERR_INFO / ERR_DATA, IRQ_STATUS and `irq`, ZDEAD then a NOP or a Z24 COPY (0x05); 400 random FENCE /
   MARK / NOP / JUMP over a 4 KB ring (RPTR, FENCE_DONE, the fence word), FENCE w/ and w/o IRQ_EN, RW1C,
   IRQ_MASK, RING_BASE ignored while RUN; SOFT_RESET in a segment (RPTR / WPTR / PERF / IRQ_STATUS 0, the tile
   states pending, a segment after it); 60 PRELOAD / TLUT_LOAD of every type, count and range (outside RAM, past
