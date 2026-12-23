@@ -1,5 +1,5 @@
 //A32 peephole , layout , emit (a32.h) . owner : sel module
-//layout : the region's blocks in index order (block 0 the entry) , exit blocks (BF_EXIT : side exits) after them as
+//layout : block 0 , then traces (layout() : loops together , fall throughs next) , exit blocks (BF_EXIT : side exits) after them as
 //the cold part . every insn is 4 bytes and b / b<cc> reach +-32 MB (the whole tcb) , so one pass : a forward branch
 //is patched when its block is bound , a branch to the next block is dropped , b<cc> t , f w/ f next is one b<cc>
 #include "gc/mem/gmem.h"
@@ -11,7 +11,7 @@
 
 //the frame (rt.h) : spill slots in vldr / vstr reach of sp , synthetic names in ldr / str reach
 static_assert(RT_SPILL_OFS + 8 * RT_NSPILL <= 1020, "spill slots past vldr's reach");
-static_assert(RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0) <= 4095, "synthetic names past ldr's reach");
+static_assert(RT_FRAME <= 4095, "synthetic names , pin flags past ldr's reach");
 
 //the shift type of an imm shift row , 0xFF if op isn't one
 static u32 sh_of(u32 op)
@@ -222,6 +222,7 @@ static bool e_ldst(cbuf& c, bool st, u32 cls, u32 r, u32 base, s32 ofs, bool byt
 			return st ? a_strb(c, r, base, ofs) : a_ldrb(c, r, base, ofs);
 		return st ? a_str(c, r, base, ofs) : a_ldr(c, r, base, ofs);
 	case A32C_D:
+	case A32C_P:
 		return st ? a_vstr(c, r, base, ofs) : a_vldr(c, r, base, ofs);
 	case A32C_S:
 		return st ? a_vstr_s(c, r, base, ofs) : a_vldr_s(c, r, base, ofs);
@@ -242,6 +243,28 @@ static void slot_at(u32 s, u32* base, s32* ofs, bool* byte)
 	*base = A32_BASE;
 	*ofs = a32_cofs(si.ofs);
 	*byte = si.ty == T_I1 || si.ty == T_I8;
+}
+//the dirty pins of node id's state map into the context (a cold tail that calls C before it leaves)
+void e_smap_st(ectx& E, u32 id)
+{
+	const nfn& f = *E.f;
+	if (f.smap[id] == NIR_NOSMAP)
+		return;
+	u32 p = f.smap[id];
+	for (u32 i = 0; i < f.pool[p]; i++)
+	{
+		u64 e = f.pool[p + 1 + i];
+		u32 base;
+		s32 ofs;
+		bool byte;
+		if (sm_kind(e) == SMK_F32)
+		{
+			a32_emit_f32st(E, id, sm_slot(e), hr_reg(sm_loc(e) & 0xFF), sm_loc(e) >> 8);
+			continue;
+		}
+		slot_at(sm_slot(e), &base, &ofs, &byte);
+		e_chk(E, e_ldst(*E.c, true, hr_cls(sm_loc(e)), hr_reg(sm_loc(e)), base, ofs, byte), "a slot out of reach", id);
+	}
 }
 //a site w/o a runtime (a32_emit_t , tests) . mode 1 : udf #0xA5n , n the kind . 2 : the test's trampoline frame :
 //[sp , #RT_FRAME] the return , +4 an evcall thunk , +8 an interp thunk . gblk nothing , an exit stores its pc (r = the
@@ -307,6 +330,8 @@ static u32 node_max(u32 op)
 	switch (op)
 	{
 	case OP_h_copy:
+	case OP_h_pinrd:
+	case OP_h_pinwr:
 	case OP_h_fill:
 	case OP_h_spill:
 	case OP_h_ldctx:
@@ -452,7 +477,7 @@ static void e_node(ectx& E, u32 id)
 			return;
 		if (cls == A32C_G)
 			a_mov(c, d, a_reg(s));
-		else if (cls == A32C_D)
+		else if (cls == A32C_D || cls == A32C_P)
 			a_vmov_dd(c, d, s);
 		else if (cls == A32C_S)
 			a_vmov_ss(c, d, s);
@@ -474,6 +499,20 @@ static void e_node(ectx& E, u32 id)
 		}
 		u64 v = okind(n.a[0]) == K_POOL ? f.pool[pool_idx(n.a[0])] : f.aux[id];
 		a_movk(c, dreg(f, id), (u32)v);
+		return;
+	}
+	case OP_h_pinrd:
+		return;
+	case OP_h_pinwr: {
+		u32 h = f.aux[id], s = hreg_of(f, n.a[1]);
+		if (hr_reg(h) == s)
+			return;
+		if (hr_cls(h) == A32C_G)
+			a_mov(c, hr_reg(h), a_reg(s));
+		else if (hr_cls(h) == A32C_S)
+			a_vmov_ss(c, hr_reg(h), s);
+		else
+			a_vmov_dd(c, hr_reg(h), s);
 		return;
 	}
 	case OP_h_fill:
@@ -705,6 +744,47 @@ static void e_node(ectx& E, u32 id)
 
 static ectx ex;
 
+//layout : from the entry on a block's successor behind it , the one deeper in loops first (the fall through of two) ;
+//where a trace ends the next one starts at the deepest successor left over . the exit blocks , and what nothing leads to ,
+//behind all of it
+static void layout(ectx& E, const nfn& f)
+{
+	static u8 st[NIR_MAXB];//0 unseen , 1 a successor of a placed one , 2 placed
+	memset(st, 0, f.nb);
+	u32 k = 0, cur = 0;
+	while (cur != NIR_NOBLK)
+	{
+		st[cur] = 2;
+		E.pos[cur] = (u16)k;
+		E.order[k++] = (u16)cur;
+		u32 nx = NIR_NOBLK;
+		for (u32 s = 2; s-- > 0;)
+		{
+			u32 t = f.b[cur].succ[s];
+			if (t == NIR_NOBLK || st[t] == 2)
+				continue;
+			st[t] = 1;
+			if (!(f.b[t].fl & BF_EXIT) && (nx == NIR_NOBLK || f.b[t].depth > f.b[nx].depth))
+				nx = t;
+		}
+		for (u32 i = 0; i < f.nb && nx == NIR_NOBLK; i++)
+			if (st[i] == 1 && !(f.b[i].fl & BF_EXIT))
+			{
+				nx = i;
+				for (u32 j = i + 1; j < f.nb; j++)
+					if (st[j] == 1 && !(f.b[j].fl & BF_EXIT) && f.b[j].depth > f.b[nx].depth)
+						nx = j;
+			}
+		cur = nx;
+	}
+	for (u32 i = 0; i < f.nb; i++)
+		if (st[i] != 2)
+		{
+			E.pos[i] = (u16)k;
+			E.order[k++] = (u16)i;
+		}
+}
+
 bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode);
 bool a32_emit(nfn& f, rt_bld& b)
 {
@@ -723,18 +803,7 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 		nir_fail(f, "a32_emit: needs ra");
 		return false;
 	}
-	//layout : the entry , the body , then the exit blocks
-	u32 k = 0;
-	for (u32 pass = 0; pass < 2; pass++)
-		for (u32 i = 0; i < f.nb; i++)
-		{
-			bool cold = i != 0 && (f.b[i].fl & BF_EXIT);
-			if (cold == (pass == 1))
-			{
-				E.pos[i] = (u16)k;
-				E.order[k++] = (u16)i;
-			}
-		}
+	layout(E, f);
 	cbuf& c = b.cb;
 	u32 base = c.len;
 	E.nfix = 0;

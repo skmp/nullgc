@@ -12,6 +12,8 @@ struct rt_bld;
 #define ECK_MEM 64
 #define ECK_GP 64//gst* , another ea
 #define ECK_GPB 65//a full burst in gp_buf
+#define ECK_GPM 66//gptst , another ea
+#define ECK_AL4G 67//al4g , not aligned
 struct ectx
 {
 	nfn* f;
@@ -73,6 +75,9 @@ void e_branch(ectx& E, u32 cc, u32 t);
 u32 e_cold(ectx& E, u32 kind, u32 id);
 void e_cold_br(ectx& E, u32 ci, u32 cc);
 
+//a tail that leaves : node id's state map (dirty pins) to the context
+void e_smap_st(ectx& E, u32 id);
+void a32_emit_f32st(ectx& E, u32 id, u32 s, u32 v, u32 fl);
 //a site w/o a runtime (tmode , a32_emit.cpp)
 void e_site(ectx& E, u32 id, u32 kind, u32 r = 0, u32 pc_k = 0, u32 d0 = 0, u32 d1 = 0);
 

@@ -42,12 +42,16 @@
 //the host internals (rt_x64.cpp , rt_a32.cpp , rt_tcb.cpp , rt_blk.cpp)
 #include "x64_enc.h"
 #include "a32_enc.h"
+#include "gc/mem/gmem.h"
 
 #define RT_TCB_SIZE (24u << 20)
 #define RT_NSPILL 64
 #define RT_SPILL_OFS 0
 #define RT_SYN_OFS (RT_SPILL_OFS + 8 * RT_NSPILL)
-#define RT_FRAME (RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0))
+//A32 f32 pins : words , not 0 once the region wrote the lanes (pins.h , SMK_F32)
+#define RT_NPFLG 16
+#define RT_PFLG_OFS (RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0))
+#define RT_FRAME (RT_PFLG_OFS + 4 * RT_NPFLG)
 //rt internal : the register save area of stub_timeout (smap flush) , 16 gprs then 16 xmms , and the whole
 //allocation (pushes + it = 8 mod 16 , so rsp is 16 aligned in translated code)
 #define RT_SAVE_OFS RT_FRAME
@@ -95,7 +99,7 @@ struct jblock
 {
 	u32 gpc;
 	u16 mtag;
-	u8 rfl, rsvd;
+	u8 rfl, rgn;//rgn : a region of several guest blocks (tier 2)
 	u8* code;//entry (rx address)
 	u32 len;//host bytes (main + cold + records)
 	u16 ng;//guest insns
@@ -110,13 +114,16 @@ struct jblock
 	u16 pre;//host bytes before code (the stale record , A32 : the check table) , rt_find_host
 	//---- fastmem ----
 	u32 fm0, nfm;//fastmem sites rt_glob.fm[fm0 ..] (tcb offset order)
+	u32 lo, hi;//its guest words lie in [lo , hi) (pa)
 };
 jblock* rt_lookup(u32 pc, u32 mtag);
+//there is one and its words are ram's
+bool rt_ran(u32 pc, u32 mtag);
 //the block whose code holds host address p (fault / profiler reverse lookup) , 0 if none
 jblock* rt_find_host(const void* p);
 
 //---- emission (x64_emit calls these) ----
-#define RT_MAXTAIL 256
+#define RT_MAXTAIL 32
 struct rt_bld
 {
 	cbuf cb;//the block's code , in the tcb
@@ -127,10 +134,11 @@ struct rt_bld
 	struct
 	{
 		u32 at;//the jcc's rel32 field
-		u32 kind, a0, a1;
+		u32 kind, a0, a1, a2;
 	} tail[RT_MAXTAIL];
 	u32 nexit;
 	u8 bad;//a site emitter failed (records full , ..) : rt_end refuses
+	u8 rgn;//set after rt_begin : a tier 2 region
 	//rt internal : the block's index , rt_glob counts at rt_begin (rt_abort rolls back) , the entry's offset in cb
 	u32 blk, rec0, wd0, site0, sm0, pre;
 	//---- fastmem ----
@@ -165,7 +173,7 @@ void rt_x64_interp(rt_bld& b, u32 gi, u32 rem);
 #define RT_A32_SITE_MAX 48
 //rt_a32_interp : + mtmsr's inline path
 #define RT_A32_INTERP_MAX 96
-//h_gblk : cmp r10 , #0 ; ble <tail> ; sub r10 , r10 , #blen (the flags)
+//h_gblk : subs r10 , r10 , #blen ; ble <tail> (the flags) , the tail tests the old dc
 void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm);
 //h_exit : [add r10 , r10 , #rem] ; bl s_link ; .word gpc ; .word kind | blk << 8
 void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem);
@@ -185,6 +193,30 @@ void rt_a32_evall(rt_bld& b, u32 op, u32 aux, u32 gi, const u8* ha, const u8* hr
 //the gather pipe rows' burst tail : str lr , [sp , #SAVE_LR] ; bl s_gpb ; .word rec
 void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem);
 void rt_c_gpburst(u32 idx);
+//---- batched pipe writes ---- (a32_mem) the bytes of a run go to gp_buf past gp_fill , gp_fill moves at its end . what
+//needs the pipe's real state in the middle (a slow access at a fastmem site in the run , go = the run's bytes so far) :
+//gp_mid_in makes it (the bytes counted , full bursts sent) , gp_mid_out puts what is left aside (gp_mid.pre) and marks
+//gp_fill GP_STASH : the run writes on where it was , its end comes to rt_c_gpburst (>= GP_BURST) , which joins them .
+//a run whose ea isn't the pipe (gptst's tail , rt_c_gpmiss) : gp_fill GP_MISS , the writes land in the window's
+//unmapped part and fault , each a slow store to its ea in order
+#define GP_MISS 0x10000000u
+#define GP_STASH 0x20000000u
+struct gp_midst
+{
+	u32 fill;//the run's first byte (GP_STASH) , the pipe's real fill (GP_MISS)
+	u32 from, npre;//the bytes before from are pre[npre]
+	u32 ea;//GP_MISS : the ea tested
+	u8 pre[32];//< a burst
+};
+extern gp_midst gp_mid;
+struct gc_context;
+u32 gp_mid_in(gc_context* c, u32 go);
+void gp_mid_out(gc_context* c, u32 st, u32 go);
+//gp_fill >= GP_MISS at the end of a run (the bytes added) : back to the real one
+void gp_mid_end(gc_context* c);
+//str lr , [sp , #SAVE_LR] ; bl s_gpmiss ; .word rec . ea the gpr w/ the ea
+void rt_a32_gpmiss(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem, u32 ea);
+void rt_c_gpmiss(const u8* rec, u8* frame);
 
 //---- fastmem (A32 , design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.17) ----
 //rt_fm_on : the window is there (gmem_window_size 1 or 2 gb) , the fault handler is installed , NGC_JIT_FORCECHECK isn't
@@ -192,9 +224,12 @@ void rt_c_gpburst(u32 idx);
 //0 elsewhere (tests may set it : select / emit w/o a runtime)
 extern u8 rt_fm_on;
 //the access word an fm row emits next is a fastmem site : a fault there runs the evcall record of (op , aux , ty , gi ,
-//rem) w/ ea in gpr ea (a store's value in val , a load's result into val) , n the access bytes , ld a load . call
+//rem) w/ ea in gpr ea (a store's value in hreg val , a load's result into val : a gpr's number or an fp hreg) , n the access bytes , ld a load . call
 //it right before the access word (it records the cb offset)
-void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld);
+//fl (FMF_*) : what ea is . d , go : the h* / gpp* rows' (ops_a32_mem.def)
+#define FMF_HP 1//ea holds a host pointer (hptr) , the access d bytes past it
+#define FMF_GP 2//a batched gather pipe write , d bytes past the tested ea (only a missed run's faults , rt_c_gpmiss)
+void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld, u32 fl = 0, s32 d = 0, u32 go = 0);
 
 //---- stats ----
 struct rt_stats
@@ -216,6 +251,7 @@ struct rt_stats
 	//---- fp ----
 	//s_evall calls : fp commits that ran the interpreter (fpx) , conversion evals of edge values (evall)
 	u64 fpx, evall;
+	u64 regions;//tier 2 blocks
 };
 extern rt_stats rt_st;
 
@@ -286,6 +322,12 @@ struct rt_glob
 	u64* sm;
 	u32 nsm;
 	u32 rfl, maxng;
+	//regions : their words may be anywhere (rt_inval looks at every one) ; the last timeout was in one
+#define RT_MAXRGN 8192
+	u32 nrgn;
+	u32 rgn[RT_MAXRGN];
+	u32 rgnpg[GMEM_PAGES / 32];//pages w/ words of regions
+	u8 tm_rgn;
 	//the last RT_NFL icache flushes (tcb offsets [lo , hi)) , tests check that every written word lies in one
 	u32 fl_lo[RT_NFL], fl_hi[RT_NFL];
 	//---- fastmem ----
@@ -298,6 +340,7 @@ struct rt_glob
 	//---- fp ----
 	u8* s_evall;
 	u8* s_gpb;//a gather pipe row w/ a full burst
+	u8* s_gpmiss;//a run of them , another ea
 };
 extern rt_glob rt;
 
@@ -311,6 +354,8 @@ enum : u32
 	SMC_FULL
 };
 extern u32 jit_smc;
+//hid0[icfi] checks what was written back since the last one only (a32 , --fp fast)
+bool rt_icfi_lazy();
 
 //the dispatch cache (A32 , s_dispf) : direct mapped by pc , what rt_lookup found last . filled by rt_c_disp , a
 //retired block's line and a flush clear it ; step (rt_step : no chaining) sits before it , the stub reads both
@@ -332,11 +377,13 @@ void rt_dc_clear();
 #define RT_MAXSITE (1u << 19)
 #define RT_MAXSM (1u << 18)
 //---- fastmem ----
-//a site : the access word's tcb offset , its record (rt_rec_ev's) , ea / val gprs , n | FM_LD
+//a site : the access word's tcb offset , its record (rt_rec_ev's) , ea a gpr , val an hreg (a gpr , or an fp register) , n | FM_LD
 struct rt_fm
 {
 	u32 at, rec;
-	u8 ea, val, kind, rsvd;
+	u8 ea, val, kind, fl;
+	s16 d;
+	u8 go, rsvd;
 };
 #define FM_LD 0x10
 #define RT_MAXFM (1u << 19)
@@ -426,6 +473,8 @@ void rt_a32_ld_dc(cbuf& c);
 //the saved register loc (hreg) of a timeout's save area (rt_c_time , smaps) . the low 8 bytes : a slot is one lane ,
 //a q / xmm reg holding ps1 too needs a lane in the smap entry first (P3 , P2 emits no smaps)
 u64 rt_host_saved(const u8* frame, u32 loc);
+//A32 : saved register loc <- v (a slow path's result)
+void rt_host_put(u8* frame, u32 loc, u64 v);
 
 //---- fp ----
 //s_evall (rt_a32.cpp) : a cold tail's `str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec` , save_all , rt_c_evall ,

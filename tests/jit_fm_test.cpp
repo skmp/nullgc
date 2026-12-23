@@ -10,6 +10,9 @@
 #include "gc/mem/gmem.h"
 #include "gc/mem/mem.h"
 #include "gc/gekko/gisa.h"
+#include "gc/gekko/bits.h"
+#include "gc/gekko/mtag.h"
+#include "gc/jit/lift.h"
 #include "gc/jit/jit.h"
 #include "gc/jit/jit_hint.h"
 #include "gc/jit/nir.h"
@@ -41,6 +44,12 @@ static u32 e_d(u32 p, u32 dd, u32 a, s32 imm)
 #define STW(s, a, i) e_d(36, s, a, i)
 #define STB(s, a, i) e_d(38, s, a, i)
 #define STH(s, a, i) e_d(44, s, a, i)
+#define LFS(d, a, i) e_d(48, d, a, i)
+#define LFD(d, a, i) e_d(50, d, a, i)
+#define STFS(d, a, i) e_d(52, d, a, i)
+#define STFD(d, a, i) e_d(54, d, a, i)
+#define PSQ_L(d, a, i) e_d(56, d, a, i)
+#define PSQ_ST(d, a, i) e_d(60, d, a, i)
 #define CMPW(a, b) ((31u << 26) | ((a) << 16) | ((b) << 11))
 #define BEQ(disp) ((16u << 26) | (12u << 21) | (2u << 16) | ((u32)(disp) & 0xFFFC))
 #define BDNZ(disp) ((16u << 26) | (16u << 21) | ((u32)(disp) & 0xFFFC))
@@ -229,13 +238,16 @@ static void snap(runst& s)
 	s.pc = c->pc;
 	s.gp_fill = c->gp_fill;
 	s.gp_bursts = c->gp_bursts;
+	//(what is behind gp_fill is left from the last burst : not state)
 	memcpy(s.gp_buf, c->gp_buf, GP_BUF_SIZE);
+	if (s.gp_fill < GP_BUF_SIZE)
+		memset(s.gp_buf + s.gp_fill, 0, GP_BUF_SIZE - s.gp_fill);
 	g_copy_out(s.data, pa(DATA) + 0x100, sizeof(s.data));
 	g_copy_out(s.fifo, 0x400000, sizeof(s.fifo));
 }
 //runs code at P0 to its 'b .' on core (twice w/ again : the second run w/o a reset , blocks and hints stay) , r5 =
 //DATA , [DATA] = base , r6 / r7 given . the pi fifo at 0x400000 (the gather pipe's bursts)
-static void prog(cpu_if* core, const u32* w, u32 n, u32 base, u32 r6, u32 r7, runst& s, bool again = false)
+static void prog(cpu_if* core, const u32* w, u32 n, u32 base, u32 r6, u32 r7, runst& s, bool again = false, bool fp = false)
 {
 	cpu_if* old = cpu;
 	cpu = core;
@@ -254,6 +266,13 @@ static void prog(cpu_if* core, const u32* w, u32 n, u32 base, u32 r6, u32 r7, ru
 	c->gpr[5] = DATA;
 	c->gpr[6] = r6;
 	c->gpr[7] = r7;
+	if (fp)
+	{
+		//paired singles on , gqr0 = floats
+		c->msr |= MSR_FP;
+		c->spr_hid2 |= HID2_LSQE | HID2_PSE;
+		mtag_update();
+	}
 	gc_set_test_mode(true, 200000);
 	cpu->run();
 	if (again)
@@ -283,7 +302,21 @@ static bool same(const char* what, const runst& a, const runst& b)
 		if (a.pc != b.pc || a.gp_fill != b.gp_fill || a.gp_bursts != b.gp_bursts)
 			printf("    pc %08X %08X gp_fill %u %u bursts %u %u\n", a.pc, b.pc, a.gp_fill, b.gp_fill, a.gp_bursts, b.gp_bursts);
 		if (memcmp(a.gp_buf, b.gp_buf, GP_BUF_SIZE) || memcmp(a.data, b.data, sizeof(a.data)) || memcmp(a.fifo, b.fifo, sizeof(a.fifo)))
+		{
 			printf("    gp_buf / data / fifo differ\n");
+			for (u32 i = 0; i < sizeof(a.fifo); i++)
+				if (a.fifo[i] != b.fifo[i])
+				{
+					printf("    fifo + %02X : %02X %02X\n", i, a.fifo[i], b.fifo[i]);
+					break;
+				}
+			for (u32 i = 0; i < sizeof(a.data); i++)
+				if (a.data[i] != b.data[i])
+				{
+					printf("    data + %02X : %02X %02X\n", i, a.data[i], b.data[i]);
+					break;
+				}
+		}
 	}
 	return ok;
 }
@@ -293,12 +326,16 @@ struct fmcase
 	const u32* w;
 	u32 n, base, r6, r7;
 	u8 faults;//the jit run faults (not ram)
+	u8 fp;//--cpu jit w/ --fp fast (a32_sel_fp.cpp fmld ..)
 };
 static const u32 c_ram[] = { LWZ(4, 5, 0), STW(6, 4, 0), STH(6, 4, 6), STB(6, 4, 9), STW(6, 4, 13), LWZ(8, 4, 0), LHZ(9, 4, 6), LHA(10, 4, 6), LBZ(11, 4, 9), LWZ(12, 4, 13), LHZ(14, 4, 15), LHA(15, 4, 13), LBZ(16, 4, 0x1FF), STH(6, 4, 0x1FE), LHA(17, 4, 0x1FE), I_B_SELF };
 static const u32 c_mmio[] = { LWZ(4, 5, 0), LHZ(3, 4, 0), LWZ(8, 4, 0x1004), LHA(9, 4, 2), LBZ(10, 4, 0x1007), I_B_SELF };
 static const u32 c_gp[] = { LWZ(4, 5, 0), ADDI(6, 0, 16), MTCTR(6), STW(7, 4, 0), ADDI(7, 7, 0x111), BDNZ(-8), I_B_SELF };
 static const u32 c_flags[] = { LWZ(4, 5, 0), CMPW(6, 7), LWZ(3, 4, 0), BEQ(8), ADDI(8, 0, 1), ADDI(9, 0, 1), I_B_SELF };
 static const u32 c_one[] = { LWZ(4, 5, 0), LWZ(3, 4, 0), LHZ(8, 4, 2), STW(6, 4, 0), LBZ(9, 4, 3), I_B_SELF };
+//single , double , pair : out to base and back , then next to where they came from
+static const u32 c_fp[] = { LWZ(4, 5, 0), LFS(1, 5, 0x100), LFD(2, 5, 0x108), PSQ_L(3, 5, 0x110), STFS(1, 4, 0), STFD(2, 4, 8), PSQ_ST(3, 4, 16), LFS(4, 4, 0), LFD(5, 4, 8), PSQ_L(6, 4, 16), STFS(4, 5, 0x140), STFD(5, 5, 0x148), PSQ_ST(6, 5, 0x150), PSQ_ST(3, 5, 0x158), STFS(3, 5, 0x160), I_B_SELF };
+static const u32 c_fpgp[] = { LWZ(4, 5, 0), LFS(1, 5, 0x100), LFD(2, 5, 0x108), PSQ_L(3, 5, 0x110), ADDI(6, 0, 8), MTCTR(6), STFS(1, 4, 0), PSQ_ST(3, 4, 0), STFD(2, 4, 0), BDNZ(-12), I_B_SELF };
 #define NW(a) (u32)(sizeof(a) / sizeof(a[0]))
 static const fmcase fcases[] = {
 	{ "ram , all sizes , unaligned , signed", c_ram, NW(c_ram), DATA + 0x100, 0x89ABCDEF, 0, 0 },
@@ -312,6 +349,12 @@ static const fmcase fcases[] = {
 	{ "physical 0x0C000000 (cp)", c_one, NW(c_one), 0x0C000000, 0x11223344, 0, 1 },
 	{ "ram top , crossing", c_one, NW(c_one), 0x81800000 - 2, 0x55667788, 0, 1 },
 	{ "segment 1 , unmapped", c_one, NW(c_one), 0x90000000, 0x55667788, 0, 1 },
+	{ "fp fast , ram", c_fp, NW(c_fp), DATA + 0x180, 0, 0, 0, 1 },
+	{ "fp fast , ram , physical", c_fp, NW(c_fp), 0x00010180, 0, 0, 0, 1 },
+	{ "fp fast , ram , uncached", c_fp, NW(c_fp), 0xC0010180, 0, 0, 0, 1 },
+	{ "fp fast , segment 1 , unmapped", c_fp, NW(c_fp), 0x90000000, 0, 0, 1, 1 },
+	{ "fp fast , physical 0x0C000000 (cp)", c_fp, NW(c_fp), 0x0C000000, 0, 0, 1, 1 },
+	{ "fp fast , gather pipe", c_fpgp, NW(c_fpgp), 0xCC008000, 0, 0, 1, 1 },
 };
 
 static void t_run()
@@ -336,9 +379,11 @@ static void t_run()
 		memset(&b, 0, sizeof(b));
 		//0xC ram : the 2 gb window's unmapped half
 		bool xf = x.faults || ((x.base & 0x40000000) && gmem_window_size() >= 0x80000000u);
-		prog(GetInterpreter(), x.w, x.n, x.base, x.r6, x.r7, a);
+		prog(GetInterpreter(), x.w, x.n, x.base, x.r6, x.r7, a, false, x.fp);
 		u64 f0 = rt_st.fm_faults, e0 = rt_st.fm_emitted;
-		prog(jt, x.w, x.n, x.base, x.r6, x.r7, b);
+		jit_fp_fast = x.fp;
+		prog(jt, x.w, x.n, x.base, x.r6, x.r7, b, false, x.fp);
+		jit_fp_fast = false;
 		u64 d1 = rt_st.fm_faults - f0;
 		CHECK(same(x.name, a, b));
 		if (rt_fm_on)
@@ -353,9 +398,11 @@ static void t_run()
 			static runst a2, b2;
 			memset(&a2, 0, sizeof(a2));
 			memset(&b2, 0, sizeof(b2));
-			prog(GetInterpreter(), x.w, x.n, x.base, x.r6, x.r7, a2, true);
+			prog(GetInterpreter(), x.w, x.n, x.base, x.r6, x.r7, a2, true, x.fp);
 			u64 r0 = rt_st.retired, s0 = rt_st.fm_sites, f1 = rt_st.fm_faults;
-			prog(jt, x.w, x.n, x.base, x.r6, x.r7, b2, true);
+			jit_fp_fast = x.fp;
+			prog(jt, x.w, x.n, x.base, x.r6, x.r7, b2, true, x.fp);
+			jit_fp_fast = false;
 			CHECK(same(x.name, a2, b2));
 			CHECK(rt_st.retired > r0 && rt_st.fm_sites > s0 && rt_st.fm_faults - f1 == d1);
 		}

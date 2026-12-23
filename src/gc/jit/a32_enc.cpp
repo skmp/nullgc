@@ -778,3 +778,119 @@ bool a_usat(cbuf& c, u32 rd, u32 n, u32 rn, u32 cc)
 		return fail(c);
 	return a_enc(c, E(usat), { { 'c', cc }, { 'i', n }, { 'd', rd }, { 'n', rn } });
 }
+
+//---- fast fp ----
+void a_vs3(cbuf& c, u32 op, u32 sd, u32 sn, u32 sm, u32 cc)
+{
+	static const aenc* const e[] = { &E(vadd_s), &E(vsub_s), &E(vmul_s), &E(vdiv_s), &E(vmla_s), &E(vmls_s), &E(vnmla_s), &E(vnmls_s) };
+	a_enc(c, *e[op], { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 }, { 'N', sn & 1 }, { 'n', sn >> 1 }, { 'M', sm & 1 }, { 'm', sm >> 1 } });
+}
+void a_vs2(cbuf& c, u32 op, u32 sd, u32 sm, u32 cc)
+{
+	static const aenc* const e[] = { &E(vabs_s), &E(vneg_s), &E(vsqrt_s), &E(vcmp_s) };
+	a_enc(c, *e[op], { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 }, { 'M', sm & 1 }, { 'm', sm >> 1 } });
+}
+void a_vcmpz_s(cbuf& c, u32 sd, u32 cc)
+{
+	a_enc(c, E(vcmpz_s), { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 } });
+}
+void a_vmov_si(cbuf& c, u32 sd, u32 imm8, u32 cc)
+{
+	a_enc(c, E(vmov_si), { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 }, { 'i', imm8 } });
+}
+void a_vcvt_si(cbuf& c, u32 sd, u32 sm, u32 cc)
+{
+	a_enc(c, E(vcvt_si), { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 }, { 'o', 1 }, { 'M', sm & 1 }, { 'm', sm >> 1 } });
+}
+void a_vcvt_is(cbuf& c, u32 sd, u32 sm, bool rz, u32 cc)
+{
+	a_enc(c, E(vcvt_is), { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 }, { 'o', 1 }, { 'y', rz }, { 'M', sm & 1 }, { 'm', sm >> 1 } });
+}
+bool a_vcvt_fx(cbuf& c, u32 sd, bool to_int, u32 fbits, u32 cc)
+{
+	if (fbits < 1 || fbits > 32)
+		return fail(c);
+	u32 i = 32 - fbits;
+	return a_enc(c, E(vcvt_fx), { { 'c', cc }, { 'D', sd & 1 }, { 'd', sd >> 1 }, { 'o', to_int }, { 'h', i & 1 }, { 'i', i >> 1 } });
+}
+void a_vn3(cbuf& c, u32 op, u32 dd, u32 dn, u32 dm)
+{
+	static const aenc* const e[] = { &E(vn_add), &E(vn_sub), &E(vn_mul), &E(vn_mla), &E(vn_mls), &E(vn_bsl) };
+	a_enc(c, *e[op], { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'N', dn >> 4 }, { 'n', dn & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vn3x(cbuf& c, u32 op, u32 dd, u32 dn, u32 sm)
+{
+	const aenc& e = op == VN_MUL ? E(vn_mulx) : op == VN_MLA ? E(vn_mlax)
+	                                                         : E(vn_mlsx);
+	a_enc(c, e, { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'N', dn >> 4 }, { 'n', dn & 15 }, { 'M', sm & 1 }, { 'm', sm >> 1 } });
+}
+void a_vn2(cbuf& c, u32 op, u32 dd, u32 dm)
+{
+	static const aenc* const e[] = { &E(vn_neg), &E(vn_abs), &E(vn_ge0), &E(vn_rev) };
+	a_enc(c, *e[op], { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vdup(cbuf& c, u32 dd, u32 sm)
+{
+	a_enc(c, E(vn_dup), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'h', sm & 1 }, { 'M', 0 }, { 'm', sm >> 1 } });
+}
+void a_vdup_r(cbuf& c, u32 dd, u32 rt)
+{
+	a_enc(c, E(vdup_r), { { 'c', AC_AL }, { 'D', dd >> 4 }, { 'd', dd & 15 }, { 't', rt } });
+}
+void a_vext1(cbuf& c, u32 dd, u32 dn, u32 dm)
+{
+	a_enc(c, E(vn_ext1), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'N', dn >> 4 }, { 'n', dn & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vsli32(cbuf& c, u32 dd, u32 dm)
+{
+	a_enc(c, E(vn_sli32), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vsri32(cbuf& c, u32 dd, u32 dm)
+{
+	a_enc(c, E(vn_sri32), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vones(cbuf& c, u32 dd)
+{
+	a_enc(c, E(vn_ones), { { 'D', dd >> 4 }, { 'd', dd & 15 } });
+}
+void a_vone(cbuf& c, u32 dd)
+{
+	a_enc(c, E(vn_one), { { 'D', dd >> 4 }, { 'd', dd & 15 } });
+}
+bool a_vncvt(cbuf& c, u32 dd, u32 dm, bool to_int, u32 fbits)
+{
+	if (fbits > 32)
+		return fail(c);
+	if (!fbits)
+		return a_enc(c, E(vn_cvt), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'o', to_int }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+	return a_enc(c, E(vn_cvtn), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'i', 64 - fbits }, { 'o', to_int }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vmovl(cbuf& c, u32 qd, u32 dm, bool uns, u32 bits)
+{
+	a_enc(c, E(vn_movl), { { 'D', qd >> 3 }, { 'd', (qd << 1) & 15 }, { 'u', uns }, { 'i', bits >> 3 }, { 'M', dm >> 4 }, { 'm', dm & 15 } });
+}
+void a_vqmovn(cbuf& c, u32 dd, u32 qm, bool uns, u32 bits)
+{
+	a_enc(c, E(vn_qmovn), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'i', bits == 16 }, { 'y', uns ? 1u : 2u }, { 'M', qm >> 3 }, { 'm', (qm << 1) & 15 } });
+}
+void a_vld1(cbuf& c, u32 dd, u32 rn)
+{
+	a_enc(c, E(vld1), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'n', rn } });
+}
+void a_vst1(cbuf& c, u32 dd, u32 rn)
+{
+	a_enc(c, E(vst1), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'n', rn } });
+}
+void a_vst1x(cbuf& c, u32 sd, u32 rn)
+{
+	a_enc(c, E(vst1x), { { 'D', 0 }, { 'd', sd >> 1 }, { 'n', rn }, { 'h', sd & 1 } });
+}
+bool ap_vldr_s(cbuf& c, apool& p, u32 sd, u32 v)
+{
+	//an f64 word pair w/ both halves v
+	u32 at = c.len;
+	if (!ap_vldr(c, p, sd >> 1, ((u64)v << 32) | v))
+		return false;
+	c.len = at;
+	return a_vldr_s(c, sd, A_PC, 0);
+}

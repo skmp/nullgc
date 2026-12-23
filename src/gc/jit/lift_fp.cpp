@@ -119,6 +119,121 @@ static void wr2(lctx& L, u32 D, opnd v0, opnd v1)
 	l_wr(L, s_ps1(D), v1);
 }
 
+//---- fast , f32 values ----
+//a slot written by a single op is fcvt_sd of its f32 , a read of the slot in the same region is that node , so sg takes
+//the f32 back and nothing is converted twice . a value from elsewhere (the context , lfd , a double op) may be a real
+//double : fadds / fsubs / frsp round it after the op (the int to float idiom takes 2^52 off w/ fsubs) , the others round
+//it first (sg)
+//a pure node , the block's last one of the same if there is one
+static opnd fe(lctx& L, u16 op, u8 ty, opnd a0, opnd a1 = 0, opnd a2 = 0, u32 aux = 0)
+{
+	if (okind(a0) == K_SLOT || okind(a1) == K_SLOT || okind(a2) == K_SLOT)
+		return l_emit(L, op, ty, a0, a1, a2, aux);
+	const u32 ds = op == OP_fcvt_ds, c0 = ds ? 32 : 0, nc = ds ? 16 : 32;
+	u16 b = l_cur(L);
+	if (L.fpb != b)
+	{
+		L.fpb = b;
+		L.fpn[0] = L.fpn[1] = 0;
+		memset(L.fpc, 0xFF, sizeof(L.fpc));
+	}
+	for (u32 i = c0; i < c0 + nc; i++)
+	{
+		if (L.fpc[i] == 0xFFFF)
+			continue;
+		const irn& n = L.f.n[L.fpc[i]];
+		if (n.op == op && n.a[0] == a0 && n.a[1] == a1 && n.a[2] == a2 && L.f.aux[L.fpc[i]] == aux)
+			return mk_val(L.fpc[i], 0);
+	}
+	opnd v = l_emit(L, op, ty, a0, a1, a2, aux);
+	L.fpc[c0 + L.fpn[ds]] = (u16)val_id(v);
+	L.fpn[ds] = (u8)((L.fpn[ds] + 1) % nc);
+	return v;
+}
+static const irn* vdef(lctx& L, opnd v)
+{
+	return okind(v) == K_VAL && !val_res(v) ? &L.f.n[val_id(v)] : 0;
+}
+//v is an f32's value (psq's 1.0 is the only constant)
+static bool is_sg(lctx& L, opnd v)
+{
+	const irn* n = vdef(L, v);
+	return n && (n->op == OP_fcvt_sd || n->op == OP_const);
+}
+static opnd sg(lctx& L, opnd v)
+{
+	const irn* n = vdef(L, v);
+	if (n && n->op == OP_fcvt_sd)
+		return n->a[0];
+	return fe(L, OP_fcvt_ds, T_F32, v);
+}
+static opnd sd(lctx& L, opnd x)
+{
+	return fe(L, OP_fcvt_sd, T_F64, x);
+}
+static void wrs(lctx& L, u32 D, opnd x)
+{
+	opnd v = sd(L, x);
+	wr2(L, D, v, v);
+}
+//the pair of two lanes , and back
+static opnd pair(lctx& L, opnd v0, opnd v1)
+{
+	opnd x0 = sg(L, v0), x1 = sg(L, v1);
+	const irn* a = vdef(L, x0);
+	const irn* b = vdef(L, x1);
+	if (a && b && a->op == OP_fplane && b->op == OP_fplane && a->a[0] == b->a[0] && !L.f.aux[val_id(x0)] && L.f.aux[val_id(x1)] == 1)
+		return a->a[0];
+	return fe(L, OP_fppk, T_V2F32, x0, x1);
+}
+static opnd rdp(lctx& L, u32 r)
+{
+	return pair(L, ps0(L, r), ps1(L, r));
+}
+static opnd lane_of(lctx& L, opnd p, u32 k)
+{
+	return fe(L, OP_fplane, T_F32, p, 0, 0, k);
+}
+static void wrp(lctx& L, u32 D, opnd p)
+{
+	wr2(L, D, sd(L, lane_of(L, p, 0)), sd(L, lane_of(L, p, 1)));
+}
+//a scalar single op
+static opnd fs(lctx& L, u16 k, bool n, opnd a, opnd b, opnd c)
+{
+	u32 ns = (a && is_sg(L, a)) + (b && is_sg(L, b)) + (c && is_sg(L, c));
+	switch (k)
+	{
+	case OP_fl_rsp:
+		return sg(L, b);
+	case OP_fl_add:
+	case OP_fl_sub:
+		if (ns < 2)
+			break;
+		return fe(L, OP_fs2, T_F32, sg(L, a), sg(L, b), 0, k == OP_fl_sub);
+	case OP_fl_mul:
+		if (!ns)
+			break;
+		return fe(L, OP_fs2, T_F32, sg(L, a), sg(L, c), 0, 2);
+	case OP_fl_div:
+		return fe(L, OP_fs2, T_F32, sg(L, a), sg(L, b), 0, 3);
+	default:
+		if (!ns)
+			break;
+		return fe(L, OP_fs3, T_F32, sg(L, a), sg(L, c), sg(L, b), (k == OP_fl_msub ? 1 : 0) | (n ? 2 : 0));
+	}
+	return fe(L, OP_fcvt_ds, T_F32, ff(L, k, n, a, b, c, 4));
+}
+static u32 sgn_aux(u16 k)
+{
+	return k == OP_fneg_b ? 0 : k == OP_fabs_b ? 1
+	                                           : 2;
+}
+static opnd fsgn(lctx& L, u16 k, opnd v)
+{
+	return is_sg(L, v) ? sd(L, fe(L, OP_fs1, T_F32, sg(L, v), 0, 0, sgn_aux(k))) : l_emit(L, k, T_F64, v);
+}
+
 //scalar singles : one lane , both lanes of frD get it (single valued operands) , n : negated
 static bool l_fs(lctx& L, u16 k, bool n)
 {
@@ -129,8 +244,7 @@ static bool l_fs(lctx& L, u16 k, bool n)
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
 	if (jit_fp_fast)
 	{
-		opnd x = ff(L, k, n, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, uc ? ps0(L, C) : 0);
-		wr2(L, D, x, x);
+		wrs(L, D, fs(L, k, n, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, uc ? ps0(L, C) : 0));
 		return true;
 	}
 	opnd st;
@@ -197,18 +311,28 @@ static bool l_ps(lctx& L, u16 k, bool n, u32 cs)
 	bool ua, ub, uc;
 	fields(k, &ua, &ub, &uc);
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
+	if (jit_fp_fast)
+	{
+		opnd a = rdp(L, A), b = ub ? rdp(L, B) : 0;
+		//muls / madds : one f32 for both lanes
+		opnd c = !uc ? 0 : cs ? sg(L, cs == 2 ? ps1(L, C) : ps0(L, C))
+		                      : rdp(L, C);
+		opnd r;
+		if (k == OP_fl_mul)
+			r = fe(L, cs ? OP_fp2x : OP_fp2, T_V2F32, a, c, 0, 2);
+		else if (uc)
+			r = fe(L, cs ? OP_fp3x : OP_fp3, T_V2F32, a, c, b, (k == OP_fl_msub ? 1 : 0) | (n ? 2 : 0));
+		else
+			r = fe(L, OP_fp2, T_V2F32, a, b, 0, k == OP_fl_add ? 0 : k == OP_fl_sub ? 1
+			                                                                        : 3);
+		wrp(L, D, r);
+		return true;
+	}
 	opnd c0 = 0, c1 = 0;
 	if (uc)
 	{
 		c0 = cs == 2 ? ps1(L, C) : ps0(L, C);
 		c1 = cs == 1 ? ps0(L, C) : ps1(L, C);
-	}
-	if (jit_fp_fast)
-	{
-		opnd x0 = ff(L, k, n, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, c0);
-		opnd x1 = ff(L, k, n, ua ? ps1(L, A) : 0, ub ? ps1(L, B) : 0, c1);
-		wr2(L, D, x0, x1);
-		return true;
 	}
 	opnd s0, s1;
 	opnd v0 = lane(L, k, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, c0, &s0);
@@ -282,7 +406,8 @@ static bool l_ps_sum(lctx& L, bool one)
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
 	if (jit_fp_fast)
 	{
-		opnd x = ff(L, OP_fl_add, false, ps0(L, A), ps1(L, B), 0);
+		//(a + b swapped , as pairs : ps0 is it . no lane written alone)
+		opnd x = sd(L, lane_of(L, fe(L, OP_fp2, T_V2F32, rdp(L, A), pair(L, ps1(L, B), ps0(L, B)), 0, 0), 0));
 		if (one)
 			wr2(L, D, ps0(L, C), x);
 		else
@@ -373,7 +498,7 @@ static bool l_fmove(lctx& L, u16 k)
 	opnd b = ps0(L, B);
 	if (jit_fp_fast)
 	{
-		l_wr(L, s_ps0(D), k ? l_emit(L, k, T_F64, b) : b);
+		l_wr(L, s_ps0(D), k ? fsgn(L, k, b) : b);
 		return true;
 	}
 	opnd st = l_emit(L, OP_fl_den, T_I32, b);
@@ -415,6 +540,11 @@ static bool l_psmove(lctx& L, bool merge, u32 x, u32 y, u16 k)
 	{
 		v0 = ps0(L, B);
 		v1 = ps1(L, B);
+		if (k && jit_fp_fast)
+		{
+			wrp(L, D, fe(L, OP_fp1, T_V2F32, pair(L, v0, v1), 0, 0, sgn_aux(k)));
+			return true;
+		}
 		if (k)
 		{
 			v0 = l_emit(L, k, T_F64, v0);
@@ -477,7 +607,10 @@ static bool l_fcmp(lctx& L, u32 ps)
 	opnd b = ps == 2 ? ps1(L, B) : ps0(L, B);
 	if (jit_fp_fast)
 	{
-		l_wr(L, s_cr(F), l_emit(L, OP_ffcmp, T_CR4, a, b));
+		if (is_sg(L, a) && is_sg(L, b))
+			l_wr(L, s_cr(F), l_emit(L, OP_fscmp, T_CR4, sg(L, a), sg(L, b)));
+		else
+			l_wr(L, s_cr(F), l_emit(L, OP_ffcmp, T_CR4, a, b));
 		return true;
 	}
 	opnd cc = l_emit(L, OP_fl_cmp, T_CR4, a, b, 0, ps ? 1 : 0);
@@ -505,7 +638,8 @@ static bool l_fctiw(lctx& L, u32 z)
 	u32 B = I_B(L.op), D = I_D(L.op);
 	if (jit_fp_fast)
 	{
-		l_wr(L, s_ps0(D), l_emit(L, OP_ffctiw, T_F64, ps0(L, B), 0, 0, z));
+		opnd b = ps0(L, B);
+		l_wr(L, s_ps0(D), is_sg(L, b) ? l_emit(L, OP_fsctiw, T_F64, sg(L, b), 0, 0, z) : l_emit(L, OP_ffctiw, T_F64, b, 0, 0, z));
 		return true;
 	}
 	opnd v = l_emit(L, OP_fl_ctiw, T_F64, ps0(L, B), 0, 0, z);
@@ -550,6 +684,15 @@ static opnd add_k(lctx& L, opnd a, u32 k)
 {
 	if (!k)
 		return a;
+	//on top of another constant : one add
+	const irn* n = vdef(L, a);
+	if (n && n->op == OP_add && okind(n->a[1]) == K_IMM)
+	{
+		k += (u32)imm_val(n->a[1]);
+		a = n->a[0];
+		if (!k)
+			return a;
+	}
 	return l_emit(L, OP_add, T_I32, a, imm_fits((s32)k) ? mk_imm((s32)k) : l_k32(L, k));
 }
 //the ea of a d / x form (upd : rA , not rA0) . a known one : *k , *kn
@@ -575,13 +718,65 @@ static opnd ea_of(lctx& L, bool upd, bool x, u32* k, bool* kn)
 	*kn = kv(L, ea, k);
 	return ea;
 }
-//word aligned or an alignment exception (the state synced first)
+//word aligned or an alignment exception (the state synced first) . --fp fast : none , every access takes any address
 static void al4(lctx& L, opnd ea, bool kn, u32 k)
 {
-	if (kn && !(k & 3))
+	if (jit_fp_fast || (kn && !(k & 3)))
 		return;
 	l_sync(L);
 	l_emit(L, OP_al4, T_NONE, ea, 0, 0, L.op);
+}
+//an address as a value + a constant
+static opnd ea_base(lctx& L, opnd ea, u32* d)
+{
+	*d = 0;
+	if (kv(L, ea, d))
+		return 0;
+	const irn* n = vdef(L, ea);
+	if (!n || n->op != OP_add || okind(n->a[1]) != K_IMM)
+		return ea;
+	*d = (u32)imm_val(n->a[1]);
+	return n->a[0];
+}
+//lfd of two words this block just stored (stw stw lfd , how an int gets into an fpr) : the words , no load (a wide load
+//can't be fed from two narrow stores in flight) . looks back over stores to the same base only
+static bool fwd2(lctx& L, opnd ea, opnd* hi, opnd* lo)
+{
+	const nfn& f = L.f;
+	u32 d, g0 = f.b[L.gb].g0;
+	opnd b = ea_base(L, ea, &d);
+	if (L.p.slotmode)
+		return false;
+	*hi = *lo = 0;
+	for (u32 id = f.nn, i = 0; id-- > 0 && i < 96; i++)
+	{
+		const irn& n = f.n[id];
+		const op_info& o = kOps[n.op];
+		if (is_gop(n.op) || n.op == OP_gblk || (f.gidx[id] != NIR_NOGI && f.gidx[id] < g0) || (o.fl & (OF_CALL | OF_SYNC | OF_TRAP)))
+			return false;
+		if (!(o.fl & OF_MEMW))
+			continue;
+		u32 sz = n.op == OP_st8 ? 1 : n.op == OP_st16                          ? 2
+		                              : n.op == OP_st32 || n.op == OP_fmst     ? 4
+		                                : n.op == OP_fmstp || n.op == OP_fmstd ? 8
+		                                                                       : 0;
+		u32 sd;
+		if (!sz || ea_base(L, n.a[0], &sd) != b)
+			return false;
+		if (sz == 8)
+			sd -= 4;
+		s32 x = (s32)(sd - d);
+		if (x >= 8 || x + (s32)sz <= 0)
+			continue;
+		if (n.op != OP_st32 || (x != 0 && x != 4))
+			return false;
+		opnd* w = x ? lo : hi;
+		if (!*w)
+			*w = n.a[1];
+		if (*hi && *lo)
+			return true;
+	}
+	return false;
 }
 //lfs lfd stfs stfd , d / x / update
 static bool l_fls(lctx& L)
@@ -607,10 +802,20 @@ static bool l_fls(lctx& L)
 		if (!ram)
 			return false;
 		al4(L, ea, kn, k);
-		if (sgl)
+		if (jit_fp_fast)
+		{
+			opnd hi, lo;
+			if (sgl)
+				wrs(L, D, l_emit(L, OP_fmld, T_F32, ea));
+			else if (fwd2(L, ea, &hi, &lo))
+				l_wr(L, s_ps0(D), l_emit(L, OP_ffldd, T_F64, hi, lo));
+			else
+				l_wr(L, s_ps0(D), l_emit(L, OP_fmldd, T_F64, add_k(L, ea, 4)));
+		}
+		else if (sgl)
 		{
 			opnd w = l_emit(L, OP_ld32, T_I32, ea);
-			opnd v = jit_fp_fast ? l_emit(L, OP_fflds, T_F64, w) : l_emit(L, OP_ld_s, T_F64, w, 0, 0, D | (3 << 5));
+			opnd v = l_emit(L, OP_ld_s, T_F64, w, 0, 0, D | (3 << 5));
 			l_wr(L, s_ps0(D), v);
 			l_wr(L, s_ps1(D), v);
 		}
@@ -618,7 +823,7 @@ static bool l_fls(lctx& L)
 		{
 			opnd hi = l_emit(L, OP_ld32, T_I32, ea);
 			opnd lo = l_emit(L, OP_ld32, T_I32, add_k(L, ea, 4));
-			l_wr(L, s_ps0(D), jit_fp_fast ? l_emit(L, OP_ffldd, T_F64, hi, lo) : l_emit(L, OP_ld_d, T_F64, hi, lo, 0, D));
+			l_wr(L, s_ps0(D), l_emit(L, OP_ld_d, T_F64, hi, lo, 0, D));
 		}
 	}
 	else
@@ -628,9 +833,12 @@ static bool l_fls(lctx& L)
 			return false;
 		al4(L, ea, kn, k);
 		opnd s = ps0(L, D);
-		if (sgl)
+		if (jit_fp_fast && !gp && !fiw)
+			sgl ? l_emit(L, OP_fmst, T_NONE, ea, sg(L, s)) : l_emit(L, OP_fmstd, T_NONE, add_k(L, ea, 4), s);
+		else if (sgl)
 		{
-			opnd w = fiw ? l_emit(L, OP_f64lo, T_I32, s) : l_emit(L, jit_fp_fast ? OP_ffsts : OP_st_s, T_I32, s);
+			opnd w = fiw ? l_emit(L, OP_f64lo, T_I32, s) : jit_fp_fast ? l_emit(L, OP_fsbits, T_I32, sg(L, s))
+			                                                           : l_emit(L, OP_st_s, T_I32, s);
 			if (gp)
 				l_emit(L, OP_gp_w32, T_NONE, w, 0, 0, k);
 			else
@@ -671,11 +879,19 @@ static bool l_fest(lctx& L, u32 k, bool ps)
 	if (!jit_fp_fast || !fp_okrc(L, ps))
 		return false;
 	u32 B = I_B(L.op), D = I_D(L.op);
-	opnd v = l_emit(L, OP_ff1, T_F64, ps0(L, B), 0, 0, k);
+	opnd b = ps0(L, B);
+	//(frsqrte of a real double : its range)
+	if (k == 2 && !is_sg(L, b))
+	{
+		l_wr(L, s_ps0(D), l_emit(L, OP_ff1, T_F64, b, 0, 0, k));
+		return true;
+	}
+	u32 op = k == 1 ? 3 : 4;
+	opnd v = sd(L, fe(L, OP_fs1, T_F32, sg(L, b), 0, 0, op));
 	if (k == 2)
 		l_wr(L, s_ps0(D), v);
 	else
-		wr2(L, D, v, ps ? l_emit(L, OP_ff1, T_F64, ps1(L, B), 0, 0, k) : v);
+		wr2(L, D, v, ps ? sd(L, fe(L, OP_fs1, T_F32, sg(L, ps1(L, B)), 0, 0, op)) : v);
 	return true;
 }
 static bool l_fres(lctx& L)
@@ -699,11 +915,16 @@ static bool l_fselx(lctx& L, bool ps)
 	if (!jit_fp_fast || !fp_okrc(L, ps))
 		return false;
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
-	opnd v0 = l_emit(L, OP_ffsel, T_F64, ps0(L, A), ps0(L, C), ps0(L, B));
 	if (ps)
-		wr2(L, D, v0, l_emit(L, OP_ffsel, T_F64, ps1(L, A), ps1(L, C), ps1(L, B)));
+	{
+		wrp(L, D, fe(L, OP_fpsel, T_V2F32, rdp(L, A), rdp(L, C), rdp(L, B)));
+		return true;
+	}
+	opnd a = ps0(L, A), b = ps0(L, B), c = ps0(L, C);
+	if (is_sg(L, a) && is_sg(L, b) && is_sg(L, c))
+		l_wr(L, s_ps0(D), sd(L, fe(L, OP_fssel, T_F32, sg(L, a), sg(L, c), sg(L, b))));
 	else
-		l_wr(L, s_ps0(D), v0);
+		l_wr(L, s_ps0(D), l_emit(L, OP_ffsel, T_F64, a, c, b));
 	return true;
 }
 static bool l_fsel(lctx& L)
@@ -726,7 +947,7 @@ static bool l_psq(lctx& L)
 	u32 g = gq[x ? (op >> 7) & 7 : (op >> 12) & 7], w = x ? (op >> 10) & 1 : (op >> 15) & 1, D = I_D(op);
 	u32 t = ld ? (g & GQR_LD_TYPE) >> GQR_LD_TYPE_SHIFT : g & GQR_ST_TYPE;
 	u32 s = ld ? (g & GQR_LD_SCALE) >> GQR_LD_SCALE_SHIFT : (g & GQR_ST_SCALE) >> GQR_ST_SCALE_SHIFT;
-	bool flt = !(t & 4), half = (t & 1) != 0, sg = t >= GQR_T_S8;
+	bool flt = !(t & 4), half = (t & 1) != 0;
 	opnd b = upd || I_A(op) ? l_rd(L, s_gpr(I_A(op))) : mk_imm(0), ea;
 	u32 k = 0, kb;
 	if (x)
@@ -751,57 +972,35 @@ static bool l_psq(lctx& L)
 		if (!gp)
 			return false;
 	}
-	if (flt)
-		al4(L, ea, kn, k);
+	//w = 0 : both lanes in one access
+	u32 a = t | (s << 3);
 	if (ld)
 	{
-		opnd v0, v1;
-		if (flt)
-		{
-			opnd w0 = l_emit(L, OP_ld32, T_I32, ea), w1 = 0;
-			if (!w)
-				w1 = l_emit(L, OP_ld32, T_I32, add_k(L, ea, 4));
-			v0 = l_emit(L, OP_fflds, T_F64, w0);
-			v1 = w ? 0 : l_emit(L, OP_fflds, T_F64, w1);
-		}
-		else
-		{
-			//both lanes in one access , the first one above
-			u32 bits = half ? 16 : 8;
-			u16 lop = w ? (half ? OP_ld16 : OP_ld8) : (half ? OP_ld32 : OP_ld16);
-			opnd p = l_emit(L, lop, T_I32, ea);
-			u32 up = 32 - bits, hi = w ? up : 32 - 2 * bits;
-			u16 sr = sg ? OP_sraw : OP_srw;
-			opnd h = hi ? l_emit(L, OP_slw, T_I32, p, mk_imm((s32)hi)) : p;
-			v0 = l_emit(L, OP_ffldq, T_F64, l_emit(L, sr, T_I32, h, mk_imm((s32)up)), 0, 0, t | (s << 3));
-			v1 = w ? 0 : l_emit(L, OP_ffldq, T_F64, l_emit(L, sr, T_I32, l_emit(L, OP_slw, T_I32, p, mk_imm((s32)up)), mk_imm((s32)up)), 0, 0, t | (s << 3));
-		}
-		wr2(L, D, v0, w ? l_k64(L, T_F64, 0x3FF0000000000000ull) : v1);
-	}
-	else
-	{
-		opnd q0, q1 = 0;
-		u32 a = t | (s << 3);
-		q0 = flt ? l_emit(L, OP_ffsts, T_I32, ps0(L, D)) : l_emit(L, OP_ffstq, T_I32, ps0(L, D), 0, 0, a);
 		if (!w)
-			q1 = flt ? l_emit(L, OP_ffsts, T_I32, ps1(L, D)) : l_emit(L, OP_ffstq, T_I32, ps1(L, D), 0, 0, a);
-		if (gp)
-		{
-			l_emit(L, OP_gp_w32, T_NONE, q0, 0, 0, k);
-			if (!w)
-				l_emit(L, OP_gp_w32, T_NONE, q1, 0, 0, k);
-		}
-		else if (flt)
-		{
-			l_emit(L, OP_st32, T_NONE, ea, q0);
-			if (!w)
-				l_emit(L, OP_st32, T_NONE, add_k(L, ea, 4), q1);
-		}
-		else if (w)
-			l_emit(L, half ? OP_st16 : OP_st8, T_NONE, ea, q0);
+			wrp(L, D, flt ? l_emit(L, OP_fmldp, T_V2F32, add_k(L, ea, 4)) : l_emit(L, OP_fpldq, T_V2F32, l_emit(L, half ? OP_ld32 : OP_ld16, T_I32, ea), 0, 0, a));
 		else
-			l_emit(L, half ? OP_st32 : OP_st16, T_NONE, ea, or32(L, l_emit(L, OP_slw, T_I32, q0, mk_imm(half ? 16 : 8)), q1));
+		{
+			opnd x = flt ? l_emit(L, OP_fmld, T_F32, ea) : l_emit(L, OP_fsldq, T_F32, l_emit(L, half ? OP_ld16 : OP_ld8, T_I32, ea), 0, 0, a);
+			wr2(L, D, sd(L, x), l_k64(L, T_F64, 0x3FF0000000000000ull));
+		}
 	}
+	else if (gp)
+	{
+		l_emit(L, OP_gp_w32, T_NONE, l_emit(L, OP_fsbits, T_I32, sg(L, ps0(L, D))), 0, 0, k);
+		if (!w)
+			l_emit(L, OP_gp_w32, T_NONE, l_emit(L, OP_fsbits, T_I32, sg(L, ps1(L, D))), 0, 0, k);
+	}
+	else if (flt)
+	{
+		if (w)
+			l_emit(L, OP_fmst, T_NONE, ea, sg(L, ps0(L, D)));
+		else
+			l_emit(L, OP_fmstp, T_NONE, add_k(L, ea, 4), rdp(L, D));
+	}
+	else if (w)
+		l_emit(L, half ? OP_st16 : OP_st8, T_NONE, ea, l_emit(L, OP_fsstq, T_I32, sg(L, ps0(L, D)), 0, 0, a));
+	else
+		l_emit(L, half ? OP_st32 : OP_st16, T_NONE, ea, l_emit(L, OP_fpstq, T_I32, rdp(L, D), 0, 0, a));
 	if (upd)
 		l_wr(L, s_gpr(I_A(op)), ea);
 	return true;

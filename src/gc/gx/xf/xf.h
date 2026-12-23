@@ -31,7 +31,12 @@ static INLINE u32 xf_load_addr(u32 a, u32 n, u32 i)
 		return a + i;
 	return (i | 1) < n ? (a & ~3u) + i : ~0u;
 }
-//xf memory / regs [addr , addr+n) were written (gx_xf has the values) , for cached derived state
+//xf memory / regs [addr , addr+n) changed (gx_xf has the values) , for cached derived state
 void xf_changed(u32 addr, u32 n);
 //one draw : prim GX_PRIM_* , v[0..n)
 void xf_draw(u32 prim, const gx_vtx* v, u32 n);
+//the same w/ the vertices still in the stream s (all there , not consumed) , in the format of a fused loader's plan . false :
+//not done , load them
+struct vtx_plan;
+struct gx_stream;
+bool xf_draw_raw(u32 prim, const vtx_plan* p, const gx_stream* s, u32 n);

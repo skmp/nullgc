@@ -11,6 +11,10 @@
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/tex/tex_int.h"
 #include "gc/mem/gmem.h"
+#include "gc/gx/backend.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 static const crl_sink* k;
 static crl_tot e_tot;
@@ -43,7 +47,22 @@ static INLINE void w_put(e_words* a, u32 v)
 }
 
 //the open segment
-static e_words s_prim, s_state, s_list[GV_TILES];
+static e_words s_prim, s_state;
+//a tile's references , left : to the end of its last chunk
+struct e_list
+{
+	u32* w;
+	u32 n, cap, left;
+};
+static e_list s_list[GV_TILES];
+//the prim arena written as the draws come (crl_sink map) , or 0 : s_prim . s_prim.n words are in it , the last line's
+//in s_stage until it's full ; a record is made in s_stage (from where the last one ended in its line on) and goes over in
+//32 byte lines
+static u32* s_map;
+static bool p_rs_ok;//the raster state of p_rs_seq (gx_snap seq) is set up
+static u32 p_rs_seq;
+static bool s_opened;
+alignas(32) static u32 s_stage[8 + 192 + 8];
 static u32 s_set, s_id, s_flags, s_nprim, s_ndraw, s_nref, s_nchunk, s_nstate;
 //state dedup in the state arena : the last header (st->seq) and the last group of each kind
 static bool s_hdr_ok;
@@ -51,6 +70,7 @@ static u32 s_hdr_seq, s_hdr_ofs;
 static u32 s_grp[4][GV_TEVC_WORDS];//the largest group
 static u32 s_grp_ofs[4];
 static bool s_grp_ok[4];
+static bool s_live, isp_ok;//the last header was of gx_bp
 static u32 s_fence;
 static gx_prim* e_tmp;
 static u32 e_ntmp;
@@ -66,11 +86,69 @@ static INLINE u32 raw(u32 a, u32 v)
 	return a == GV_PAD ? 0xFF000000 : a << 24 | (v & 0xFFFFFF);
 }
 
+//room for a record , its place
+static u32* pr_room()
+{
+	if (!s_opened)
+	{
+		s_map = k->map ? k->map(GV_PRIM_BASE(s_set), GV_PRIM_SIZE) : 0;
+		s_opened = true;
+	}
+	if (s_map)
+		return s_stage + (s_prim.n & 7);
+	w_need(&s_prim, 192);
+	return s_prim.w + s_prim.n;
+}
+
+//n lines
+static INLINE void lines(u32* d, const u32* s, u32 n)
+{
+#ifdef __ARM_NEON
+	for (; n; n--, d += 8, s += 8)
+	{
+		uint32x4_t a = vld1q_u32(s), b = vld1q_u32(s + 4);
+		vst1q_u32((u32*)__builtin_assume_aligned(d, 32), a);
+		vst1q_u32((u32*)__builtin_assume_aligned(d + 4, 16), b);
+	}
+#else
+	memcpy(d, s, n * 32);
+#endif
+}
+
+//the record of n words is there
+static INLINE void pr_put(u32 n)
+{
+	if (s_map)
+	{
+		u32 o = s_prim.n & 7, l = (o + n) >> 3;
+		lines(s_map + (s_prim.n - o), s_stage, l);
+		if (l)
+			lines(s_stage, s_stage + l * 8, 1);
+	}
+	s_prim.n += n;
+}
+
+//the prims at the close
+static void pr_close()
+{
+	u32 pa = GV_PRIM_BASE(s_set);
+	if (!s_map)
+	{
+		k->ddr(pa, s_prim.w, s_prim.n);
+		return;
+	}
+	if (s_prim.n & 7)
+		lines(s_map + (s_prim.n & ~7u), s_stage, 1);
+	if (k->mapped)
+		k->mapped(pa, s_prim.n);
+}
+
 static void seg_clear()
 {
+	s_opened = p_rs_ok = false;
 	s_prim.n = s_state.n = 0;
 	for (u32 t = 0; t < GV_TILES; t++)
-		s_list[t].n = 0;
+		s_list[t].n = s_list[t].left = 0;
 	s_flags = s_nprim = s_ndraw = s_nref = s_nchunk = s_nstate = 0;
 	s_hdr_ok = false;
 	memset(s_grp_ok, 0, sizeof(s_grp_ok));
@@ -78,9 +156,30 @@ static void seg_clear()
 		k->cleared();
 }
 
+//the bp regs of each group , a bit each
+static u32 g_regs[4][8];
+static void g_init()
+{
+	memset(g_regs, 0, sizeof(g_regs));
+	for (u32 g = 0; g < 4; g++)
+		for (u32 i = 0; i < (g == 0 ? GV_PE_WORDS : g == 1   ? GV_TEVC_WORDS
+		                                            : g == 2 ? GV_TEVK_WORDS
+		                                                     : GV_TEX_WORDS);
+		     i++)
+		{
+			u32 a = g == 0 ? gv_pe_regs[i] : g == 1   ? gv_tevc_reg(i)
+			                                 : g == 2 ? gv_tevk_reg(i)
+			                                          : gv_tex_reg(i);
+			if (a != GV_PAD)
+				g_regs[g][a >> 5] |= 1u << (a & 31);
+		}
+}
+
 void crl_enc_init(const crl_sink* s)
 {
 	k = s;
+	g_init();
+	s_live = false;
 	s_set = s_id = s_fence = 0;
 	e_unfenced = false;
 	memset(&e_tot, 0, sizeof(e_tot));
@@ -96,6 +195,8 @@ void crl_enc_term()
 		free(s_list[t].w);
 	e_tmp = 0;
 	e_ntmp = 0;
+	s_map = 0;
+	s_opened = false;
 	memset(&s_prim, 0, sizeof(s_prim));
 	memset(&s_state, 0, sizeof(s_state));
 	memset(s_list, 0, sizeof(s_list));
@@ -153,7 +254,7 @@ void crl_enc_close(const s32* zr)
 	u32 nt = 0;
 	for (u32 t = 0; t < GV_TILES; t++)
 	{
-		const e_words* l = &s_list[t];
+		const e_list* l = &s_list[t];
 		if (!l->n)
 			continue;
 		u32* e = lst.w + nt * 4;
@@ -180,7 +281,7 @@ void crl_enc_close(const s32* zr)
 		nt++;
 	}
 	k->seginfo(s_id, s_flags, s_nprim, s_ndraw, s_nref, s_nstate);
-	k->ddr(GV_PRIM_BASE(s_set), s_prim.w, s_prim.n);
+	pr_close();
 	k->ddr(GV_STATE_BASE(s_set), s_state.w, s_state.n);
 	k->ddr(lb, lst.w, lst.n);
 	u32 w[9] = { GV_CMD_HDR(GV_OP_SEGMENT, 0, 8), GV_PRIM_BASE(s_set), s_prim.n * 4, GV_STATE_BASE(s_set), s_state.n * 4, lb,
@@ -229,21 +330,64 @@ static u32 state_hdr(const gx_snap* st)
 {
 	if (s_hdr_ok && s_hdr_seq == st->seq)
 		return s_hdr_ofs;
+	//the live regs : the groups w/o a write that changed something since the last header are what they were
+	u32 same = 0;
+	if (st == &gx_bp)
+	{
+		for (u32 g = 0; g < 4; g++)
+		{
+			u32 c = 0;
+			for (u32 i = 0; i < 8; i++)
+				c |= gx_bp_chg[i] & g_regs[g][i];
+			same |= (u32)(!c && s_grp_ok[g] && s_live) << g;
+		}
+		memset(gx_bp_chg, 0, sizeof(gx_bp_chg));
+	}
+	s_live = st == &gx_bp;
 	u32 w[GV_TEVC_WORDS], h[8];
 	const u32* bp = st->bp;
-	for (u32 i = 0; i < GV_PE_WORDS; i++)
-		w[i] = raw(gv_pe_regs[i], bp[gv_pe_regs[i] & 0xFF]);
-	h[2] = group(0, w, GV_PE_WORDS);
-	for (u32 i = 0; i < GV_TEVC_WORDS; i++)
-		w[i] = raw(gv_tevc_reg(i), bp[gv_tevc_reg(i) & 0xFF]);
-	h[3] = group(1, w, GV_TEVC_WORDS);
-	for (u32 i = 0; i < GV_TEVK_WORDS; i++)
-		w[i] = raw(gv_tevk_reg(i), i < 16 ? st->tevreg[i >> 3][i & 7] : bp[gv_tevk_reg(i) & 0xFF]);
-	h[4] = group(2, w, GV_TEVK_WORDS);
-	for (u32 i = 0; i < GV_TEX_WORDS; i++)
-		w[i] = raw(gv_tex_reg(i), bp[gv_tex_reg(i) & 0xFF]);
-	h[5] = group(3, w, GV_TEX_WORDS);
-	h[0] = gv_isp_word(bp);
+	if (same & 1)
+		h[2] = s_grp_ofs[0];
+	else
+	{
+		for (u32 i = 0; i < GV_PE_WORDS; i++)
+			w[i] = raw(gv_pe_regs[i], bp[gv_pe_regs[i] & 0xFF]);
+		h[2] = group(0, w, GV_PE_WORDS);
+	}
+	if (same & 2)
+		h[3] = s_grp_ofs[1];
+	else
+	{
+		for (u32 i = 0; i < GV_TEVC_WORDS; i++)
+			w[i] = raw(gv_tevc_reg(i), bp[gv_tevc_reg(i) & 0xFF]);
+		h[3] = group(1, w, GV_TEVC_WORDS);
+	}
+	if (same & 4)
+		h[4] = s_grp_ofs[2];
+	else
+	{
+		for (u32 i = 0; i < GV_TEVK_WORDS; i++)
+			w[i] = raw(gv_tevk_reg(i), i < 16 ? st->tevreg[i >> 3][i & 7] : bp[gv_tevk_reg(i) & 0xFF]);
+		h[4] = group(2, w, GV_TEVK_WORDS);
+	}
+	if (same & 8)
+		h[5] = s_grp_ofs[3];
+	else
+	{
+		for (u32 i = 0; i < GV_TEX_WORDS; i++)
+			w[i] = raw(gv_tex_reg(i), bp[gv_tex_reg(i) & 0xFF]);
+		h[5] = group(3, w, GV_TEX_WORDS);
+	}
+	//tests of all 256 alphas : made again only when its regs changed
+	static u32 isp_k[6], isp;
+	const u32 ik[6] = { bp[BP_ZMODE], bp[BP_BLEND], bp[BP_PE_CTRL], bp[0x44], bp[0xF3], bp[0xF5] };
+	if (memcmp(isp_k, ik, sizeof(ik)) || !isp_ok)
+	{
+		memcpy(isp_k, ik, sizeof(ik));
+		isp = gv_isp_word(bp);
+		isp_ok = true;
+	}
+	h[0] = isp;
 	h[1] = gv_wmask(bp[BP_PE_CTRL], bp[BP_BLEND]);
 	h[6] = h[7] = 0;
 	//a new header only when it differs from the last one
@@ -274,12 +418,52 @@ static bool fits(u32 w, u32 r)
 	return s_prim.n + w <= GV_PRIM_SIZE / 4 && s_nchunk + r <= (GV_LIST_SIZE - GV_TT_SIZE) / 64 && s_state.n + 8 + GV_PE_WORDS + GV_TEVC_WORDS + GV_TEVK_WORDS + GV_TEX_WORDS <= GV_STATE_SIZE / 4;
 }
 
+//a reference to the record at word o in tile t's list
+static INLINE void tile_ref(u32 t, u32 o)
+{
+	e_list* l = &s_list[t];
+	if (!l->left)
+	{
+		//a new chunk
+		if (l->n == l->cap)
+		{
+			u32 c = l->cap * 2 + 8 * GV_CHUNK_REFS;
+			u32* m = (u32*)realloc(l->w, c * 4);
+			if (!m)
+			{
+				EMUWARN("gx clipper: out of memory");
+				abort();
+			}
+			l->w = m;
+			l->cap = c;
+		}
+		l->left = GV_CHUNK_REFS;
+		s_nchunk++;
+	}
+	l->w[l->n++] = o;
+	l->left--;
+}
+
+//the record at word o in the lists of the tiles its box touches
+static INLINE void bin(u32 o, u32 x0, u32 y0, u32 x1, u32 y1)
+{
+	x0 /= GX_TILE;
+	x1 /= GX_TILE;
+	y0 = y0 / GX_TILE * GX_TILES_X;
+	y1 = y1 / GX_TILE * GX_TILES_X;
+	for (u32 y = y0; y <= y1; y += GX_TILES_X)
+		for (u32 x = x0; x <= x1; x++)
+		{
+			tile_ref(y + x, o);
+			s_nref++;
+		}
+	s_nprim++;
+}
+
 static void prim_put(const gx_prim* p, u32 hdr)
 {
-	u32 o = s_prim.n;
 	u32 ncol = (p->flags >> GX_PF_NCOL_SH) & 3, ntex = p->flags & GX_PF_NTEX;
-	w_need(&s_prim, prim_words(p));
-	u32* w = s_prim.w + o;
+	u32 *w = pr_room(), o = s_prim.n;
 	w[0] = (u32)p->x0 | (u32)p->y0 << 16;
 	w[1] = (u32)p->x1 | (u32)p->y1 << 16;
 	for (u32 i = 0; i < 3; i++)
@@ -299,17 +483,8 @@ static void prim_put(const gx_prim* p, u32 hdr)
 	i += ncol * 12;
 	memcpy(w + i, p->t, ntex * 18 * 4);
 	i += ntex * 18;
-	s_prim.n += i;
-	for (s32 ty = p->y0 / GX_TILE; ty <= p->y1 / GX_TILE; ty++)
-		for (s32 tx = p->x0 / GX_TILE; tx <= p->x1 / GX_TILE; tx++)
-		{
-			e_words* l = &s_list[ty * GX_TILES_X + tx];
-			if (l->n % GV_CHUNK_REFS == 0)
-				s_nchunk++;
-			w_put(l, o);
-			s_nref++;
-		}
-	s_nprim++;
+	pr_put(i);
+	bin(o, (u32)p->x0, (u32)p->y0, (u32)p->x1, (u32)p->y1);
 }
 
 u32 crl_tex_use(const tev_ctx* tev, const tex_ctx* tex, u32* lo, u32* hi, u32 n, u32* nr)
@@ -358,7 +533,7 @@ void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu)
 	}
 	u32 m = 0, w = 0, r = 0;
 	for (u32 i = 0; i < n; i++)
-		if (gx_prim_setup(&rs, &t[i], &e_tmp[m]))
+		if (gx_prim_setup(&rs, &t[i], &e_tmp[m], false))
 		{
 			w += prim_words(&e_tmp[m]);
 			r += prim_tiles(&e_tmp[m]);
@@ -381,6 +556,57 @@ void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu)
 		s_flags |= tu;
 	}
 	s_ndraw++;
+}
+
+//records from the xf . a draw goes on in the next segment when this one is full
+static gx_rs p_rs;
+static gx_psink p_sink;
+static const gx_snap* p_st;
+static u32 p_tu, p_n;
+
+static void p_put(gx_psink* ps, u32 nw, u32 p0, u32 p1)
+{
+	u32 o = s_prim.n;
+	pr_put(nw);
+	bin(o, p0 & 0xFFFF, p0 >> 16, p1 & 0xFFFF, p1 >> 16);
+	s_flags |= p_tu;
+	p_n++;
+	//every tile may start a chunk
+	if (!fits(192, GV_TILES))
+	{
+		//(or this one was the draw's last : nothing says so here , the flag only makes a tile check soft)
+		s_flags |= GV_SI_SPLIT;
+		crl_enc_close(0);
+		ps->hdr = state_hdr(p_st);
+	}
+	ps->w = pr_room();
+}
+
+gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu)
+{
+	if (!p_rs_ok || p_rs_seq != st->seq)
+	{
+		gx_rs_setup(&p_rs, st);
+		p_rs_ok = true;
+		p_rs_seq = st->seq;
+	}
+	if (gx_rs_empty(&p_rs))
+		return 0;
+	if (!fits(192, GV_TILES))
+		crl_enc_close(0);
+	p_st = st;
+	p_tu = tu;
+	p_n = 0;
+	p_sink.rs = &p_rs;
+	p_sink.put = p_put;
+	p_sink.hdr = state_hdr(st);
+	p_sink.w = pr_room();
+	return &p_sink;
+}
+
+void crl_enc_pend()
+{
+	s_ndraw += p_n != 0;
 }
 
 bool crl_copy_range(const gx_snap* st, u32* lo, u32* hi, u32* rows, u32* rb, u32* stride)

@@ -5,6 +5,9 @@
 #include "gc/gx/gx_efb.h"
 #include "gc/gx/xf/xf_fp.h"
 #include <stddef.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 static_assert(offsetof(gx_prim, z) == GX_PRIM_W_Z * 4 && offsetof(gx_prim, c) == GX_PRIM_W_C * 4 && offsetof(gx_prim, tk) == GX_PRIM_W_TK * 4 && offsetof(gx_prim, t) == GX_PRIM_W_T * 4 && GX_PRIM_WORDS == 192, "gx_prim layout (common.wgsl)");
 
@@ -182,6 +185,16 @@ static INLINE s32 qint(f32 v, s32 m)
 	                               : 0;
 }
 
+//xf_rcp on the bits
+static INLINE u32 rcp_bits(u32 b)
+{
+	u32 s = b & 0x80000000, e = (b >> 23) & 0xFF, m = b & 0x7FFFFF;
+	if (e - 1 < 252)
+		return s | (253 - e) << 23 | (gx_rcp_xf((m | 0x800000) << 1) & 0x7FFFFF);
+	return !e ? s | 0x7F800000 : e == 255 && m ? 0x7FC00000
+	                                           : s;
+}
+
 //the triangle's plane weights
 struct su_tri
 {
@@ -189,6 +202,7 @@ struct su_tri
 	s32 ex;
 	s32 w[4];//w(y2 - y0) w(y0 - y1) w(x0 - x2) w(x1 - x0) : 15 bits of su by the 25 bit 1/area , >> 15
 	s32 qx, qy;//the first quad , su pixels
+	u32 iw[3];//rcp(w) of the vertices , f32 bits (w/ texcoords)
 };
 
 static INLINE void pl_put(u32 o[2], u64 v)
@@ -200,7 +214,8 @@ static INLINE void pl_put(u32 o[2], u64 v)
 //the plane of q (z : floor 1/2 of the constant from the 2^-15 slopes , tc : anchored at the quad's even pixel)
 static void plane(const su_tri* t, const s32 q[3], bool tc, gx_pl* o)
 {
-	s64 d1 = q[1] - q[0], d2 = q[2] - q[0];
+	//27 bits at most (tc_st)
+	s32 d1 = q[1] - q[0], d2 = q[2] - q[0];
 	//flat : no slopes , the constant is the value
 	if (!(d1 | d2))
 	{
@@ -209,7 +224,7 @@ static void plane(const su_tri* t, const s32 q[3], bool tc, gx_pl* o)
 		pl_put(o->sy, 0);
 		return;
 	}
-	u64 sx = (u64)shr(d1 * t->w[0] + d2 * t->w[1], t->ex - 5), sy = (u64)shr(d1 * t->w[2] + d2 * t->w[3], t->ex - 5);
+	u64 sx = (u64)shr((s64)d1 * t->w[0] + (s64)d2 * t->w[1], t->ex - 5), sy = (u64)shr((s64)d1 * t->w[2] + (s64)d2 * t->w[3], t->ex - 5);
 	u64 b = ((u64)(s64)q[0] << 15) + ((0 - (sx * (u64)(s64)t->x0 + sy * (u64)(s64)t->y0)) & ~(u64)0x3FFF);
 	u32 cx = (u32)(tc ? 12 * (t->qx & ~1) + 6 : 12 * (t->qx | 1)), cy = (u32)(tc ? 12 * (t->qy & ~1) + 6 : 12 * (t->qy | 1));
 	pl_put(o->k, b + sx * cx + sy * cy);
@@ -217,6 +232,7 @@ static void plane(const su_tri* t, const s32 q[3], bool tc, gx_pl* o)
 	pl_put(o->sy, sy);
 }
 
+#ifndef __ARM_NEON
 //a color's , the constant from 2^-31 slopes : 2^16 times the 2^-15 one + the rest
 static void plane_c(const su_tri* t, const s32 q[3], gx_plc* o)
 {
@@ -236,6 +252,44 @@ static void plane_c(const su_tri* t, const s32 q[3], gx_plc* o)
 	o->sx = (s32)sx;
 	o->sy = (s32)sy;
 }
+#endif
+
+#ifdef __ARM_NEON
+//floor clamped to 0 .. m , as qint : vcvt cuts toward 0 and saturates , a nan is 0
+static INLINE int32x4_t qint4(const f32* v, s32 m)
+{
+	return vmaxq_s32(vminq_s32(vcvtq_s32_f32(vld1q_f32(v)), vdupq_n_s32(m)), vdupq_n_s32(0));
+}
+
+//a w0 + b w1 , >> n (vshl by -n , either sign) : 2^-31 slopes
+static INLINE int64x2_t slope2(int32x2_t a, int32x2_t b, s32 w0, s32 w1, int64x2_t n)
+{
+	return vshlq_s64(vmlal_n_s32(vmull_n_s32(a, w0), b, w1), n);
+}
+
+//plane_c on the 4 components of a channel at once , the same bits
+static void plane_c4(const su_tri* t, const f32* a, const f32* b, const f32* c, gx_plc* o)
+{
+	int32x4_t q0 = qint4(a, 255), d1 = vsubq_s32(qint4(b, 255), q0), d2 = vsubq_s32(qint4(c, 255), q0);
+	int64x2_t n = vdupq_n_s64(21 - t->ex);
+	int64x2_t fx0 = slope2(vget_low_s32(d1), vget_low_s32(d2), t->w[0], t->w[1], n), fx1 = slope2(vget_high_s32(d1), vget_high_s32(d2), t->w[0], t->w[1], n);
+	int64x2_t fy0 = slope2(vget_low_s32(d1), vget_low_s32(d2), t->w[2], t->w[3], n), fy1 = slope2(vget_high_s32(d1), vget_high_s32(d2), t->w[2], t->w[3], n);
+	int32x4_t sx = vcombine_s32(vshrn_n_s64(fx0, 16), vshrn_n_s64(fx1, 16)), sy = vcombine_s32(vshrn_n_s64(fy0, 16), vshrn_n_s64(fy1, 16));
+	//the rest , (fx & 0xFFFF) x0 + (fy & 0xFFFF) y0 , rounded up
+	int32x2_t lo = vdup_n_s32(0xFFFF);
+	int64x2_t up = vdupq_n_s64(0xFFFF);
+	int64x2_t r0 = vmlal_n_s32(vmlal_n_s32(up, vand_s32(vmovn_s64(fx0), lo), t->x0), vand_s32(vmovn_s64(fy0), lo), t->y0);
+	int64x2_t r1 = vmlal_n_s32(vmlal_n_s32(up, vand_s32(vmovn_s64(fx1), lo), t->x0), vand_s32(vmovn_s64(fy1), lo), t->y0);
+	int32x4_t s = vcombine_s32(vshrn_n_s64(r0, 16), vshrn_n_s64(r1, 16));
+	s = vmlaq_n_s32(vmlaq_n_s32(s, sx, t->x0), sy, t->y0);
+	int32x4x3_t p;
+	p.val[0] = vaddq_s32(vshlq_n_s32(q0, 15), vbicq_s32(vnegq_s32(s), vdupq_n_s32(0x3FFF)));
+	p.val[0] = vmlaq_n_s32(vmlaq_n_s32(p.val[0], sx, 12 * (t->qx | 1)), sy, 12 * (t->qy | 1));
+	p.val[1] = sx;
+	p.val[2] = sy;
+	vst3q_s32((s32*)o, p);
+}
+#endif
 
 //a finite f32 as m 2^e , m 24 bits (0 for 0 , nan)
 struct su_f
@@ -244,9 +298,9 @@ struct su_f
 	u32 m;
 	s32 e;
 };
-static INLINE su_f fdec(f32 v)
+static INLINE su_f fdec(u32 b)
 {
-	u32 b = fbits(v), x = b >> 23 & 0xFF;
+	u32 x = b >> 23 & 0xFF;
 	su_f r = { (b >> 31) != 0, (b & 0x7FFFFF) | 0x800000, (s32)x - 150 };
 	if (!x || (x == 255 && b << 9))
 	{
@@ -256,6 +310,7 @@ static INLINE su_f fdec(f32 v)
 	return r;
 }
 
+#ifndef __ARM_NEON
 //floor(s 2^20) , 36 bits , wraps . 0 under |s| 2^-21
 static INLINE s64 tc_fix(const su_f* s)
 {
@@ -273,7 +328,7 @@ static u32 tc_st(const f32 v[3], const s32 w[3], u32 n, s32 o[3])
 	u64 m = 0;
 	for (u32 i = 0; i < 3; i++)
 	{
-		su_f s = fdec(v[i]);
+		su_f s = fdec(fbits(v[i]));
 		b[i] = (s64)((u64)(tc_fix(&s) * n) << 26) >> 26;
 		m |= (u64)(b[i] ^ b[i] >> 63);
 	}
@@ -283,16 +338,48 @@ static u32 tc_st(const f32 v[3], const s32 w[3], u32 n, s32 o[3])
 	//from 65536 texels up the pixels get half the coordinate
 	return (u32)(k + (k == 7));
 }
+#endif
+
+#ifdef __ARM_NEON
+//tc_fix and tc_st of lanes 0-2 (3 : 0) , the same bits . v : f32 bits
+static INLINE int64x2_t tc_fix2(int32x2_t a, int32x2_t k, u32 n)
+{
+	int64x2_t v = vshlq_s64(vmovl_s32(a), vmovl_s32(k));
+	v = vshrq_n_s64(vshlq_n_s64(v, 28), 28);
+	int32x2_t hi = vmul_n_s32(vshrn_n_s64(v, 32), (s32)n);
+	v = vaddq_s64(vreinterpretq_s64_u64(vmull_n_u32(vreinterpret_u32_s32(vmovn_s64(v)), n)), vshlq_n_s64(vmovl_s32(hi), 32));
+	return vshrq_n_s64(vshlq_n_s64(v, 26), 26);
+}
+static u32 tc_st4(uint32x4_t v, int32x4_t w, u32 n, s32 o[4])
+{
+	//e + 20 , past -24 .. 35 (0 , inf , nan too) it's 0
+	int32x4_t k4 = vsubq_s32(vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(v, 23), vdupq_n_u32(255))), vdupq_n_s32(130));
+	int32x4_t ok = vreinterpretq_s32_u32(vcltq_u32(vreinterpretq_u32_s32(vaddq_s32(k4, vdupq_n_s32(24))), vdupq_n_u32(60)));
+	int32x4_t a = vreinterpretq_s32_u32(vorrq_u32(vandq_u32(v, vdupq_n_u32(0x7FFFFF)), vdupq_n_u32(0x800000)));
+	a = vandq_s32(veorq_s32(a, vshrq_n_s32(vreinterpretq_s32_u32(v), 31)), ok);
+	k4 = vandq_s32(k4, ok);
+	int64x2_t b0 = tc_fix2(vget_low_s32(a), vget_low_s32(k4), n), b1 = tc_fix2(vget_high_s32(a), vget_high_s32(k4), n);
+	int64x2_t m2 = vorrq_s64(veorq_s64(b0, vshrq_n_s64(b0, 63)), veorq_s64(b1, vshrq_n_s64(b1, 63)));
+	u64 m = (u64)vget_lane_s64(vorr_s64(vget_low_s64(m2), vget_high_s64(m2)), 0);
+	s32 l = (s32)bits64(m), k = l > 30 ? 44 - l : 14, hi = k + 2 < 15 ? k + 2 : 15;
+	int64x2_t s0 = vdupq_n_s64(hi - 20), s1 = vdupq_n_s64(k - hi - 25);
+	int32x2_t r0 = vmovn_s64(vshlq_s64(vmull_s32(vmovn_s64(vshlq_s64(b0, s0)), vget_low_s32(w)), s1));
+	int32x2_t r1 = vmovn_s64(vshlq_s64(vmull_s32(vmovn_s64(vshlq_s64(b1, s0)), vget_high_s32(w)), s1));
+	vst1q_s32(o, vcombine_s32(r0, r1));
+	return (u32)(k + (k == 7));
+}
+#endif
 
 static void tc_setup(const gx_rs* rs, const gx_tri* t, const su_tri* su, u32 i, gx_prim* p)
 {
 	const gx_svtx* v = t->v;
 	su_f f[3];
-	s32 m = -1000, q[3], w[3], o[2][3];
+	s32 m = -1000, q[3], w[4], o[2][4];
 	for (u32 k = 0; k < 3; k++)
 	{
-		f32 iw = xf_rcp(v[k].w), qk = v[k].tex[i][2];
-		f[k] = fdec(qk == 1.0f ? iw : xf_mul(iw, qk));
+		//on the bits : a trip through the fpu's registers is slow on an a9
+		u32 qk = fbits(v[k].tex[i][2]);
+		f[k] = fdec(qk == 0x3F800000 ? su->iw[k] : fbits(xf_mul(xf_f32(su->iw[k]), xf_f32(qk))));
 		m = f[k].m && f[k].e > m ? f[k].e : m;
 	}
 	for (u32 k = 0; k < 3; k++)
@@ -302,30 +389,45 @@ static void tc_setup(const gx_rs* rs, const gx_tri* t, const su_tri* su, u32 i, 
 		w[k] = (a * 2) >> d;
 	}
 	u32 nz = 0;
+#ifdef __ARM_NEON
+	w[3] = 0;
+	int32x4_t w4 = vld1q_s32(w);
+	uint32x4x2_t st = vuzpq_u32(vcombine_u32(vld1_u32((const u32*)v[0].tex[i]), vld1_u32((const u32*)v[1].tex[i])), vcombine_u32(vld1_u32((const u32*)v[2].tex[i]), vdup_n_u32(0)));
+	for (u32 j = 0; j < 2; j++)
+	{
+		p->tk[j] |= tc_st4(st.val[j], w4, rs->tcs[i][j], o[j]) << (i * 4);
+		nz |= (u32)(o[j][0] | o[j][1] | o[j][2]);
+	}
+#else
 	for (u32 j = 0; j < 2; j++)
 	{
 		f32 st[3] = { v[0].tex[i][j], v[1].tex[i][j], v[2].tex[i][j] };
 		p->tk[j] |= tc_st(st, w, rs->tcs[i][j], o[j]) << (i * 4);
 		nz |= (u32)(o[j][0] | o[j][1] | o[j][2]);
 	}
+#endif
 	//q the same everywhere : a shorter way w/ the same result
 	bool c = q[0] == q[1] && q[0] == q[2] && q[0] >= 0;
 	if (c && !nz)
 	{
+		memset(p->t[i], 0, sizeof(p->t[i]));
 		p->flags |= GX_PF_TC0 << i;
 		p->tk[0] &= ~(15u << (i * 4));
 		p->tk[1] &= ~(15u << (i * 4));
 		return;
 	}
 	if (c && q[0] >> 3 == 0x1FFFFF)
+	{
 		p->flags |= GX_PF_TCA << i;
+		memset(&p->t[i][2], 0, sizeof(gx_pl));
+	}
 	else
 		plane(su, q, true, &p->t[i][2]);
 	plane(su, o[0], true, &p->t[i][0]);
 	plane(su, o[1], true, &p->t[i][1]);
 }
 
-bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p)
+bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p, bool all)
 {
 	const gx_svtx* v = t->v;
 	s32 x[3] = { v[0].x, v[1].x, v[2].x }, y[3] = { v[0].y, v[1].y, v[2].y };
@@ -396,16 +498,26 @@ bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	for (u32 k = 0; k < 3; k++)
 		q[k] = qint(v[k].z, 0xFFFFFF);
 	plane(&su, q, false, &p->z);
-	memset(p->c, 0, sizeof(p->c));
+	if (all)
+	{
+		memset(p->c, 0, sizeof(p->c));
+		memset(p->t, 0, sizeof(p->t));
+	}
 	for (u32 c = 0; c < rs->ncol; c++)
+#ifdef __ARM_NEON
+		plane_c4(&su, v[0].clr[c], v[1].clr[c], v[2].clr[c], p->c[c]);
+#else
 		for (u32 j = 0; j < 4; j++)
 		{
 			for (u32 k = 0; k < 3; k++)
 				q[k] = qint(v[k].clr[c][j], 255);
 			plane_c(&su, q, &p->c[c][j]);
 		}
+#endif
 	p->tk[0] = p->tk[1] = 0;
-	memset(p->t, 0, sizeof(p->t));
+	if (rs->ntex)
+		for (u32 k = 0; k < 3; k++)
+			su.iw[k] = rcp_bits(fbits(v[k].w));
 	for (u32 i = 0; i < rs->ntex; i++)
 		tc_setup(rs, t, &su, i, p);
 	return true;

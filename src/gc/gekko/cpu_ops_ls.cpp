@@ -2,6 +2,9 @@
 #include "gc/mem/l2cache.h"
 #include "gc/mem/gpipe.h"
 
+//--fp fast : icfi only looks at what was written back (jit/rt.h) , here too
+bool rt_icfi_lazy();
+
 //update forms : ea = (ra) + d / (ra) + (rb) , then ra = ea
 //invalid forms (ra=0 , or ra=rd for loads) are boundedly undefined (pem) , we run them as written :
 //ea uses gpr[0] when ra=0 , and ra gets ea after rd is loaded , so ra=rd ends up holding ea
@@ -629,6 +632,8 @@ cpu_op(dcbz_l)
 //dcbst 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 0 1 1 0 1 1 0 0
 cpu_op(dcbst)
 {
+	if (rt_icfi_lazy())
+		ls_code_inval(ea_x);
 	if (gmem_cm_fn)
 		gmem_cm_ea(ea_x, GMEM_CM_CLEAN);
 }
@@ -636,6 +641,8 @@ cpu_op(dcbst)
 //dcbf 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 1 0 1 0 1 1 0 0
 cpu_op(dcbf)
 {
+	if (rt_icfi_lazy())
+		ls_code_inval(ea_x);
 	if (gmem_cm_fn)
 		gmem_cm_ea(ea_x, GMEM_CM_FLUSH);
 }

@@ -11,6 +11,7 @@
 //TEX_INVAL , FENCE , MARK EOF , EFB_RESET . guest ram (MEM records , the window) is the caller's
 //one thread at a time (the caller's lock)
 
+struct gx_psink;
 //the output , in stream order . a close : seginfo , ddr x 3 (prims , states , tile table + chunks) , cmd (SEGMENT) ,
 //closed . all set
 struct crl_sink
@@ -24,6 +25,11 @@ struct crl_sink
 	u32 (*close_flags)();
 	//the open segment was dropped or written (the recorder's dead ranges) , 0 : none
 	void (*cleared)();
+	//the prim arena at phys , n bytes , to write as the draws come : in order , whole 32 byte lines , never read (write
+	//combining memory) . 0 , or it gives 0 : through ddr() at the close
+	u32* (*map)(u32 phys, u32 n);
+	//n words of it are there (the close , in the prims' ddr() place) , 0 : none
+	void (*mapped)(u32 phys, u32 n);
 };
 
 //totals (GV_END_*) , what the encoder counts
@@ -48,6 +54,9 @@ bool crl_enc_unfenced();
 //a draw : n triangles w/ st , tu the maps it samples (GV_SI_RAMTEX / GV_SI_TMEMTEX , crl_tex_use) . may close the
 //segment for room first
 void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu);
+//the same as records from the xf (backend.h) , 0 : nothing is drawn w/ st
+gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu);
+void crl_enc_pend();
 //closes the open segment , zr : the ZDEAD rect (x0 y0 x1 y1 , efb clamped) or 0
 void crl_enc_close(const s32* zr);
 

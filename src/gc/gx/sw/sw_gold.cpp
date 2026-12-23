@@ -268,7 +268,7 @@ static void k_cleared()
 	g_ndead = 0;
 }
 
-static const crl_sink g_sink = { k_seginfo, k_ddr, k_cmd, k_closed, k_close_flags, k_cleared };
+static const crl_sink g_sink = { k_seginfo, k_ddr, k_cmd, k_closed, k_close_flags, k_cleared, 0, 0 };
 
 //rgb565_z16 (format 2) : sw renders 3 samples a pixel in the wii's layout , the fpga model doesn't (docs/fpga/MODEL.md) ,
 //its tiles won't match the model

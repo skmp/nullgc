@@ -285,6 +285,69 @@ static const ecase ecases[] = {
 	{ "ssat r12, #16, r3", [](cbuf& c) { a_ssat(c, A_R12, 16, A_R3); }, "13 c0 af e6" },
 	{ "usat r0, #8, r1", [](cbuf& c) { a_usat(c, A_R0, 8, A_R1); }, "11 00 e8 e6" },
 	{ "usat r2, #16, lr", [](cbuf& c) { a_usat(c, A_R2, 16, A_LR); }, "1e 20 f0 e6" },
+	//---- fast fp ----
+	{ "vadd.f32 s0, s1, s2", [](cbuf& c) { a_vs3(c, VS_ADD, 0, 1, 2); }, "81 0a 30 ee" },
+	{ "vsub.f32 s31, s2, s29", [](cbuf& c) { a_vs3(c, VS_SUB, 31, 2, 29); }, "6e fa 71 ee" },
+	{ "vmul.f32 s3, s4, s5", [](cbuf& c) { a_vs3(c, VS_MUL, 3, 4, 5); }, "22 1a 62 ee" },
+	{ "vdiv.f32 s16, s17, s31", [](cbuf& c) { a_vs3(c, VS_DIV, 16, 17, 31); }, "af 8a 88 ee" },
+	{ "vmla.f32 s1, s2, s3", [](cbuf& c) { a_vs3(c, VS_MLA, 1, 2, 3); }, "21 0a 41 ee" },
+	{ "vmls.f32 s1, s2, s3", [](cbuf& c) { a_vs3(c, VS_MLS, 1, 2, 3); }, "61 0a 41 ee" },
+	{ "vnmla.f32 s1, s2, s3", [](cbuf& c) { a_vs3(c, VS_NMLA, 1, 2, 3); }, "61 0a 51 ee" },
+	{ "vnmls.f32 s30, s2, s3", [](cbuf& c) { a_vs3(c, VS_NMLS, 30, 2, 3); }, "21 fa 11 ee" },
+	{ "vabs.f32 s1, s30", [](cbuf& c) { a_vs2(c, VS_ABS, 1, 30); }, "cf 0a f0 ee" },
+	{ "vneg.f32 s1, s30", [](cbuf& c) { a_vs2(c, VS_NEG, 1, 30); }, "4f 0a f1 ee" },
+	{ "vsqrt.f32 s1, s30", [](cbuf& c) { a_vs2(c, VS_SQRT, 1, 30); }, "cf 0a f1 ee" },
+	{ "vcmp.f32 s1, s30", [](cbuf& c) { a_vs2(c, VS_CMP, 1, 30); }, "4f 0a f4 ee" },
+	{ "vcmp.f32 s31, #0", [](cbuf& c) { a_vcmpz_s(c, 31); }, "40 fa f5 ee" },
+	{ "vmoveq.f32 s1, s2", [](cbuf& c) { a_vmov_ss(c, 1, 2, AC_EQ); }, "41 0a f0 0e" },
+	{ "vmov.f32 s14, #1.0", [](cbuf& c) { a_vmov_si(c, 14, 0x70); }, "00 7a b7 ee" },
+	{ "vmov.f32 s1, #-2.0", [](cbuf& c) { a_vmov_si(c, 1, 0x80); }, "00 0a f8 ee" },
+	{ "vcvt.f32.s32 s1, s2", [](cbuf& c) { a_vcvt_si(c, 1, 2); }, "c1 0a f8 ee" },
+	{ "vcvt.s32.f32 s2, s1", [](cbuf& c) { a_vcvt_is(c, 2, 1, true); }, "e0 1a bd ee" },
+	{ "vcvtr.s32.f32 s2, s1", [](cbuf& c) { a_vcvt_is(c, 2, 1, false); }, "60 1a bd ee" },
+	{ "vcvt.f32.s32 s3, s3, #1", [](cbuf& c) { a_vcvt_fx(c, 3, false, 1); }, "ef 1a fa ee" },
+	{ "vcvt.f32.s32 s2, s2, #32", [](cbuf& c) { a_vcvt_fx(c, 2, false, 32); }, "c0 1a ba ee" },
+	{ "vcvt.s32.f32 s31, s31, #14", [](cbuf& c) { a_vcvt_fx(c, 31, true, 14); }, "c9 fa fe ee" },
+	{ "vadd.f32 d0, d17, d2", [](cbuf& c) { a_vn3(c, VN_ADD, 0, 17, 2); }, "82 0d 01 f2" },
+	{ "vsub.f32 d16, d1, d18", [](cbuf& c) { a_vn3(c, VN_SUB, 16, 1, 18); }, "22 0d 61 f2" },
+	{ "vmul.f32 d3, d4, d5", [](cbuf& c) { a_vn3(c, VN_MUL, 3, 4, 5); }, "15 3d 04 f3" },
+	{ "vmla.f32 d3, d4, d5", [](cbuf& c) { a_vn3(c, VN_MLA, 3, 4, 5); }, "15 3d 04 f2" },
+	{ "vmls.f32 d3, d4, d5", [](cbuf& c) { a_vn3(c, VN_MLS, 3, 4, 5); }, "15 3d 24 f2" },
+	{ "vbsl d7, d8, d31", [](cbuf& c) { a_vn3(c, VN_BSL, 7, 8, 31); }, "3f 71 18 f3" },
+	{ "vmul.f32 d3, d20, d5[1]", [](cbuf& c) { a_vn3x(c, VN_MUL, 3, 20, 11); }, "e5 39 a4 f2" },
+	{ "vmla.f32 d19, d4, d15[0]", [](cbuf& c) { a_vn3x(c, VN_MLA, 19, 4, 30); }, "4f 31 e4 f2" },
+	{ "vmls.f32 d3, d4, d0[1]", [](cbuf& c) { a_vn3x(c, VN_MLS, 3, 4, 1); }, "60 35 a4 f2" },
+	{ "vneg.f32 d1, d18", [](cbuf& c) { a_vn2(c, VN_NEG, 1, 18); }, "a2 17 b9 f3" },
+	{ "vabs.f32 d17, d2", [](cbuf& c) { a_vn2(c, VN_ABS, 17, 2); }, "02 17 f9 f3" },
+	{ "vcge.f32 d7, d2, #0", [](cbuf& c) { a_vn2(c, VN_GE0, 7, 2); }, "82 74 b9 f3" },
+	{ "vrev64.32 d7, d8", [](cbuf& c) { a_vn2(c, VN_REV, 7, 8); }, "08 70 b8 f3" },
+	{ "vdup.32 d3, d4[1]", [](cbuf& c) { a_vdup(c, 3, 9); }, "04 3c bc f3" },
+	{ "vdup.32 d19, d15[0]", [](cbuf& c) { a_vdup(c, 19, 30); }, "0f 3c f4 f3" },
+	{ "vdup.32 d3, r12", [](cbuf& c) { a_vdup_r(c, 3, 12); }, "10 cb 83 ee" },
+	{ "vdup.32 d19, r2", [](cbuf& c) { a_vdup_r(c, 19, 2); }, "90 2b 83 ee" },
+	{ "vext.32 d3, d19, d5, #1", [](cbuf& c) { a_vext1(c, 3, 19, 5); }, "85 34 b3 f2" },
+	{ "vsli.64 d4, d18, #32", [](cbuf& c) { a_vsli32(c, 4, 18); }, "b2 45 a0 f3" },
+	{ "vsri.64 d19, d6, #32", [](cbuf& c) { a_vsri32(c, 19, 6); }, "96 34 e0 f3" },
+	{ "vmvn.i32 d7, #0x0", [](cbuf& c) { a_vones(c, 7); }, "30 70 80 f2" },
+	{ "vmvn.i32 d18, #0x0", [](cbuf& c) { a_vones(c, 18); }, "30 20 c0 f2" },
+	{ "vmov.f32 d7, #1.0", [](cbuf& c) { a_vone(c, 7); }, "10 7f 87 f2" },
+	{ "vmov.f32 d18, #1.0", [](cbuf& c) { a_vone(c, 18); }, "10 2f c7 f2" },
+	{ "vcvt.f32.s32 d1, d18", [](cbuf& c) { a_vncvt(c, 1, 18, false, 0); }, "22 16 bb f3" },
+	{ "vcvt.s32.f32 d17, d2", [](cbuf& c) { a_vncvt(c, 17, 2, true, 0); }, "02 17 fb f3" },
+	{ "vcvt.f32.s32 d1, d2, #1", [](cbuf& c) { a_vncvt(c, 1, 2, false, 1); }, "12 1e bf f2" },
+	{ "vcvt.s32.f32 d1, d2, #32", [](cbuf& c) { a_vncvt(c, 1, 2, true, 32); }, "12 1f a0 f2" },
+	{ "vmovl.s8 q3, d7", [](cbuf& c) { a_vmovl(c, 3, 7, false, 8); }, "17 6a 88 f2" },
+	{ "vmovl.u8 q9, d6", [](cbuf& c) { a_vmovl(c, 9, 6, true, 8); }, "16 2a c8 f3" },
+	{ "vmovl.s16 q3, d6", [](cbuf& c) { a_vmovl(c, 3, 6, false, 16); }, "16 6a 90 f2" },
+	{ "vmovl.u16 q3, d17", [](cbuf& c) { a_vmovl(c, 3, 17, true, 16); }, "31 6a 90 f3" },
+	{ "vqmovn.s32 d6, q3", [](cbuf& c) { a_vqmovn(c, 6, 3, false, 16); }, "86 62 b6 f3" },
+	{ "vqmovun.s32 d6, q9", [](cbuf& c) { a_vqmovn(c, 6, 9, true, 16); }, "62 62 b6 f3" },
+	{ "vqmovn.s16 d22, q3", [](cbuf& c) { a_vqmovn(c, 22, 3, false, 8); }, "86 62 f2 f3" },
+	{ "vqmovun.s16 d6, q3", [](cbuf& c) { a_vqmovn(c, 6, 3, true, 8); }, "46 62 b2 f3" },
+	{ "vld1.32 {d17}, [r12]", [](cbuf& c) { a_vld1(c, 17, A_R12); }, "8f 17 6c f4" },
+	{ "vst1.32 {d1}, [r12]", [](cbuf& c) { a_vst1(c, 1, A_R12); }, "8f 17 0c f4" },
+	{ "vst1.32 {d3[1]}, [r12]", [](cbuf& c) { a_vst1x(c, 7, A_R12); }, "8f 38 8c f4" },
+	{ "vst1.32 {d15[0]}, [r3]", [](cbuf& c) { a_vst1x(c, 30, A_R3); }, "0f f8 83 f4" },
 	//---- hints , udf ----
 	{ "nop", [](cbuf& c) { a_nop(c); }, "00 f0 20 e3" },
 	{ "nopeq", [](cbuf& c) { a_nop(c, AC_EQ); }, "00 f0 20 03" },
@@ -859,7 +922,7 @@ static void t_pool()
 static void t_desc()
 {
 	const hdesc& d = kA32;
-	CHECK(d.ncls == 4 && d.nbank == 2 && d.tgt == HT_A32 && d.nspill == 64);
+	CHECK(d.ncls == 5 && d.nbank == 2 && d.tgt == HT_A32 && d.nspill == 64);
 	CHECK(hd_cls(d, T_I32) == A32C_G && hd_cls(d, T_I1) == A32C_G && hd_cls(d, T_CR4) == A32C_G && hd_cls(d, T_PTR) == A32C_G);
 	CHECK(hd_cls(d, T_I64) == HC_NONE && hd_cls(d, T_F32) == A32C_S && hd_cls(d, T_F64) == A32C_D && hd_cls(d, T_V2F64) == A32C_Q && hd_cls(d, T_ANY) == HC_NONE);
 	//units : s3 is d1's high half , d16 has no s alias , q8 = d16 + d17
@@ -893,7 +956,7 @@ static void t_desc()
 static void t_rows()
 {
 	//after every x64 row (their ids don't move) , the last rows of the table (the fp rows last)
-	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_ffstq == OP_COUNT - 1);
+	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_fmst2 == OP_COUNT - 1);
 	u32 n = 0;
 	for (u32 op = OP_H_FIRST; op < OP_COUNT; op++)
 	{

@@ -40,6 +40,7 @@ struct hbank
 	u8 nunits;
 	u64 alloc;//units ra may hand out (not the fixed / reserved ones)
 	u64 callee;//callee saved (survive helper calls)
+	u64 low;//units only some classes reach : the others take them last
 };
 //a class : registers of `units` aligned units in a bank
 struct hclass
@@ -114,6 +115,7 @@ enum : u8
 	HF_RA = 1 << 4,//ra's own rows (fill / spill / copy) , flag neutral moves
 	HF_SCR = 1 << 5,//the named clobbers are scratch written before every operand is read : no operand gets one
 	//---- fp ----
+	HF_MEM = 1 << 7,//guest memory , the gather pipe : no guest slot in the context is written
 	HF_ECLOB = 1 << 6//no operand in a clobbered unit either (the row's cold path reads its operands after scratch use)
 };
 struct hop_info
@@ -154,6 +156,8 @@ enum : u32
 {
 	SMK_REG,//loc = hreg
 	SMK_SPILL,//loc = spill slot
+	SMK_WORD,//loc = hreg , it holds the context's 32 bit word (a pinned cr field)
+	SMK_F32,//loc = hreg | (1 + n) << 8 , an f32 the slot is the f64 of . n : the frame's flag n is 0 , nothing to store (0 : always)
 	SMK_HOME//in the context (written back) , listed for the validator only
 };
 static INLINE u64 sm_ent(u32 slot, u32 kind, u32 loc)

@@ -27,6 +27,14 @@ static INLINE bool gp_gather_on()
 
 //flushes all full bursts
 void gp_burst();
+//relaxed gx sync (gc_cfg.gx_relaxed , threaded) : up to GP_BATCH bursts are only copied to ram (c->gp_credit of them ,
+//no pi wrap , no full ring , no watermark on the way : gp_arm looks once) , gp_settle then moves the pi / cp write
+//pointers , dist and the doorbell for all of them . the rest of the emulator never sees the gap : whatever reads or
+//changes the pi fifo regs or the gx' state settles first (gx_poll , gx_poll_irq , gx_park , gx_sync , gx_stop ,
+//pi fifo reads) . every timeslice (gx_poll_irq) and every vi field (gx_poll) comes there too , so no burst stays
+//unseen . strict / inline : no credit , a burst at a time
+#define GP_BATCH 16
+void gp_settle();
 void gp_reset();
 
 //host pointer to buffer bytes [f,f+n)

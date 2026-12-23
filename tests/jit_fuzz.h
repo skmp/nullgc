@@ -47,6 +47,10 @@ u32 fz_seq(const u32* ops, u32 nops, u32 len, const fz_cfg& c);
 //fixed words from a random state (fz_state) , set(it) then steers it , c.iters times , returns the mismatches
 u32 fz_fixed(const u32* w, u32 n, void (*set)(u32 it), const fz_cfg& c);
 
+//fixed words once from the state as it is , no interpreter : irint (or the jit) , the context and memory left as they come
+//out . false : not compiled
+bool fz_exec(const u32* w, u32 n, bool jit);
+
 //the rng (xorshift , fz_cfg.seed) , for tweak hooks
 u32 fz_rnd();
 //a random word for gop , 0 if none could be made

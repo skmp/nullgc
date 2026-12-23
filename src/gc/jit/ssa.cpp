@@ -475,7 +475,7 @@ static void rebuild(lctx& L)
 	ssa_st& s = st(L);
 	nfn& f = L.f;
 	nb_end(f);
-	bool pre = s.nent != 0;
+	bool pre = s.nent != 0 || L.p.pins;
 	u16 k = 0;
 	static u16 map[NIR_MAXB];
 	for (u32 b = 0; b < NIR_MAXB; b++)

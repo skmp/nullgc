@@ -1,5 +1,6 @@
 //branch / cr / spr / load-store lifters (see lift_brls.h)
 #include "lift_brls.h"
+#include "rt.h"
 #include "gc/mem/gmem.h"
 #include "gc/mem/gpipe.h"
 #include "gc/gekko/mtag.h"
@@ -168,7 +169,7 @@ static bool l_bx(lctx& L)
 	u32 t = (((L.op >> 1) & 1) ? 0 : L.gpc) + (u32)((s32)(L.op << 6) >> 6 & ~3);
 	if (lk)
 		l_wr(L, S_LR, l_k32(L, L.gpc + 4));
-	go(L, lk ? (u16)NIR_NOBLK : l_taken_blk(L), t, lk ? EK_CALL : l_tk(L, t, EK_FIXED));
+	go(L, l_taken_blk(L), t, lk ? EK_CALL : l_tk(L, t, EK_FIXED));
 	return true;
 }
 
@@ -194,7 +195,8 @@ static bool l_bcx(lctx& L)
 	return true;
 }
 
-//bclr / bcctr : the target is the old lr / ctr , lk writes lr on both paths (the fall through never is in the region)
+//bclr / bcctr : the target is the old lr / ctr , lk writes lr on both paths . the region former may have taken a blr's
+//return (of a call it followed) and its fall through
 static void l_bind(lctx& L, u32 ts, u32 bo, u32 bi, bool lk, u32 kind)
 {
 	u32 fpc = L.gpc + 4;
@@ -202,21 +204,28 @@ static void l_bind(lctx& L, u32 ts, u32 bo, u32 bi, bool lk, u32 kind)
 	bool sense;
 	bool cond = br_cond(L, bo, bi, &c, &sense);
 	u16 te = NIR_NOBLK, fe = NIR_NOBLK;
+	u16 rt = lk ? (u16)NIR_NOBLK : l_taken_blk(L), rf = lk ? (u16)NIR_NOBLK : l_fall_blk(L);
 	if (cond)
 	{
-		te = l_newblk(L, BF_EXIT);
-		fe = l_newblk(L, BF_EXIT);
+		te = rt != NIR_NOBLK ? rt : l_newblk(L, BF_EXIT);
+		fe = rf != NIR_NOBLK ? rf : l_newblk(L, BF_EXIT);
 		if (sense)
 			l_cbr(L, c, te, fe);
 		else
 			l_cbr(L, c, fe, te);
-		l_at(L, te);
+		if (rt == NIR_NOBLK)
+			l_at(L, te);
 	}
-	opnd tv = l_emit(L, OP_brtgt, T_I32, l_rd(L, ts));
-	if (lk)
-		l_wr(L, S_LR, l_k32(L, fpc));
-	l_exit_ind(L, tv, kind);
-	if (cond)
+	else if (rt != NIR_NOBLK)
+		l_br(L, rt);
+	if (rt == NIR_NOBLK)
+	{
+		opnd tv = l_emit(L, OP_brtgt, T_I32, l_rd(L, ts));
+		if (lk)
+			l_wr(L, S_LR, l_k32(L, fpc));
+		l_exit_ind(L, tv, kind);
+	}
+	if (cond && rf == NIR_NOBLK)
 	{
 		l_at(L, fe);
 		if (lk)
@@ -527,7 +536,8 @@ static bool l_lmstmw(lctx& L)
 {
 	opnd ea = ea_of(L, false, false);
 	u32 k;
-	if (!kv(L, ea, &k) || (k & 3))
+	//(--fp fast : no alignment exceptions , ldr / str take any address)
+	if (!jit_fp_fast && (!kv(L, ea, &k) || (k & 3)))
 	{
 		l_sync(L);
 		l_emit(L, OP_al4, T_NONE, ea, 0, 0, L.op);
@@ -603,6 +613,15 @@ static bool l_dcbz(lctx& L)
 	return true;
 }
 
+//dcbst , dcbf : nothing to do . --fp fast's icfi looks at what was written back only (rt_icfi) : an icbi
+static bool l_icbi(lctx& L);
+static bool l_dcst(lctx& L)
+{
+	if (gmem_cm_fn)
+		return false;
+	return rt_icfi_lazy() ? l_icbi(L) : l_nop(L);
+}
+
 static bool l_icbi(lctx& L)
 {
 	l_emit(L, OP_icbi, T_NONE, ea_of(L, false, true));
@@ -642,8 +661,8 @@ void lift_brls_reg(lift_tab& t)
 	t.f[gisa::GOP_isync] = l_nop;
 	t.f[gisa::GOP_sync] = l_cm;
 	t.f[gisa::GOP_eieio] = l_nop;
-	t.f[gisa::GOP_dcbst] = l_cm;
-	t.f[gisa::GOP_dcbf] = l_cm;
+	t.f[gisa::GOP_dcbst] = l_dcst;
+	t.f[gisa::GOP_dcbf] = l_dcst;
 	t.f[gisa::GOP_dcbt] = l_nop;
 	t.f[gisa::GOP_dcbtst] = l_nop;
 	t.f[gisa::GOP_dcbi] = l_cms;
