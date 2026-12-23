@@ -9,7 +9,7 @@ endforeach()
 set(dsp_rtl common/crl_mlab.sv dsp/crl_dsp_pkg.sv dsp/crl_dsp_ram.sv dsp/crl_dsp_dp.sv dsp/crl_dsp_stk.sv dsp/crl_dsp_dec.sv
 	dsp/crl_dsp_step.sv dsp/crl_dsp_agu.sv dsp/crl_dsp_mem.sv dsp/crl_dsp_sh.sv dsp/crl_dsp_alu.sv dsp/crl_dsp_seq.sv dsp/crl_dsp_cache.sv dsp/crl_dsp_acc.sv
 	dsp/crl_dsp_dma.sv dsp/crl_dsp_port.sv dsp/crl_dsp_io.sv dsp/crl_dsp.sv
-	dsp/crl_dsp_cdc.sv dsp/crl_dsp_top.sv)
+	dsp/crl_dsp_cdc.sv dsp/crl_dsp_cnt.sv dsp/crl_dsp_top.sv)
 set(dsp_src dsp_tb.cpp dsp_rand.cpp dsp_prog.cpp dsp_replay.cpp dsp_dut.h dsp_env.h)
 #dsp_tb<n> : n sets of the accelerator's cache (2 : 4 lines ; 32 , 64 : 4 and 8 M10K of data) , for comparisons , not built by itself
 foreach(b "dsp_tb|16" "dsp_tb2|2" "dsp_tb32|32" "dsp_tb64|64")

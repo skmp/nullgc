@@ -5,7 +5,9 @@
 //   clocks: clk (crl_core, the F2SDRAM port, the bridge; 75 MHz on the board: crl_de10), clk_hdmi 148.5 MHz,
 //   clk_aud 24.576 MHz, each w/ its synchronous reset (crl_de10 synchronizes them). Crossings: the line buffers and
 //   the audio FIFO (dual clock M10K), Gray pointers, toggles and quasi-static values through 2-flop synchronizers.
-//   f2h_irq: [0] the raster's vsync (polly2's IRQ0, GIC 72), [1] crl_core's irq (a level, GIC 73).
+//   f2h_irq: [0] the raster's vsync (polly2's IRQ0, GIC 72), [1] crl_core's irq (a level, GIC 73), [2] the audio DSP's (a
+//   level, GIC 74).
+//   dsp_*: the audio DSP's registers (crl_de10_dsp, outside: its clock and memory port are); DSP_KHZ 0: there is none.
 //   SYNTH_1CLK 1 ties clk_hdmi and clk_aud (and their resets) to clk (the synthesis flow's one clock: the same area).
 //   rst_core: crl_core's and the VI fetch's reset (rst, or crl_de10's clock switch: the registers, the audio FIFO and
 //   the bridge keep theirs); clk_sel / clk_busy / clk_cur: the core clock's select and crl_de10's sequencer (CLK);
@@ -17,7 +19,8 @@ module crl_board #(
   parameter int          SYNTH_1CLK = 0,
   parameter int          CORE_STUB  = 0,
   parameter logic [31:0] KHZ0       = 32'd75000,
-  parameter logic [31:0] KHZ1       = 32'd105000
+  parameter logic [31:0] KHZ1       = 32'd105000,
+  parameter logic [31:0] DSP_KHZ    = 32'd0
 ) (
   input  logic         clk,
   input  logic         rst,
@@ -62,7 +65,16 @@ module crl_board #(
   input  logic         av_wait,
   input  logic         av_rv,
   input  logic [127:0] av_rd_d,
-  output logic [1:0]   f2h_irq,
+  output logic [2:0]   f2h_irq,
+  // the audio DSP (crl_de10_dsp), on clk
+  output logic         dsp_v,
+  output logic         dsp_we,
+  output logic [3:0]   dsp_a,
+  output logic [31:0]  dsp_d,
+  input  logic         dsp_ack,
+  input  logic [31:0]  dsp_q,
+  input  logic         dsp_irq,
+  input  logic [7:0]   dsp_st,
   // HDMI (clk_hdmi) and I2S (clk_aud)
   output logic [23:0]  hdmi_d,
   output logic         hdmi_hs,
@@ -91,7 +103,7 @@ module crl_board #(
   logic        vi_urun, aud_wr, aud_full;
   logic [31:0] aud_wd;
   logic [11:0] aud_level;
-  crl_board_lw #(.KHZ0(KHZ0), .KHZ1(KHZ1)) u_lw (
+  crl_board_lw #(.KHZ0(KHZ0), .KHZ1(KHZ1), .DSP_KHZ(DSP_KHZ)) u_lw (
     .clk(clk), .rst(rst), .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready),
     .wdata(wdata),
     .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid),
@@ -101,7 +113,8 @@ module crl_board #(
     .rg_rd_d(rg_rd_d), .vi_ctrl(vi_ctrl), .vi_band(vi_band), .clk_sel(clk_sel), .clk_busy(clk_busy),
     .clk_cur(clk_cur), .rst_core(rst_core), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
     .vi_line(vi_line), .vi_urun(vi_urun), .aud_wr(aud_wr), .aud_wd(aud_wd), .aud_full(aud_full),
-    .aud_level(aud_level)
+    .aud_level(aud_level), .dsp_v(dsp_v), .dsp_we(dsp_we), .dsp_a(dsp_a), .dsp_d(dsp_d), .dsp_ack(dsp_ack), .dsp_q(dsp_q),
+    .dsp_st(dsp_st)
   );
 
   // crl_core (or its stub)
@@ -156,5 +169,5 @@ module crl_board #(
     .sclk(i2s_sclk), .lrclk(i2s_lrclk), .sdata(i2s_d)
   );
 
-  assign f2h_irq = {irq, hdmi_vs};
+  assign f2h_irq = {dsp_irq, irq, hdmi_vs};
 endmodule

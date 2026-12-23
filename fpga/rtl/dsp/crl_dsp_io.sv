@@ -64,7 +64,11 @@ module crl_dsp_io #(
   output logic [7:0]  mem_be,
   input  logic        mem_wait,
   input  logic        mem_rv,
-  input  logic [63:0] mem_q
+  input  logic [63:0] mem_q,
+  output logic        mem_last,
+  // for the CPU side and the counters: a register read that found no mail (or the DSP's not taken yet), running, a DMA, the reset or
+  // boot is still going on, the interrupt (before its mask), halted, a mail from the DSP, one to it
+  output logic [7:0]  st
 );
   // CPU side
   logic        c_v /*verilator public_flat_rw*/, d_v /*verilator public_flat_rw*/, hlt /*verilator public_flat_rw*/, bootrom, di /*verilator public_flat_rw*/, dimsk, res, hw_csr;
@@ -166,7 +170,11 @@ module crl_dsp_io #(
     .busy(m_busy), .dp_v, .dp_a, .dp_e, .dp_w, .dm_v, .dm_rdy, .dm_we, .dm_i, .dm_a, .dm_d, .dm_q, .aw(ar_v), .aw_a(ar_a[1:0]), .aw_d(ar_d), .aw_rdy(ar_rdy), .rd(d_rd),
     .wr(d_wr), .ar(d_ar), .rdy(d_rdy), .a(d_a), .n(d_n), .wd(mem_wd), .be(mem_be), .rv(d_rv), .rq(mem_q), .last(d_last));
   crl_dsp_port #(.GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_port (.clk, .rst, .d_rd, .d_wr, .d_ar, .d_rdy, .d_a, .d_aa(ar_a[22:2]), .d_n,
-    .d_last, .d_rv, .c_rd, .c_rdy, .c_a, .c_rv, .mem_a, .mem_n, .mem_rd, .mem_wr, .mem_wait, .mem_rv);
+    .d_last, .d_rv, .c_rd, .c_rdy, .c_a, .c_rv, .mem_a, .mem_n, .mem_rd, .mem_wr, .mem_wait, .mem_rv, .mem_last);
+
+  logic poll;
+  assign poll = rd_go && ((rd_a == 8'hFE && !c_v) || (rd_a == 8'hFC && d_v));
+  assign st   = {poll, bs == B_RUN && !hlt, m_busy, bs != B_RUN && bs != B_HALT, di, hlt, d_v, c_v};
 
   always_ff @(posedge clk) begin
     if (h_we && h_a == 3'd1) c_v <= 1'b1;

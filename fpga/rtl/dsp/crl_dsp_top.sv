@@ -1,4 +1,4 @@
-// crl_dsp_top: crl_dsp and the CPU side's clock crossing: what an integration instantiates (docs/fpga/DSP.md 6). rst is
+// crl_dsp_top: crl_dsp, the counters (crl_dsp_cnt) and the CPU side's clock crossing: what an integration instantiates (docs/fpga/DSP.md 6). rst is
 // of clk, h_rst of h_clk: both sides are reset together, and not while a memory command waits or a read is on its way
 // (a terminator as crl_de10_term takes care of that; the control register's reset needs none).
 module crl_dsp_top #(
@@ -13,8 +13,9 @@ module crl_dsp_top #(
   input  logic [3:0]  h_a,
   input  logic [31:0] h_d,
   output logic        h_ack,
-  output logic [15:0] h_q,
+  output logic [31:0] h_q,
   output logic        h_irq,
+  output logic [7:0]  h_st,       // 0 a mail to the DSP waits, 1 one from it, 2 halted, 3 its interrupt, 4 in reset, 5 a DMA, 6 idle, 7 running
   input  logic        clk,
   input  logic        rst,
   output logic [31:3] mem_a,
@@ -27,12 +28,19 @@ module crl_dsp_top #(
   input  logic        mem_rv,
   input  logic [63:0] mem_q
 );
-  logic        we, re, ld_we, iv, iv_rdy, irq;
+  logic        we, re, ld_we, iv, iv_rdy, irq, last, idle, c_rd, c_rdy, c_clr, c_dl;
+  logic [7:0]  st;
+  logic [3:0]  sq;       // the ones that are logic: a register before the crossing
+  logic [31:0] c_q;
   logic [2:0]  a;
   logic [15:0] q;
   logic [31:0] d;
-  crl_dsp_cdc u_cdc (.h_clk, .h_rst, .h_v, .h_we, .h_a, .h_d, .h_ack, .h_q, .h_irq, .clk, .rst, .we, .re, .ld_we, .iv, .iv_rdy, .a, .d, .q, .irq);
+  always_ff @(posedge clk) sq <= {st[6], idle, st[5:4]};
+  crl_dsp_cdc u_cdc (.h_clk, .h_rst, .h_v, .h_we, .h_a, .h_d, .h_ack, .h_q, .h_irq, .h_st, .clk, .rst, .we, .re, .ld_we, .iv, .iv_rdy, .a, .d, .q, .irq,
+    .st({sq, st[3:0]}), .c_rd, .c_rdy, .c_q, .c_clr, .c_dl);
   crl_dsp #(.SETS(SETS), .GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_dsp (.clk, .rst, .h_we(we), .h_re(re), .h_a(a), .h_d(d[15:0]), .h_q(q),
     .h_irq(irq), .ld_we, .ld_c(d[28]), .ld_a(d[27:16]), .ld_d(d[15:0]), .iv, .iv_rdy, .iv_a(d[17:0]), .iv_n(d[31:24]), .mem_a, .mem_n,
-    .mem_rd, .mem_wr, .mem_wd, .mem_be, .mem_wait, .mem_rv, .mem_q);
+    .mem_rd, .mem_wr, .mem_wd, .mem_be, .mem_wait, .mem_rv, .mem_q, .mem_last(last), .st);
+  crl_dsp_cnt u_cnt (.clk, .rst, .i_rd(mem_rd && !mem_wait), .i_wait((mem_rd || mem_wr) && mem_wait), .i_rv(mem_rv), .i_last(last), .i_wr(mem_wr && !mem_wait),
+    .i_run(st[6]), .i_poll(st[7]), .idle, .clr(c_clr), .dl_we(c_dl), .dl_d(d[9:0]), .c_rd, .c_a(d[4:0]), .c_rdy, .c_q);
 endmodule

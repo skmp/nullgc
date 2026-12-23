@@ -1,0 +1,38 @@
+#the whole of the fpga's side (docs/fpga/BOARD.md 9) but the hps atoms and the plls : crl_ff.sv . ff_sim : the renderer and the
+#audio dsp at once on one ddr3 ; ff_dsp_sim : w/ the core's stub , the dsp alone (fast)
+if(NOT TARGET clipper)
+	return()
+endif()
+get_directory_property(core_rtl DIRECTORY ../core DEFINITION core_rtl)
+get_directory_property(CORE_THREADS DIRECTORY ../core DEFINITION CORE_THREADS)
+get_directory_property(dsp_rtl DIRECTORY ../dsp DEFINITION dsp_rtl)
+get_directory_property(board_rtl DIRECTORY ../board DEFINITION BOARD_RTL)
+set(ff_rtl ${core_rtl} ${board_rtl} board/crl_de10_term.sv ${dsp_rtl} board/crl_de10_dsp.sv ../sim/ff/crl_ff.sv)
+list(REMOVE_DUPLICATES ff_rtl)
+crl_bench(ff_sim TOP crl_ff RTL ${ff_rtl} SRCS ff_tb.cpp ff_io.cpp ff_io.h VARGS -O3 --threads ${CORE_THREADS})
+crl_bench(ff_dsp_sim TOP crl_ff RTL ${ff_rtl} SRCS ff_tb.cpp ff_io.cpp ff_io.h VARGS -O3 -GCORE_STUB=1)
+foreach(t ff_sim ff_dsp_sim)
+	target_link_libraries(${t} PRIVATE clipper ngc_core)
+	target_include_directories(${t} PRIVATE ${CMAKE_SOURCE_DIR}/fpga/sim)
+endforeach()
+
+set(ff_tests)
+macro(ff_test name)
+	add_test(NAME ${name} COMMAND ${ARGN})
+	list(APPEND ff_tests ${name})
+endmacro()
+ff_test(ff_dsp_jobs ff_dsp_sim --jobs 60)
+ff_test(ff_dsp_jobs_slow ff_dsp_sim --jobs 40 --seed 2 --dsp-lat 80:200 --ddr-wait 50 --ddr-bw 0.3)
+ff_test(ff_dsp_resets ff_dsp_sim --jobs 10 --resets 60 --seed 3)
+#the golden unit test's vectors next to the dsp's jobs
+foreach(c "unit|--jobs 20" "unit_slow|--jobs 20 --seed 2 --ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5 --dsp-lat 60:120"
+		"resets|--jobs 10 --resets 5 --seed 3" "resets_slow|--jobs 10 --resets 5 --seed 4 --ddr-lat 150:400 --ddr-wait 50 --dsp-lat 60:200")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 x)
+	add_test(NAME ff_${n} COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" \"$2\" -q ${x}" sh
+		$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/ff_${n}.ngv $<TARGET_FILE:ff_sim>)
+	list(APPEND ff_tests ff_${n})
+endforeach()
+set_tests_properties(${ff_tests} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
+	PASS_REGULAR_EXPRESSION "ff_sim: .* , 0 failures" FAIL_REGULAR_EXPRESSION "FAIL")

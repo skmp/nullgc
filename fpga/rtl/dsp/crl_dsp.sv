@@ -37,7 +37,9 @@ module crl_dsp
   output logic [7:0]  mem_be,
   input  logic        mem_wait,
   input  logic        mem_rv,
-  input  logic [63:0] mem_q
+  input  logic [63:0] mem_q,
+  output logic        mem_last,
+  output logic [7:0]  st         // crl_dsp_io's
 );
   logic        c_rst, c_run, c_halt;
   logic [15:0] c_boot;
@@ -169,5 +171,5 @@ module crl_dsp
   crl_dsp_io #(.SETS(SETS), .GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_hw (.clk, .rst, .h_we, .h_re, .h_a, .h_d, .h_q, .h_irq, .c_rst, .c_boot, .c_run, .c_halt, .ie(sr[9]), .x_set,
     .rd_go(io_go), .rd_n(a_ioa), .rd_a(r_ioa), .rd_ok(io_q), .rd_d(io_dq), .samp_ok, .samp, .acc_end, .w_v(w_io), .w_a(w_ioa), .w_d(wq), .busy(io_bz), .m_busy, .dp_v, .dp_a, .dp_e, .dp_w, .dm_v, .dm_rdy, .dm_we,
     .dm_i, .dm_a, .dm_d, .dm_q(dm_iq ? dm_qi : dm_qd), .iv, .iv_rdy, .iv_a, .iv_n, .mem_a, .mem_n, .mem_rd, .mem_wr,
-    .mem_wd, .mem_be, .mem_wait, .mem_rv, .mem_q);
+    .mem_wd, .mem_be, .mem_wait, .mem_rv, .mem_q, .mem_last, .st);
 endmodule

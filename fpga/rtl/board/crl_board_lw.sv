@@ -10,16 +10,19 @@
 // a line (bits 5-15) 0x110 AUDIO_DATA RW  a write pushes a sample (waits while the FIFO is full), a read gives the fill
 // level 0x114 VI_STATUS  RO  bits 0-10 the raster's line, bit 16 underrun (sticky, cleared by this read) 0x118 CLK
 // RW  bit 0 the core clock asked (0 base, 1 overclock); reads bit 1 switching (crl_de10's sequencer busy, the asked
-// and running clocks differ, or crl_core's reset held), bit 4 the clock running 0x11C BOARD_REV  RO  2 0x120 CLK_KHZ0
+// and running clocks differ, or crl_core's reset held), bit 4 the clock running 0x11C BOARD_REV  RO  3 0x120 CLK_KHZ0
 // RO  the base clock in kHz (KHZ0) 0x124 CLK_KHZ1   RO  the overclock in kHz (KHZ1) 0x128 VI_BAND    RW  the stats
-// band's phys address (bits 5-31; 640 x 30 YUYV, 1280 bytes a line). The board's registers live on clk but are reset
+// band's phys address (bits 5-31; 640 x 30 YUYV, 1280 bytes a line) 0x12C CAPS RO  bit 0 the audio DSP is there (0 up to BOARD_REV 2) 0x130 DSP_KHZ RO  its clock. 0x140-0x1FF
+// the audio DSP's (docs/fpga/DSP.md 9; DSP_KHZ 0: nothing there, as outside): dsp_* goes to crl_dsp_top's h_* and an access waits
+// for its answer, but 0x150 DSP_STAT (RO), its levels, answered here. 0x140 + 4 k its register k, 0x180 + 4 k its counter k. The board's registers live on clk but are reset
 // by rst only (not by a clock switch's crl_core reset). clk_busy / clk_cur come from crl_de10's 50 MHz sequencer
 // (2-flop synchronizers here).
 // After polly2-rtl polly2-de10nano/rtl/hps_lw_bridge.sv (the AXI-3 FSM) and pvr_mmio.sv (the decode, AUDIO_DATA's
 // wait).
 module crl_board_lw #(
   parameter logic [31:0] KHZ0 = 32'd75000,
-  parameter logic [31:0] KHZ1 = 32'd105000
+  parameter logic [31:0] KHZ1 = 32'd105000,
+  parameter logic [31:0] DSP_KHZ = 32'd0
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -71,14 +74,22 @@ module crl_board_lw #(
   output logic        aud_wr,
   output logic [31:0] aud_wd,
   input  logic        aud_full,
-  input  logic [11:0] aud_level
+  input  logic [11:0] aud_level,
+  // the audio DSP (crl_dsp_cdc's CPU side)
+  output logic        dsp_v,
+  output logic        dsp_we,
+  output logic [3:0]  dsp_a,
+  output logic [31:0] dsp_d,
+  input  logic        dsp_ack,
+  input  logic [31:0] dsp_q,
+  input  logic [7:0]  dsp_st
 );
   typedef enum logic [2:0] {S_IDLE, S_WADDR, S_WDATA, S_WISS, S_BRESP, S_RISS, S_RWAIT, S_RRESP} st_t;
   st_t st;
 
   logic [20:0] a;
   logic [31:0] d;
-  logic        f, core, brd, us, wgo;
+  logic        f, core, brd, us, wgo, dsp, dst;
   logic [3:0]  bn;
   logic [31:0] br;
   logic [1:0]  cb, cc;
@@ -90,10 +101,18 @@ module crl_board_lw #(
   // a write beat issued (S_WISS)
   always_comb
     if (core && f) wgo = rg_wr && !rg_wait;
+    else if (dsp && f) wgo = dsp_ack;
     else if (brd && f && a[5:2] == 4'd4) wgo = !aud_full && !aud_wr;
     else wgo = 1'b1;
   assign core  = a[20:8] == 13'd0;
   assign brd   = a[20:8] == 13'd1 && a[7:6] == 2'd0;
+  // the DSP's: all but DSP_STAT cross to its clock
+  assign dst    = DSP_KHZ != '0 && a[20:8] == 13'd1 && a[7:2] == 6'h14;
+  assign dsp    = DSP_KHZ != '0 && a[20:8] == 13'd1 && a[7:6] != 2'd0 && !dst;
+  assign dsp_v  = dsp && ((st == S_WISS && f) || st == S_RISS);
+  assign dsp_we = st == S_WISS;
+  assign dsp_a  = a[7] ? 4'd7 : a[5:2];
+  assign dsp_d  = dsp_we ? d : {27'b0, a[6:2]};
   assign rg_a  = {2'b0, a[7:2]};
   assign rg_wd = d;
   always_comb
@@ -105,10 +124,12 @@ module crl_board_lw #(
       4'd4: br = {20'b0, aud_level};
       4'd5: br = {15'b0, us, 5'b0, vi_line};
       4'd6: br = {27'b0, cc[1], 2'b0, cb[1] || cc[1] != clk_sel || rst_core, clk_sel};
-      4'd7: br = 32'd2;
+      4'd7: br = 32'd3;
       4'd8: br = KHZ0;
       4'd9: br = KHZ1;
       4'd10: br = vi_band;
+      4'd11: br = 32'(DSP_KHZ != '0);
+      4'd12: br = DSP_KHZ;
       default: br = '0;
     endcase
 
@@ -156,7 +177,7 @@ module crl_board_lw #(
         end
       end
       S_RISS:
-        if (!core) rdata <= brd ? br : 32'd0;
+        if (!core) rdata <= brd ? br : dsp ? dsp_q : dst ? {24'b0, dsp_st} : 32'd0;
       S_RWAIT:
         if (rg_rdv) rdata <= rg_rd_d;
       S_RRESP:
@@ -218,7 +239,7 @@ module crl_board_lw #(
               rg_rd <= 1'b0;
               st <= S_RWAIT;
             end
-          end else begin
+          end else if (!dsp || dsp_ack) begin
             if (brd && a[5:2] == 4'd5) us <= vi_urun;
             rvalid <= 1'b1;
             st <= S_RRESP;

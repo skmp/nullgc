@@ -25,7 +25,8 @@ module crl_dsp_port #(
   output logic        mem_rd,
   output logic        mem_wr,
   input  logic        mem_wait,
-  input  logic        mem_rv
+  input  logic        mem_rv,
+  output logic        mem_last    // a read's last beat
 );
   logic       sc, lc, ld, od, oc, fc, fl;
   logic [2:0] cb;
@@ -38,6 +39,7 @@ module crl_dsp_port #(
   assign c_rdy  = sc && !mem_wait;
   assign d_rv   = mem_rv && !fc;
   assign c_rv   = mem_rv && fc;
+  assign mem_last = fl;
   assign fl     = mem_rv && (fc ? cb == 3'd7 : d_last);
   always_ff @(posedge clk) begin
     lc <= sc && c_rd && mem_wait;
