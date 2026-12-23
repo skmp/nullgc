@@ -1622,6 +1622,12 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		d.ntex = safe ? 0 : R.pct(20) ? 0
 		                              : R.u32n(9);
 		d.flags = d.ntex && R.pct(30) ? SUC_QO : 0;
+		if (brk == X_VTX && (x_rep & 1))
+		{
+			//the W pairs count too
+			d.ntex = d.ntex ? d.ntex : 1;
+			d.flags = SUC_QO;
+		}
 		d.ofs_x = (s32)R.u32n(350) * 2;
 		d.ofs_y = (s32)R.u32n(400) * 2;
 		u32 dw[2];
@@ -2068,7 +2074,7 @@ static int directed_t()
 				fail("SEGMENT , %s : error 0x%02X (ERR_INFO %X , ERR_DATA %08X) , model 0x%02X (%s)", x_name[b], c, ei, reg_rd(R_EDATA), ec,
 				     MX->errs);
 			mdl_term(MX);
-			if (b != X_GPTR || rep)//X_GPTR : both kinds
+			if ((b != X_GPTR && b != X_VTX) || rep)//both kinds
 				break;
 		}
 	}
