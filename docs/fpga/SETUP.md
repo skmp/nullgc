@@ -327,7 +327,8 @@ triangles in between:
 - A window of 64 vertices (4 kept from the last one, 60 new). Positions, clip codes and packed xy, z, rcp(w) of all of them, 4 at a time;
   then the culling, the box and the tiles of 4 triangles at a time; then prims and lists; the colours and coordinates of the vertices that
   are written, last. A vertex no drawn triangle uses costs its position only.
-- The work is a list of kernels with their arguments, picked when a register it depends on changes (`xc_sel.h`). There are 229: readers 84 (every
+- The work is a list of kernels with their arguments, picked when what they are chosen by changes (`xc_sel.h`): vertex format, counts,
+  channel and texgen controls, the kind of a matrix row. Matrix indices, colours, lights and texture sizes are only written into the list there is. There are 229: readers 84 (every
   component format, direct, by index, and by index with a look at each address), positions 8, triangle tests 12, emit 4, scissor limit 4, lines and points 3,
   lights 18, texgens 60, emboss 6, coordinates as they are or zero 4, the most common draws in one kernel 16, others 10. No state goes to
   slower code: near clipping, lines and points have their own (`xc_clip.h`).
@@ -336,23 +337,38 @@ triangles in between:
 - In a run the prims come first and the vertices they use after them (COMMANDS.md 5.4.1).
 - x, y, culling, boxes and lists are those of the scalar path. z, colours, coordinates and rcp(w) can differ by the rounding of f32.
 
-**Measured** on a Raspberry Pi (one core for the CPU, one for GX, `--clipper-io tape:/dev/null`, unlocked), user instructions of transform, lighting and
-encoder for each triangle the game sends, the readers of the vertices apart. The scalar compact path is the one before:
+**Measured** on a Raspberry Pi 4 (one core for the CPU, one for GX, `--clipper-io tape:/dev/null`, unlocked, static Release build, 3 runs each in turn), user
+instructions / cycles of transform, lighting, encoder and vertex reading for each triangle the game sends. "Scalar" is the compact path before this one:
 
-| | records, NEON | compact, scalar | compact, fast path | its readers |
-|---|---|---|---|---|
-| Crash Bandicoot, menu (8 triangles a draw, lit) | 1,326 | 1,944 | 707 | 44 |
-| Rayman 3 (182 a draw, 3 of 4 culled) | 463 (loader 603) | 681 (loader 598) | 231 | 29 |
-| 3D_Light1 (70 a draw, lit) | 620 | 969 | 222 | 13 |
-
-| speed | records | compact, scalar | compact, fast path |
+| | records, NEON | compact, scalar | compact, fast path |
 |---|---|---|---|
-| Crash Bandicoot, menu | 122% | 82% | 167% |
-| 3D_Light1 | 539% | 397% | 862% |
+| Crash Bandicoot, menu (8 triangles a draw, lit) | 1,360 / 918 | 1,937 / 1,465 | 660 / 540 |
+| 3D_Light1 (70 a draw, lit) | 626 / 409 | 885 / 568 | 210 / 179 |
+| Rayman 3 (182 a draw, 3 of 4 culled) | 1,057 / 645 | 1,297 / 888 | 246 / 216 |
+| Burnout 2 (ratios only: the triangle count is another run's) | 300 / 193 | 429 / 267 | 124 / 100 |
+| Animal Crossing (2 to 3 a draw) | 1,937 / 1,302 | 2,042 / 1,328 | 819 / 693 |
+
+| speed (GX thread waiting) | records | compact, scalar | compact, fast path |
+|---|---|---|---|
+| Crash Bandicoot, menu | 120% (13%) | 82% | 174% (19%) |
+| 3D_Light1, with its start | 448% (18%) | 348% | 658% (30%) |
+| Rayman 3 | 64% (20%) | 49% | 100% (45%) |
+| Burnout 2 | 119% (44%) | 104% | 143% (52%) |
+| Animal Crossing | 185% (58%) | 184% | 188% (64%) |
+
+Where the GX thread waits for the CPU, less work in it doesn't show in the speed: compare cycles for each triangle. Crash halves its instructions (-51%),
+not its cycles (-41%).
 
 Vertices written for each drawn triangle, against the scalar path: Crash 1.390 (1.385), Rayman 1.237 (1.253), 3D_Light1 1.035 (1.033).
-The kernels are 136 KB of code; what one draw runs, with the shared code, is 14 to 16 KB in these programs and 26 KB at worst over 6,500 random
-states (the A9 has 32 KB). **Not measured**: the DE10's A9 itself.
+
+**Code size.** The kernels are 114 KB. A draw's kernels with the window's shared code are 21 KB at worst over 22,000 random draws; what a draw touches with the
+command processor and the encoder is 14 to 22 KB (median) and 25 KB at worst in four games. The A9 has 32 KB, 4 ways, so it fits only if its lines don't
+push each other out: `cmake/gx_hot.ld` puts what every draw runs next to each other, by how often. A model of that cache on the games' recorded
+kernel lists misses 11 lines a draw in Crash (62 before), 32 in Burnout (94), 52 in Animal Crossing (146), 84 in Rayman (334). `xf_fast.cpp` is built without
+gcc's array prefetch and its scheduling before register allocation: 24 KB less code, fewer spills. **Not measured**: the DE10's A9 itself.
+
+**Tests.** `gx_xc` runs every kernel against the scalar path and fails if one never ran: random states, draws with one or two small changes between them,
+vertices that differ in a bit, pieces overwritten once handed over, the encoder with small arenas (segments split by words and by lists).
 
 ### 9.2 Order
 

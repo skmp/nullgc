@@ -22,6 +22,7 @@ set(gv_progs
 	"240p_menu|240p/240pSuite-1.10b.dol|141|60:2|vi: field 139 crc 0xBEDA1B93\n(.*\n)*vi: field 140 crc 0xBEDA1B93\n"
 )
 #_compact : the same w/ compact prims (--gx-prims compact , COMMANDS.md 5.4) , set up by the model's unit
+#(--xf-exact : the crc is the exact transform's , arm32 runs the fast one)
 foreach(e ${gv_progs})
 	string(REPLACE "|" ";" e "${e}")
 	list(GET e 0 t)
@@ -38,7 +39,7 @@ foreach(e ${gv_progs})
 			set(prims compact)
 		endif()
 		set(out ${CMAKE_CURRENT_BINARY_DIR}/gold_${t}.ngv)
-		add_test(NAME gold_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 --gx-prims $8 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" && $2 \"$7\" \"$4\" -q" sh
+		add_test(NAME gold_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --xf-exact --halt-on-invalid --frame-crc --frames $3 --gx-prims $8 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" && $2 \"$7\" \"$4\" -q" sh
 			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${fr} ${NGC_HB}/${dol} $<TARGET_FILE:gold_replay> ${prims})
 		set_tests_properties(gold_${t} PROPERTIES LABELS "full;fpga" TIMEOUT 600
 			PASS_REGULAR_EXPRESSION "${crc}(.*\n)*gold_replay: .* : 0 mismatches"

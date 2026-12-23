@@ -185,7 +185,7 @@ static struct
 {
 	bool map;//the arena is mapped (crl_sink)
 	std::vector<u32> arena, state, info;
-	u32 part, segs, split, lw, lc;
+	u32 part, segs, split, csplit, lw, lc;
 	u32 bad;
 } e;
 static void e_seginfo(u32, u32 flags, u32 nprim, u32, u32 nref, u32)
@@ -248,6 +248,7 @@ static void e_closed(const u16*, const u8*, u32)
 	q_close();
 	e.segs++;
 	e.split += (e.info[0] & GV_SI_SPLIT) != 0;
+	e.csplit += (e.info[0] & GV_SI_SPLIT) != 0 && e.lw == GV_PRIM_SIZE / 4;
 	//the state each prim names : this one's counts , this one's pe regs
 	u32 h[2];
 	suc_hdr(&q_d, h);
@@ -977,7 +978,8 @@ static void t_enc(gx_backend* be)
 		gxt_fifo(0x00400000, 0x40000);
 		state(true);
 		//small triangles
-		xf_f(XF_VIEWPORT, { 60, -60, 16777215.0f, 342 + fr(100, 500), 342 + fr(100, 400), 16777215.0f });
+		const f32 vs = n & 8 ? 100 : 60;
+		xf_f(XF_VIEWPORT, { vs, -vs, 16777215.0f, 342 + fr(100, 500), 342 + fr(100, 400), 16777215.0f });
 		attr a[13];
 		u32 lo, hi, vat[3];
 		formats(true, a, &lo, &hi, vat);
@@ -985,13 +987,13 @@ static void t_enc(gx_backend* be)
 		format_regs(lo, hi, vat);
 		gxt_flush();
 		static const u8 pt[8] = { GX_PRIM_TRIS, GX_PRIM_STRIP, GX_PRIM_QUADS, GX_PRIM_FAN, GX_PRIM_STRIP, GX_PRIM_TRIS, GX_PRIM_LINESTRIP, GX_PRIM_POINTS };
-		u32 pr = pt[n & 7], nv = 1500 + fn(1500), st[2][5];
+		u32 pr = pt[n & 7], nv = (n & 8 ? 5000 : 1500) + fn(1500), st[2][5];
 		std::vector<u8> b;
 		verts(a, lo, nv, b);
 		b.resize(b.size() / nv * nv);
 		e.map = fn(2);
 		e.lw = n & 8 ? GV_PRIM_SIZE / 4 : 2400 + fn(3000);
-		e.lc = n & 8 ? 960 + fn(200) : (GV_LIST_SIZE - GV_TT_SIZE) / 64;
+		e.lc = n & 8 ? 700 + fn(200) : (GV_LIST_SIZE - GV_TT_SIZE) / 64;
 		crl_enc_limit(e.lw, e.lc);
 		std::vector<prim> g, x;
 		std::vector<gx_tri> t[2];
@@ -1015,9 +1017,10 @@ static void t_enc(gx_backend* be)
 	crl_enc_limit(0, 0);
 	crl_enc_term();
 	real = false;
-	printf("gx_xc : the encoder : %u segments , %u split , %u off\n", e.segs, e.split, e.bad);
+	printf("gx_xc : the encoder : %u segments , %u split (%u by their lists) , %u off\n", e.segs, e.split, e.csplit, e.bad);
 	CHECK_EQ(e.bad, 0);
-	CHECK(e.split > 100);
+	CHECK(e.split - e.csplit > 100);
+	CHECK(e.csplit > 10);
 }
 
 static int gx_xc_tests()
