@@ -31,5 +31,6 @@ struct gx_act_cnt
 //w/ gx_start / gx_stop , only when something shows them
 void gx_act_start();
 void gx_act_stop();
+extern bool gx_act_rt;//the sampler has its priority (root) , else the waits read high
 //what came since *last , *last is moved on
 gx_act_cnt gx_act_since(gx_act_cnt* last);

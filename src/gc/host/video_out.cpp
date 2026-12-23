@@ -153,11 +153,12 @@ static void speed_field(const vo_field* f)
 	if (a.n)
 	{
 		f64 k = 100.0 / a.n;
+		const char* no = gx_act_rt ? "" : " (no rt priority : the waits read high)";
 		if (gx_is_inline())
-			printf("threads : gx inline , at the core %.1f%%\n", a.core * k);
+			printf("threads : gx inline , at the core %.1f%%%s\n", a.core * k, no);
 		else
-			printf("threads : cpu waits for gx %.1f%% (room %.1f%% , sync %.1f%%) , gx idle %.1f%% , gx at the core %.1f%%\n",
-			       (a.room + a.sync) * k, a.room * k, a.sync * k, a.idle * k, a.core * k);
+			printf("threads : cpu waits for gx %.1f%% (room %.1f%% , sync %.1f%%) , gx idle %.1f%% , gx at the core %.1f%%%s\n",
+			       (a.room + a.sync) * k, a.room * k, a.sync * k, a.idle * k, a.core * k, no);
 	}
 	fflush(stdout);
 	t0 = now;
