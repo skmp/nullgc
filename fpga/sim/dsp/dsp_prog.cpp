@@ -84,6 +84,22 @@ static const char* const p_dma = VEC
     "w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
     "\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
 
+//a dma and the program right behind it , as real ones do : 1 K in to 0x200 , copied to 0x600 while it comes ; 0x200 out ,
+//cleared while it goes . the original moves 32 bits a clock from the 8th clock on
+static const char* const p_race = VEC
+    "e1:\ne7:\thalt\n"
+    "g:\tlr $ac0.m, @0xFFFE\n\tandcf $ac0.m, #0x8000\n\tjlnz g\n\tlr $ac0.l, @0xFFFF\n\tret\n"
+    "start:\tset16\n"
+    "l:\tcall g\n\tandi $ac0.m, #0x7FFF\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFCD, #0x200\n\tsi @0xFFC9, #0\n"
+    "\tlri $ar0, #0x200\n\tlri $ar3, #0x600\n\tlri $ac1.m, #0\n\tsi @0xFFCB, #0x400\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n"
+    "\tbloopi #0xFF, c\n\tlrri $ac0.l, @$ar0\nc:\tsrri @$ar3, $ac0.l\n"
+    "w:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz w\n"
+    "\tcall g\n\tandi $ac0.m, #0x7FFF\n\tsr @0xFFCE, $ac0.m\n\tsr @0xFFCF, $ac0.l\n\tsi @0xFFC9, #1\n"
+    "\tlri $ar0, #0x200\n\tsi @0xFFCB, #0x400\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n"
+    "\tloopi #0xFF\n\tsrri @$ar0, $ac1.m\n"
+    "v:\tlr $ac0.m, @0xFFC9\n\tandf $ac0.m, #4\n\tjlnz v\n"
+    "\tsi @0xFFFC, #0x1234\n\tsi @0xFFFD, #0x5678\n\tjmp l\n";
+
 static void t_echo(dsp_dut& d)
 {
 	d.what = "mails";
@@ -184,6 +200,26 @@ static void t_dma(dsp_dut& d, u32 n)
 		send(d, 0x4000), send(d, 0x20), send(d, 1), send(d, 0x20);
 		d.eq("after a reset", 0x92345678, recv(d));
 	}
+}
+
+static void t_race(dsp_dut& d)
+{
+	d.what = "behind a dma";
+	std::vector<u16> p = asm_(p_race);
+	u32 lat = d.lat;
+	boot(d, p, 0);
+	for (u32 k = 0; k < 24 && !d.fails; k++)
+	{
+		d.lat = k % 6 * 40 + 2;
+		u32 a = (u32)d.r.next() % (RAM_SIZE / 2) & ~3u, b = RAM_SIZE / 2 + ((u32)d.r.next() % (RAM_SIZE / 2 - 0x400) & ~3u);
+		send(d, a), send(d, b);
+		d.eq("answer", 0x92345678, recv(d));
+		for (u32 i = 0; i < 0xFF && !d.fails; i++)
+			d.eq("a word that a dma brought", (u32)d.ram[a + i * 2] << 8 | d.ram[a + i * 2 + 1], d.dram(0x600 + i));
+		if (!d.fails && memcmp(&d.ram[a], &d.ram[b], 0x400))
+			d.fail("a dma out of what was written behind it", a, b);
+	}
+	d.lat = lat;
 }
 
 //every register as reset leaves it , vs the c++ core's
@@ -303,6 +339,7 @@ int dsp_programs(dsp_dut& d)
 		d.tick();
 	t_echo(d);
 	t_dma(d, 400);
+	t_race(d);
 	t_reset(d);
 	t_rate(d);
 	return (int)d.fails;

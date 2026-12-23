@@ -122,14 +122,21 @@ module crl_dsp_dec
     r_s   = op[4:0];
     r_d   = op[4:0];
     fam_m = 1'b0;
+    // what most of them have; it costs least where nobody looks at it
+    u.a0  = op[1:0];
+    u.i0  = op[1:0];
+    u.xs  = op[1:0];
+    u.sr  = op[4:0];
+    u.sn  = op[6:0];
+    u.bx  = {1'b1, b9};
+    u.x   = d ? X_C1 : X_C0;
+    u.acd = d;
     if (op[15:12] == 4'd0) begin
-      u.acd = d;
       if (op[11:8] == 4'd0) begin
         unique case (op[7:5])
           3'd0: begin
             u.s0 = op[4:2] != 0;
-            u.a0 = op[1:0];
-            u.i0 = op[4] ? op[3:2] : op[1:0];
+            if (op[4]) u.i0 = op[3:2];
             u.k0 = op[4] ? S_IX : op[3:2] == 2'd1 ? S_DEC : op[3:2] == 2'd2 ? S_INC : S_SUB;
           end
           3'd2, 3'd3: mv_s = 1'b1;  // loop, bloop: the count
@@ -141,8 +148,6 @@ module crl_dsp_dec
       end else if (op[11:9] == 3'd1) begin
         if (op[7:4] == 4'd1) begin
           u.ilr = 1'b1;
-          u.a0  = op[1:0];
-          u.i0  = op[1:0];
           u.s0  = op[3:2] != 0;
           u.k0  = op[3:2] == 2'd1 ? S_DEC : op[3:2] == 2'd2 ? S_INC : S_IX;
           u.ear = 1'b1;
@@ -157,7 +162,6 @@ module crl_dsp_dec
           u.fz = 1'b1;
           u.acw = 1'b1;
         end else if (op[3:0] == 4'd0) begin
-          u.x  = d ? X_C1 : X_C0;
           u.bh = BH_A;
           unique case (op[7:4])
             4'h0: begin u.acw = 1'b1; u.fw = 1'b1; end
@@ -176,7 +180,6 @@ module crl_dsp_dec
         r_d  = {2'b11, op[10:8]};
       end else begin
         is    = I_B;
-        u.x   = d ? X_C1 : X_C0;
         u.bh  = BH_A;
         u.acw = !op[9];
         u.yn  = op[9];
@@ -185,11 +188,8 @@ module crl_dsp_dec
     end else if (op[15:12] == 4'd1) begin
       unique casez (op[11:8])
         4'b010?: begin
-          u.acd = d;
           u.acw = 1'b1;
-          u.x   = d ? X_C1 : X_C0;
           u.sa  = SA_I;
-          u.sn  = op[6:0];
           u.sh  = 1'b1;
           u.ar  = op[7];
           u.fw  = 1'b1;
@@ -228,8 +228,6 @@ module crl_dsp_dec
       end
     end else begin
       // the parallel half
-      u.a0 = x[1:0];
-      u.i0 = x[1:0];
       unique casez (x[7:5])
         3'b000: begin
           if (x[4]) begin
@@ -300,15 +298,12 @@ module crl_dsp_dec
         end
       endcase
       // the main one
-      u.acd = d;
       unique case (op[15:12])
         4'd3: begin
           u.acw = 1'b1;
           u.fw  = 1'b1;
           u.fz  = 1'b1;
-          u.x   = d ? X_C1 : X_C0;
           u.bh  = BH_X;
-          u.bx  = {1'b1, b9};
           unique case ({op[7], op[11:10]})
             3'b000: u.lg = L_XOR;
             3'b001: u.lg = L_AND;
@@ -327,7 +322,7 @@ module crl_dsp_dec
         4'd4, 4'd5, 4'd6: begin
           u.acw = 1'b1;
           u.fw  = 1'b1;
-          u.x   = op[13] ? X_0 : d ? X_C1 : X_C0;
+          if (op[13]) u.x = X_0;
           u.yn  = op[12];
           if (!op[11]) begin
             u.bh = BH_X;
@@ -335,15 +330,12 @@ module crl_dsp_dec
           end else if (!op[10]) begin
             u.bh = BH_X;
             u.bl = BL_X;
-            u.bx = {1'b1, b9};
           end else if (!b9) u.y = d ? Y_C0 : Y_C1;
           else u.y = Y_P;
         end
         4'd7: begin
           u.acw = 1'b1;
           u.fw  = 1'b1;
-          u.x   = d ? X_C1 : X_C0;
-          u.bx  = {1'b1, b9};
           unique casez (op[11:9])
             3'b00?: u.bl = BL_X;
             3'b010: u.bh = BH_1;
@@ -356,12 +348,12 @@ module crl_dsp_dec
         end
         4'd8: unique casez (op[11:8])
           4'b?000: ;
-          4'b?001: begin u.acd = op[11]; u.acw = 1'b1; u.fw = 1'b1; end
+          4'b?001: begin u.x = X_0; u.acd = op[11]; u.acw = 1'b1; u.fw = 1'b1; end
           4'h2: begin u.x = X_C0; u.y = Y_C1; u.yn = 1'b1; u.fw = 1'b1; end
           4'h3: begin u.mul = 1'b1; u.ma = MA_X0H; u.mb = MB_X0H; end
           4'h4: begin u.mul = 1'b1; u.ma = MA_0; end
-          4'h5: begin u.y = Y_P; u.fw = 1'b1; end
-          4'h6, 4'h7: begin u.bh = BH_X; u.bx = {1'b1, d}; u.fw = 1'b1; end
+          4'h5: begin u.x = X_0; u.y = Y_P; u.fw = 1'b1; end
+          4'h6, 4'h7: begin u.x = X_0; u.bh = BH_X; u.bx = {1'b1, d}; u.fw = 1'b1; end
           4'hA: u.mdw = 3'b001;
           4'hB: begin u.mdw = 3'b001; u.mdv = 1'b1; end
           4'hC: u.mdw = 3'b100;
@@ -377,11 +369,9 @@ module crl_dsp_dec
           u.mb  = op[11] ? (d ? MB_X1H : MB_X0H) : d ? MB_X1H : MB_X1L;
         end
         4'd15: begin
-          u.x  = d ? X_C1 : X_C0;
           u.ma = d ? MA_X1L : MA_X0L;
           u.mb = d ? MB_X1H : MB_X0H;
           u.bl = BL_R;
-          u.bx = {1'b1, b9};
           unique casez (op[11:9])
             3'b000: begin u.sh = 1'b1; u.sn = 7'h10; u.acw = 1'b1; u.fw = 1'b1; u.fz = 1'b1; end
             3'b010: begin u.sh = 1'b1; u.sn = 7'h70; u.acw = 1'b1; u.fw = 1'b1; u.fz = 1'b1; end
@@ -399,8 +389,8 @@ module crl_dsp_dec
             u.fz  = !op[14];
             unique case (op[15:12])
               4'd9: begin u.sh = 1'b1; u.sn = 7'h70; u.ar = 1'b1; u.x = op[11] ? X_C1 : X_C0; u.acw = 1'b1; end
-              4'd10: begin u.y = op[11] ? Y_C1 : Y_C0; u.yabs = 1'b1; u.acw = 1'b1; end
-              4'd11: u.y = op[11] ? Y_C1 : Y_C0;
+              4'd10: begin u.x = X_0; u.y = op[11] ? Y_C1 : Y_C0; u.yabs = 1'b1; u.acw = 1'b1; end
+              4'd11: begin u.x = X_0; u.y = op[11] ? Y_C1 : Y_C0; end
               default: begin u.x = op[11] ? X_C1 : X_C0; u.bh = BH_X; u.bx = {1'b1, op[12]}; u.yn = 1'b1; end
             endcase
           end else begin
@@ -421,7 +411,7 @@ module crl_dsp_dec
             u.acw = op[10:9] != 0;
             u.fw  = op[10:9] != 0;
             if (op[10:9] == 2'd1) begin u.x = X_B; u.bl = BL_R; u.rnd = 1'b1; end
-            if (op[10:9] == 2'd2) u.x = d ? X_C1 : X_C0;
+            if (op[10:9] == 2'd3) u.x = X_0;
           end
         end
       endcase
@@ -430,7 +420,6 @@ module crl_dsp_dec
       u.sr = r_s;
       if (r_s[4:2] == 3'b110) begin
         u.rn = N_AX;
-        u.xs = r_s[1:0];
       end else if (r_s[4:1] == 4'h8 || r_s[4:2] == 3'b111) u.wac = 1'b1;
       else if (r_s[4:2] == 3'b011) is = I_ST;
       else if (r_s == 5'h12) is = I_CR;

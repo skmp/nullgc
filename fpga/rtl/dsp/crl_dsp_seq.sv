@@ -45,8 +45,8 @@ module crl_dsp_seq
   output logic        halt
 );
   // fetch
-  logic [15:0] fpc, q_pc, ir, ir_pc, npc /*verilator public_flat_rw*/, rd_a;
-  logic        f_sq, q_v /*verilator public_flat_rw*/, q_sq, ir_v /*verilator public_flat_rw*/, rd_v, lp, adv;
+  logic [15:0] fpc, fnx, q_pc, ir, ir_pc, npc /*verilator public_flat_rw*/, rd_a;
+  logic        f_in, f_sq, q_v /*verilator public_flat_rw*/, q_sq, ir_v /*verilator public_flat_rw*/, rd_v, lp, adv;
   pd_t         pd, q_pd;
   uop_t        u;
   imm_t        is;
@@ -295,17 +295,18 @@ module crl_dsp_seq
   end
   assign p_sel = ir[1:0];
 
-  // fetch: npc when D has another word or none is on its way
+  // fetch: the next is fpc, + 1 w/ f_in (a late fa has no adder behind it): npc when D has another word or none is on its way
   logic bad, eat, last;
   assign bad  = !le && !il && ph == 0 && (ir_v ? ir_pc != npc || (pd.two && q_v && !q_sq) : !q_v);
   assign eat  = fin && rep[15:1] == 0;
   assign adv  = !ir_v || eat;
   assign rd_v = (fin && jmp) || bad;
   assign fre  = rd_v || adv || il;
-  assign fa   = il ? il_a : fin ? (jmp ? rd_a : fpc) : bad ? npc : fpc;
+  assign fa   = il ? il_a : fin ? (jmp ? rd_a : fnx) : bad ? npc : fnx;
+  assign fnx  = fpc + 16'(f_in);
   // the last turn: the count may be going down right now
   assign last = st[3] == 16'd1 || (st[3] == 16'd2 && lend);
-  assign lp   = some[2] && fpc == st[2] && !last;
+  assign lp   = some[2] && fnx == st[2] && !last;
 
   always_ff @(posedge clk) begin
     if (rd_v || adv) begin
@@ -316,15 +317,17 @@ module crl_dsp_seq
       end
       ir_v <= !rd_v && q_v && !(eat && seq2);
       q_v  <= 1'b1;
-      q_pc <= rd_v ? fa : fpc;
+      q_pc <= rd_v ? fa : fnx;
       q_sq <= f_sq;
-      fpc  <= !rd_v && lp ? st[0] : fa + 1'b1;
+      fpc  <= !rd_v && lp ? st[0] : fa;
+      f_in <= rd_v || !lp;
       f_sq <= rd_v || !lp;
     end
     // the word that was in q again
     if (il && q_v) begin
       q_v  <= 1'b0;
       fpc  <= q_pc;
+      f_in <= 1'b0;
       f_sq <= q_sq;
     end
     ph <= ph_n;
