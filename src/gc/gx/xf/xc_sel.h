@@ -4,6 +4,10 @@
 //texcoord i : a regular one or a color goes right to its words ; the q is 1 by what the matrices' rows hold , not only by the
 //registers (a 3rd row of 0 0 0 1) , so most draws have no W . the values the choice looks at are watched (xs_rows) ;
 //the matrices themselves are read when the kernels run
+//
+//three kinds of change : what a kernel is chosen by (the vertex's format , the counts , the channels' and texgens' controls ,
+//what kind of matrix a row is) builds the list again ; matrix indices , colors , texture sizes only go into its steps
+//(xc_fix) ; the scissor and the like only into the tests (xc_tests)
 
 #define XC_STEPS 128
 static xc_st xl_draw[XC_STEPS], xl_full[XC_STEPS], xl_pos_rd[4], xl_sc[4], xl_sa[32];
@@ -36,19 +40,54 @@ struct xc_arr
 static xc_arr xr_l[80];
 static u32 xr_n;
 
+//steps w/ something of the state in them that doesn't choose a kernel
+enum
+{
+	FX_TEX,//texcoord i's matrices and size
+	FX_MAT,//channel i's material , the part that isn't the vertex's
+	FX_AMB,//its ambient
+	FX_LIGHT,//a light's color , i : the light | the color's (8) | the alpha's (16)
+	FX_EYE,//the position matrix
+	FX_NRM
+};
+struct xc_fix
+{
+	xc_st* st;
+	u32 k, i;
+};
+static xc_fix fx_l[64];
+static u32 fx_n;
+static void fx_set(const xc_fix* f);
+static void fx_add(xc_st* q, u32 k, u32 i)
+{
+	const xc_fix f = { q, k, i };
+	fx_set(&f);
+	//(the clipper's list is made again)
+	if (st_l != xl_draw)
+		return;
+	verify(fx_n < sizeof(fx_l) / sizeof(fx_l[0]));
+	fx_l[fx_n++] = f;
+}
+
+#define XO_BP 21//xc_bp_n
 static struct
 {
 	//the key
 	bool ok;
 	const vtx_plan* p;
 	u32 build, seq, gen, arr;
-	u32 bp[22];
+	u32 bp[XO_BP];
+	u32 rg[21];//xf regs the kernels are chosen by
+	u32 cd;//clip_dis()
 	//the draw's
 	u32 nt, nc, flags, cnt;
 	xc_pos_fn* pos;
 	bool rd;//positions through a reader
 	u32 pm;//position index mode , for the skipped ones
 	u32 pofs;
+	u32 emb[8], nemb;//emboss texgens
+	u32 nk;//texcoords in xt_k
+	u32 xrn;//arrays before the clipper's
 } xo;
 static bool xs_new = true;//written (xf_changed) : something in xs_rows
 static u64 xs_rows;//texture matrix rows whose values were looked at
@@ -216,14 +255,14 @@ static void need_eye()
 	xh.eye = true;
 	need_pos();
 	xc_st* q = st_add(xt_lpos[VCD_PNMTXIDX(d.vcd_lo)]);
-	q->tm = xf_p(XF_POS_MTX + (d.midx_a & 63) * 4);
+	fx_add(q, FX_EYE, 0);
 	q->out = xb_eye;
 }
 static void nrm_add(xc_v3* in, xc_v3* out, bool len)
 {
 	xc_st* q = st_add(xt_lnrm[VCD_PNMTXIDX(d.vcd_lo)][len]);
 	q->in = in;
-	q->tm = xf_p(XF_NRM_MTX + (d.midx_a & 31) * 3);
+	fx_add(q, FX_NRM, 0);
 	q->out = out;
 }
 static void need_nbt_eye(bool bt)
@@ -254,13 +293,28 @@ static void mat_of(u32 c, u32* m, u32* k)
 	*m = (d.cctl[c][0] & CC_MATSRC ? 0xFFFFFFu : 0) | (d.cctl[c][1] & CC_MATSRC ? 0xFF000000u : 0);
 	*k = rc(d.mat[c]) & ~*m;
 }
+//its ambient , 255 for what isn't lit
+static void amb_of(u32 c, u32* m, u32* k)
+{
+	*m = *k = 0;
+	for (u32 i = 0; i < 2; i++)
+	{
+		const u32 ctl = d.cctl[c][i], b = i ? 0xFF000000u : 0xFFFFFFu;
+		if (!(ctl & CC_LIGHT))
+			*k |= b;
+		else if (ctl & CC_AMBSRC)
+			*m |= b;
+		else
+			*k |= rc(d.amb[c]) & b;
+	}
+}
 //channel c to xb_lit
 static void need_lit(u32 c)
 {
 	if (xh.lit >> c & 1)
 		return;
 	xh.lit |= 1u << c;
-	const u32 ctl[2] = { d.cctl[c][0], d.cctl[c][1] }, bits[2] = { 0xFFFFFF, 0xFF000000 };
+	const u32 ctl[2] = { d.cctl[c][0], d.cctl[c][1] };
 	u32 m, k;
 	mat_of(c, &m, &k);
 	xc_st* q;
@@ -270,28 +324,19 @@ static void need_lit(u32 c)
 		q = st_add(xc_mix);
 		q->in = in;
 		q->m = m;
-		q->c = k;
+		fx_add(q, FX_MAT, c);
 		q->out = xb_lit[c];
 		return;
 	}
-	//the ambient , or 255 for what isn't lit
-	u32 am = 0, ak = 0;
+	u32 am, ak;
+	amb_of(c, &am, &ak);
 	bool eye = false, n = false;
 	for (u32 i = 0; i < 2; i++)
 	{
-		if (!(ctl[i] & CC_LIGHT))
-			ak |= bits[i];
-		else
-		{
-			if (ctl[i] & CC_AMBSRC)
-				am |= bits[i];
-			else
-				ak |= rc(d.amb[c]) & bits[i];
-			if (!CC_LMASK(ctl[i]))
-				continue;
-			eye = eye || (CC_DIFF(ctl[i]) || ctl[i] & CC_ATTN);
-			n = n || CC_DIFF(ctl[i]) || ((ctl[i] & CC_ATTN) && !(ctl[i] & CC_SPOT));
-		}
+		if (!(ctl[i] & CC_LIGHT) || !CC_LMASK(ctl[i]))
+			continue;
+		eye = eye || (CC_DIFF(ctl[i]) || ctl[i] & CC_ATTN);
+		n = n || CC_DIFF(ctl[i]) || ((ctl[i] & CC_ATTN) && !(ctl[i] & CC_SPOT));
 	}
 	if (am | m)
 		need_clr(c);
@@ -302,7 +347,7 @@ static void need_lit(u32 c)
 	q = st_add(xl_amb);
 	q->in = xb_clr[c];
 	q->m = am;
-	q->c = ak;
+	fx_add(q, FX_AMB, c);
 	u32 lm[2] = { ctl[0] & CC_LIGHT ? CC_LMASK(ctl[0]) : 0, ctl[1] & CC_LIGHT ? CC_LMASK(ctl[1]) : 0 };
 	bool same = CC_FMODE(ctl[0]) == CC_FMODE(ctl[1]);
 	for (u32 l = 0; l < 8; l++)
@@ -316,13 +361,12 @@ static void need_lit(u32 c)
 			u32 df = CC_DIFF(ctl[i]);
 			q = st_add(xt_light[df == 3 ? 1 : df][ctl[i] >> 9 & 3]);
 			q->lt = &d.lt[l];
-			for (u32 e = 0; e < 4; e++)
-				q->lc[e] = (e < 3 ? rgb : a) ? d.lt[l].c[e] : 0;
+			fx_add(q, FX_LIGHT, l | (u32)rgb << 3 | (u32)a << 4);
 		}
 	q = st_add(xl_mat);
 	q->in = xb_clr[c];
 	q->m = m;
-	q->c = k;
+	fx_add(q, FX_MAT, c);
 	q->out = xb_lit[c];
 }
 static xc_v3* need_cf(u32 c)
@@ -425,10 +469,16 @@ struct xc_tk
 	const f32* pm;
 	const xf_light* lt;
 	bool q1;
+	//what its kernel is chosen by , but for the registers
+	u32 kind_of() const
+	{
+		return post | (u32)q1 << 4 | (u32)t.r3 << 5 | (u32)t.id << 6;
+	}
 };
 static xc_tk xt_k[8];
-static void tk_get(u32 i, const u32* emb, u32 k)
+static void tk_get(u32 i)
 {
+	const u32 *emb = xo.emb, k = xo.nemb;
 	xc_tk* o = &xt_k[i];
 	memset(o, 0, sizeof(*o));
 	o->kind = TK_ZERO;
@@ -510,17 +560,48 @@ static void tk_add(u32 i, bool out, u32 tw)
 	q->in = in;
 	q->wo = (tw + i * 2) * 4;
 	q->wq = (tw + xo.nt * 2 + i) * 4;
-	q->tm = k->t.tm ? k->t.tm : xc_id;
-	q->pm = k->pm;
+	fx_add(q, FX_TEX, i);
 	q->mofs = k->t.mofs;
 	q->zm = k->t.zm;
 	q->lt = k->lt;
 	q->out = xb_out[i];
-	tk_size(q, i);
 	if (out || !(xo.flags & SUC_QO) || !k->q1)
 		return;
 	q = st_add(xc_w1);
 	q->wq = (tw + xo.nt * 2 + i) * 4;
+}
+
+static void fx_set(const xc_fix* f)
+{
+	xc_st* q = f->st;
+	const u32 i = f->i;
+	u32 m;
+	switch (f->k)
+	{
+	case FX_TEX:
+		q->tm = xt_k[i].t.tm ? xt_k[i].t.tm : xc_id;
+		q->pm = xt_k[i].pm;
+		tk_size(q, i);
+		break;
+	case FX_MAT:
+		mat_of(i, &m, &q->c);
+		break;
+	case FX_AMB:
+		amb_of(i, &m, &q->c);
+		break;
+	case FX_LIGHT: {
+		const f32* c = d.lt[i & 7].c;
+		for (u32 e = 0; e < 4; e++)
+			q->lc[e] = i >> (e < 3 ? 3 : 4) & 1 ? c[e] : 0;
+		break;
+	}
+	case FX_EYE:
+		q->tm = xf_p(XF_POS_MTX + (d.midx_a & 63) * 4);
+		break;
+	case FX_NRM:
+		q->tm = xf_p(XF_NRM_MTX + (d.midx_a & 31) * 3);
+		break;
+	}
 }
 
 //the most common draws in one kernel (xc_fuse)
@@ -550,7 +631,6 @@ static bool fuse()
 		need_lit(0);
 		in = xb_lit[0];
 		m = ~0u;
-		c = 0;
 	}
 	else if (m && !rcl)
 		need_clr(0);
@@ -564,12 +644,12 @@ static bool fuse()
 		q->skip = nt;
 		q->in = in;
 		q->m = m;
-		q->c = c;
+		if (!lit)
+			fx_add(q, FX_MAT, 0);
 		q->sub = xa.clr[0].ofs;
 		q->a = (const u8*)ti[i];
 		q->ofs = rt ? xa.tex[k->t.row - 5].ofs : 0;
-		q->tm = k->t.tm;
-		tk_size(q, i);
+		fx_add(q, FX_TEX, i);
 	}
 	return true;
 }
@@ -595,6 +675,7 @@ static void draw_steps()
 	{
 		const u32 wo = c ? 16 : 8;
 		u32 m = 0, k = 0;
+		bool mat = false;
 		const u32* in = xb_clr[c];
 		if (c < xf_st.ncol)
 		{
@@ -607,6 +688,7 @@ static void draw_steps()
 			else
 			{
 				mat_of(c, &m, &k);
+				mat = true;
 				if (m)
 					need_clr(c);
 			}
@@ -615,7 +697,8 @@ static void draw_steps()
 		q->in = in;
 		q->wo = wo;
 		q->m = m;
-		q->c = k;
+		if (mat)
+			fx_add(q, FX_MAT, c);
 		if (c)
 			st_add(xc_word)->wo = 20;
 	}
@@ -633,6 +716,7 @@ static const xc_st* xc_fsteps()
 	if (xl_full_ok)
 		return xl_full;
 	xl_full_ok = true;
+	xr_n = xo.xrn;
 	st_l = xl_full;
 	st_n = 0;
 	xh = {};
@@ -653,10 +737,70 @@ static void one_reader(xc_st* l, u32 n, const xc_at_t& t, u32 v, void* out)
 	list_end();
 }
 
+//the bp regs in the key : counts , the tests' , sizes
 static u32 xc_bp_n(u32 i)
 {
-	static const u8 r[6] = { BP_GENMODE, BP_SCISSOR_TL, BP_SCISSOR_BR, BP_SCISSOR_OFS, BP_PE_CTRL, BP_LINE_PT };
-	return i < 6 ? r[i] : BP_TC_SCALE + i - 6;
+	static const u8 r[5] = { BP_GENMODE, BP_SCISSOR_TL, BP_SCISSOR_BR, BP_SCISSOR_OFS, BP_PE_CTRL };
+	return i < 5 ? r[i] : BP_TC_SCALE + i - 5;
+}
+
+//texture sizes , for the clipped vertices
+static void xc_sizes()
+{
+	for (u32 i = 0; i < 16; i++)
+		xp.n[i / 4][i & 3] = (f32)((gx_bp.bp[BP_TC_SCALE + i] & 0xFFFF) + 1);
+}
+//what the triangles' tests take
+static void xc_tests()
+{
+	gx_rs* rs = &xg.rs;
+	gx_rs_setup(rs, &gx_bp);
+	for (u32 i = 0; i < 4; i++)
+	{
+		u32 y = i & 1;
+		s32 of = (y ? rs->ofs_y : rs->ofs_x) + 22, aa = rs->aa;
+		xg.lo_b[i] = (s16)(of + aa);
+		xg.hi_b[i] = (s16)(of - aa);
+		xg.lo[i] = (s16)(y ? rs->sc_y0 : rs->sc_x0);
+		xg.hi[i] = (s16)(y ? rs->sc_y1 : rs->sc_x1);
+		xg.sh[i] = y ? GX_TILES_X : 1;
+	}
+	xg.lim = rs->by0 <= GX_SC_LIM && rs->by1 >= GX_SC_LIM;
+	u32 cd = xo.cd = clip_dis();
+	xg.oc = cd & 1 ? 0 : XC_OC;
+	xg.rj = cd & 2 ? 0 : ~0u;
+}
+
+//xf regs the kernels are chosen by (the vertex's format is the plan's)
+static void xc_regs(u32 r[21])
+{
+	memcpy(r, d.cctl, 16);
+	r[4] = xf_st.ncol | xf_st.ntex << 4 | (u32)d.dual << 8 | (u32)d.ortho << 9;
+	memcpy(r + 5, d.tg, 32);
+	memcpy(r + 13, d.post, 32);
+}
+//the xf's state changed : into the steps , false : other kernels
+static bool xc_patch()
+{
+	u32 r[21];
+	xc_regs(r);
+	if (memcmp(r, xo.rg, sizeof(r)))
+		return false;
+	xs_new = false;
+	xs_rows = 0;
+	for (u32 i = 0; i < xo.nk; i++)
+	{
+		const u32 k = xt_k[i].kind_of();
+		tk_get(i);
+		if (xt_k[i].kind_of() != k)
+			return false;
+	}
+	xl_full_ok = false;
+	for (u32 i = 0; i < fx_n; i++)
+		fx_set(&fx_l[i]);
+	if (xo.cd != clip_dis())
+		xc_tests();
+	return true;
 }
 
 static __attribute__((noinline)) void xc_build(const vtx_plan* p)
@@ -667,7 +811,9 @@ static __attribute__((noinline)) void xc_build(const vtx_plan* p)
 	xs_new = false;
 	xs_rows = 0;
 	xr_n = 0;
+	fx_n = 0;
 	xl_full_ok = false;
+	xc_regs(xo.rg);
 	//the vertex
 	xa = {};
 	u32 ofs = 0;
@@ -692,14 +838,15 @@ static __attribute__((noinline)) void xc_build(const vtx_plan* p)
 	u32 gm = gx_bp.bp[BP_GENMODE], nt = gm & 15, nc = gm >> 4 & 7;
 	xo.nt = nt = nt < 8 ? nt : 8;
 	xo.nc = nc = nc < 2 ? nc : 2;
-	u32 emb[8], k = 0;
+	xo.nemb = 0;
 	for (u32 i = 0; i < xf_st.ntex; i++)
 		if (TG_TYPE(d.tg[i]) == 1)
-			emb[k++] = i;
+			xo.emb[xo.nemb++] = i;
 	xo.flags = 0;
-	for (u32 i = 0; i < 8; i++)
+	xo.nk = nt > xf_st.ntex ? nt : xf_st.ntex;
+	for (u32 i = 0; i < xo.nk; i++)
 	{
-		tk_get(i, emb, k);
+		tk_get(i);
 		xo.flags |= i < nt && !xt_k[i].q1 ? SUC_QO : 0;
 	}
 	const suc_draw sd = { nc, nt, xo.flags, 0, 0 };
@@ -709,8 +856,7 @@ static __attribute__((noinline)) void xc_build(const vtx_plan* p)
 	xp.nc = nc;
 	xp.nt = nt;
 	xp.qo = xo.flags;
-	for (u32 i = 0; i < 16; i++)
-		xp.n[i / 4][i & 3] = (f32)((gx_bp.bp[BP_TC_SCALE + i] & 0xFFFF) + 1);
+	xc_sizes();
 	draw_steps();
 	xc_steps = xl_draw;
 	//positions
@@ -737,23 +883,8 @@ static __attribute__((noinline)) void xc_build(const vtx_plan* p)
 	for (u32 i = 0; i < 8; i++)
 		if (xa.tex[i].op)
 			one_reader(xl_sa, st_l == xl_sa ? st_n : 0, xa.tex[i], 0, xb_tex[i]);
-	//the tests
-	gx_rs* rs = &xg.rs;
-	gx_rs_setup(rs, &gx_bp);
-	for (u32 i = 0; i < 4; i++)
-	{
-		u32 y = i & 1;
-		s32 of = (y ? rs->ofs_y : rs->ofs_x) + 22, aa = rs->aa;
-		xg.lo_b[i] = (s16)(of + aa);
-		xg.hi_b[i] = (s16)(of - aa);
-		xg.lo[i] = (s16)(y ? rs->sc_y0 : rs->sc_x0);
-		xg.hi[i] = (s16)(y ? rs->sc_y1 : rs->sc_x1);
-		xg.sh[i] = y ? GX_TILES_X : 1;
-	}
-	xg.lim = rs->by0 <= GX_SC_LIM && rs->by1 >= GX_SC_LIM;
-	u32 cd = clip_dis();
-	xg.oc = cd & 1 ? 0 : XC_OC;
-	xg.rj = cd & 2 ? 0 : ~0u;
+	xo.xrn = xr_n;
+	xc_tests();
 }
 
 //the state of a draw
@@ -762,18 +893,33 @@ static void xc_state(const vtx_plan* p)
 	const bool bp = xo.seq != gx_bp.seq || !xo.ok;
 	if (bp || xf_new || lt_new || d.vcd_lo != gx_cpr.vcd[0] || d.vcd_hi != gx_cpr.vcd[1])
 		decode();
-	bool nw = !xo.ok || xs_new || xo.gen != d_gen || xo.p != p || xo.build != p->build;
+	bool nw = !xo.ok || xo.p != p || xo.build != p->build;
 	if (bp)
 	{
 		xo.seq = gx_bp.seq;
-		u32 x = 0;
-		for (u32 i = 0; i < 22; i++)
+		u32 x[XO_BP], ts = 0, sz = 0;
+		for (u32 i = 0; i < XO_BP; i++)
 		{
 			u32 v = gx_bp.bp[xc_bp_n(i)];
-			x |= v ^ xo.bp[i];
+			x[i] = v ^ xo.bp[i];
 			xo.bp[i] = v;
+			(i < 5 ? ts : sz) |= x[i];
 		}
-		nw = nw || x;
+		nw = nw || (x[0] & 0x7F);
+		if (!nw && ts)
+			xc_tests();
+		if (!nw && sz)
+		{
+			xc_sizes();
+			for (u32 i = 0; i < fx_n; i++)
+				if (fx_l[i].k == FX_TEX)
+					tk_size(fx_l[i].st, fx_l[i].i);
+		}
+	}
+	if (!nw && (xs_new || xo.gen != d_gen))
+	{
+		xo.gen = d_gen;
+		nw = !xc_patch();
 	}
 	if (!nw && xo.arr != gx_cpr.arr_gen)
 	{
