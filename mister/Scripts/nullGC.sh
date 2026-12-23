@@ -226,7 +226,8 @@ CYC_OPT = Option("Cycle Checks", "CycleChecks",
 # --jit-irq-regs)
 IRQ_OPT = Option("IRQ Registers", "JitIrqRegs",
                  [("drop", "Fast"), ("keep", "Exact")], "drop")
-# null : nothing is drawn, the core isn't loaded (what the cpu side alone does)
+# null : nothing is drawn, the core isn't loaded, the draws' vertices are
+# skipped (what the cpu side alone can do : nullGC's nodraw)
 GXB_OPT = Option("GX Backend", "GxBackend",
                  [("fpga", "FPGA"), ("null", "Null (no picture)")], "fpga")
 GX_OPT = Option("GX Thread", "GxThread",
@@ -2294,7 +2295,8 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     (clipper.mhz) is the payload's note only. The core's options only when
     it draws (GX Backend FPGA)."""
     fpga = GXB_OPT.current(view) == "fpga"
-    cmd = [nullgc_bin(), "--gx-backend", "clipper" if fpga else "null"]
+    cmd = [nullgc_bin(), "--gx-backend",
+           "clipper" if fpga else "nodraw"]
     if fpga:
         cmd += ["--clipper-io", "hw",
                 "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]

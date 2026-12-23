@@ -85,7 +85,7 @@ class CommandLineTests(Sandbox):
     def test_null_backend(self):
         cmd = L.nullgc_command(self.view(GXB_OPT="null", STATS_OPT="on",
                                          GRAM_OPT="mirror"), GAME, "75", 1)
-        self.assertEqual(cmd[1:3], ["--gx-backend", "null"])
+        self.assertEqual(cmd[1:3], ["--gx-backend", "nodraw"])
         for a in ("--clipper-io", "--clipper-clock", "--clipper-mem",
                   "--stats-band"):
             self.assertNotIn(a, cmd)

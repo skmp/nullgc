@@ -622,10 +622,10 @@ static int t_clock()
 				fails++;
 		}
 		CHECK(ink > 500 && bg > 15000);
-		//the S of SPEED : row 0 of its cell (y 5 , x 9-13) is 0x0F
+		//the S of SPEED : row 0 of its cell (y 2 , x 9-13) is 0x0F
 		u32 r0 = 0;
 		for (u32 x = 0; x < 5; x++)
-			r0 = r0 << 1 | (b[5 * CB_BAND_W * 2 + (9 + x) * 2] == 235);
+			r0 = r0 << 1 | (b[2 * CB_BAND_W * 2 + (9 + x) * 2] == 235);
 		CHECK_EQ(r0, 0x0Fu);
 		//scan out off : the band stays
 		f.width = f.height = 0;
@@ -642,9 +642,10 @@ static int t_clock()
 	s.mhz = 105;
 	s.oc = true;
 	s.cpu = "jit";
-	char l0[96], l1[96];
-	cb_stats_lines(&s, l0, l1, sizeof(l0));
-	for (const char* l : { l0, l1 })
+	s.cpu_wait = s.gx_idle = s.gx_core = 100;
+	char l0[96], l1[96], l2[96];
+	cb_stats_lines(&s, l0, l1, l2, sizeof(l0));
+	for (const char* l : { l0, l1, l2 })
 		for (const char* p = l; *p; p++)
 			if (*p != ' ')
 			{
