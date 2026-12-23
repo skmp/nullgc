@@ -106,6 +106,6 @@ struct vtx_stats_t
 	u32 builds;//plans built (cache misses)
 	u32 invals;//INVAL_VTX_CACHE commands
 	u32 skipped;//vertices w/ an all ones position index
-	u32 raw;//draws done from the stream , not loaded (xf_draw_raw)
+	u32 raw;//draws done from the stream , not loaded (XF_RAW)
 };
 extern vtx_stats_t vtx_stats;

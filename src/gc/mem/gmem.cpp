@@ -133,7 +133,7 @@ u32 gmem_ea_mask()
 
 //code pages (cpu thread writes , any thread reads) , dirty code pages (any thread sets , cpu thread drains)
 u32 gmem_code_any;
-static u32 gmem_code[GMEM_PAGES / 32];
+u32 gmem_code[GMEM_PAGES / 32];
 static u32 gmem_dirty_bits[GMEM_PAGES / 32];
 static u32 gmem_dirty_any;
 

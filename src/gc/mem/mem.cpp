@@ -42,31 +42,41 @@ static INLINE void burst_copy(void* d, const void* s)
 #endif
 }
 
+//in the ring : the pi / cp hear of the full bursts , bytes past them
+static u32 gp_publish(gc_context* c)
+{
+	u32 w = c->gp_wptr, n = c->gp_fill - GP_RING - w, k = n / GP_BURST;
+	if (k)
+	{
+		//(gp_arm : no burst at end , none past ram)
+		c->pi.fifo_wptr += k * GP_BURST;
+		c->gp_bursts += k;
+		c->gp_wptr = w + k * GP_BURST;
+		gmem_dirty(w, k * GP_BURST);
+		gx_fifo_written_n(k);
+	}
+	return n % GP_BURST;
+}
+
 void gp_settle()
 {
 	gc_context* c = gc_ctx();
-	u32 n = c->gp_armed - c->gp_credit;
-	c->gp_armed = c->gp_credit = 0;
-	if (!n)
+	if (!gp_in_ring(c))
 		return;
-	pi_state* p = &c->pi;
-	u32 w = p->fifo_wptr & PI_FIFO_ADDR;
-	//(armed : no burst at end , none past ram)
-	p->fifo_wptr += n * GP_BURST;
-	c->gp_bursts += n;
-	gmem_dirty(w, n * GP_BURST);
-	gx_fifo_written_n(n);
+	u32 n = gp_publish(c);
+	if (n)
+		memcpy(gp_ptr(c, 0, n), gptr(c->gp_wptr, n), n);
+	c->gp_fill = n;
+	c->gp_lim = GP_BURST;
 }
 
-//the credit for the next bursts , after the last ones are published
-static void gp_arm()
+//how far the ring can be written from the pi's wptr (all bursts there were published) , in gp_lim , false : not far enough
+static bool gp_arm(gc_context* c)
 {
-	gc_context* c = gc_ctx();
-	gp_settle();
-	if (!gc_cfg.gx_relaxed)
-		return;
+	if (HOST_BIG_ENDIAN || !gc_cfg.gx_relaxed)
+		return false;
 	const pi_state* p = &c->pi;
-	u32 w = p->fifo_wptr & PI_FIFO_ADDR, n = GP_BATCH;
+	u32 w = p->fifo_wptr & PI_FIFO_ADDR, n = GP_BATCH + GP_OVER / GP_BURST;
 	//the burst at end wraps , a wptr past it goes on
 	if (w <= p->fifo_end && (p->fifo_end - w) / GP_BURST < n)
 		n = (p->fifo_end - w) / GP_BURST;
@@ -75,8 +85,11 @@ static void gp_arm()
 		n = room;
 	if (n)
 		n = gx_fifo_credit(n);
-	c->gp_armed = c->gp_credit = n;
+	if (n * GP_BURST < GP_ARM_MIN)
+		return false;
 	c->gp_wptr = w;
+	c->gp_lim = GP_RING + w + n * GP_BURST - GP_OVER;
+	return true;
 }
 
 //one burst , seen by the pi and the cp at once
@@ -110,21 +123,29 @@ static void burst_1(gc_context* c)
 void gp_burst()
 {
 	gc_context* c = gc_ctx();
+	if (gp_in_ring(c))
+	{
+		u32 n = gp_publish(c);
+		if (gp_arm(c))
+			return;
+		if (n)
+			memcpy(gp_ptr(c, 0, n), gptr(c->gp_wptr, n), n);
+		c->gp_fill = n;
+		c->gp_lim = GP_BURST;
+		return;
+	}
 	while (c->gp_fill >= GP_BURST)
 	{
-		if (!c->gp_credit)
-			gp_arm();
-		if (c->gp_credit)
+		u32 n = c->gp_fill;
+		if (gp_arm(c))
 		{
-			burst_copy(gptr(c->gp_wptr, GP_BURST), gp_ptr(c, 0, GP_BURST));
-			c->gp_wptr += GP_BURST;
-			c->gp_credit--;
+			memcpy(gptr(c->gp_wptr, n), gp_ptr(c, 0, n), n);
+			c->gp_fill = GP_RING + c->gp_wptr + n;
+			return;
 		}
-		else
-			burst_1(c);
-
+		burst_1(c);
 		//move the bytes that crossed down
-		u32 left = c->gp_fill - GP_BURST;
+		u32 left = n - GP_BURST;
 		if (left)
 			memmove(gp_ptr(c, 0, left), gp_ptr(c, GP_BURST, left), left);
 		c->gp_fill = left;
@@ -136,7 +157,7 @@ void gp_reset()
 	gc_context* c = gc_ctx();
 	c->gp_fill = 0;
 	c->gp_bursts = 0;
-	c->gp_credit = c->gp_armed = 0;
+	c->gp_lim = GP_BURST;
 	memset(c->gp_buf, 0, sizeof(c->gp_buf));
 }
 

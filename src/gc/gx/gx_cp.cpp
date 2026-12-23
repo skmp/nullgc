@@ -18,7 +18,7 @@ gx_stats_t gx_stats;
 
 static u32 bp_mask;
 
-//the draw in progress , vertices decoded so far go to vbuf
+//the draw in progress , vertices decoded so far go to vbuf (XF_WHOLE)
 #define GX_MAX_VTX 65536
 static gx_vtx* vbuf;//32 byte aligned , in vmem
 static void* vmem;
@@ -29,6 +29,7 @@ static struct
 	u32 count, done;
 	u32 vsz;
 	u32 skips;//vtx_stats.skipped at the start
+	u32 how;//xf_open's
 	bool lag;//decoding w/ the old vat a (vl) , the new one goes back at the end
 } dr;
 
@@ -313,18 +314,21 @@ static void draw_end()
 	lag_end();
 }
 
+//vertices w/ an all ones position index are skipped (measured on points : not drawn) , the rest of vbuf's n close up , how
+//many
+static u32 skip_close(u32 n)
+{
+	u32 o = 0;
+	for (u32 i = 0; i < n; i++)
+		if (!vbuf[i].skip)
+			vbuf[o++] = vbuf[i];
+	return o;
+}
+
 //all of the draw's vertices are in vbuf
 static void draw_xf()
 {
-	//vertices w/ an all ones position index are skipped (measured on points : not drawn) , the rest close up
-	u32 n = dr.count;
-	if (vtx_stats.skipped != dr.skips)
-	{
-		n = 0;
-		for (u32 i = 0; i < dr.count; i++)
-			if (!vbuf[i].skip)
-				vbuf[n++] = vbuf[i];
-	}
+	u32 n = vtx_stats.skipped != dr.skips ? skip_close(dr.count) : dr.count;
 	u32 t0 = gx_stats.tris + tcount;
 	//the xf's own time : w/o the backend draws of the batches it filled
 	u64 c0 = gx_prf ? gx_prf_clk() - gx_prf_be_clk : 0;
@@ -341,45 +345,52 @@ static u32 draw_more(gx_src* s)
 	gx_stream st;
 	//all of them in one piece , mostly
 	if (nb <= s->lim && nb <= s->avail && s->pos + nb <= s->top)
-	{
 		st.init_ram(s->pos, nb);
-		//(it reads up to 4 bytes before the vertices)
-		if (!dr.done && s->pos >= 4 && xf_draw_raw(dr.prim, vtx_plan_of(dr.vat), &st, k))
-			vtx_stats.raw++;
-		else
-		{
-			vtx_load(dr.vat, &st, k, vbuf + dr.done);
-			dr.done += k;
-			draw_xf();
-		}
-		draw_end();
-		return nb;
-	}
-	u32 a = s->avail / vsz;
-	if (a < k)
-		k = a;
-	u32 l = (s->lim + vsz - 1) / vsz;
-	if (l < k)
-		k = l;
-	if (!k)
-		return 0;
-	u32 c = gx_src_contig(s, 0) / vsz;
-	if (!c)
-		k = 1;
-	else if (c < k)
-		k = c;
-	verify(gx_src_get(s, 0, k * vsz, &st));
-	vtx_load(dr.vat, &st, k, vbuf + dr.done);
-	dr.done += k;
-	if (dr.done == dr.count)
+	else
 	{
-		draw_xf();
-		draw_end();
+		u32 a = s->avail / vsz;
+		if (a < k)
+			k = a;
+		u32 l = (s->lim + vsz - 1) / vsz;
+		if (l < k)
+			k = l;
+		if (!k)
+			return 0;
+		u32 c = gx_src_contig(s, 0) / vsz;
+		if (!c)
+			k = 1;
+		else if (c < k)
+			k = c;
+		verify(gx_src_get(s, 0, k * vsz, &st));
 	}
+	dr.done += k;
+	bool last = dr.done == dr.count;
+	if (dr.how == XF_RAW)
+		xf_piece_raw(&st, k, last);
+	else if (dr.how == XF_LOADED)
+	{
+		for (u32 i = 0; i < k;)
+		{
+			u32 m = k - i < XF_CHUNK ? k - i : XF_CHUNK, n = m, sk = vtx_stats.skipped;
+			vtx_load(dr.vat, &st, m, vbuf);
+			i += m;
+			if (vtx_stats.skipped != sk)
+				n = skip_close(m);
+			xf_piece(vbuf, n, last && i == k);
+		}
+	}
+	else
+	{
+		vtx_load(dr.vat, &st, k, vbuf + dr.done - k);
+		if (last)
+			draw_xf();
+	}
+	if (last)
+		draw_end();
 	return k * vsz;
 }
 
-static void draw_begin(u32 op, u32 count, bool lag)
+static void draw_begin(u32 op, u32 count, bool lag, u32 base)
 {
 	dr.prim = (op >> 3) & 7;
 	dr.vat = op & 7;
@@ -403,6 +414,11 @@ static void draw_begin(u32 op, u32 count, bool lag)
 	}
 	vtx_begin(dr.vat);
 	dr.on = true;
+	dr.how = dr.vsz ? xf_open(dr.prim, vtx_plan_of(dr.vat)) : XF_WHOLE;
+	//(raw reads a bit before the vertices , not before ram's start)
+	if (dr.how == XF_RAW && base < 4)
+		dr.how = XF_LOADED;
+	vtx_stats.raw += dr.how == XF_RAW;
 	//no vertex data at all : all there already
 	if (!dr.vsz)
 	{
@@ -514,7 +530,7 @@ u32 gx_cp_exec(gx_src* s)
 			n = 3;
 			if (!src_get(s, 1, 2, &st))
 				return 0;
-			draw_begin(op, st.r16(), lag);
+			draw_begin(op, st.r16(), lag, s->base);
 			break;
 		}
 		//not a command : skipped a byte at a time (the hw behaviour isn't documented)

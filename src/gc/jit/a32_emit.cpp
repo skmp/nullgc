@@ -6,6 +6,7 @@
 #include "a32.h"
 #include "a32_enc.h"
 #include "a32_emit.h"
+#include "jit_prof.h"
 #include "rt.h"
 #include "gc/gc_context.h"
 
@@ -354,6 +355,23 @@ static u32 node_max(u32 op)
 
 static void e_node(ectx& E, u32 id);
 
+//NGC_JIT_PROF_CNT : the block's counter . every register is live , the flags too
+static void e_count(ectx& E, u32 b)
+{
+	cbuf& c = *E.c;
+	const u32 a = (u32)(uintptr_t)jp_counter(b), l0 = c.len;
+	if (!a)
+		return;
+	a_push(c, 3);
+	a_movw(c, A_R0, a & 0xFFFF);
+	a_movt(c, A_R0, a >> 16);
+	a_ldr(c, A_R1, A_R0, 0);
+	a_add(c, A_R1, A_R1, a_imm(1));
+	a_str(c, A_R1, A_R0, 0);
+	a_pop(c, 3);
+	jp_mark(JP_CNT, b, l0, c.len);
+}
+
 //the block's nodes
 static void e_block(ectx& E, u32 b)
 {
@@ -368,6 +386,8 @@ static void e_block(ectx& E, u32 b)
 			ap_flush(c, E.pool, true);
 		u32 l0 = c.len;
 		e_node(E, id);
+		if (jp_on && !E.tmode)
+			jp_node(f, id, b, l0, c.len, false);
 		if (c.len - l0 > mx && !c.oflow)
 			e_fail(E, "bigger than its maxsz", id);
 	}
@@ -818,6 +838,8 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 	E.bad = false;
 	memset(E.bound, 0, sizeof(E.bound));
 	ap_init(E.pool);
+	if (jp_on && !tmode)
+		jp_begin();
 	for (u32 i = 0; i < f.nb && !E.bad; i++)
 	{
 		u32 bk = E.order[i];
@@ -832,6 +854,8 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 				E.fix[x] = E.fix[--E.nfix];
 				x--;
 			}
+		if (jp_cnt && !tmode)
+			e_count(E, bk);
 		e_block(E, bk);
 	}
 	if (!E.bad && E.nfix)
@@ -848,12 +872,15 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 	//---- step 0 : the row modules' cold tails , after the pool (nothing falls into them) ----
 	for (u32 i = 0; i < E.ncold && !E.bad; i++)
 	{
+		const u32 l0 = c.len;
 		for (u32 j = 0; j < E.cold[i].nat; j++)
 			a_bind(c, E.cold[i].at[j]);
 		if (E.cold[i].kind < ECK_MEM)
 			a32_emit_fp_tail(E, i);
 		else
 			a32_emit_mem_tail(E, i);
+		if (jp_on && !tmode)
+			jp_node(f, E.cold[i].id, 0, l0, c.len, true);
 	}
 	if (E.bad)
 	{

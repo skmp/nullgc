@@ -601,12 +601,13 @@ gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu)
 	p_sink.put = p_put;
 	p_sink.hdr = state_hdr(st);
 	p_sink.w = pr_room();
+	p_sink.cont = false;
 	return &p_sink;
 }
 
 void crl_enc_pend()
 {
-	s_ndraw += p_n != 0;
+	s_ndraw += p_n && !p_sink.cont;
 }
 
 bool crl_copy_range(const gx_snap* st, u32* lo, u32* hi, u32* rows, u32* rb, u32* stride)

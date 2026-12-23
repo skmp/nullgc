@@ -47,12 +47,15 @@ u32 gp_mid_in(gc_context* c, u32 go)
 		c->gp_fill = st + go;
 		st = GP_STASH;
 	}
+	//(the rest of the run still goes to where it was , in the ring too : nobody else writes there)
+	gp_settle();
 	if (c->gp_fill >= GP_BURST)
 		gp_burst();
 	return st;
 }
 void gp_mid_out(gc_context* c, u32 st, u32 go)
 {
+	gp_settle();
 	if (st == GP_MISS)
 		gp_mid.fill = c->gp_fill;
 	else

@@ -35,8 +35,19 @@ static INLINE u32 xf_load_addr(u32 a, u32 n, u32 i)
 void xf_changed(u32 addr, u32 n);
 //one draw : prim GX_PRIM_* , v[0..n)
 void xf_draw(u32 prim, const gx_vtx* v, u32 n);
-//the same w/ the vertices still in the stream s (all there , not consumed) , in the format of a fused loader's plan . false :
-//not done , load them
+//a draw in pieces , as its vertices come (--xf-fast on neon , a backend that takes records) . xf_open : how it goes ,
+//  XF_WHOLE   not here : xf_draw w/ all of them
+//  XF_LOADED  xf_piece
+//  XF_RAW     xf_piece_raw : right from the stream (a fused loader's format) , up to 4 bytes before it are read too
+//then pieces of any size (>= 1 , a loaded one can be empty) , last : the draw's end . the state stays the same until then .
+//a piece's vertices aren't looked at after it . a draw that never ends (fifo abort) is just dropped
 struct vtx_plan;
 struct gx_stream;
-bool xf_draw_raw(u32 prim, const vtx_plan* p, const gx_stream* s, u32 n);
+#define XF_WHOLE 0
+#define XF_LOADED 1
+#define XF_RAW 2
+#define XF_CHUNK 60//done at once (whole triangles and quads) : positions , attributes and the stream fit the l1 ; loaded pieces are best this size
+u32 xf_open(u32 prim, const vtx_plan* p);
+void xf_piece(const gx_vtx* v, u32 n, bool last);
+void xf_piece_raw(const gx_stream* s, u32 n, bool last);
+extern bool xf_no_raw;//tests : XF_LOADED for XF_RAW

@@ -55,7 +55,7 @@ extern u8 a32_mem_hp;
 //al4 dropped , pipe runs / the writes in them , pointers / the accesses off them (rows made , all compiles)
 struct a32_mem_stats
 {
-	u64 al4, runs, gpw, hptr, hacc;
+	u64 al4, runs, gpw, hptr, hacc, copies;
 };
 extern a32_mem_stats a32_mst;
 struct rt_bld;
