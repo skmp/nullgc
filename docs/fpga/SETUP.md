@@ -306,9 +306,12 @@ the batch that kept the pipe from being idle waited for a flush that only a slot
 
 `crl_cp_rec` took a ref's state slot before its setup, so a wait for one stopped the setup too. Now the setup needs only the header's draw words, which the cp reads itself (RTL.md 6.12), and
 goes on up to 64 prims ahead, over the tiles' ends. Clocks of 2 frames, on top of 8.6: 3D_Light1 1,346,854 -> 1,341,436 (-0.4 %); at DDR3 latency 20-200 with 20 % wait states
-2,158,264 -> 2,150,782. The cp alone in Quartus: 6,537 -> 6,653 ALMs, 94 -> 96 M10K.
+2,158,264 -> 2,150,782. The cp alone in Quartus: 6,537 -> 6,630 ALMs, 94 -> 96 M10K.
 
 The setup is no longer what a frame waits for: in 3D_Light1 the pipe waits for the cp, for any reason, in 5.8 % of the clocks.
+
+The prims read ahead went from 8 to 256 (an M10K's depth): 5 M10K, no ALMs (the cp alone 6,586), and no clocks: 3D_Light1 1,341,436 -> 1,341,694, at latency
+20-200 with 20 % wait states 2,150,782 -> 2,153,620.
 
 ## 9. What is left
 

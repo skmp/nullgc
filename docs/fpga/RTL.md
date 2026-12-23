@@ -1172,8 +1172,8 @@ tile state, TMEM loads, the registers.
   - **SEGMENT:** reset the state slots' tags (header offsets are per segment); read the tile table (16 bytes an
     entry: t < 340 and not seen in this segment, else 0x06: an 8-bit segment tag a tile in the tile state RAM,
     all tags cleared every 256 segments); per tile, its chunk chain (64-byte chunks, 4 beats, 15 refs and the
-    next pointer; misaligned: 0x04) a tile ahead; per ref, its compact prim (COMMANDS.md 5.4.1): one beat, read ahead (up to 8 in
-    flight). In ref order, without a wait for a state slot or a tile: the header's draw words (below), a free setup slot,
+    next pointer; misaligned: 0x04) a tile ahead; per ref, its compact prim (COMMANDS.md 5.4.1): one beat, read ahead (up to 256 held in
+    M10K, 8 in flight). In ref order, without a wait for a state slot or a tile: the header's draw words (below), a free setup slot,
     the checks (0x04: a ref not on 4 words or past PRIM_SIZE, the tile outside the bbox's tiles, `ncol <= 2`, `ntex <= 8`, a
     vertex past PRIM_SIZE), then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 8,
     forgotten at every SEGMENT) and writes the prim's quads into both stores (A: quads 0-5; B: quads 0-47; half quads with their own
@@ -1291,7 +1291,7 @@ tile state, TMEM loads, the registers.
     list's entry FIFOs, dq's free count, mem's route FIFO room): the ring asks for a burst at most every 2 clocks
     with room for 4 beats, the list for table entries every 3 clocks. The PE's and tsp_att's slots and
     `batch_only` are taken a clock late, the units' reset (`ir`) and mem's `hold` are flops.
-  - **`PRIM_OUT` 8:** 8 prims (a beat each) in flight. The setup unit's vertex requests wait for room in dq. dq (256 beats) is
+  - **`PRIM_OUT` 8:** 8 prims (a beat each) in flight, more would hold up a header's read behind them; `PRIM_LG` 8: 256 taken and not dispatched. The setup unit's vertex requests wait for room in dq. dq (256 beats) is
     shared by the state loads, the vertices and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
   - **Tile state:** 4 RAMs of 512 words, a field each ({ZPEND, CPEND}, CMASK, CVAL, ZVAL) w/ its own write enable
     (a STORE or a flush writes the pending bits, DBG one field, neither reads first), and the list's 512 x 8 tag

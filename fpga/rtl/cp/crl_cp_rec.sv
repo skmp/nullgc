@@ -14,7 +14,8 @@
 // the model), without its own state. A header past STATE_SIZE is crl_cp_st's error.
 module crl_cp_rec #(
   parameter  int SETUP_SLOTS = 64,
-  parameter  int PRIM_OUT    = 8,   // phase 1 reads in flight (<= 8)
+  parameter  int PRIM_LG     = 8,   // prims read ahead , 2^n (an M10K's depth)
+  parameter  int PRIM_OUT    = 8,   // phase 1 reads in flight (<= 8 : a header's read queues behind them)
   parameter  int PR_LAT      = 2,
   localparam int BD          = SETUP_SLOTS * 48
 ) (
@@ -83,23 +84,25 @@ module crl_cp_rec #(
   end
   // ============================================================ phase 1 : the prims , read ahead
   logic [27:0] ra;
-  logic [3:0]  pres;      // refs taken , not dispatched yet
-  logic        pi_v, pi_full, rs_v, rs_full, pop;
+  logic [PRIM_LG:0] pres; // refs taken , not dispatched yet
+  logic        pi_v, rs_v, pop;
   logic [48:0] pi_q;      // ref , k , xy , lr , lt
   logic [117:0] rs_q;     // the prim : vertices 63 , state header 15 , y1 x1 y0 x0 10 each
   assign ra     = prim_base[27:0] + {r_ref[25:0], 2'd0};
   logic        hrq, hw, hrv;      // a header asked for , waited for , its beat
   logic [3:0]  po, hl;            // prim beats on their way , those ahead of the header's
   logic [27:0] hra;
-  assign p_rq_v = go && (hrq || r_v && 5'(pres) < 5'(PRIM_OUT));
+  assign p_rq_v = go && (hrq || r_v && !pres[PRIM_LG] && 5'(po) < 5'(PRIM_OUT));
   assign r_rdy  = !hrq && p_rq_v && p_rq_rdy;
   assign p_rq_a = hrq ? hra : {ra[27:4], 4'd0};
   assign hrv    = p_rv_v && hw && hl == 0;
   assign p_rq_n = 6'd1;
-  crl_fifo #(.W(49), .LG(3)) u_pi (.clk, .rst, .push(r_rdy), .d({r_ref, r_k, r_xy, r_lr, r_lt}), .full(pi_full),
-    .pop, .v(pi_v), .q(pi_q));
-  crl_fifo #(.W(118), .LG(3)) u_rs (.clk, .rst, .push(p_rv_v && !hrv), .d({rv_d[126:64], rv_d[54:0]}), .full(rs_full), .pop,
-    .v(rs_v), .q(rs_q));
+  logic [PRIM_LG+1:0] pi_n, rs_n;
+  crl_cp_bfifo #(.W(49), .LG(PRIM_LG)) u_pi (.clk, .rst, .clr(1'b0), .push(r_rdy), .d({r_ref, r_k, r_xy, r_lr, r_lt}),
+    .o_v(pi_v), .o_d(pi_q), .pop, .cnt(pi_n));
+  crl_cp_bfifo #(.W(118), .LG(PRIM_LG)) u_rs (.clk, .rst, .clr(1'b0), .push(p_rv_v && !hrv), .d({rv_d[126:64], rv_d[54:0]}),
+    .o_v(rs_v), .o_d(rs_q), .pop, .cnt(rs_n));
+  wire _unused_n = &{1'b0, pi_n, rs_n, pi_v};
   logic [27:0] d_ref;
   logic [8:0]  d_k;
   logic [9:0]  d_xy;
@@ -172,7 +175,7 @@ module crl_cp_rec #(
         swa <= swa + 8'd1;
         if (swa == 8'hFF) swp <= 1'b0;
       end
-      pres  <= pres + 4'(r_rdy) - 4'(pop);
+      pres  <= pres + (PRIM_LG + 1)'(r_rdy) - (PRIM_LG + 1)'(pop);
       po    <= po + 4'(r_rdy) - 4'(p_rv_v && !hrv);
       if (hrq) hl <= po - 4'(p_rv_v);
       else if (p_rv_v && hl != 0) hl <= hl - 4'd1;
