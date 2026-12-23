@@ -126,6 +126,10 @@ if(NGC_GX_WEBGPU)
 	target_link_libraries(ngc_core PUBLIC ngc_wgpu)
 endif()
 
+#dsp assembler / disassembler
+add_executable(dspasm tools/dspasm/dspasm.cpp)
+target_link_libraries(dspasm ngc_core)
+
 add_executable(nullGC_headless src/nullGC.cpp)
 target_link_libraries(nullGC_headless ngc_core)
 
