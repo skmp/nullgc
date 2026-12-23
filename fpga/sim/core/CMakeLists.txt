@@ -65,11 +65,15 @@ set_tests_properties(core_board_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 1
 crl_bench(core_xr TOP crl_core LINT core_xr_lint RTL ${core_rtl} SRCS core_tb.cpp core_io.cpp VARGS -O3 --x-initial unique
 	--threads ${CORE_THREADS})
 target_link_libraries(core_xr PRIVATE clipper)
+#the tev at LANES 2 (the default is 4 , RTL.md 6.7) : it builds and passes the unit vectors ; its clocks to compare
+crl_bench(core_sim2 TOP crl_core LINT core_lint2 RTL ${core_rtl} SRCS core_tb.cpp core_io.cpp VARGS -O3 -GLANES=2
+	--threads ${CORE_THREADS})
+target_link_libraries(core_sim2 PRIVATE clipper)
 
 #the golden unit test's vectors (tests/gx_golden_test.cpp) : default ddr3 , a slow ddr3 , GUEST_FWD 1 , random initial
 #registers ; a SOFT_RESET (then the vector again) in a copy's write burst on a ddr3 that holds its second beat , w/
 #tex_l1's or the copy's reads in flight , and anywhere
-foreach(c "unit|core_sim|" "unit_slow|core_sim|--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5" "unit_fwd|core_sim|--fwd 1"
+foreach(c "unit|core_sim|" "unit2|core_sim2|" "unit_slow|core_sim|--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5" "unit_fwd|core_sim|--fwd 1"
 		"xr|core_xr|--seed 3 +verilator+rand+reset+2 +verilator+seed+3"
 		"sr_wr|core_sim|--sr 200000:0 --ddr-lat 150:400 --ddr-wait 70 --seed 6"
 		"sr_rd|core_sim|--sr 1300000:1 --ddr-lat 150:400 --ddr-wait 50 --seed 4"
