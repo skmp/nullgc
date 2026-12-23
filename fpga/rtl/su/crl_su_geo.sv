@@ -15,7 +15,7 @@ module crl_su_geo (
   input  logic [1:0]   g_i,
   input  logic [31:0]  g_xy,
   output logic [2:0]   cx_a,
-  input  logic [86:0]  cx_d,
+  input  logic [87:0]  cx_d,
   // the header words, in pairs: job (mod 4) , pair 0-5
   output logic [3:0]   hw,       // jobs written
   input  logic         h_done,
@@ -107,7 +107,7 @@ module crl_su_geo (
   logic [12:0] c3;
   logic [15:0] cc, rp;
   assign cx_a = jc;
-  // cx_d: x0 y0 x1 y1 (10 each) , ox / 2 , oy / 2 , slot 6 , nt 4 , nc 2 , st 15
+  // cx_d: x0 y0 x1 y1 (10 each) , ox / 2 , oy / 2 , slot 6 , nt 4 , nc 2 , st 15 , tz
   assign cb   = t[2] ? cx_d[19:10] : cx_d[9:0];
   assign co   = t[2] ? cx_d[59:50] : cx_d[49:40];
   assign rp   = cc + ((t[4] ? cx_d[0] : cx_d[10]) ? 16'd12 : 16'd0);
@@ -153,7 +153,7 @@ module crl_su_geo (
   logic [31:0]        wd;
   logic [2:0]         bias;
   logic               yn, yz, bb;
-  logic [20:0]        mt;     // st , nc , nt
+  logic [21:0]        mt;     // tz , st , nc , nt
   logic               we;
   assign wb = t[8] || t[9] ? es : t[10] ? ea : 32'(n12);
   assign wv = (wb ^ {32{sg}}) + 32'(sg);
@@ -169,11 +169,11 @@ module crl_su_geo (
     else wa = (n2 ? (rx2 ? 4'd8 : 4'd5) : 4'd2) + 4'(wk);
     if (t[6]) wd = {6'd0, cx_d[19:10], cx_d[65:60], cx_d[9:0]};
     else if (t[7]) wd = {6'd0, cx_d[39:30], 6'd0, cx_d[29:20]};
-    else if (t[17]) wd = {8'd0, bias, mt};
+    else if (t[17]) wd = {7'd0, mt[21], bias, mt[20:0]};
     else wd = wv;
   end
   always_ff @(posedge clk) begin
-    if (t[7]) mt <= {cx_d[86:72], cx_d[71:70], cx_d[69:66]};
+    if (t[7]) mt <= {cx_d[87], cx_d[86:72], cx_d[71:70], cx_d[69:66]};
     if (!rx2) begin
       yn <= (wb[31] ^ sg) && !nz2;
       yz <= nz2;

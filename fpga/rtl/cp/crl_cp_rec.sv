@@ -52,6 +52,8 @@ module crl_cp_rec #(
   input  logic [1:0]  sr_slot,
   input  logic [28:0] dw [4],   // {ntex , ncol , qo , ofs_x , ofs_y}
   input  logic [3:0]  dw_v,
+  input  logic [3:0]  tx,       // the state makes texture requests
+  input  logic [3:0]  tx_v,
   // to the issuer
   output logic        iq_v,
   input  logic        iq_full,
@@ -107,6 +109,7 @@ module crl_cp_rec #(
   logic [28:0] w;
   logic [21:0] pz;        // PRIM_SIZE in 8 byte units , at most 2^22 - 1 (a vertex ends before 2^21 + 15)
   logic [22:0] vlim;      // the last place a vertex can start , signed
+  logic        j_tz;
   logic [3:0]  np;        // its pairs of words
   assign full_s = 7'(ap - fr_p) >= 7'(SETUP_SLOTS);
   assign rend   = {4'd0, d_ref, 2'd0} + 34'd16;
@@ -122,10 +125,16 @@ module crl_cp_rec #(
     pz    <= prim_size[31:25] != 0 ? 22'h3FFFFF : prim_size[24:3];
     d_bad <= d_ref[1:0] != 0 || rend > {2'd0, prim_size} ||
              d_xy[4:0] < rs_q[9:5] || d_xy[4:0] > rs_q[29:25] || d_xy[9:5] < rs_q[19:15] || d_xy[9:5] > rs_q[39:35];
-    w     <= dw[dss];
+    case (dss)  // not dw[dss] : a multiplier in quartus
+      2'd0: w <= dw[0];
+      2'd1: w <= dw[1];
+      2'd2: w <= dw[2];
+      default: w <= dw[3];
+    endcase
     vlim  <= {1'b0, pz} - 23'(np);
     c_bad <= w[24:23] == 2'd3 || w[28:25] > 4'd8 || vlim[22] || {1'b0, rs_q[75:55]} > vlim[21:0] ||
              {1'b0, rs_q[96:76]} > vlim[21:0] || {1'b0, rs_q[117:97]} > vlim[21:0];
+    j_tz  <= w[28:25] == 0 && tx[dss];
     if (rst) begin
       ds     <= D_IDLE;
       ap     <= '0;
@@ -147,7 +156,9 @@ module crl_cp_rec #(
             ds  <= D_DW;
           end
         D_DW: if (dw_v[dss]) ds <= D_LIM;
-        D_LIM: ds <= D_CHK;
+        // a prim w/o a coordinate: whether its state makes texture requests, known when the slot is loaded. Then it gets
+        // one (tex_addr starts a quad's requests w/ its last coordinate: w/o any the TEV waits forever)
+        D_LIM: if (w[28:25] != 0 || tx_v[dss]) ds <= D_CHK;
         D_CHK: ds <= D_JOB;
         D_JOB:
           if (go) begin
@@ -172,7 +183,7 @@ module crl_cp_rec #(
   logic [127:0] o_d;
   crl_su u_su (.clk, .rst, .inval(seg), .vbase(prim_base[27:0]), .j_v(go && ds == D_JOB && !c_bad), .j_rdy,
     .j_p({1'b0, rs_q[117:55], 9'd0, rs_q[54:0]}), .j_slot(6'(ap[5:0] & 6'(SETUP_SLOTS - 1))), .j_nc(w[24:23]),
-    .j_nt(w[28:25]), .j_qo(w[22]), .j_ox(w[21:11]), .j_oy(w[10:0]), .rq_v(v_rq_v), .rq_rdy(b_rq_v && b_rq_rdy),
+    .j_nt(w[28:25]), .j_tz, .j_qo(w[22]), .j_ox(w[21:11]), .j_oy(w[10:0]), .rq_v(v_rq_v), .rq_rdy(b_rq_v && b_rq_rdy),
     .rq_a(b_rq_a), .rq_n(b_rq_n), .rv_v(dq_v), .rv_rdy(v_rdy), .rv_d(dq_d), .o_v, .o_rdy(1'b1), .o_slot, .o_q, .o_we,
     .o_d, .o_last, .idle(su_idle));
   assign b_rq_v = go && v_rq_v && 9'(b_rq_n) <= dq_free;

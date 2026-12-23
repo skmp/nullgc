@@ -275,8 +275,8 @@ module crl_su_pl (
         3'd1, 3'd3: hh[63:0] <= h_d;
         3'd2, 3'd4: hh[127:64] <= h_d;
         3'd5: hh[127:64] <= e_d[63:0];
-        // pair 5: dy[2] , {bias 3 , st 15 , nc 2 , nt 4}
-        default: hh <= {8'd0, e_d[79:64], 2'd0, h1[5:4], h1[3:0], 17'd0, h1[20:6], 29'd0, h1[23:21], h0};
+        // pair 5: dy[2] , {tz , bias 3 , st 15 , nc 2 , nt 4} ; tz : coordinate 0 is TC0 (the entry has none)
+        default: hh <= {8'd0, e_d[79:65], e_d[64] | h1[24], 2'd0, h1[5:4], h1[3:0], 17'd0, h1[20:6], 29'd0, h1[23:21], h0};
       endcase
     end
 endmodule

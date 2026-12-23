@@ -1152,7 +1152,8 @@ tile state, TMEM loads, the registers.
     next pointer; misaligned: 0x04) a tile ahead; per ref, its compact prim (COMMANDS.md 5.4.1): one beat, read ahead (up to 8 in
     flight). In ref order: a free setup slot, the state slot (below) and its header's draw words (`crl_cp_st` keeps them a slot),
     the checks (0x04: a ref not on 4 words or past PRIM_SIZE, the tile outside the bbox's tiles, `ncol <= 2`, `ntex <= 8`, a
-    vertex past PRIM_SIZE), then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 8,
+    vertex past PRIM_SIZE); for ntex 0 whether the state makes texture requests (`crl_cp_st`'s `tx`, from the GENMODE and TEV order words it
+    broadcasts, known once the slot is loaded: only such a prim waits for that): then its flags say one TC0 coordinate; then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 8,
     forgotten at every SEGMENT) and writes the prim's quads into both stores (A: quads 0-5; B: quads 0-47; half quads with their own
     write enable). The ref is given to the issue at once and leaves when the prim's last quad is written.
   - **State:** a ref's header offset (the prim's `st`, < STATE_SIZE else 0x04) picks the slot holding it, else a

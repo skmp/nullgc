@@ -12,6 +12,7 @@
 #define VBASE 0x0C00010u
 struct tjob
 {
+	bool tz;
 	suc_draw d;
 	suc_prim p;
 	gx_prim ref;
@@ -69,6 +70,8 @@ struct su_dut
 		gx_prim o, r = j->ref;
 		suc_setup(&j->d, &j->p, v, &o);
 		suc_ref(&r);
+		if (j->tz)
+			o.flags |= 1 | GX_PF_TC0;
 		return !memcmp(&o, &r, sizeof(o));
 	}
 	void out()
@@ -124,6 +127,7 @@ struct su_dut
 			v->j_slot = (u8)sn;
 			v->j_nc = (u8)j->d.ncol;
 			v->j_nt = (u8)j->d.ntex;
+			v->j_tz = j->tz;
 			v->j_qo = j->d.flags & SUC_QO ? 1 : 0;
 			v->j_ox = (u16)j->d.ofs_x;
 			v->j_oy = (u16)j->d.ofs_y;
@@ -224,6 +228,10 @@ static bool job(const gx_rs* rs, const suc_draw* d, const gx_tri* t, const u32 a
 	j->p.st = st;
 	memcpy(j->p.v, at, 12);
 	j->ref.st = st;
+	//the state wants a coordinate , the prim has none
+	j->tz = !rs->ntex && (id & 1);
+	if (j->tz)
+		j->ref.flags |= 1 | GX_PF_TC0;
 	j->id = id;
 	return true;
 }

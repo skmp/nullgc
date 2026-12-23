@@ -17,6 +17,7 @@ module crl_su_vc #(
   input  logic [5:0]    j_slot,
   input  logic [1:0]    j_nc,
   input  logic [3:0]    j_nt,
+  input  logic          j_tz,
   input  logic          j_qo,
   input  logic [10:0]   j_ox,
   input  logic [10:0]   j_oy,
@@ -37,7 +38,7 @@ module crl_su_vc #(
   input  logic            fin,     // a job's last word is out
   // the prim's fields, by job number
   input  logic [2:0]    cx_a,
-  output logic [86:0]   cx_d,      // st , nc , nt , slot , oy / 2 , ox / 2 , y1 , x1 , y0 , x0
+  output logic [87:0]   cx_d,      // tz , st , nc , nt , slot , oy / 2 , ox / 2 , y1 , x1 , y0 , x0
   input  logic [2:0]    sl_a,
   output logic [5:0]    sl_d,      // slot again
   // the store's read port, 2 clocks
@@ -48,7 +49,7 @@ module crl_su_vc #(
   typedef enum logic [1:0] {S_IDLE, S_TAG, S_ACT, S_PUSH} st_t;
   st_t            st;
   logic [20:0]    rf [3];           // rf[0] is looked up
-  logic [86:0]    cx;
+  logic [87:0]    cx;
   logic [1:0]     nc, k;
   logic [3:0]     nt;
   logic           qo;
@@ -81,7 +82,7 @@ module crl_su_vc #(
   always_ff @(posedge clk) begin
     if (j_v && j_rdy) begin
       {rf[2], rf[1], rf[0]} <= j_p[126:64];
-      cx <= {j_p[54:40], j_nc, j_nt, j_slot, j_oy[10:1], j_ox[10:1], j_p[39:0]};
+      cx <= {j_tz, j_p[54:40], j_nc, j_nt[3:1], j_nt[0] | j_tz, j_slot, j_oy[10:1], j_ox[10:1], j_p[39:0]};
       nc <= j_nc;
       nt <= j_nt;
       qo <= j_qo;
@@ -135,7 +136,7 @@ module crl_su_vc #(
   end
   crl_fifo #(.W(3 * VL + 13), .LG(3)) u_jq (.clk, .rst, .push, .d({sl0, sl1, sl2, nc, nt, qo, fi}), .full(jq_full),
     .pop(q_pop), .v(q_v), .q(q_d));
-  crl_mlab #(.W(87), .D(8)) u_cx (.clk, .we(push), .wa(jn[2:0]), .wd(cx), .ra(cx_a), .rd(cx_d));
+  crl_mlab #(.W(88), .D(8)) u_cx (.clk, .we(push), .wa(jn[2:0]), .wd(cx), .ra(cx_a), .rd(cx_d));
   crl_mlab #(.W(6), .D(8)) u_sl (.clk, .we(push), .wa(jn[2:0]), .wd(cx[65:60]), .ra(sl_a), .rd(sl_d));
 
   // the fills: a pair a clock

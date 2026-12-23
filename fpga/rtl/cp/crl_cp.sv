@@ -282,7 +282,7 @@ module crl_cp
     .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy), .r_lr(lr_lr), .r_lt(lr_lt));
   // prims
   logic [28:0] st_dw [4];
-  logic [3:0]  st_dw_v;
+  logic [3:0]  st_dw_v, st_tx, st_tx_v;
   logic [6:0]  fr_p;
   logic        sd_req, sr_v, sr_done, iq_v, iq_full, rc_idle, r_err_v;
   logic [31:0] sr_st;
@@ -292,7 +292,7 @@ module crl_cp
   logic [7:0]  wr_cnt;
   logic [3:0]  r_err_c;
   logic [31:0] r_err_d;
-  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go, .seg(seg_go), .dw(st_dw), .dw_v(st_dw_v),
+  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go, .seg(seg_go), .dw(st_dw), .dw_v(st_dw_v), .tx(st_tx), .tx_v(st_tx_v),
     .prim_base(s_pb), .prim_size(s_ps), .r_v(lr_v), .r_rdy(lr_rdy), .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy),
     .r_lr(lr_lr), .r_lt(lr_lt), .p_rq_v(rq_v[1]), .p_rq_rdy(rq_rdy[1]), .p_rq_a(rq_a[1]), .p_rq_n(rq_n[1]),
     .p_rv_v(rv_v && rv_c == 3'd1), .rv_d, .b_rq_v(rq_v[3]), .b_rq_rdy(rq_rdy[3]), .b_rq_a(rq_a[3]),
@@ -307,7 +307,7 @@ module crl_cp
   logic [31:0] s_err_d;
   crl_cp_st u_st (.clk, .rst(ir), .go, .seg(seg_go), .state_base(s_sb), .state_size(s_ss), .sr_v, .sr_st, .sr_k,
     .sr_done, .sr_slot, .n_sw, .dr_req, .dr_ok, .pipe_idle, .rq_v(rq_v[2]), .rq_rdy(rq_rdy[2]), .rq_a(rq_a[2]),
-    .rq_n(rq_n[2]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd0), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_s), .dw(st_dw), .dw_v(st_dw_v), .loading,
+    .rq_n(rq_n[2]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd0), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_s), .dw(st_dw), .dw_v(st_dw_v), .tx(st_tx), .tx_v(st_tx_v), .loading,
     .idle(st_ldidle), .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .p_drain(sp_drain), .p_dclk(sp_dclk),
     .err_v(s_err_v), .err_c(s_err_c), .err_d(s_err_d));
   // issue
@@ -573,6 +573,9 @@ module crl_cp
   assign dtg  = dbg[31:28];
   assign a_w  = dq_od[32*ax[1:0]+:32];
   assign wdone = mm_idle && wr_idle && wq_q == 0;
+  // pipe_idle a clock old , for a COPY : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE)
+  logic        pidle;
+  always_ff @(posedge clk) pidle <= !ir && pipe_idle;
   always_ff @(posedge clk)
     if (ir) wq_q <= '0;
     else if (m_wr && !m_wait) wq_q <= 2'd3;
@@ -998,7 +1001,7 @@ module crl_cp
         end
         // ---------------------------------------------------- COPY
         E_CPY0:
-          if (wdone && pipe_idle) begin
+          if (wdone && pidle) begin
             wi <= '0;
             es <= E_CPY1;
           end

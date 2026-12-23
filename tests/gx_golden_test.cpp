@@ -264,6 +264,19 @@ static void more()
 	bp(BP_TEV_COLOR, 12 | 8 << 4 | 10 << 8 | 15 << 12 | 1 << 19);
 	rect(300, 270, 420, 330, 0.1f * 0xFFFFFF);
 	st_default();
+	//only an indirect stage makes requests , no texcoord , between two draws w/ one
+	{
+		u32 g = S.bp[BP_GENMODE], o = S.bp[BP_TEV_ORDER], r = S.bp[BP_IND_REF];
+		rect(430, 300, 530, 340, 0.05f * 0xFFFFFF);
+		bp(BP_GENMODE, (g & ~(15u | 7u << 16)) | 1 << 16);
+		bp(BP_TEV_ORDER, o & ~(1u << 6 | 1u << 18));
+		bp(BP_IND_REF, 0);
+		rect(440, 310, 540, 350, 0.04f * 0xFFFFFF);
+		bp(BP_GENMODE, g);
+		bp(BP_TEV_ORDER, o);
+		bp(BP_IND_REF, r);
+		rect(450, 320, 550, 360, 0.03f * 0xFFFFFF);
+	}
 }
 
 static int t_golden()
@@ -411,6 +424,14 @@ static int t_golden()
 	bp(BP_COPY_SIZE, 63 | 62 << 10);
 	op_clr(1 << 14 | 1 << 11);
 	more();
+	//a texture stage and no texcoord : (0 , 0) , between two draws w/ one (the core waited for the coordinate forever)
+	{
+		u32 g = S.bp[BP_GENMODE];
+		bp(BP_GENMODE, g & ~15u);
+		rect(420, 380, 520, 470, 0.05f * 0xFFFFFF);
+		bp(BP_GENMODE, g);
+		rect(480, 400, 560, 450, 0.04f * 0xFFFFFF);
+	}
 	gx_be_sw.sync();
 	//reset , a draw after it
 	gx_be_sw.reset();

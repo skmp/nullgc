@@ -130,6 +130,22 @@ struct xref
 	u32 w[192];
 	u32 ncol, ntex, hdr;
 };
+static u32 n_tz;//refs that got a coordinate
+//a prim w/o a coordinate whose state makes texture requests gets one that is 0 (COMMANDS.md 5.4.1) : its flags word
+static void xr_tz(xref* q, const gold_ddr* d, u32 sb)
+{
+	if (q->ntex)
+		return;
+	auto rd = [&](u32 a) { return gold_ddr_r32(d, a); };
+	u32 g = sb + (rd(sb + q->hdr * 32 + 12) & 0x7FFFFF) * 32, gm = rd(g), e = gm >> 16 & 7;
+	for (u32 i = 0; i <= (gm >> 10 & 15); i++)
+		e |= rd(g + (29 + i / 2) * 4) >> (i & 1 ? 18 : 6) & 1;
+	if (!e)
+		return;
+	q->ntex = 1;
+	q->w[GX_PRIM_W_FLAGS] |= 1 | GX_PF_TC0;
+	n_tz++;
+}
 struct xtile
 {
 	u32 t = 0;
@@ -1112,6 +1128,7 @@ static void hk_tile_end(mdl* m)
 		x.ncol = (pr.p.flags >> GX_PF_NCOL_SH) & 3;
 		x.ntex = pr.p.flags & GX_PF_NTEX;
 		x.hdr = pr.p.st;
+		xr_tz(&x, &m->ddr, m->seg.state_base);
 		t.refs.push_back(x);
 	}
 	t.c.assign(m->tb_c, m->tb_c + 1024);
@@ -1592,6 +1609,8 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		for (u32 j = 0; j < ng; j++)
 		{
 			gp[k].push_back(su);
+			bool quiet = false;
+			u32 nst1 = 0;
 			for (u32 i = 0; i < gw[k]; i++)
 			{
 				u32 a = k == 0 ? gv_pe_regs[i] : k == 1   ? gv_tevc_reg(i)
@@ -1600,6 +1619,15 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 				u32 v = a == GV_PAD ? 0xFF000000 | (safe ? 0 : rnd24()) : a << 24 | (safe ? 0 : rnd24());
 				if (safe && a >= 0xE0 && a <= 0xE7 && i >= 8)
 					v |= 0x800000;
+				//a third w/o texture requests : no indirect stage , no texture in the stages there are (the ones past them say so)
+				if (a == 0)
+				{
+					quiet = R.pct(33);
+					v &= quiet ? ~(7u << 16) : ~0u;
+					nst1 = v >> 10 & 15;
+				}
+				if (quiet && a >= 0x28 && a <= 0x2F)
+					v &= ~(((a & 7) * 2 <= nst1 ? 1u << 6 : 0) | ((a & 7) * 2 + 1 <= nst1 ? 1u << 18 : 0));
 				if (brk == X_GBYTE && k == 1 && i == 40)
 					v ^= 0x01000000;
 				put32(SB + su * 32 + i * 4, v);
@@ -1871,6 +1899,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 			q.ncol = (p.flags >> GX_PF_NCOL_SH) & 3;
 			q.ntex = p.flags & GX_PF_NTEX;
 			q.hdr = p.st;
+			xr_tz(&q, &GD, sg.state_base);
 			x.refs.push_back(q);
 		}
 		x.cw = R.pct(80);
@@ -2576,6 +2605,8 @@ int main(int argc, char** argv)
 	else if (directed)
 		rc = directed_t();
 	D->stats("cp_tb");
+	if (n_tz)
+		printf("cp_tb: %u refs w/o a coordinate got one for their state's texture requests\n", n_tz);
 	if (D->errs)
 		printf("cp_tb: %llu port errors : failures\n", (unsigned long long)D->errs);
 	return rc || D->errs ? 1 : 0;

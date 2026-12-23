@@ -16,6 +16,7 @@ module crl_su #(
   input  logic [5:0]   j_slot,
   input  logic [1:0]   j_nc,
   input  logic [3:0]   j_nt,
+  input  logic         j_tz,     // j_nt 0 and the state has texture requests: the flags say one coordinate, 0 everywhere (TC0)
   input  logic         j_qo,
   input  logic [10:0]  j_ox,
   input  logic [10:0]  j_oy,
@@ -39,7 +40,7 @@ module crl_su #(
   logic [3*VL+12:0] q_d;
   logic [5:0]       fd, wp, rp, sl_d;
   logic [2:0]       cx_a, sl_a;
-  logic [86:0]      cx_d;
+  logic [87:0]      cx_d;
   logic [VL+3:0]    vr_a;
   logic [63:0]      vr_d, t_d, h_d;
   logic [1:0]       g_i, t_v;
@@ -52,7 +53,7 @@ module crl_su #(
   logic [25:0]      w1_d;
   logic [31:0]      v_d;
   assign fin = o_v && o_rdy && o_last;
-  crl_su_vc #(.VS(VS)) u_vc (.clk, .rst, .inval, .vbase, .j_v, .j_rdy, .j_p, .j_slot, .j_nc, .j_nt, .j_qo, .j_ox, .j_oy,
+  crl_su_vc #(.VS(VS)) u_vc (.clk, .rst, .inval, .vbase, .j_v, .j_rdy, .j_p, .j_slot, .j_nc, .j_nt, .j_tz, .j_qo, .j_ox, .j_oy,
     .rq_v, .rq_rdy, .rq_a, .rq_n, .rv_v, .rv_rdy, .rv_d, .q_v, .q_pop, .q_d, .fd, .rd_done, .fin, .cx_a, .cx_d, .sl_a, .sl_d,
     .vr_a, .vr_d, .idle);
   crl_su_rd #(.VS(VS)) u_rd (.clk, .rst, .q_v, .q_pop, .q_d, .fd, .rd_done, .vr_a, .vr_d, .g_rdy, .g_st, .g_v, .g_i, .m_v,

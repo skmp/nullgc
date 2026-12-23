@@ -365,6 +365,9 @@ A vertex, pairs of words on an 8-byte boundary. Its size follows from the draw w
 
 - The ARM culls: a triangle with no area, an empty bbox or dropped by the scissor limit (6.8) is not sent. The core does not check
   the area; its planes are then anything.
+- ntex 0 with a state that makes texture requests (a TEV stage below the stage count with its texture enabled, or an indirect stage count
+  other than 0): the core gives the prim one coordinate, 0 everywhere (`GX_PF_TC0`), as a missing one reads. The vertices stay as they are and the
+  ARM has nothing to do. (tex_addr starts a quad's requests with its last coordinate: without any the TEV would wait forever.)
 - A vertex may be used by any prim of the segment whose state header gives it the same size. Nothing lasts past the segment: the core
   forgets its vertices at every SEGMENT.
 - Checks, error 0x04 with the reference in ERR_DATA: the prim not on 4 words or past PRIM_SIZE, the tile outside its bbox, ncol 3 or

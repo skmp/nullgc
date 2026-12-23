@@ -40,6 +40,9 @@ module crl_cp_st
   // the slots' draw words (the header's words 6 , 7) : {ntex , ncol , qo , ofs_x , ofs_y} , known a while after sr_done
   output logic [28:0] dw [4],
   output logic [3:0]  dw_v,
+  // the slot's state makes texture requests (a TEV stage w/ a texture , or an indirect stage) ; tx_v : known (loaded)
+  output logic [3:0]  tx,
+  output logic [3:0]  tx_v,
   output logic [3:0]  loading,
   output logic        idle,
   output logic        bp_v,
@@ -314,7 +317,9 @@ module crl_cp_st
             end else begin
               np[2] <= dq_d[22:0];
               np[3] <= dq_d[54:32];
-              dw[v] <= {dq_d[67:64], dq_d[69:68], dq_d[72], dq_d[106:96], dq_d[122:112]};
+              // (dw[v] : quartus multiplies the index , the port is one packed word there)
+              for (int i = 0; i < 4; i++)
+                if (v == 2'(i)) dw[i] <= {dq_d[67:64], dq_d[69:68], dq_d[72], dq_d[106:96], dq_d[122:112]};
               dw_v[v] <= 1'b1;
               st    <= L_PLAN;
               pc    <= '0;
@@ -373,6 +378,21 @@ module crl_cp_st
         end
         default: st <= R_IDLE;
       endcase
+    end
+  end
+  // ============================================================ texture requests ?
+  // GENMODE is the TEVC group's first word , the TEV orders (0x28-0x2F , two stages each) come later in it ; a group the
+  // slot keeps keeps its bit . loading falls at the earliest 4 clocks (L_END) after the last word left dq
+  logic [3:0] gm_n;       // stages - 1
+  always_ff @(posedge clk) begin
+    tx_v <= rst ? 4'd0 : ~loading;
+    if (bp_v && !bp_h) begin
+      if (bp_d[31:24] == 8'h00) begin
+        gm_n        <= bp_d[13:10];
+        tx[bp_slot] <= bp_d[18:16] != 0;
+      end
+      if (bp_d[31:27] == 5'b00101 && (bp_d[6] && {bp_d[26:24], 1'b0} <= gm_n || bp_d[18] && {bp_d[26:24], 1'b1} <= gm_n))
+        tx[bp_slot] <= 1'b1;
     end
   end
   assign idle = st == R_IDLE;

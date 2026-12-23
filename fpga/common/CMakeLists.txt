@@ -63,7 +63,7 @@ set_tests_properties(gold_unit_compact PROPERTIES LABELS "unit;fpga" TIMEOUT 300
 	FAIL_REGULAR_EXPRESSION "FAIL;gold_replay: [^\n]* : [1-9][0-9]* mismatches")
 
 #the recorder's vectors byte for byte what they were before the encoder left it (gx/clipper/crl_enc , docs/de10/DE10.md 2) :
-#the unit test's vector , its sha256 as of 44eadf8 + bit 23 of the konst words (the only difference) : the same on x86-64 and armhf (gx_golden_test.cpp draws its random
+#the unit test's vector , its sha256 as of 44eadf8 + bit 23 of the konst words (the only difference) + the draws w/o a texcoord (2026-12) : the same on x86-64 and armhf (gx_golden_test.cpp draws its random
 #vertices in a fixed order : V()'s arguments were evaluated right to left on x86-64 , left to right on arm) . only on gcc
 #x86-64 and armhf , where it was checked (not i686 , -m32 : x87) ; elsewhere gold_unit and the gx_clipper tests cover
 #the encoder
@@ -72,7 +72,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND (CMAKE_SYSTEM_PROCESSOR MATCHES "^ar
 	add_test(NAME gold_unit_sha COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden > /dev/null && $4 -E sha256sum \"$3\"" sh
 		$<TARGET_FILE:ngc_unit> "${gv_emu}" ${CMAKE_CURRENT_BINARY_DIR}/gold_unit_sha.ngv ${CMAKE_COMMAND})
 	set_tests_properties(gold_unit_sha PROPERTIES LABELS "unit;fpga" TIMEOUT 300
-		PASS_REGULAR_EXPRESSION "^f9230409fc396b553c2292ffda4e230c3f2902b1b8a53ff5c92cd62a5495bc9e ")
+		PASS_REGULAR_EXPRESSION "^5a8c2f8b1a4eda0bc508c95d1f947ff6e7efc36c335ff01535216648bb2f9855 ")
 endif()
 
 #the clipper backend (gx/clipper/ , --gx-backend clipper) w/o a core : its tape (--clipper-io tape:) has the recorder's
