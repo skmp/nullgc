@@ -210,7 +210,7 @@ place of two (half the rate, 1 or 2 DSP blocks less, and the ALMs are not in the
 | cp | `crl_cp_rec`: a prim's beat read ahead, then a setup slot, the state slot, the header's draw words, the checks, the job. Store A and B in halves of 64 bits with an enable each. The vertices come through dq (client 3 had it already) |
 | replay, model | `gold_read` sets a compact prim up with the model's unit (`suc_setup`): everything behind it is unchanged |
 
-With compact prims the xf's direct path (`pbegin`, `setup_neon.h`) is off: the ARM runs the scalar encoder until 9.1 is done.
+On NEON hosts the xf writes compact prims itself (9.1, `cbegin`); the scalar encoder above is for the other hosts, `--xf-exact` and the tests.
 
 ### 8.2 Tests
 
@@ -319,14 +319,43 @@ one colour, 1.9 tiles a triangle, 0.94 vertices written a triangle.
 The compact scalar path by part: finding a shared vertex by its bits 308 in `memcmp` alone, 249 in `suc_vtx` (265 a vertex), 174 in the box and the
 culling (`suc_box`), 75 to look for a q other than 1, 127 prims and lists, the rest the encoder's loop. On the x86 host the scalar paths take 234 and 105 ns a triangle.
 
-**So this core with today's program is slower on the ARM than records with `--xf-fast`**: 1,387 against 589 and the lists. It pays only with the fast path.
+This is the scalar path. It stays for `--xf-exact`, hosts without NEON and as the tests' reference.
 
-**Estimated** for the fast path (not written): 60 to 80 instructions a triangle (area, box, pack; the xf knows its vertices by index, so nothing is searched)
-and 45 to 60 a vertex, 100 to 140 a triangle in all, against 589. For 3D_Light1's 7,250 triangles a frame that is about 3.3 M instructions, near 4 ms at 800 MHz and
-one instruction a clock, and 41 bytes written a triangle in place of 204. The transform, the lighting and the lists stay as they are.
+**The fast path** (`src/gc/gx/xf/xc*.h`, `--xf-fast` on NEON, the default on 32-bit ARM) goes from the vertex stream to the arena without
+triangles in between:
+
+- A window of 64 vertices (4 kept from the last one, 60 new). Positions, clip codes and packed xy, z, rcp(w) of all of them, 4 at a time;
+  then the culling, the box and the tiles of 4 triangles at a time; then prims and lists; the colours and coordinates of the vertices that
+  are written, last. A vertex no drawn triangle uses costs its position only.
+- The work is a list of kernels with their arguments, picked when a register it depends on changes (`xc_sel.h`). There are 229: readers 84 (every
+  component format, direct, by index, and by index with a look at each address), positions 8, triangle tests 12, emit 4, scissor limit 4, lines and points 3,
+  lights 18, texgens 60, emboss 6, coordinates as they are or zero 4, the most common draws in one kernel 16, others 10. No state goes to
+  slower code: near clipping, lines and points have their own (`xc_clip.h`).
+- A vertex is shared by its index in strips and fans, and by its bytes in the stream (256 places by hash) over a whole piece of a draw.
+- q is 1 when the matrix row says so (0 0 0 1); any other row sets QO. No vertex is looked at for it.
+- In a run the prims come first and the vertices they use after them (COMMANDS.md 5.4.1).
+- x, y, culling, boxes and lists are those of the scalar path. z, colours, coordinates and rcp(w) can differ by the rounding of f32.
+
+**Measured** on a Raspberry Pi (one core for the CPU, one for GX, `--clipper-io tape:/dev/null`, unlocked), user instructions of transform, lighting and
+encoder for each triangle the game sends, the readers of the vertices apart. The scalar compact path is the one before:
+
+| | records, NEON | compact, scalar | compact, fast path | its readers |
+|---|---|---|---|---|
+| Crash Bandicoot, menu (8 triangles a draw, lit) | 1,326 | 1,944 | 707 | 44 |
+| Rayman 3 (182 a draw, 3 of 4 culled) | 463 (loader 603) | 681 (loader 598) | 231 | 29 |
+| 3D_Light1 (70 a draw, lit) | 620 | 969 | 222 | 13 |
+
+| speed | records | compact, scalar | compact, fast path |
+|---|---|---|---|
+| Crash Bandicoot, menu | 122% | 82% | 167% |
+| 3D_Light1 | 539% | 397% | 862% |
+
+Vertices written for each drawn triangle, against the scalar path: Crash 1.390 (1.385), Rayman 1.237 (1.253), 3D_Light1 1.035 (1.033).
+The kernels are 136 KB of code; what one draw runs, with the shared code, is 14 to 16 KB in these programs and 26 KB at worst over 6,500 random
+states (the A9 has 32 KB). **Not measured**: the DE10's A9 itself.
 
 ### 9.2 Order
 
-1. The ARM's fast path (`setup_neon.h` and `xf_dir.h` write vertices and prims).
+1. The ARM's fast path: done (9.1), to be timed on the board.
 2. The board: the pictures follow the exact setup there, not the NEON path's (z and coordinates' constants, colour slopes), so recorded pictures change
    by such pixels once.

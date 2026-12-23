@@ -38,7 +38,7 @@ struct crl_tot
 	u32 segments, prims, refs, inexact, copies, fences;
 };
 
-//compact : the segments have compact prims (GV_SEG_COMPACT , setup/compact.h) , no crl_enc_pbegin then ; else records
+//compact : the segments have compact prims (GV_SEG_COMPACT , setup/compact.h) , crl_enc_cbegin then ; else records , crl_enc_pbegin
 void crl_enc_init(const crl_sink* s, bool compact);
 void crl_enc_term();
 //drops the open segment (reset) , no command
