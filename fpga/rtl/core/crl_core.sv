@@ -108,6 +108,7 @@ module crl_core #(
   logic          tl_we;
   logic [11:0]   tl_a;
   logic [15:0]   tl_d;
+  logic          ih_idb, batch_only;
   logic          front_idle, pipe_idle /*verilator public_flat_rd*/;
   // memory masters
   logic [4:0]          m_rd /*verilator public_flat_rd*/, m_wait /*verilator public_flat_rd*/;
@@ -120,19 +121,21 @@ module crl_core #(
   logic [127:0]        m_rd_d;
   logic                wr_idle, mem_idle /*verilator public_flat_rd*/, mem_beat;
 
+  logic          pt_v;       // the PE takes a quad , of setup slot pt_p (a tile's last one left out)
+  logic [5:0]    pt_p;
   crl_cp #(.TYW(TYW)) u_cp (
     .clk, .rst, .rg_a, .rg_rd, .rg_wr, .rg_wd, .rg_wait, .rg_rdv, .rg_rd_d, .irq,
     .m_rd(m_rd[3]), .m_wr(m_wr[3]), .m_a(m_a[3]), .m_n(m_n[3]), .m_wd(m_wd[3]), .m_be(m_be[3]), .m_wait(m_wait[3]),
     .m_rv(m_rv[3]), .m_rd_d, .wr_idle, .mem_idle, .m_beat(mem_beat), .sgate,
     .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush,
-    .pra_re, .pra_slot, .pra_q, .pra_d, .prb_re, .prb_slot, .prb_q, .prb_d,
+    .pe_v(pt_v), .pe_p(pt_p), .pra_re, .pra_slot, .pra_q, .pra_d, .prb_re, .prb_slot, .prb_q, .prb_d,
     .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask,
     .tc_v, .tc_rdy, .tc_swap, .tc_cc, .tc_zc, .tc_cv, .tc_zv, .busy(pe_busy),
     .te_v, .te_rdy, .te_op, .te_t, .te_c, .te_z, .te_cm, .te_cv, .te_zv, .te_tbf, .te_done, .te_sc, .te_sz,
     .cy_v, .cy_rdy, .cy_d, .cy_done, .cr_we, .cr_re, .cr_a, .cr_wd, .cr_rd, .efb_base, .guest_top, .guest_size,
     .guest_fwd, .ts_re, .ts_t, .ts_rd, .ts_we, .ts_wt, .ts_wd, .fl_v, .fl_rdy, .fl_t, .fl_done,
     .inv_v(ci_v), .inv_rdy(ci_rdy), .inv_kind(ci_kind), .inv_lo(ci_lo), .inv_hi(ci_hi), .tmem_base, .tl_we, .tl_a,
-    .tl_d, .front_idle, .pipe_idle, .srst, .dbg_ev_v, .dbg_ev_op, .dbg_ev_end
+    .tl_d, .front_idle, .pipe_idle, .batch_only, .srst, .dbg_ev_v, .dbg_ev_op, .dbg_ev_end
   );
 
   // ============================================================ isp
@@ -169,7 +172,7 @@ module crl_core #(
     .clk, .rst(r_hsr), .rb_v, .rb_rdy, .rb_prim, .rb_slot, .rb_tile, .rb_r, .rb_bx, .rb_m, .rb_z, .rb_first, .rb_last,
     .rb_eot, .rb_flush, .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .pez_rn, .sp_v, .sp_rdy, .sp_prim,
     .sp_slot, .sp_tile, .sp_r, .sp_mask, .sp_pez, .sp_lastb, .sp_eot, .sp_lastp, .sp_fm, .zb, .zr_re, .zr_a, .zr_d,
-    .zw_m, .zw_a, .zw_d, .idle(ih_idle)
+    .zw_m, .zw_a, .zw_d, .idle_b(ih_idb), .idle(ih_idle)
   );
 
   // ============================================================ tsp
@@ -349,8 +352,13 @@ module crl_core #(
     .av_be, .av_wait, .av_rv, .av_rd_d
   );
 
+  always_ff @(posedge clk) begin
+    pt_v <= !r_pe && in_v && in_rdy && !in_eot;
+    pt_p <= in_prim;
+  end
   // ============================================================ idle (4.16)
   assign front_idle = ir_idle && ih_idle && ta_idle;
+  assign batch_only = ir_idle && ih_idb && ta_idle && tx_idle && l1_idle && tf_idle && tv_idle && fg_idle && pe_idle;
   assign pipe_idle  = front_idle && tx_idle && l1_idle && tf_idle && tv_idle && fg_idle && pe_idle;
 
 `ifndef SYNTHESIS

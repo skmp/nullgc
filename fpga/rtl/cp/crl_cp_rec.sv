@@ -47,7 +47,6 @@ module crl_cp_rec #(
   // state slot of each ref , the slots' draw words
   output logic        sr_v,
   output logic [31:0] sr_st,
-  output logic [8:0]  sr_k,
   input  logic        sr_done,
   input  logic [1:0]  sr_slot,
   input  logic [28:0] dw [4],   // {ntex , ncol , qo , ofs_x , ofs_y}
@@ -116,7 +115,6 @@ module crl_cp_rec #(
   assign sd_req = ds == D_SLOT && full_s && !d_bad;
   assign sr_v   = go && ds == D_ST;
   assign sr_st  = {17'd0, rs_q[54:40]};
-  assign sr_k   = d_k;
   assign iq_v   = go && ds == D_PUSH && !iq_full;
   assign iq_d   = {6'(ap[5:0] & 6'(SETUP_SLOTS - 1)), dss, d_xy, d_k, d_lr, d_lt, 1'b0};
   assign pop    = iq_v;

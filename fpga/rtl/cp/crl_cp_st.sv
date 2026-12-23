@@ -1,8 +1,8 @@
 // crl_cp_st: the state slots (docs/fpga/RTL.md 4.2, 6.12; COMMANDS.md 5.5). A ref's state header offset picks the
 // slot that holds it (tags reset at every SEGMENT; the ref registered (R_RES), the match registered (R_ACT)); else a
-// slot is loaded: one whose last ref's tile has retired (the sequencer's SWAPs taken, less one), least recently used
-// first; none: a state drain (the issuer sends pf_flush after the refs before it, then pipe_idle), then the least
-// recently used. The load: the header (2 beats, bounds 0x04; a group past STATE_SIZE 0x03, ERR_DATA its pointer, as
+// slot is loaded: one whose last ref is done w/ its state (dn : the PE, the last unit that reads a slot, took a quad of
+// a later ref: the quads come in ref order), least recently used first; none: a state drain (R_DRAIN: until one is, the
+// refs before it going on; crl_cp_iss sends a pf_flush only if the isp's open batch is all that is left). The load: the header (2 beats, bounds 0x04; a group past STATE_SIZE 0x03, ERR_DATA its pointer, as
 // the model's gold_state_get), a header beat on the state port (bp_h , st_isp , st_wmask , bp_d 0xFF000000), then each
 // group's words a clock each (PE , TEVC , TEVK , TEX ; pads not sent): a group the slot already holds (same pointer)
 // is not sent, the others come from DDR3 through dq w/ every word's address byte checked (0x03 , ERR_DATA the word).
@@ -22,13 +22,10 @@ module crl_cp_st
   input  logic [31:0] state_size,
   input  logic        sr_v,
   input  logic [31:0] sr_st,
-  input  logic [8:0]  sr_k,
   output logic        sr_done,
   output logic [1:0]  sr_slot,
-  input  logic [9:0]  n_sw,      // SWAPs taken this segment
+  input  logic [7:0]  dn,        // refs done w/ their state (the PE took a quad of ref dn ; all before it are)
   output logic        dr_req,
-  input  logic        dr_ok,     // the issuer : every earlier ref and the flush sent
-  input  logic        pipe_idle,
   output logic        rq_v,
   input  logic        rq_rdy,
   output logic [27:0] rq_a,
@@ -60,7 +57,9 @@ module crl_cp_st
   logic [3:0]       sv;
   // the slot arrays unpacked: a mux (sv2v's packed index is a multiply , a DSP in quartus)
   (* ramstyle = "logic" *) logic [22:0] hdr [4];
-  (* ramstyle = "logic" *) logic [8:0]  lst [4];
+  (* ramstyle = "logic" *) logic [7:0]  lst [4];  // its last ref
+  logic [3:0]       bz;       // that one is not done yet
+  logic [7:0]       rk;       // refs resolved
   logic [3:0][3:0]  gv;
   logic [22:0]      gpm [16]; // the slots' group pointers , {slot , group} (LUT RAM)
   logic [1:0]       pc;       // L_PLAN's / L_END's group
@@ -68,16 +67,13 @@ module crl_cp_st
   logic [7:0]       lru;      // slot order , [1:0] least recently used
   always_ff @(posedge clk) begin
     ssu   <= state_size[31:28] != 0 ? 24'h800000 : {1'b0, state_size[27:5]};
-    nsw2  <= n_sw - 10'd2;
     fre_r <= fre;
   end
   // resolve
   logic [3:0] hit, fre, fre_r;
-  logic [9:0] nsw2;       // n_sw - 2 : slot s retired once nsw2 >= its last tile (n_sw >= 2)
-  logic [1:0] hs, fs, lr;
+  logic [1:0] hs, fs;
   logic       anyh, anyf;
   logic [31:0] sq;        // the ref's header offset , registered
-  logic [8:0]  sk;
   logic        hok;       // its header inside STATE_SIZE : (sq + 1) * 32 <= STATE_SIZE
   assign hok = sq[31:24] == 0 && sq[23:0] < ssu;
   always_comb begin
@@ -87,7 +83,7 @@ module crl_cp_st
     fs   = '0;
     for (int s = 0; s < 4; s++) begin
       hit[s] = sv[s] && hdr[s] == sq[22:0] && sq[31:23] == 0;
-      fre[s] = !sv[s] || n_sw >= 10'd2 && nsw2 >= 10'(lst[s]);
+      fre[s] = !sv[s] || !bz[s];
       if (hit[s]) begin
         anyh = 1'b1;
         hs   = 2'(s);
@@ -100,7 +96,6 @@ module crl_cp_st
         fs   = lru[2*j+:2];
       end
   end
-  assign lr = lru[1:0];
   function automatic logic [7:0] touch(input logic [7:0] o, input logic [1:0] s);
     logic [7:0] n;
     int         j;
@@ -161,12 +156,8 @@ module crl_cp_st
 
   logic       anyh_r, anyf_r, hok_r;
   logic [1:0] hs_r, fs_r;
-  // the drain : the issuer's dr_ok and pipe_idle a clock old (drq ; both hold while R_DRAIN : nothing is issued)
-  logic       drq;
-  always_ff @(posedge clk) drq <= !rst && st == R_DRAIN && dr_ok && pipe_idle;
-  assign sr_done = st == R_ACT && go && (anyh_r || (hok_r && anyf_r)) ||
-                   st == R_DRAIN && drq && go;
-  assign sr_slot = st == R_DRAIN ? lr : anyh_r ? hs_r : fs_r;
+  assign sr_done = st == R_ACT && go && (anyh_r || (hok_r && anyf_r));
+  assign sr_slot = anyh_r ? hs_r : fs_r;
   assign dr_req  = st == R_DRAIN;
 
   // memory : the header , then each ddr group ; the addresses summed a clock ahead (sq is set in R_IDLE , 2 clocks
@@ -200,6 +191,8 @@ module crl_cp_st
   always_ff @(posedge clk) begin
     if (rst) begin
       st      <= R_IDLE;
+      rk      <= '0;
+      bz      <= '0;
       sv      <= '0;
       gv      <= '0;
       lru     <= 8'b11_10_01_00;
@@ -245,6 +238,13 @@ module crl_cp_st
         err_c <= 4'h3;
         err_d <= pd2;
       end
+      for (int s = 0; s < 4; s++)
+        if (8'(dn - lst[s] - 8'd1) < 8'd128) bz[s] <= 1'b0;
+      if (sr_done) begin
+        lst[sr_slot] <= rk;
+        bz[sr_slot]  <= 1'b1;
+        rk           <= rk + 8'd1;
+      end
       if (seg) begin
         sv <= '0;
         gv <= '0;
@@ -253,7 +253,6 @@ module crl_cp_st
         R_IDLE:
           if (sr_v && go) begin
             sq <= sr_st;
-            sk <= sr_k;
             st <= R_RES;
           end
         R_RES: begin
@@ -268,7 +267,6 @@ module crl_cp_st
           if (go) begin
             st <= R_IDLE;
             if (anyh_r) begin
-              lst[hs_r] <= sk;
               lru       <= touch(lru, hs_r);
             end else if (!hok_r) begin
               err_v <= 1'b1;
@@ -279,7 +277,6 @@ module crl_cp_st
               st <= L_HRQ;
               hdr[fs_r]     <= sq[22:0];
               sv[fs_r]      <= 1'b1;
-              lst[fs_r]     <= sk;
               loading[fs_r] <= 1'b1;
               dw_v[fs_r]    <= 1'b0;
               lru           <= touch(lru, fs_r);
@@ -288,17 +285,7 @@ module crl_cp_st
               p_drain <= 1'b1;
             end
           end
-        R_DRAIN:
-          if (sr_done) begin
-            v  <= lr;
-            st <= L_HRQ;
-            hdr[lr]     <= sq[22:0];
-            sv[lr]      <= 1'b1;
-            lst[lr]     <= sk;
-            loading[lr] <= 1'b1;
-            dw_v[lr]    <= 1'b0;
-            lru         <= touch(lru, lr);
-          end
+        R_DRAIN: if (anyf) st <= R_RES;   // a slot's last ref is done : resolved again
         L_HRQ:
           if (rq_v && rq_rdy) begin
             st <= L_HW;

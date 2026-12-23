@@ -13,7 +13,7 @@ set_tests_properties(cp_unit PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_
 
 #random segments : stalls , long pipe / tile engine delays , ddr3 latency 20-200 w/ 30 % wait states , the guest byte
 #order forward and a small ring , big segments (340 tiles , many refs)
-foreach(c "s1|--rand 500 --seed 1 --stall 30" "long|--rand 200 --seed 2 --long" "lat|--rand 300 --seed 3 --lat 20:200 --wait 30"
+foreach(c "s1|--rand 500 --seed 1 --stall 30" "long|--rand 200 --seed 2 --long" "biglong|--rand 30 --seed 5 --big --long" "far|--rand 6 --seed 6 --big --far" "lat|--rand 300 --seed 3 --lat 20:200 --wait 30"
 		"fwd|--rand 300 --seed 4 --fwd --ring 4096" "big|--rand 40 --seed 5 --big")
 	string(REPLACE "|" ";" c "${c}")
 	list(GET c 0 n)

@@ -180,8 +180,8 @@ is in any unit; when every slot is pinned by prims of the open batch it closes t
 `mdl_isp_flush`). Slot rules for the cp (the units do not check them, and the TEV, which keeps per slot tables
 in MLABs, gives wrong pixels when they are broken):
 
-- A slot is not reloaded while any quad or prim of it is in any unit, the quad FIFOs included (the TEV's holds
-  64): the cp has to know when a slot's last prim has left the PE (no unit exports a per slot busy bit).
+- A slot is not reloaded while any quad or prim of it is in any unit before the PE's input, the quad FIFOs included (the TEV's holds
+  64): the PE reads a quad's slot as it takes it. The cp knows it from the prims the PE takes (6.12).
 - A slot's last word comes at least 3 clocks before its first quad reaches the TEV (it computes the slot's fetch
   plan length in the 2 clocks after a word).
 - The TEV takes a colour register word (0xE0-0xE7 without bit 23) on its register file's write port: it holds
@@ -332,7 +332,7 @@ the HPS DDR3, and its own top (6.14). Every other rule of COMMANDS.md holds.
 - **GUEST_SIZE** is 24 MB in r0 (tex_addr's `RAM_SZ` parameter checks levels against it); cp and copy use the
   register, so the ARM writes 24 MB.
 - **PERF:** r0 counts PERF 0 (busy clocks), 1 (segments), 2 (tiles), 3 (prim refs), 26 (copies), 27 (TMEM loads)
-  and its own 28 (setup drains, 6.12), 29 (state slot drains), 30 (drain clocks), 31 (port busy clocks: a beat
+  and its own 28 (flushes for a setup slot, 6.12), 29 (waits for a state slot), 30 (the clocks of both), 31 (port busy clocks: a beat
   moved, mem's `beat`); the others read 0. The full-core bench counts the rest from the streams (7.5).
 - **STATUS.IDLE** = RING_RPTR == RING_WPTR, no command executing, the copy done, every accepted write of the core
   accepted by the port (mem's `wr_idle`).
@@ -1184,14 +1184,20 @@ tile state, TMEM loads, the registers.
     holds a group at the same pointer (the store keeps every slot's raw group words: 4 x 192 words, 3 M10K), else
     from DDR3 (every word's address byte checked, 0x03). The load is a broadcast on the state port: first a header
     beat (`bp_h`, `st_isp`, `st_wmask`, `bp_d` = 0xFF000000, the pad word no unit keeps), then the groups' words
-    a clock each (PE, TEVC, TEVK, TEX; pad words skipped). Slot choice: a slot whose prims have all left the PE
-    (its last ref's tile retired: below), least recently used first; if none, a **state drain**: `pf_flush`, wait
-    for `pipe_idle`, then the least recently used slot (PERF 29, 30). The rules of 4.2 then hold by construction.
+    a clock each (PE, TEVC, TEVK, TEX; pad words skipped). Slot choice: a slot whose last ref is done with its state
+    (below), least recently used first; if none, a **state drain**: wait until one is (PERF 29, 30). The rules of 4.2 then hold by construction.
   - **Setup slots:** `SETUP_SLOTS` (64), given out in ring order. A slot is busy from its fill until the front of
-    the pipe has finished with it: when the cp sees `front_idle` with no ref in its own output register, every
-    slot it had issued is free. A fill that finds its slot busy makes a **setup drain**: `pf_flush` (it closes an
-    open batch, so the batch's spans can leave), wait for `front_idle` (PERF 28, 30). A flush never changes a
-    bit (COMMANDS.md 6.3: any split of a batch run gives the same EFB).
+    the pipe has finished with it (below); a fill that finds its slot busy waits.
+  - **What is done:** the cutter cuts a batch prim by prim and the batches in order, so spans and quads are in ref order, and a
+    setup slot (the `prim` id they carry) is a ref's place in the ring. When tsp_att reads the setup of slot p (`prb_*`), every slot before p
+    is free. When the PE, the last unit that reads a state slot (as it takes a quad), takes a quad of slot p, every ref before p is done with its
+    state: `dn` counts them (8 bits), `crl_cp_st` keeps each slot's last ref. A tile's eot quad is left out (it may be a marker, no prim).
+    Refs without a pixel are passed over by the next one that has some; the rest are done when `front_idle` / `pipe_idle` is seen with no ref in the
+    cp's output register. 64 such refs in a row leave `dn` a round of the ring short, never ahead; the issue holds at 92 refs not
+    done, so the 8 bit compares cannot wrap.
+  - **Flush:** a `pf_flush` closes the isp's open batch when a slot is waited for and every ref before it is issued, or the issue holds at 92, and the pipe is empty but
+    for that batch (`batch_only`; PERF 28: those for a setup slot). It never changes a bit (COMMANDS.md 6.3: any split of a batch run gives the same EFB) but costs
+    hidden pixels: sent as soon as a slot is waited for, it split 1,017 batches in 2 frames of a level and shaded 11% more pixels.
   - **Refs:** a ref goes to isp_raster once its record is in both stores, its state slot loaded, and its tile
     loaded (below); after the tile's last ref, an eot ref (`pf_eot`, no prim).
   - **Tile sequence** (the PE's buffers, 4.9; one more tile at a segment's end, the drain tile D: an eot only, no
@@ -1278,8 +1284,8 @@ tile state, TMEM loads, the registers.
     of 2 (JUMP's range check is `target & ~mask`).
   - **The count registers** that pace requests are updated a clock late where that is safe (the ring's room, the
     list's entry FIFOs, dq's free count, mem's route FIFO room): the ring asks for a burst at most every 2 clocks
-    with room for 4 beats, the list for table entries every 3 clocks. A drain's `dr_ok` / `pipe_idle` are taken
-    a clock late, the units' reset (`ir`) and mem's `hold` are flops.
+    with room for 4 beats, the list for table entries every 3 clocks. The PE's and tsp_att's slots and
+    `batch_only` are taken a clock late, the units' reset (`ir`) and mem's `hold` are flops.
   - **`PRIM_OUT` 8:** 8 prims (a beat each) in flight. The setup unit's vertex requests wait for room in dq. dq (256 beats) is
     shared by the state loads, the vertices and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
   - **Tile state:** 4 RAMs of 512 words, a field each ({ZPEND, CPEND}, CMASK, CVAL, ZVAL) w/ its own write enable
@@ -1293,8 +1299,7 @@ tile state, TMEM loads, the registers.
   - **Prim records** (VERSION 1, up to `821f23d`): `crl_cp_rec` read a record twice and unpacked it, a beat a clock. The core of the
     bitstreams of VERSION 1; this one takes compact prims only.
   - **Rate:** the dispatcher takes 8 clocks a ref whose state slot is loaded, less than the setup unit's 12; a state slot resolved in 2
-    clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` drain often (`cp_rand_big`: 130,866
-    refs, 29,462 state drains, 14.2 M clocks).
+    clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` wait often.
 - **Tests** (`fpga/sim/cp/cp_tb.cpp`, ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
   refs, 1,518 checks); `cp_rand_s1` / `_long` / `_lat` / `_fwd` / `_big` (random segments: 1-340 random tiles,
   shared and fresh compact prims, vertices of ncol 0-2, ntex 0-8 w/ and w/o a q, shared by a draw's prims, other ones at the
@@ -1674,7 +1679,7 @@ Who drives what between the units, in crl_core (6.16). Every port below is named
 
 | Sink port(s) | Driven by | Rule |
 |---|---|---|
-| isp_raster `pf_*` | cp | 6.12; `pf_flush` before every drain; never with `pf_eot` |
+| isp_raster `pf_*` | cp | 6.12; `pf_flush` when only the open batch is left; never with `pf_eot` |
 | isp_raster `pr_*`, tsp_att `pr_*` | cp's setup store ports A, B | 4.1, `PR_LAT` 2 |
 | isp_hsr `rb_*` | isp_raster `rb_*` | port to port |
 | tsp_att `sp_*` | isp_hsr `sp_*` | port to port |
@@ -1702,6 +1707,7 @@ Who drives what between the units, in crl_core (6.16). Every port below is named
 | tex_l1 `guest_top`, `guest_fwd`, `tmem_base` | cp's registers | static while RUN |
 | mem masters 0-4 | board VI (`vi_*`), tile engine, tex_l1 `m_*`, cp, copy | 4.11, 6.13 |
 | every unit's `rst` | a register of `rst \|\| srst` of its own (mem's: of `rst`) | the cp's soft reset (6.12): `srst` 16 clocks, only after the gate saw mem's `idle` (`sgate` to mem's `gate` holds tex_l1's and the copy's new bursts back till then); mem, the cp's registers and the board use `rst` only. The registers (`preserve`, `dont_merge`, `dont_retime`: one net for all, retimed into the units, was a fit's critical path, SETUP.md 8.4) make a unit's reset a clock late: it comes out a clock after the cp, which offers nothing in that clock (an assertion in `crl_core`) |
+| cp `pe_v`, `pe_p`, `batch_only` | the PE's `in_v && in_rdy`, not an eot, and its `in_prim`, a clock late; isp_hsr's `idle_b` (idle but for an open batch) and the other units' `idle` | what is done, and when a flush is due (6.12) |
 | `front_idle`, `pipe_idle` | the units' `idle` (4.16) | the glue adds an `idle` output to isp_raster, isp_hsr, tsp_att, tex_addr, tex_filt, tev and pe (tex_l1 has one): a few flops each, in the units' own files, by the core agent |
 
 What the wave 1 units assume and the cp now guarantees: a state slot is loaded only with none of its words in any

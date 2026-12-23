@@ -284,6 +284,24 @@ Tests: both cases (a texture stage; only an indirect stage) between textured dra
 random states and `su` check the flags word. 5 planted bugs (never, always, not waited for the load, stages past the count,
 no indirect stages) are all found, two of them only after a third of `cp_sim`'s random states was made to have no request. This came after the fit of 8.4.
 
+### 8.6 State and setup slots freed at the last quad
+
+Until here a state slot was free once its last ref's *tile* had retired, else the cp drained the whole pipe; a drain cost 112-137 clocks more than with
+records, the unit's latency to the first prim after it. Now it is free once its last *ref* is done (RTL.md 6.12: tsp_att's reads of the setup store and
+the prims of the quads the PE takes say how far the pipe is), and nothing waits for an empty pipe. Clocks of 2 frames at `LANES` 2, no wait states:
+
+| | before | after | |
+|---|---|---|---|
+| cube_tex | 1,820,383 | 1,819,351 | -0.1 % |
+| fbo | 6,353,697 | 6,347,505 | -0.1 % |
+| 3D_Light1 | 1,465,534 | 1,346,854 | -8.1 % |
+| 240p_menu | 1,007,143 | 1,006,369 | -0.1 % |
+| gold_unit | 1,987,700 | 1,891,724 | -4.8 % |
+
+A game's level with more than 4 states a tile gains a third and more. The cp alone in Quartus (`quartus.sh --top crl_cp`, seed 1): 6,546 -> 6,537 ALMs,
+94 M10K both. The test that found the most is `cp_rand_biglong` (up to 98 % of the refs without a pixel): the issue held for `dn`'s sake, while
+the batch that kept the pipe from being idle waited for a flush that only a slot's wait asked for.
+
 ## 9. What is left
 
 ### 9.1 The ARM's fast path
