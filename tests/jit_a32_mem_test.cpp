@@ -374,6 +374,47 @@ static void t_edges()
 	}
 	CHECK(bad == 0);
 }
+//a store in the middle of a run that hits the pipe for the first time , at every fill : in the ring the run goes on writing
+//where the burst it completes would be . w/ more of them , and w/ a slow load (the pi's wptr) behind them
+static void t_midpipe()
+{
+	u32 bad = 0;
+	const u32 R = DATA + 0x400;
+	static const u32 sb[] = { R, R, R, R, R, R, GP, R, GP, GP };
+	for (u32 v = 0; v < 6; v++)
+		for (u32 fill = 0; fill < 32; fill++)
+			for (u32 pre = 1; pre < 5; pre++)
+			{
+				u32 w[48], k = 0;
+				w[k++] = MTMSR(31);
+				w[k++] = ADDI(6, 0, 10);
+				w[k++] = MTCTR(6);
+				u32 top = k;
+				w[k++] = LWZU(28, 29, 4);
+				for (u32 i = 0; i < pre; i++)
+					w[k++] = STW(7 + i, 4, 0);
+				//1 , 2 , 9 stores , bytes and halves too , or doubles
+				const u32 n = v == 0 ? 1 : v == 1 ? 2
+				                                  : 9;
+				for (u32 i = 0; i < n; i++)
+				{
+					w[k++] = v == 5 ? STFD(1, 28, 0) : v == 3 && i % 3 ? (i % 3 == 1 ? STB(20 - i, 28, 0) : STH(20 - i, 28, 0))
+					                                                   : STW(20 - i, 28, 0);
+					if (v >= 2 && i % 3 == 1)
+						w[k++] = STW(7 + i, 4, 0);
+				}
+				if (v == 4)
+					w[k++] = LWZ(27, 28, 0x20);
+				for (u32 i = 0; i < 4; i++)
+					w[k++] = STW(12 + i, 4, 0);
+				w[k] = BDNZ(-4 * (s32)(k - top));
+				k++;
+				w[k++] = I_B_SELF;
+				bad += !cmp("midpipe", v * 10000 + fill * 100 + pre, w, k, sb, 10, fill);
+			}
+	printf("  a32_mem : midpipe , %u of 768 bad\n", bad);
+	CHECK(bad == 0);
+}
 static void t_run()
 {
 	cpu_if* jt = GetJit();
@@ -394,6 +435,7 @@ static void t_run()
 		gc_cfg.gx_relaxed = m == 0;
 		if (m == 0)
 		{
+			t_midpipe();
 			t_sizes();
 			t_random(n);
 			//singles in s registers , the copied ones in gprs

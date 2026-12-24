@@ -190,7 +190,8 @@ static void fpga_start(bool boot_rom)
 {
 	kick_begin();
 	csr = boot_rom ? DSP_CSR_BOOTROM : 0;
-	io->wr(CLIPPER_DSP_CSR, csr | DSP_CSR_HALT | DSP_CSR_RES);
+	//(it is in reset since fpga_reset , a mail written since then waits : no RES again , that drops it)
+	io->wr(CLIPPER_DSP_CSR, csr | DSP_CSR_HALT);
 	//what it had on its way comes to its end first , then 256 clocks
 	u64 t = io->ns();
 	while (io->rd(CLIPPER_DSP_STAT) & CLIPPER_DS_RES)
@@ -203,6 +204,8 @@ static void fpga_start(bool boot_rom)
 			return;
 		}
 	}
+	//an interrupt from before the reset (it was at work , or another run's) isn't this one's : RES leaves it
+	io->wr(CLIPPER_DSP_DMBL, 0);
 	io->wr(CLIPPER_DSP_CSR, csr);
 	on = true;
 	idle = true;

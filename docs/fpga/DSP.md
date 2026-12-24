@@ -1,7 +1,7 @@
 # The audio DSP core (crl_dsp)
 
 The GameCube's audio DSP in SystemVerilog: the whole instruction set, its memories, DMA, the ADPCM accelerator, the
-mailboxes. It is a unit by itself: nothing instantiates it yet. What the DSP does is in `docs/hw/DSP.md`; the
+mailboxes. It is a unit by itself; in the DE10-Nano's bitstream it sits next to the renderer (9). What the DSP does is in `docs/hw/DSP.md`; the
 reference is our C++ core (`src/gc/dsp`), which it is compared with instruction by instruction. Nothing here has run on
 hardware.
 
@@ -136,7 +136,7 @@ crossing. DMA and accelerator writes share it with the cache's reads, which go f
 
 - Two reads at most are on their way, one of the DMA, one of the cache.
 - Main memory lies upside down below `GUEST_TOP` as in COMMANDS.md 3.3, ARAM the right way up at `ARAM_BASE`, 16 MB.
-  0x33000000 is free in that map; nothing reserves it yet.
+  0x33000000 is reserved for it (COMMANDS.md 3.2).
 - `rst` must not come while a command waits or a read is on its way: it needs a terminator like `crl_de10_term`. The
   reset in the control register needs none.
 
@@ -236,7 +236,9 @@ Registers, offsets from the bridge's 0xFF200000:
 | 0x168, 0x16C | PEEK | r | the mail from the DSP, not taken |
 | 0x180-0x1FC | CNT | r/w | the 32 counters below; a write to any clears all |
 
-STAT is answered in the bridge's clock. The others cross into `clk_dsp` and hold the bridge for about 10 clocks. `f2h_irq[2]`
+STAT is answered in the bridge's clock. The others cross into `clk_dsp` and hold the bridge for about 11 clocks. A request is taken into
+registers of `clk_dsp` before it reaches a block RAM's address: that one may not move at its clock's edge even when the word
+isn't used. `f2h_irq[2]`
 (GIC 74) is the interrupt's level; the emulator polls STAT instead.
 
 **Counters**, in clocks of 90 MHz:
