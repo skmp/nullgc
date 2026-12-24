@@ -83,20 +83,99 @@ class CommandLineTests(Sandbox):
         cmd = L.nullgc_command(self.view(), GAME, "75", 1)
         self.assertNotIn("--stats-band", cmd)
 
+    def dsp_roms(self, d, sizes=(8192, 4096)):
+        os.makedirs(str(d), exist_ok=True)
+        paths = []
+        for (name, _), n in zip(L.DSP_ROMS, sizes):
+            paths.append(os.path.join(str(d), name))
+            with open(paths[-1], "wb") as f:
+                f.write(b"\0" * n)
+        return paths
+
+    def test_dsp_roms_places(self):
+        view = self.view(DSP_OPT="fpga")
+        self.assertEqual(L.find_dsp_roms(view)[0], [None, None])
+        usb = self.root / "media" / "usb0" / "games" / "GameCube"
+        # the last place first: each one found hides those behind it
+        for d in (usb, self.paths["SYSTEM_DIR"], self.paths["NULLGC_DIR"]):
+            want = self.dsp_roms(d)
+            self.assertEqual(L.find_dsp_roms(view), (want, []))
+            self.assertEqual(L.dsp_error(view), [])
+        # one file here, the other there; a wrong size is passed over
+        os.remove(want[0])
+        with open(want[1], "wb") as f:
+            f.write(b"x")
+        self.assertEqual(L.find_dsp_roms(view)[0],
+                         [os.path.join(self.paths["SYSTEM_DIR"], n)
+                          for n, _ in L.DSP_ROMS])
+
+    def test_dsp_error(self):
+        err = "\n".join(L.dsp_error(self.view(DSP_OPT="fpga")))
+        for s in ("missing: dsp_rom.bin", "missing: dsp_coef.bin",
+                  self.paths["NULLGC_DIR"], self.paths["SYSTEM_DIR"]):
+            self.assertIn(s, err)
+        self.dsp_roms(self.paths["SYSTEM_DIR"], (8192, 100))
+        err = "\n".join(L.dsp_error(self.view(DSP_OPT="fpga")))
+        self.assertNotIn("dsp_rom.bin", err)
+        self.assertIn("dsp_coef.bin has 100 bytes, not 4096", err)
+        self.dsp_roms(self.paths["SYSTEM_DIR"])
+        self.assertEqual(L.dsp_error(self.view(DSP_OPT="fpga")), [])
+        self.assertIn("it needs Guest RAM: Window", L.dsp_error(
+            self.view(DSP_OPT="fpga", GRAM_OPT="mirror")))
+
+    def test_dsp_error_only_when_used(self):
+        self.assertEqual(L.dsp_error(self.view()), [])
+        self.assertEqual(L.dsp_error(self.view(DSP_OPT="fpga",
+                                               GXB_OPT="null")), [])
+
+    def test_launch_stops_without_dsp_roms(self):
+        store = L.open_store()
+        self.payload()
+        g = L.global_view(store)
+        L.set_option_value(g, L.DSP_OPT, "fpga")
+        L.save_cfg(g)
+        with mock.patch.object(L, "run") as run, \
+                mock.patch.object(L, "say"):
+            self.assertEqual(L.launch(store, GAME), 1)
+        run.assert_not_called()
+        self.assertIn("missing: dsp_rom.bin", read(L.log_path()))
+
+    def test_menu_shows_dsp_error(self):
+        """The error on the screen and back to the menu; with the images
+        the game is picked."""
+        self.payload()
+        store = L.open_store()
+        g = L.global_view(store)
+        L.set_option_value(g, L.DSP_OPT, "fpga")
+        L.save_cfg(g)
+        shown = []
+        with mock.patch.object(L, "main_menu_screen",
+                               side_effect=[("game", "Test", GAME), None,
+                                            ("game", "Test", GAME)]), \
+                mock.patch.object(L, "scan_games", return_value=[]), \
+                mock.patch.object(L, "startup_storage_wait_seconds",
+                                  return_value=0), \
+                mock.patch.object(L, "configure_screen", return_value=True), \
+                mock.patch.object(L, "over_ssh", return_value=True), \
+                mock.patch.object(L, "confirm_screen", return_value=True), \
+                mock.patch.object(L, "error_screen",
+                                  side_effect=lambda _, e: shown.extend(e)):
+            self.assertIsNone(L.ui_loop(None))
+            self.assertIn("missing: dsp_rom.bin (8192 bytes)", shown)
+            del shown[:]
+            self.dsp_roms(self.paths["SYSTEM_DIR"])
+            self.assertEqual(L.ui_loop(None)[1], GAME)
+            self.assertEqual(shown, [])
+
     def test_verts_and_dsp(self):
         cmd = L.nullgc_command(self.view(VERTS_OPT="old"), GAME, "75", 1)
         self.assertEqual(cmd[cmd.index("--gx-verts") + 1], "old")
         self.assertNotIn("--dsp", cmd)
+        rom, coef = self.dsp_roms(self.paths["NULLGC_DIR"])
         cmd = L.nullgc_command(self.view(DSP_OPT="fpga"), GAME, "75", 1)
         self.assertEqual(cmd[cmd.index("--dsp") + 1], "fpga")
-        self.assertNotIn("--dsp-rom", cmd)
-        os.makedirs(self.paths["NULLGC_DIR"], exist_ok=True)
-        for p in L.dsp_roms():
-            with open(p, "wb") as f:
-                f.write(b"x")
-        cmd = L.nullgc_command(self.view(DSP_OPT="fpga"), GAME, "75", 1)
-        self.assertEqual(cmd[cmd.index("--dsp-rom") + 1], L.dsp_roms()[0])
-        self.assertEqual(cmd[cmd.index("--dsp-coef") + 1], L.dsp_roms()[1])
+        self.assertEqual(cmd[cmd.index("--dsp-rom") + 1], rom)
+        self.assertEqual(cmd[cmd.index("--dsp-coef") + 1], coef)
         cmd = L.nullgc_command(self.view(DSP_OPT="fpga", GXB_OPT="null"),
                                GAME, "75", 1)
         self.assertNotIn("--dsp", cmd)

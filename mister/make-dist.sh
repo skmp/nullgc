@@ -12,7 +12,8 @@
 #  JOBS          build jobs (default 6)
 #  DIRTY_OK=1    build from a tree w/ local changes (SOURCE.txt says so) ; else only a clean commit
 #zip: Scripts/nullGC.sh (NULLGC_VERSION stamped r<release> <commit>) , nullGC/{nullGC_headless,clipper.rbf,
-#clipper.mhz,clipper-load,LICENSE,NOTICE,LICENSE.DejaVu,LICENSE.NotoSansJP,SOURCE.txt[,mem_wc.ko]} ;
+#clipper.mhz,clipper-load,LICENSE,NOTICE,LICENSE.DejaVu,LICENSE.NotoSansJP,SOURCE.txt,
+#CHANGELOG.md[,mem_wc.ko]} ;
 #unzipped at /media/fat . clipper-load loads both rbfs (clipper.rbf , menu.rbf on the way back) : no GPL loader
 set -euo pipefail
 
@@ -64,6 +65,12 @@ done
 for f in LICENSE NOTICE tools/iplfont/LICENSE.DejaVu tools/iplfont/LICENSE.NotoSansJP; do
 	[ -f "$ROOT/$f" ] || die "$ROOT/$f missing"
 done
+#what is new since the last one : the release's own section first in CHANGELOG.md , w/ something in it
+LOG=$ROOT/mister/CHANGELOG.md
+[ -f "$LOG" ] || die "$LOG missing"
+LOG_TOP=$(sed -n 's/^## //p' "$LOG" | head -1)
+[ "$LOG_TOP" = "r$REL" ] || die "$LOG starts with '$LOG_TOP' , not r$REL : write what changed since the last release there"
+awk '/^## /{n++ ; next} n == 1 && /[^ \t]/{f = 1} END{exit !f}' "$LOG" || die "$LOG : r$REL's section is empty"
 #what the zip is built from : a commit , clean unless DIRTY_OK=1
 NGC_COMMIT=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null) || die "$ROOT is not a git checkout (SOURCE.txt names the commit)"
 NGC_DIRTY=$(git -C "$ROOT" status --porcelain --untracked-files=no)
@@ -148,6 +155,7 @@ echo "$CLIPPER_MHZ" > "$OUT/clipper.mhz"
 if [ -n "$MEM_WC_KO" ]; then
 	cp "$MEM_WC_KO" "$OUT/mem_wc.ko"
 fi
+cp "$LOG" "$OUT/"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/tools/iplfont/LICENSE.DejaVu" "$ROOT/tools/iplfont/LICENSE.NotoSansJP" "$OUT/"
 #the launcher w/ the release in its title
 sed 's/^NULLGC_VERSION = "dev"$/NULLGC_VERSION = "'"$NGC_VER"'"/' "$ROOT/mister/Scripts/nullGC.sh" > "$STAGE/Scripts/nullGC.sh"
