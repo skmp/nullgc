@@ -275,8 +275,8 @@ uses 64 KB of it as scratch, so not while the emulator runs.
 the window (docs/de10/DE10.md 3.1), CAPS bit 0, and both `--dsp-rom` and `--dsp-coef`. If one is missing it says which, and HLE
 stays. The ROM images are the user's files, loaded at every start; no bitstream holds them.
 
-- **Mail, control**: the guest's accesses go to the registers. An event reads STAT every 10 us of guest time while the DSP
-  is busy and every 100 us while it is idle, and raises the guest's interrupt.
+- **Mail, control**: the guest's accesses go to the registers. An event reads STAT every 50 us of guest time while the DSP
+  is busy and every 5 ms while it is idle (a kick makes it 50 us again), and raises the guest's interrupt.
 - **Time**: the DSP runs in real time. A guest that is ahead of it waits while it is busy. With a program that never looks idle
   the emulator is held to real time.
 - **Guest RAM**: before a mail or a start the caches are cleaned where the guest's own cache instructions said so, as for the
