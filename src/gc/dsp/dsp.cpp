@@ -225,11 +225,13 @@ static void aid_tick(u32 param, u32 late)
 	{
 		//a dma : the write combining view w/ two (gmem.h)
 		gmem_cm_flush();
-		for (u32 i = 0; i < 16; i++)
+		//(uncached there : by words)
+		for (u32 i = 0; i < 8; i++)
 		{
-			u16 v;
-			memcpy(&v, gptr_dma(a + i * 2, 2), 2);
-			q[i ^ 1] = (s16)v;
+			u32 v;
+			memcpy(&v, gptr_dma(a + i * 4, 4), 4);
+			q[i * 2] = (s16)v;
+			q[i * 2 + 1] = (s16)(v >> 16);
 		}
 	}
 	else

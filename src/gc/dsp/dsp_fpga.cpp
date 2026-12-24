@@ -27,9 +27,11 @@ void* (*dsp_fpga_sim_open)();
 
 #define dsp (gc_ctx()->dsp)
 
-//gekko cycles between two looks : while it works , while it waits for a mail (only the cpu can end that)
-#define EV_BUSY (10 * (GEKKO_CLOCK / 1000000))
-#define EV_IDLE (100 * (GEKKO_CLOCK / 1000000))
+//gekko cycles between two looks (each leaves the translated code , reads the bridge and the clock) : while it works , its
+//mail or interrupt is seen that late (a sound frame is 5 ms) ; while it waits for a mail , only the cpu can end that and
+//kick_end looks again soon : for the counters
+#define EV_BUSY (50 * (GEKKO_CLOCK / 1000000))
+#define EV_IDLE (5000 * (GEKKO_CLOCK / 1000000))
 //DS_IDLE is behind a mail by this much at most (32 of its clocks , its loop) , ns
 #define SETTLE 1000
 //its counters are 32 bits , 47 s of clocks : read this often
@@ -51,6 +53,9 @@ static bool err;
 static u32 c_last[32];
 static u64 c_sum[32], c_t;
 static u64 w_ns, w_n;//waits for it
+//looks since the last line : the event's , the guest's (its mailbox and csr reads) and the time in these
+static u32 l_ev, l_gu;
+static u64 l_ns;
 
 static void cnt_line(const char* who, const u64* c)
 {
@@ -76,7 +81,14 @@ static void cnt_read(bool say)
 	}
 	c_t = io->ns();
 	if (say)
+	{
 		cnt_line("the last 4 s", d);
+		//(the time of 1 in 16 , the clock isn't free)
+		printf("dsp: fpga : looked at %u times by the event , %u by the guest (about %.1f ms) ; waited for it %llu times , %.1f ms so far\n", l_ev,
+		       l_gu, l_ns * 16e-6, (unsigned long long)w_n, w_ns * 1e-6);
+	}
+	l_ev = l_gu = 0;
+	l_ns = 0;
 }
 
 static void cnt_clear()
@@ -131,6 +143,7 @@ static void fpga_event(u32 param, u32 late)
 	ev = 0;
 	u64 g = (sched_now() - t_g) * 1000 / (GEKKO_CLOCK / 1000000), t = io->ns();
 	u32 s = look(false);
+	l_ev++;
 	idle = waits(s);
 	if (!idle && t - t_n < g)
 	{
@@ -254,8 +267,16 @@ static void fpga_cpu_int()
 
 static void fpga_sync()
 {
-	if (on)
+	if (!on)
+		return;
+	if (l_gu++ & 15)
+	{
 		look(true);
+		return;
+	}
+	u64 t = io->ns();
+	look(true);
+	l_ns += io->ns() - t;
 }
 
 //out of its cache (32 lines of 64 bytes)
@@ -345,7 +366,8 @@ u8* dsp_fpga_open()
 	ev = 0;
 	idle = true;
 	dead_l = 0;
-	w_ns = w_n = 0;
+	w_ns = w_n = l_ns = 0;
+	l_ev = l_gu = 0;
 	memset(c_sum, 0, sizeof(c_sum));
 	fpga_reset();
 	for (u32 i = 0; i < DSP_IROM_N; i++)
