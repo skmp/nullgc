@@ -70,7 +70,8 @@ module crl_tex_l1_fill #(
   end
 
   // the master: one burst a slot, in order ; one adder: guest_top - 32 - x = (guest_top - 31) + ~x. The slot's key is
-  // taken (ik , av) a clock before its address is summed into m_a (the ring's read mux and the adder in two clocks)
+  // taken (ik , av) a clock before its address is summed into m_a (the ring's read mux and the adder in two clocks) ,
+  // only into an empty ik: a burst every 2 clocks at most , its 2 beats' , and m_wait stays off ik's enable
   logic [LA:0]  ik;
   logic         av, bf;
   logic [31:0]  ia, ib, io, gtm;
@@ -87,13 +88,13 @@ module crl_tex_l1_fill #(
       av   <= 1'b0;
       ip   <= '0;
     end else begin
-      if (!av || bf) begin
+      if (!av) begin
         av <= ip != ap;
         if (ip != ap) begin
           ik <= rk[ip[NFL-1:0]];
           ip <= ip + 1'b1;
         end
-      end
+      end else if (bf) av <= 1'b0;
       if (bf) begin
         m_rd <= av;
         if (av) m_a <= ia;

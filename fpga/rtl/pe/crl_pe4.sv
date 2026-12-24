@@ -146,7 +146,7 @@ module crl_pe4
   logic [3:0][23:0] f_z;               // z16 masked
   logic [8:0]       f_f;
   logic [3:0][2:0][8:0] f_df;          // fog colour - s
-  st_t              f_st;
+  (* preserve *) st_t f_st;            // else quartus starts its shift register ram here , tsp_att's path right into it
 
   logic             a_v, a_adv, a_hz;
   logic             b_v, x_v, c_v, s_v, d_v;

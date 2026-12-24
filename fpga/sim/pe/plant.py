@@ -22,7 +22,7 @@ bugs = [
  ('logic op 6 as or', 'crl_pe4_pkg.sv', "4'd6:  return s ^ d;", "4'd6:  return s | d;"),
  ('late z ignored', 'crl_pe4.sv', 'b_zp[k]  = ztest(b_st.zf, b_z[k], b_dz[k]);', "b_zp[k]  = 1'b1;"),
  ('blend saturation off', 'crl_pe4.sv', "acc[16] ? 8'hFF : acc[15:8]", "acc[15:8]"),
- ('blend factor + v >> 7 missing', 'crl_pe4_pkg.sv', "return {1'b0, v} + {8'd0, v[7]};", "return {1'b0, v};"),
+ ('blend factor + v >> 7 missing', 'crl_pe4_pkg.sv', "9'd256 : {1'b0, v} + {8'd0, v[7]};", "9'd256 : {1'b0, v};"),
  ('clear stops one word short', 'crl_pe4.sv', "if (ccnt == 8'hFF) begin", "if (ccnt == 8'hFE) begin"),
  ('colour dirty only w/ wmask', 'crl_pe4.sv', 'if (|d_we) begin', "if (|d_we && |d_st.wm) begin"),
  ('load beat rotation', 'crl_pe4_buf.sv', "tb_wd[32 * (k ^ (32'(ty) << 1)) +: 24]", "tb_wd[32 * k +: 24]"),
