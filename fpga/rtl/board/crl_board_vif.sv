@@ -12,6 +12,7 @@
 // in order; a line that never came, after an underrun, is stepped over, not lost). A request that comes while a line
 // is fetched waits (the newest one; the buffer is the request's, req_buf). Also the VI's status crossings: the raster's
 // line (stability filter) and the underrun toggle.
+// VI_XFB's bits 0-1 (alternating fields: on, the lower field) are sampled w/ the address: scan, crl_board_vi's.
 // A band request (req_band, crl_board_vi's stats band) fetches its line at band + line * 1280 phys, 80 beats forward
 // (no guest translation, no stride stepping: the XFB's offset is left as it was), done w/ done_band.
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the fetch FSM, the toggle crossings).
@@ -31,6 +32,7 @@ module crl_board_vif (
   input  logic [10:0]  line_h,
   output logic         urun,     // a pulse: an underrun
   output logic [10:0]  line,
+  output logic [1:0]   scan,     // the frame's (xfb bits 0-1)
   // registers
   input  logic [31:0]  xfb,
   input  logic [15:0]  stride,
@@ -106,6 +108,7 @@ module crl_board_vif (
             off <= '0;
             cl <= '0;
             xf <= {xfb[31:5], 5'b0};
+            scan <= xfb[1:0];
             sf <= {stride[15:5], 5'b0};
             wf <= w;
             gt <= guest_top;

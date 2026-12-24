@@ -2,6 +2,14 @@
 
 What is new in each test build since the one before it, newest first.
 
+## Next
+
+- **480i to 480p** (new option, on): interlaced games that keep both fields in one frame buffer now show the whole 480 line
+  picture, without the up and down shake. Works with every bitstream. Turn it off if moving things show combed edges.
+- **Scanlines** (new option, off): Alternating Fields shows each field's lines at their own places with black between
+  them, in interlaced games. Needs the next bitstream; with an older one the log says so and it stays off.
+  Neither has run on a board yet.
+
 ## r3-pre30
 
 - **FPGA:** a new bitstream that meets its timing everywhere. pre29's missed it slightly, which could have caused wrong

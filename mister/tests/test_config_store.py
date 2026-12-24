@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from launcher import L, Sandbox, exists, read
 
@@ -152,7 +153,8 @@ class ConfigStoreTests(Sandbox):
         for opt, val in ((L.CPU_OPT, "irint"), (L.GX_OPT, "inline"),
                          (L.PADS_OPT, "4"), (L.OVERCLOCK_OPT, "on"),
                          (L.GRAM_OPT, "mirror"),
-                         (L.CLIPPER_CLOCK_OPT, "oc"), (L.STATS_OPT, "on")):
+                         (L.CLIPPER_CLOCK_OPT, "oc"), (L.STATS_OPT, "on"),
+                         (L.SCAN_OPT, "fields"), (L.WEAVE_OPT, "off")):
             L.set_option_value(g, opt, val)
         g.add_section("input0")
         g.set("input0", "DeviceId", "x")
@@ -164,6 +166,8 @@ class ConfigStoreTests(Sandbox):
         self.assertEqual(flat["nullgc.GuestRam"], "window")
         self.assertEqual(flat["nullgc.ClipperClock"], "base")
         self.assertEqual(flat["nullgc.Stats"], "off")
+        self.assertEqual(flat["nullgc.Scanlines"], "off")
+        self.assertEqual(flat["nullgc.Deinterlace"], "auto")
         self.assertFalse(any(k.startswith("input") for k in flat))
 
     def test_clipper_clock_and_stats_per_game(self):
@@ -181,6 +185,62 @@ class ConfigStoreTests(Sandbox):
         g = L.global_view(self.reopen())
         self.assertEqual(L.CLIPPER_CLOCK_OPT.current(g), "base")
         self.assertEqual(L.STATS_OPT.current(g), "off")
+
+    def drive(self, view, keys):
+        """configure_screen w/ keys, each (option, key) on that option's row,
+        then Back; {label: (value, enabled)} as drawn at each key."""
+        shown = []
+
+        def list_screen(scr, subtitle, rows, render, sel=0, footer=""):
+            seen = {}
+
+            def draw_row(scr, y, text, value, selected, enabled=True):
+                seen[text.strip()] = (value, enabled)
+            with mock.patch.object(L, "draw_row", draw_row):
+                for i, r in enumerate(rows):
+                    if r[0] != "header":
+                        render(r, i, False)
+            shown.append(seen)
+            if not keys:
+                return 10, 0, rows.index(("back",))
+            opt, ch = keys.pop(0)
+            return ch, 0, rows.index(("opt", opt))
+        with mock.patch.object(L, "list_screen", list_screen):
+            L.configure_screen(None, view, "x")
+        return shown
+
+    def test_480p_row_greyed_with_scanlines(self):
+        right = L.curses.KEY_RIGHT
+        store = self.open()
+        g = L.global_view(store)
+        s = self.drive(g, [(L.SCAN_OPT, right), (L.WEAVE_OPT, right),
+                           (L.SCAN_OPT, right), (L.WEAVE_OPT, right)])
+        self.assertEqual([x["480i to 480p"] for x in s],
+                         [("< On >", True), ("< On >", False),
+                          ("< On >", False), ("< On >", True),
+                          ("< Off >", True)])
+        self.assertEqual([x["Scanlines"][0] for x in s],
+                         ["< Off >", "< Alternating Fields >",
+                          "< Alternating Fields >", "< Off >", "< Off >"])
+        flat = self.reopen().global_flat()
+        self.assertEqual(flat["nullgc.Scanlines"], "off")
+        self.assertEqual(flat["nullgc.Deinterlace"], "off")
+
+    def test_480p_row_follows_the_global_scanlines(self):
+        g = L.global_view(self.open())
+        L.set_option_value(g, L.SCAN_OPT, "fields")
+        L.save_cfg(g)
+        v = L.game_view(self.reopen(), GAME)
+        self.assertFalse(L.WEAVE_OPT.enabled(v))
+        L.set_option_value(v, L.SCAN_OPT, "off")
+        self.assertTrue(L.WEAVE_OPT.enabled(v))
+
+    def test_store_without_the_scan_options(self):
+        g = L.global_view(self.open())
+        for key in ("Scanlines", "Deinterlace"):
+            g.remove_option("nullgc", key)
+        self.assertEqual(L.SCAN_OPT.current(g), "off")
+        self.assertEqual(L.WEAVE_OPT.current(g), "auto")
 
     def test_bad_value_reads_as_default(self):
         store = self.open()

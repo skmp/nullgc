@@ -27,6 +27,8 @@ says what was built, where it differs from the design, and how it is tested.
 | `--clipper-io tape:file` | No core: the command stream as a golden vector file (8 word header, a zero INIT, MEM / SEGINFO / DDR / CMD, END), readable by `gold_read`, runnable by `core_sim` |
 | `--clipper-mhz f` | The core's clock, for the board io's timeouts and the stats (default: the board's CLK_KHZ of the clock running, BOARD_REV 2; else 75): an override |
 | `--clipper-clock base\|oc` | The core clock the board runs (CLK, `docs/fpga/BOARD.md` 9.4; default base). oc: the PLL's overclock, not timing closed. The switch resets crl_core, so it is done at open, before the start registers. A bitstream w/o the switch (BOARD_REV 1): a line, the clock as it is |
+| `--scanlines off\|fields` | Interlaced modes only. fields: each line of a field at its own place in the frame, the other field's black (VI_XFB bits 0-1, RTL.md 6.14): 2 output lines lit and 2 black at 4x, 1 and 1 at 2x (a 288 line PAL field). Which field is the lower one comes from VTO / VTE. A bitstream w/o it (CAPS bit 1): a line, off |
+| `--deinterlace auto\|off` | Default auto, used when `--scanlines` is off: 480i shown as 480p when both fields are in one frame buffer (below) |
 | `--stats-band` | The VI's stats band (VI_BAND, 640 x 30 over the output's top 60 lines): speed % of the field rate, VI fields / s, XFB copies / s, core busy % (PERF 0 against the clock), the ARM's longest wait on the core (idle, ring room) and the most core busy time in a field (ms), the clock, the cpu core, and what the threads do (sampled, `gx_act.h`: the cpu thread waiting for the gx thread, the gx thread idle, at the core); drawn by the ARM (`cb_stats.cpp`, nullGC's own 5x7 font) once a second, uploaded to 0x30080000 |
 | `--dsp fpga` | The audio DSP of the bitstream (CAPS, `docs/fpga/DSP.md` 9 and 10) instead of HLE. Needs the window mode, `--dsp-rom` and `--dsp-coef`; else a line that says what is missing, and HLE |
 | `--dsp-stats` | With it: the counters (latency on its DDR3 port, busy time, deadlines) every 4 s, not only at exit |
@@ -68,6 +70,23 @@ call returns at once, the aperture reads a zero word.
   is shown from the 32 byte boundary before it, the width grown by the pixels in front (to 640 at most). Line double
   (4x) only up to 270 lines: the 1080p out shows 540 source lines (RTL.md 6.14), a 288 line PAL field is at 2x.
 
+## 480i to 480p
+
+`vo_scan_out` (`host/video_out.cpp`) turns a field's descriptor into what the board's VI shows. In an interlaced mode, when
+TFBL and BFBL are one line (half the field stride) apart, either on top, the whole frame is shown: the upper line's
+address, half the stride, twice the lines, 2x and not line doubled. It's the same picture size as the field at 4x, without
+the bob. Both fields give the same registers, so nothing changes between them. Otherwise the fields are shown one by one:
+separate buffers, the same field twice, a line that doesn't fit half the stride, more than 576 lines.
+
+- Software that writes only the next field's address each time leaves the other one a frame behind at every flip. One such
+  field in a row still shows the frame, that of its own address. The second in a row goes back to fields, and then it
+  takes 8 fields in one frame buffer (`VO_WEAVE_BACK`) to show the frame again. A new mode or a blank starts over.
+- 1080p shows 540 lines 2x: of a frame w/ more (PAL's 574 / 576) the middle 540 are shown, 18 lines cut at the top and at
+  the bottom (a TV's overscan), instead of 36 at the bottom.
+- A game that draws the two fields of one buffer at different times shows combing on what moves: `--deinterlace off`.
+- Only the board's scan out: `--frame-crc`, `--dump-frame` and the SDL window have the fields. The upload in mirror mode
+  covers the lines shown.
+
 ## Tests
 
 | ctest | Label | What |
@@ -75,7 +94,7 @@ call returns at once, the aperture reads a zero word.
 | `gold_unit_sha` | unit;fpga | The gx_golden unit vector's sha256 as of 44eadf8 (the recorder after the encoder moved out of it). One hash on x86-64 and armhf: the test draws its random vertices in a fixed order (V()'s arguments, unspecified in C++, were evaluated right to left by gcc on x86-64 and left to right on arm, so the fog test's prims differed). Only on gcc x86-64 and armhf, where it was checked (not i686: x87) |
 | `ngc_unit clipper_drv_ring` | unit | The driver against a fake core that queues and parses the ring: a ZDEAD SEGMENT + COPY w/ 40 bytes left (a JUMP before both), a plain SEGMENT that fits and a JUMP before the COPY, a NOP for a last word, an exact fit, four wraps w/o waits (room from RPTR, never over queued bytes) |
 | `ngc_unit gx_clipper_fake` | unit | The backend against the same fake: DDR3 writes / reads and aperture accesses w/ commands queued are faults. 6000 draws w/ ZDEAD xfb copies, texture copies, TEX_INVAL + changed lines, syncs every 50 (segments and uploads w/ commands queued, ring wraps); an epoch a sync (a line changed w/o TEX_INVAL uploaded after a sync); owned lines (a cpu write in a copy's destination not uploaded when sampled, the core's bytes read back at sync); 500 XFB copies w/o a sync one entry, 100 destinations w/o a sync read back past 64; BP_COPY bit 3; the VI's aligned XFB, line double at 270 lines, not at 288; three errors and a hang, each SOFT_RESET; term reads copies back |
-| `ngc_unit gx_clipper_vi` | unit | The VI's registers against the fake board: two XFBs past 16 MB flipped every frame, the shift flag in TFBL only; every field's VI_XFB and the window's bytes there |
+| `ngc_unit gx_clipper_vi` | unit | The VI's registers against the fake board: two XFBs past 16 MB flipped every frame, the shift flag in TFBL only; every field's VI_XFB, size, stride and the window's bytes there, as fields, as the 480p frame, w/ alternating fields, and w/ them asked from an older bitstream |
 | `ngc_unit gx_clipper` | unit | One sequence (ram / ci / preloaded maps, TLUT loads with and without a conflict, a texture changed w/o and w/ TEX_INVAL, a copy to a texture then sampled, ZDEAD copies, peek / poke, reset) through the sw backend w/ the recorder and through the clipper backend's tape: the same CMD and DDR records; then the tape's MEM records (once an epoch, only changed lines, TMEM sources, copy destinations, owned lines skipped, all again after reset) |
 | `gx_clipper_tape_<prog>` | full;fpga | cube_tex, fbo, 3D_Light1 (31 fields), 240p_menu (141): the tape vs the recorder's `--gx-golden-frames 0:0` vector of the same run, `gold_cmp`: the same CMD and DDR records (346 + 84, 386 + 261, 179 + 87, 10795 + 15822). On ARM the tape's prims come from the xf's NEON code and the recorder's don't: `gold_cmp -near` |
 | `model_neon_<prog>` (ARM only) | unit;fpga | the same 4 programs with compact prims: the tape's commands and arenas with the recorder's expected tiles and copies (`gold_cmp -mix`), through `gx_model`. cube_tex may differ in 8 pixels of a tile (rounding of its coordinates; 6 seen), the others in none |

@@ -48,7 +48,7 @@
 #define CLIPPER_VI_CTRL 0x100//bit 0 scan out , bit 1 line double , bit 2 the stats band
 #define CLIPPER_VI_CTRL_BAND 0x04u
 #define CLIPPER_VI_DOUBLE_MAX 270//line double up to this many lines : 1080p shows 540 source lines , 4 x 270 (RTL.md 6.14)
-#define CLIPPER_VI_XFB 0x104//guest address
+#define CLIPPER_VI_XFB 0x104//guest address , w/ CAPS_FIELDS bit 0 alternating fields , bit 1 the lower one (VO_LIT_*)
 #define CLIPPER_VI_SIZE 0x108//width bits 0-9 , lines bits 16-25
 #define CLIPPER_VI_STRIDE 0x10C
 #define CLIPPER_AUDIO_DATA 0x110
@@ -62,6 +62,7 @@
 #define CLIPPER_VI_BAND 0x128//the stats band's phys (32 byte aligned) : 640 x 30 yuyv over the output's lines 0-59
 #define CLIPPER_CAPS 0x12C//0 up to BOARD_REV 2
 #define CLIPPER_CAPS_DSP 0x01u//the audio dsp is there
+#define CLIPPER_CAPS_FIELDS 0x02u//VI_XFB's bits 0-1
 #define CLIPPER_DSP_KHZ 0x130//its clock in kHz
 
 //the audio dsp (docs/fpga/DSP.md 9) , w/ CAPS_DSP

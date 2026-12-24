@@ -167,6 +167,86 @@ static void speed_field(const vo_field* f)
 	nf = nfr = 0;
 }
 
+//the two fields in one frame buffer , line by line : base the frame's first line
+static struct
+{
+	bool on;
+	u32 miss;//fields in a row w/ the other address elsewhere
+	u32 back;//> 0 : went off , fields to go
+	s32 dir[2];//from field n's xfb to the frame's first line
+	u32 stride, width, height;
+} wv;
+
+//one line apart , either field on top . the other field's address may be a frame behind (software that writes only the
+//next field's each time) : one miss in a row stays , w/ the frame of this field's address
+static bool vo_weave(const vo_field* f, u32* base)
+{
+	u32 line = f->stride / 2;
+	if (!f->interlaced || !f->width || !f->height || (f->stride & 63) || f->width * 2 > line || f->height * 2 > VO_MAX_H)
+	{
+		memset(&wv, 0, sizeof(wv));
+		return false;
+	}
+	if (f->stride != wv.stride || f->width != wv.width || f->height != wv.height)
+	{
+		memset(&wv, 0, sizeof(wv));
+		wv.stride = f->stride;
+		wv.width = f->width;
+		wv.height = f->height;
+	}
+	u32 n = f->field & 1;
+	if (f->xfb2 && (f->xfb2 == f->xfb + line || f->xfb2 + line == f->xfb))
+	{
+		bool top = f->xfb2 > f->xfb;
+		wv.dir[n] = top ? 0 : -(s32)line;
+		wv.dir[n ^ 1] = top ? -(s32)line : 0;
+		wv.miss = 0;
+		if (wv.back)
+			wv.back--;
+		wv.on = !wv.back;
+	}
+	else if (++wv.miss > 1)
+	{
+		if (wv.on || wv.back)
+			wv.back = VO_WEAVE_BACK;
+		wv.on = false;
+	}
+	*base = f->xfb + wv.dir[n];
+	return wv.on;
+}
+
+void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave)
+{
+	memset(s, 0, sizeof(*s));
+	if (!f->width || !f->height)
+	{
+		memset(&wv, 0, sizeof(wv));
+		return;
+	}
+	s->xfb = f->xfb;
+	s->stride = f->stride;
+	s->width = f->width;
+	s->height = f->height;
+	if (fields)
+	{
+		if (f->interlaced)
+			s->lit = f->low ? VO_LIT_LOW : VO_LIT_UP;
+		return;
+	}
+	u32 base;
+	if (!weave || !vo_weave(f, &base))
+		return;
+	s->frame = true;
+	s->stride = f->stride / 2;
+	s->height = f->height * 2;
+	s->xfb = base;
+	if (s->height > VO_SCAN_H)
+	{
+		s->xfb += (s->height - VO_SCAN_H) / 2 * s->stride;
+		s->height = VO_SCAN_H;
+	}
+}
+
 void vo_post(const vo_field* in)
 {
 	vo_field f = *in;
@@ -268,6 +348,7 @@ void vo_reset()
 	vo_fields = 0;
 	vo_pace_t = 0;
 	vo_new = false;
+	memset(&wv, 0, sizeof(wv));
 }
 
 void vo_term()

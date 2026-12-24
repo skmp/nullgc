@@ -114,6 +114,10 @@ static void usage()
 	printf("  --clipper-mem m     guest ram : window (in the core's ddr3 , mem_wc.ko's cached + write combining views ,\n");
 	printf("                      the default on hw when it's loaded) or mirror (uploads , read backs ; the default else)\n");
 	printf("  --clipper-clock c   base (default) or oc : the core clock (oc : the overclock , not timing closed)\n");
+	printf("  --scanlines m       the clipper VI , interlaced modes : off (default) or fields (each field's lines on their own\n");
+	printf("                      places , the other field's black)\n");
+	printf("  --deinterlace m     the clipper VI , w/o --scanlines fields : auto (default , 480i as 480p when both fields are in\n");
+	printf("                      one frame buffer) or off (field after field)\n");
 	printf("  --stats-band        the clipper VI's stats band above the picture (speed , fields / s , copies / s ,\n");
 	printf("                      core busy , max wait , max core frame , clock , cpu)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
@@ -382,6 +386,10 @@ int main(int argc, char* argv[])
 			cfg->clipper_mem = argv[++i];
 		else if (strcmp(a, "--clipper-clock") == 0 && more && (!strcmp(argv[i + 1], "base") || !strcmp(argv[i + 1], "oc")))
 			cfg->clipper_clock = !strcmp(argv[++i], "oc");
+		else if (strcmp(a, "--scanlines") == 0 && more && (!strcmp(argv[i + 1], "off") || !strcmp(argv[i + 1], "fields")))
+			cfg->scan_fields = !strcmp(argv[++i], "fields");
+		else if (strcmp(a, "--deinterlace") == 0 && more && (!strcmp(argv[i + 1], "auto") || !strcmp(argv[i + 1], "off")))
+			cfg->no_weave = !strcmp(argv[++i], "off");
 		else if (strcmp(a, "--stats-band") == 0)
 			cfg->stats_band = true;
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))

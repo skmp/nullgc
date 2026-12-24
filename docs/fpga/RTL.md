@@ -1528,7 +1528,7 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     | Offset | Name | Access | Meaning |
     |---|---|---|---|
     | 0x100 | VI_CTRL | RW | bit 0 scan out on; bit 1 line double (a 240-line XFB at 4x vertically); bit 2 the stats band |
-    | 0x104 | VI_XFB | RW | the XFB's guest address (32-byte aligned; read through the guest translation of GUEST_TOP / GUEST_FWD, sampled at the frame's start) |
+    | 0x104 | VI_XFB | RW | the XFB's guest address (32-byte aligned; read through the guest translation of GUEST_TOP / GUEST_FWD, sampled at the frame's start). Bits 0-1, sampled with it: alternating fields: bit 0 on, bit 1 the XFB is the frame's lower field (CAPS bit 1; an older bitstream drops them) |
     | 0x108 | VI_SIZE | RW | width (bits 0-9, even, <= 640) and lines (bits 16-25, <= 576) of the XFB |
     | 0x10C | VI_STRIDE | RW | bytes from a line to the next (a multiple of 32) |
     | 0x110 | AUDIO_DATA | RW | polly2's (0x2018): a write pushes a stereo sample (left bits 0-15, right 16-31), waiting while the 2048-entry FIFO is full; a read gives the fill level |
@@ -1538,7 +1538,7 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     | 0x120 | CLK_KHZ0 | RO | the base clock in kHz (`build.sh --clk`) |
     | 0x124 | CLK_KHZ1 | RO | the overclock in kHz (`build.sh --oc`, default the base * 1.4 as the VCO allows) |
     | 0x128 | VI_BAND | RW | the stats band's phys address (32-byte aligned): 640 x 30 YUYV (1280 bytes a line), shown over output lines 0-59, 2x each way at x 320-1599, over the XFB where they meet (polly2's FB_TOP band) |
-    | 0x12C | CAPS | RO | bit 0 the audio DSP is there (`DSP_KHZ` not 0) |
+    | 0x12C | CAPS | RO | bit 0 the audio DSP is there (`DSP_KHZ` not 0); bit 1 VI_XFB's bits 0-1 (alternating fields) |
     | 0x130 | DSP_KHZ | RO | its clock in kHz, 0 without one |
     | 0x140-0x1FC | DSP | | the audio DSP's registers and counters: DSP.md 9. Read 0 and take writes without one |
 
@@ -1597,6 +1597,17 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     carries whether it is the frame's first; a dropped first request passes the flag to the newer one, which
     restarts the frame (offset 0, VI_XFB, VI_STRIDE, guest_top / fwd sampled) whatever line it asks for
     (`board_vi_restart`).
+  - Alternating fields (after the first bitstreams, CAPS bit 1): of a source line's output lines the first half is lit
+    for the upper field, the second for the lower one, the rest black: 2 lit, 2 black with line double, 1 and 1
+    without (the lower field 2 or 1 output lines lower: each line on its own place of the frame). The two bits travel
+    in VI_XFB, not VI_CTRL: the fetch samples them with the address at the frame's first request and hands them to
+    the raster (2-flop synchronizers; they move two lines before the window at the earliest), while the size and
+    VI_CTRL are latched at line 1080. So a write between the two points, or after both, cannot show a field on the
+    other one's lines (`board_vi_fields`). Only the pixels are gated (one flop, a line constant): the requests, the
+    underrun check, the window and the stats band stay. With both bits 0 the picture is the same to the clock.
+    Cost, `synth.sh` before / after: 1,004 / 1,009 estimated ALMs, 2,008 / 2,017 FFs, no RAM or DSP; Quartus 25.1
+    (the board with the core's stub, virtual pins, 3 seeds): 1,225 1,222 1,223 / 1,219 1,222 1,219 ALMs, within a
+    seed's noise.
   - The underrun check is exact per line: the fetch's done toggle carries the line it fetched, each buffer keeps
     the last line done into it (cleared at line 1080), and a line that is not its buffer's at clock 8 of its first
     output line is flagged (polly2: two or more outstanding). A dropped request costs only its own line's flag; the
@@ -1655,6 +1666,14 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     frames, each right at its own width). `board_vi_restart` (VI_XFB moved, then the port held from line 950 to
     the next frame's line 60, so its line 0 request is dropped: that frame from source line 2 on is the new XFB,
     the bit set, then clear after two clean frames).
+  - `board_vi_scan_*` (alternating fields): the upper and the lower field at 4x (240 lines) and 2x (288), cropped, under
+    the stats band (never gated) with an odd first line, every pixel; `_urun`: an underrun is still flagged.
+    `board_vi_fields`: two fields in two XFBs, VI_XFB rewritten each frame at a line from vsync to past the first
+    request and mid picture: every frame is all of one field on its own lines, the new one only when it was written before
+    the request. Planted bugs: the raster on the live register's bits fails `_fields`; the band gated, `_band_*`; the
+    underrun check on the lit lines only, `_urun`; 1 line lit at 4x, or the fields swapped, `_dbl` (and more). With
+    bits 0-1 at 0 the HDMI pins and the port's reads are the same clock for clock as the RTL before them (7
+    setups, 2 frames each).
   - `board_aud`: 2,200 samples through AUDIO_DATA: the pushes past a full FIFO wait (the longest 4,167 clocks),
     the level read back (>= 2,040), the I2S pins decoded (sampled on sclk's rising edge, a sclk after each lrclk
     edge, 16 bits MSB first): silence, then every sample once in order, then the last one repeated; the level 0.
