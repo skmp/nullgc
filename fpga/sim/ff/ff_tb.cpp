@@ -238,6 +238,9 @@ int main(int argc, char** argv)
 {
 	const char* path = 0;
 	ff_cfg c;
+	//the memory has more than one port's peak : at 1 a renderer that streams leaves the dsp's port only the clocks whose edges
+	//fall together , one in 10000
+	c.ddr.bw = 1.25;
 	u32 resets = 0, seed = 1;
 	bool quiet = false;
 	J.max = 20;
