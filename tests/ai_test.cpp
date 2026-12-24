@@ -136,7 +136,7 @@ static u32 di_cmd(u32 c0, u32 c1, u32 c2)
 	return ReadMem32(0xCC006020);
 }
 
-#define TICK (224 * 10125)
+#define TICK (224 * 10125ull)
 //silence ahead of a track w/o an ai dma
 #define LEAD 768
 
