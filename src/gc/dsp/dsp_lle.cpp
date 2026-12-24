@@ -793,7 +793,7 @@ static void rom_load(const char* name, u16* d, u32 n, bool* have)
 	if (!name)
 		return;
 	FILE* f = fopen(name, "rb");
-	u8 b[0x2000];
+	u8 b[0x2000 + 1];//(a longer file isn't one)
 	size_t k = f ? fread(b, 1, sizeof(b), f) : 0;
 	if (f)
 		fclose(f);
@@ -818,6 +818,8 @@ static void lle_reset()
 		rom_load(gc_cfg.dsp_coef, dsp_coef, DSP_COEF_N, &have_coef);
 		if (gc_cfg.dsp_trace)
 			trace = fopen(gc_cfg.dsp_trace, "w");
+		if (gc_cfg.dsp_trace && !trace)
+			printf("dsp: %s can't be written , no trace\n", gc_cfg.dsp_trace);
 	}
 	sched_cancel(lle.ev);
 	dsp_lle_regs_reset(lle);

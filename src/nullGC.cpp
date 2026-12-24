@@ -113,8 +113,10 @@ static void usage()
 	printf("                      core busy , max wait , max core frame , clock , cpu)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
 	printf("  --dsp core          audio dsp : hle (default , answers for the ucodes , no sound) , lle (runs them , slow)\n");
-	printf("  --dsp-rom file      lle : an instruction rom image of yours , else our own boot loader\n");
-	printf("  --dsp-coef file     lle : a coefficient rom image of yours , else our own table\n");
+	printf("  --dsp-rom file      lle : an instruction rom image of yours (8192 bytes) , else our own boot loader , the\n");
+	printf("                      rom's routines do nothing then (some games are silent)\n");
+	printf("  --dsp-coef file     lle : a coefficient rom image of yours (4096 bytes) , else its reads give 0 (some games\n");
+	printf("                      are silent)\n");
 	printf("  --dsp-stats         lle : what ran , at the end\n");
 	printf("  --dsp-trace file    lle : every instruction w/ the registers (large)\n");
 	printf("  --dsp-dump prefix   lle : writes the images loaded into iram\n");
@@ -453,6 +455,8 @@ int main(int argc, char* argv[])
 #else
 	jit_fp_fast = fpf > 0;
 #endif
+	if (!cfg->dsp_lle && (cfg->dsp_rom || cfg->dsp_coef || cfg->dsp_stats || cfg->dsp_trace || cfg->dsp_dump))
+		printf("--dsp-rom , -coef , -stats , -trace , -dump do nothing w/o --dsp lle\n");
 	jit_smc = smc >= 0 ? (u32)smc : test ? SMC_FULL
 	                                     : SMC_FLUSH;
 #if defined(__arm__)
