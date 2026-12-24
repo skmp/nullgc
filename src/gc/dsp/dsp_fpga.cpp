@@ -4,6 +4,9 @@
 //
 //the registers here (dsp.cpp) stay what the guest sees . the dsp's are read when the guest is about to look (sync) and from an
 //event ; its interrupt goes into the guest's csr as it is seen
+//w/ --fpga-irq async its interrupt is a signal's flag (host/fpga_irq.h) , looked at where the guest's interrupts are
+//(dsp_irq_poll) : at every slice , when it turns them on , before an idle skip . the event is then for the time below , at the
+//guest cycle where the guest could be ahead of the dsp , for the counters , and for what has no interrupt (a halt)
 //
 //time : it runs on the wall clock , the guest on its own . a guest that is slower gets its answers early . one that is faster
 //(a frame rushed through , then the limiter) waits in the event while the dsp works and had less time than the guest took :
@@ -17,6 +20,7 @@
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/sched.h"
+#include "gc/host/fpga_irq.h"
 #include "gc/mem/gmem.h"
 
 void* (*dsp_fpga_sim_open)();
@@ -34,6 +38,9 @@ void* (*dsp_fpga_sim_open)();
 #define EV_IDLE (5000 * (GEKKO_CLOCK / 1000000))
 //DS_IDLE is behind a mail by this much at most (32 of its clocks , its loop) , ns
 #define SETTLE 1000
+//the interrupt's level is up but not its flag : the module is at it , this long at most (ns) ; a slice of the event's wait
+#define IRQ_LATE 20000
+#define WAIT_NS 25000
 //its counters are 32 bits , 47 s of clocks : read this often
 #define CNT_NS 4000000000ull
 
@@ -43,7 +50,7 @@ static u32 khz;
 static u32 csr;//its HALT and boot select as written
 static u32 dead_l;//the deadline as written
 static bool on;//started since the reset
-static u64 ev;
+static u64 ev, ev_at;
 static u64 t_g, t_n;//when its work began : guest cycles , ns
 static u64 t_k;//the last thing the cpu did to it , ns
 static bool idle;
@@ -53,8 +60,9 @@ static bool err;
 static u32 c_last[32];
 static u64 c_sum[32], c_t;
 static u64 w_ns, w_n;//waits for it
-//looks since the last line : the event's , the guest's (its mailbox and csr reads) and the time in these
-static u32 l_ev, l_gu;
+//looks since the last line : the event's , the guest's (its mailbox and csr reads) and the time in these , its interrupts'
+static u32 l_ev, l_gu, l_in;
+static u64 n_ev, n_gu, n_in, n_hand;//all of them ; interrupts that no signal came for
 static u64 l_ns;
 
 static void cnt_line(const char* who, const u64* c)
@@ -84,10 +92,14 @@ static void cnt_read(bool say)
 	{
 		cnt_line("the last 4 s", d);
 		//(the time of 1 in 16 , the clock isn't free)
-		printf("dsp: fpga : looked at %u times by the event , %u by the guest (about %.1f ms) ; waited for it %llu times , %.1f ms so far\n", l_ev,
-		       l_gu, l_ns * 16e-6, (unsigned long long)w_n, w_ns * 1e-6);
+		printf("dsp: fpga : %s , %u taken ; looked at %u times by the event , %u by the guest (about %.1f ms) ; waited for it %llu times , %.1f ms so far\n",
+		       fpga_irq_on(FPGA_IRQ_DSP) ? "interrupts" : "polled for interrupts", l_in, l_ev, l_gu, l_ns * 16e-6, (unsigned long long)w_n,
+		       w_ns * 1e-6);
 	}
-	l_ev = l_gu = 0;
+	n_ev += l_ev;
+	n_gu += l_gu;
+	n_in += l_in;
+	l_ev = l_gu = l_in = 0;
 	l_ns = 0;
 }
 
@@ -98,9 +110,16 @@ static void cnt_clear()
 	c_t = io->ns();
 }
 
-//what it did since the last look
+//its interrupt gets out of it w/ its mask on (the guest's own one is in dsp.csr only)
+static void csr_wr(u32 v)
+{
+	io->wr(CLIPPER_DSP_CSR, v | (fpga_irq_on(FPGA_IRQ_DSP) ? DSP_CSR_DSPMSK : 0));
+}
+
+//what it did since the last look . the flag first , then what the dsp says (fpga_irq.h)
 static u32 look(bool guest)
 {
+	bool irq = fpga_irq_on(FPGA_IRQ_DSP), in = irq && fpga_irq_take(FPGA_IRQ_DSP);
 	u32 s = io->rd(CLIPPER_DSP_STAT);
 	if (!on)
 		return s;
@@ -112,9 +131,22 @@ static u32 look(bool guest)
 		u32 h = io->rd(CLIPPER_DSP_PEEKH);
 		dspif_mail_set(h << 16 | (io->rd(CLIPPER_DSP_PEEKL) & 0xFFFF));
 	}
-	if (s & CLIPPER_DS_INT)
+	if (irq && !in && (s & CLIPPER_DS_INT))
+	{
+		//its signal is on the way : the guest sees it w/ the mail . it doesn't come (the wait unmasked the line) : as if polled
+		fpga_irq_wait(1u << FPGA_IRQ_DSP, IRQ_LATE);
+		in = fpga_irq_take(FPGA_IRQ_DSP);
+		irq = in || !(io->rd(CLIPPER_DSP_STAT) & CLIPPER_DS_INT);
+		n_hand += !irq;
+	}
+	if (!irq && (s & CLIPPER_DS_INT))
 	{
 		io->wr(CLIPPER_DSP_DMBL, 0);
+		in = true;
+	}
+	if (in)
+	{
+		l_in++;
 		dspif_raise_int();
 	}
 	if ((s & CLIPPER_DS_HALT) && dspif_running())
@@ -130,12 +162,22 @@ static void fpga_event(u32 param, u32 late);
 static void sched_ev(u64 cyc)
 {
 	sched_cancel(ev);
-	ev = sched_in(cyc, fpga_event, 0);
+	ev_at = sched_now() + cyc;
+	ev = sched_add(ev_at, fpga_event, 0);
 }
 
 static bool waits(u32 s)
 {
-	return io->ns() - t_k > SETTLE && (s & CLIPPER_DS_IDLE) && !(s & CLIPPER_DS_RES);
+	return (s & CLIPPER_DS_IDLE) && !(s & CLIPPER_DS_RES) && io->ns() - t_k > SETTLE;
+}
+
+//w/ interrupts : found idle by another look than the event's
+static void rest(u32 s)
+{
+	if (idle || !dspif_running() || !waits(s))
+		return;
+	idle = true;
+	sched_ev(EV_IDLE);
 }
 
 static void fpga_event(u32 param, u32 late)
@@ -149,7 +191,14 @@ static void fpga_event(u32 param, u32 late)
 	{
 		while (!idle && io->ns() - t_n < g)
 		{
-			io->wait(50);
+			if (fpga_irq_on(FPGA_IRQ_DSP))
+			{
+				u64 l = g - (io->ns() - t_n);
+				fpga_irq_wait(1u << FPGA_IRQ_DSP, (s64)l < 0 ? 0 : l < WAIT_NS ? l
+				                                                         : WAIT_NS);
+			}
+			else
+				io->wait(50);
 			s = look(false);
 			idle = waits(s);
 		}
@@ -163,8 +212,26 @@ static void fpga_event(u32 param, u32 late)
 	}
 	if (io->ns() - c_t > CNT_NS)
 		cnt_read(gc_cfg.dsp_stats);
-	if (dspif_running())
-		sched_ev(idle ? EV_IDLE : EV_BUSY);
+	if (!dspif_running())
+		return;
+	u64 n = idle ? EV_IDLE : EV_BUSY;
+	if (!idle && fpga_irq_on(FPGA_IRQ_DSP))
+	{
+		//the guest can't be ahead before it took all the time that the dsp had more than it
+		t = io->ns() - t_n;
+		n += t > g ? (t - g) * (GEKKO_CLOCK / 1000000) / 1000 : 0;
+		n = n < EV_IDLE ? n : EV_IDLE;
+	}
+	sched_ev(n);
+}
+
+//its flag is up (dsp_irq_poll)
+void dsp_fpga_irq()
+{
+	if (io)
+		rest(look(false));
+	else
+		fpga_irq_take(FPGA_IRQ_DSP);
 }
 
 //the cpu gives it something to do : what the guest wrote back before is in ddr3 first
@@ -172,6 +239,9 @@ static void kick_begin()
 {
 	gmem_cm_flush();
 	gmem_uc_barrier();
+	//done w/ what it had and nobody looked since : the time it had more than the guest isn't the new work's
+	if (fpga_irq_on(FPGA_IRQ_DSP) && on && !idle)
+		idle = waits(io->rd(CLIPPER_DSP_STAT));
 }
 
 static void kick_end()
@@ -196,7 +266,7 @@ static void fpga_reset()
 	ev = 0;
 	on = false;
 	csr = DSP_CSR_HALT | DSP_CSR_BOOTROM;
-	io->wr(CLIPPER_DSP_CSR, csr | DSP_CSR_RES);
+	csr_wr(csr | DSP_CSR_RES);
 }
 
 static void fpga_start(bool boot_rom)
@@ -204,7 +274,7 @@ static void fpga_start(bool boot_rom)
 	kick_begin();
 	csr = boot_rom ? DSP_CSR_BOOTROM : 0;
 	//(it is in reset since fpga_reset , a mail written since then waits : no RES again , that drops it)
-	io->wr(CLIPPER_DSP_CSR, csr | DSP_CSR_HALT);
+	csr_wr(csr | DSP_CSR_HALT);
 	//what it had on its way comes to its end first , then 256 clocks
 	u64 t = io->ns();
 	while (io->rd(CLIPPER_DSP_STAT) & CLIPPER_DS_RES)
@@ -219,7 +289,13 @@ static void fpga_start(bool boot_rom)
 	}
 	//an interrupt from before the reset (it was at work , or another run's) isn't this one's : RES leaves it
 	io->wr(CLIPPER_DSP_DMBL, 0);
-	io->wr(CLIPPER_DSP_CSR, csr);
+	if (fpga_irq_on(FPGA_IRQ_DSP))
+	{
+		//(nor its signal , maybe on its way)
+		fpga_irq_wait(1u << FPGA_IRQ_DSP, IRQ_LATE);
+		fpga_irq_take(FPGA_IRQ_DSP);
+	}
+	csr_wr(csr);
 	on = true;
 	idle = true;
 	kick_end();
@@ -229,7 +305,7 @@ static void fpga_halt(bool halted)
 {
 	kick_begin();
 	csr = (csr & DSP_CSR_BOOTROM) | (halted ? DSP_CSR_HALT : 0);
-	io->wr(CLIPPER_DSP_CSR, csr);
+	csr_wr(csr);
 	if (halted)
 	{
 		sched_cancel(ev);
@@ -261,7 +337,7 @@ static void fpga_nop()
 static void fpga_cpu_int()
 {
 	kick_begin();
-	io->wr(CLIPPER_DSP_CSR, csr | DSP_CSR_PIINT);
+	csr_wr(csr | DSP_CSR_PIINT);
 	kick_end();
 }
 
@@ -269,14 +345,17 @@ static void fpga_sync()
 {
 	if (!on)
 		return;
-	if (l_gu++ & 15)
-	{
-		look(true);
+	bool tm = !(l_gu++ & 15);
+	u64 t = tm ? io->ns() : 0;
+	u32 s = look(true);
+	if (tm)
+		l_ns += io->ns() - t;
+	if (!fpga_irq_on(FPGA_IRQ_DSP))
 		return;
-	}
-	u64 t = io->ns();
-	look(true);
-	l_ns += io->ns() - t;
+	rest(s);
+	//it polls : an idle skip of its loop ends soon , the answer may have no interrupt
+	if (!idle && ev && ev_at > sched_now() + EV_BUSY)
+		sched_ev(EV_BUSY);
 }
 
 //out of its cache (32 lines of 64 bytes)
@@ -367,7 +446,8 @@ u8* dsp_fpga_open()
 	idle = true;
 	dead_l = 0;
 	w_ns = w_n = l_ns = 0;
-	l_ev = l_gu = 0;
+	l_ev = l_gu = l_in = 0;
+	n_ev = n_gu = n_in = n_hand = 0;
 	memset(c_sum, 0, sizeof(c_sum));
 	fpga_reset();
 	for (u32 i = 0; i < DSP_IROM_N; i++)
@@ -376,6 +456,9 @@ u8* dsp_fpga_open()
 		io->wr(CLIPPER_DSP_ROM, 1u << 28 | i << 16 | coef[i]);
 	fpga_aid(5 * (GEKKO_CLOCK / 1000));
 	cnt_clear();
+	//(one that was up before this : not the guest's , it isn't on)
+	io->wr(CLIPPER_DSP_DMBL, 0);
+	fpga_irq_open(FPGA_IRQ_DSP, io);
 	printf("dsp: fpga : the audio dsp of the bitstream , %.1f MHz , aram at 0x%08X\n", khz / 1000.0, CLIPPER_ARAM);
 	return a;
 }
@@ -386,12 +469,17 @@ void dsp_fpga_close()
 	if (!io)
 		return;
 	cnt_read(false);
+	bool irq = fpga_irq_on(FPGA_IRQ_DSP);
+	fpga_irq_close(FPGA_IRQ_DSP);
 	fpga_reset();
 	cnt_line("all of it", c_sum);
 	printf("dsp: fpga : reads by latency , 16 clocks each :");
 	for (u32 i = 16; i < 32; i++)
 		printf(" %llu", (unsigned long long)c_sum[i]);
 	printf(" ; the guest waited for it %llu times , %.1f ms\n", (unsigned long long)w_n, w_ns * 1e-6);
+	printf("dsp: fpga : %s , %llu taken (%llu w/o a signal) ; looked at %llu times by the event , %llu by the guest\n",
+	       irq ? "interrupts" : "polled for interrupts", (unsigned long long)n_in, (unsigned long long)n_hand, (unsigned long long)n_ev,
+	       (unsigned long long)n_gu);
 	if (win_own)
 	{
 		gmem_cm_add(0, RAM_SIZE, GMEM_CM_FLUSH);
@@ -401,6 +489,10 @@ void dsp_fpga_close()
 	io = 0;
 }
 #else
+void dsp_fpga_irq()
+{
+}
+
 u8* dsp_fpga_open()
 {
 	printf("dsp: --dsp fpga : linux only ; the hle core instead\n");

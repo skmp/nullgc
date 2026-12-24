@@ -239,7 +239,8 @@ Registers, offsets from the bridge's 0xFF200000:
 STAT is answered in the bridge's clock. The others cross into `clk_dsp` and hold the bridge for about 11 clocks. A request is taken into
 registers of `clk_dsp` before it reaches a block RAM's address: that one may not move at its clock's edge even when the word
 isn't used. `f2h_irq[2]`
-(GIC 74) is the interrupt's level; the emulator polls STAT instead.
+(GIC 74) is the interrupt's level, and only with the mask bit (DSPMSK, 0x100) set in CSR; STAT bit 3 is before that mask. The
+emulator sets it when it uses the interrupt (10).
 
 **Counters**, in clocks of 90 MHz:
 
@@ -275,18 +276,34 @@ uses 64 KB of it as scratch, so not while the emulator runs.
 the window (docs/de10/DE10.md 3.1), CAPS bit 0, and both `--dsp-rom` and `--dsp-coef`. If one is missing it says which, and HLE
 stays. The ROM images are the user's files, loaded at every start; no bitstream holds them.
 
-- **Mail, control**: the guest's accesses go to the registers. An event reads STAT every 50 us of guest time while the DSP
-  is busy and every 5 ms while it is idle (a kick makes it 50 us again), and raises the guest's interrupt.
+- **Mail, control**: the guest's accesses go to the registers.
+- **Its interrupt** (`--fpga-irq async`, the board's default; docs/de10/DE10.md 3.2): `mem_wc.ko` writes 0x14C and sends a signal,
+  whose handler sets a flag. The emulation thread takes the flag, then reads STAT and the mail, then raises the guest's
+  interrupt (`dsp_irq_poll`). It looks at the flag where it looks at the guest's interrupts: after every timeslice and event,
+  when the guest enables interrupts, when it reads PI's INTSR, before an idle skip, and at the guest's mailbox and CSR accesses.
+  Translated code isn't left early, so the longest wait is a timeslice, 16,384 guest cycles (34 us), and the block it ends in. A
+  skip that began just before the signal goes on to the next event, never past the point below.
+  - A look that finds STAT bit 3 up without the flag waits up to 20 us for the signal. If none comes it takes the interrupt as
+    polling does; the log counts these ("w/o a signal", 0 when all is well).
+  - A mail without an interrupt sets no flag. The guest's own look finds it, and a guest that polls has the event within 50 us,
+    so an idle skip of its loop is short. A HALT without one is seen at the guest's look or the next event.
+- **Polled** (`--fpga-irq sync`, `--test`, an old module): an event reads STAT every 50 us of guest time while the DSP is busy
+  and every 5 ms while it is idle (a kick makes it 50 us again), and raises the guest's interrupt.
 - **Time**: the DSP runs in real time. A guest that is ahead of it waits while it is busy. With a program that never looks idle
-  the emulator is held to real time.
+  the emulator is held to real time. With interrupts the event isn't periodic: it comes 50 us of guest time after the first cycle
+  at which the guest could have caught up with the DSP, i.e. later by what the DSP had more than the guest since its work
+  began, 5 ms at most. So the guest is never more than about 50 us ahead, whatever it skips, and a slow guest has few events.
+  Work given to a DSP that is found idle starts that count anew.
 - **Guest RAM**: before a mail or a start the caches are cleaned where the guest's own cache instructions said so, as for the
   renderer. The JIT doesn't see a DMA over code it has translated, only the guest's `icbi`.
 - **ARAM** is mapped write combined. After a write by the emulator the buffers are drained, then ARAM is told the lines.
+- **Log**: at exit, and every 4 seconds with `--dsp-stats`: interrupts taken, looks by the event and by the guest, waits.
 - **Counters** are printed at exit, with `--dsp-stats` every 4 seconds too: reads, average and largest latency, the histogram,
   command waits, busy time, and the stretches past the deadline (the length of the guest's AI DMA buffer).
 
 It is checked without a board: `ff_emu_sim` runs this file against the RTL behind the same registers and compares it with the
-LLE core, `nullGC_dspsim` and `nullGC_ffsim` are the emulator linked to the RTL.
+LLE core, also with the interrupts as signals, a guest that is slower and faster than real time and one that only waits for
+the interrupt (`--irq`), and with no signal ever coming (`--irq-lost`). `nullGC_dspsim` and `nullGC_ffsim` are the emulator linked to the RTL.
 
 ## 11. Open
 

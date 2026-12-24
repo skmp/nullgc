@@ -3,6 +3,7 @@
 #include "gc/sched.h"
 #include "gc/pi/pi.h"
 #include "gc/gx/gx.h"
+#include "gc/dsp/dsp.h"
 
 extern std::atomic<bool> b_cpu_run;
 
@@ -42,6 +43,7 @@ void exc_unpend(u32 bits)
 //the gx is synced first : its raises show up at the same point in both gx modes (deterministic)
 u32 ext_irq_pending()
 {
+	dsp_irq_poll();
 	gx_poll();
 	return pi_irq_active();
 }
@@ -49,6 +51,7 @@ u32 ext_irq_pending()
 //the checks between blocks : --gx-sync relaxed doesn't wait
 static u32 ext_irq_check()
 {
+	dsp_irq_poll();
 	gx_poll_irq();
 	return pi_irq_active();
 }

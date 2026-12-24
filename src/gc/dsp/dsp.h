@@ -1,6 +1,7 @@
 #pragma once
 #include "types.h"
 #include "dsp_state.h"
+#include "gc/host/fpga_irq.h"
 
 //dsp : dsp interface : mailboxes , csr , aram + aram dma , ai dma , 0xCC005000 , 16 bit regs
 //interrupt : PI_INT_DSP , a level while any of (AIDINT , ARINT , DSPINT) & its mask is set
@@ -60,6 +61,15 @@ void dsp_write(u32 off, u32 v, u32 sz);
 void dsp_aid_flush();
 //the ai dma plays
 bool dsp_aid_runs();
+
+//--dsp fpga w/ interrupts : its flag up , into the guest's csr . the emulation thread's , where it looks at the guest's
+//interrupts (often : no barrier , the take has it)
+void dsp_fpga_irq();
+static INLINE void dsp_irq_poll()
+{
+	if (fpga_irq_flags.load(std::memory_order_relaxed) >> FPGA_IRQ_DSP & 1)
+		dsp_fpga_irq();
+}
 
 //gc_init / gc_reset (state is zeroed before dsp_reset) / gc_term
 bool dsp_init();
