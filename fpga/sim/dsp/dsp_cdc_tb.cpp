@@ -3,6 +3,7 @@
 //cache's back , the levels and the counters (docs/fpga/DSP.md 6 , 9)
 #include "tb.h"
 #include "Vcrl_dsp_top.h"
+#include "Vcrl_dsp_top___024root.h"
 #include "gc/dsp/dsp_isa.h"
 #include <deque>
 #include <vector>
@@ -76,7 +77,11 @@ struct bench
 			{
 				v->h_clk = !v->h_clk;
 				th += edge(ph);
+				//ram addresses and data on the dsp's side : nothing there moves w/ this clock
+				const u32 a0 = v->rootp->crl_dsp_top__DOT__a, d0 = v->rootp->crl_dsp_top__DOT__d;
 				v->eval();
+				if (v->rootp->crl_dsp_top__DOT__a != a0 || v->rootp->crl_dsp_top__DOT__d != d0)
+					fail("a request on the dsp's side moves w/ the cpu side's clock", d0, v->rootp->crl_dsp_top__DOT__d);
 				hclk += v->h_clk;
 				if (!v->h_clk)
 					return;
