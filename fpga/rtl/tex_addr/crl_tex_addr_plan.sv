@@ -155,6 +155,7 @@ module crl_tex_addr_plan #(
   logic        r_v, n_v, sd;
   assign g_push = g_on && gq_v && (!n_v || sd);
 
+  logic         r_rd;   // r's coordinates read (a clock after r changed)
   always_ff @(posedge clk) begin
     if (g_init) begin
       gq_v    <= 1'b1;
@@ -208,7 +209,6 @@ module crl_tex_addr_plan #(
   logic [3:0]  ra;
   logic [199:0] trow, crd_d;
   logic [95:0]  imd;
-  logic         r_rd;   // r's coordinates read (a clock after r changed)
   logic [24:0] tc [4][2];
   logic [95:0] itr;
   logic [2:0]  ita;

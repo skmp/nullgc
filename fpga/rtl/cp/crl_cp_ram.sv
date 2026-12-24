@@ -5,7 +5,7 @@ module crl_cp_ram #(
   parameter  int W   = 32,
   parameter  int D   = 1024,
   parameter  int LAT = 2,
-  localparam int A   = $clog2(D)
+  parameter int A   = $clog2(D)
 ) (
   input  logic         clk,
   input  logic         we,
@@ -21,9 +21,11 @@ module crl_cp_ram #(
     if (we) mem[wa] <= wd;
     if (re) q <= mem[ra];
   end
+  generate
   if (LAT == 2) begin : g_o
     always_ff @(posedge clk) rd <= q;
   end else begin : g_n
     assign rd = q;
   end
+  endgenerate
 endmodule

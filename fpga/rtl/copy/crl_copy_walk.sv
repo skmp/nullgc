@@ -275,16 +275,19 @@ module crl_copy_walk
   // ---- S2: decode, nibble tables
   // a table copy a read port (crl_copy_ar, MLAB): tap t, lane l, channel c, nibble h
   logic [11:0] tq [18 * L];          // ((l 3 + c) 2 + h) 3 + t (flat: sv2v mistranslates a 4-d packed slice)
-  for (genvar l = 0; l < L; l++) begin : g_tl
-    for (genvar c = 0; c < 3; c++) begin : g_tc
-      for (genvar h = 0; h < 2; h++) begin : g_th
-        for (genvar t = 0; t < 3; t++) begin : g_tt
-          crl_copy_ar #(.W(12), .D(16)) u_t (.clk(clk), .we(tw_we), .wa(tw_a), .wd(t == 0 ? tw_p : t == 1 ? tw_c : tw_n),
-            .ra(dec[l][t][8 * c + 4 * h +: 4]), .rd(tq[((l * 3 + c) * 2 + h) * 3 + t]));
+  genvar gv_l, gv_c, gv_h, gv_t;
+  generate
+  for (gv_l = 0; gv_l < L; gv_l++) begin : g_tl
+    for (gv_c = 0; gv_c < 3; gv_c++) begin : g_tc
+      for (gv_h = 0; gv_h < 2; gv_h++) begin : g_th
+        for (gv_t = 0; gv_t < 3; gv_t++) begin : g_tt
+          crl_copy_ar #(.W(12), .D(16)) u_t (.clk(clk), .we(tw_we), .wa(tw_a), .wd(gv_t == 0 ? tw_p : gv_t == 1 ? tw_c : tw_n),
+            .ra(dec[gv_l][gv_t][8 * gv_c + 4 * gv_h +: 4]), .rd(tq[((gv_l * 3 + gv_c) * 2 + gv_h) * 3 + gv_t]));
         end
       end
     end
   end
+  endgenerate
 
   logic [L-1:0][2:0][13:0] lo2, hi2;
   logic [L-1:0][2:0][13:0] lo_n, hi_n;

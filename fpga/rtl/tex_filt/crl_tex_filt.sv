@@ -34,8 +34,8 @@ module crl_tex_filt
   parameter int TLUT_PORTS  = 1,
   parameter int FLG         = 0,
   parameter int MIPL        = 1,
-  localparam int T = PIPES * 4,
-  localparam int R = TLUT_COPIES * TLUT_PORTS
+  parameter int T = PIPES * 4,
+  parameter int R = TLUT_COPIES * TLUT_PORTS
 ) (
   input  logic               clk,
   input  logic               rst,
@@ -82,12 +82,25 @@ module crl_tex_filt
   localparam int PW = PIPES > 1 ? $clog2(PIPES) : 1;
 
   // the CI path reads ports 0-3 (a bilinear pipe) and 0 .. PIPES-1 (nearest)
+  genvar gv_t, gv_p;
+  generate
   if (R < 4 || R < PIPES) begin : g_bad
+    
+`ifndef SYNTHESIS
     $error("crl_tex_filt: TLUT_COPIES x TLUT_PORTS must be >= 4 and >= PIPES");
+`endif
+
   end
+  endgenerate
+  generate
   if (MIPL != 1 && MIPL != PIPES) begin : g_badm
+    
+`ifndef SYNTHESIS
     $error("crl_tex_filt: MIPL must be 1 or PIPES");
+`endif
+
   end
+  endgenerate
 
   // the TLUT state: base and format of each slot's map (MLAB)
   logic [11:0] tst [32];
@@ -186,10 +199,12 @@ module crl_tex_filt
   logic [R*16-1:0] rd;
   logic         c8, pass;
 
-  for (genvar t = 0; t < T; t++) begin : g_dec
-    crl_tex_filt_dec u_d (.fmt(s0_fmt), .tm(s0_tm), .rv(s0_rv), .g(s0_g[64*t +: 64]), .n(s0_n[6*t +: 6]), .v(dv[t]),
-      .v2(dv2[t]), .cix(dcix[t]), .cg(dcg[t]), .cs(dcs[t]));
+  generate
+  for (gv_t = 0; gv_t < T; gv_t++) begin : g_dec
+    crl_tex_filt_dec u_d (.fmt(s0_fmt), .tm(s0_tm), .rv(s0_rv), .g(s0_g[64*gv_t +: 64]), .n(s0_n[6*gv_t +: 6]), .v(dv[gv_t]),
+      .v2(dv2[gv_t]), .cix(dcix[gv_t]), .cg(dcg[gv_t]), .cs(dcs[gv_t]));
   end
+  endgenerate
 
   always_comb begin
     st0 = tst[{s0_slot, s0_map}];
@@ -240,7 +255,7 @@ module crl_tex_filt
     s1_fmt  <= s0_fmt;
     s1_tf   <= st0[11:10];
     s1_ok   <= s0_ok;
-    s1_h    <= '{k: s0_k, f: s0_f, last: s0_last && done, ind: s0_ind};
+    s1_h    <= '{s0_k, s0_f, s0_last && done, s0_ind};
     s1_pv   <= sub_pv;
     s1_pi   <= s0_pi;
     s1_fu   <= s0_lin ? s0_fu : '0;
@@ -270,10 +285,12 @@ module crl_tex_filt
     for (int t = 0; t < T; t++)
       te[t] = !MB ? rd[16*t +: 16] : !s1_lin && t % 4 == 0 ? rd[16*(t/4) +: 16] : rd[16*(t%4) +: 16];
 
-  for (genvar t = 0; t < T; t++) begin : g_dec2
-    crl_tex_filt_dec2 u_d2 (.fmt(s1_fmt), .tf(s1_tf), .ok(s1_ok), .v(s1_tv[t]), .v2(s1_tv2[t]), .ar(ar[t]),
-      .cix(s1_cix[t]), .cg(s1_cg[t]), .cs(s1_cs[t]), .e(te[t]), .p(s1_par[t]), .o(dc[t]));
+  generate
+  for (gv_t = 0; gv_t < T; gv_t++) begin : g_dec2
+    crl_tex_filt_dec2 u_d2 (.fmt(s1_fmt), .tf(s1_tf), .ok(s1_ok), .v(s1_tv[gv_t]), .v2(s1_tv2[gv_t]), .ar(ar[gv_t]),
+      .cix(s1_cix[gv_t]), .cg(s1_cg[gv_t]), .cs(s1_cs[gv_t]), .e(te[gv_t]), .p(s1_par[gv_t]), .o(dc[gv_t]));
   end
+  endgenerate
 
   always_ff @(posedge clk) begin
     s2_v  <= rst ? 1'b0 : s1_v;
@@ -291,11 +308,13 @@ module crl_tex_filt
   logic [TW-1:0] b_tg [PIPES];
   logic [31:0]   b_c [PIPES];
 
-  for (genvar p = 0; p < PIPES; p++) begin : g_bil
-    crl_tex_filt_bil #(.TW(TW)) u_b (.clk, .rst, .i_v(s2_v), .i_tg({s2_h, s2_pv[p], s2_pi[2*p +: 2]}),
-      .i_p(s2_c[128*p +: 128]), .i_fu(s2_fu[6*p +: 6]), .i_fv(s2_fv[6*p +: 6]), .o_v(b_v[p]), .o_tg(b_tg[p]),
-      .o_c(b_c[p]));
+  generate
+  for (gv_p = 0; gv_p < PIPES; gv_p++) begin : g_bil
+    crl_tex_filt_bil #(.TW(TW)) u_b (.clk, .rst, .i_v(s2_v), .i_tg({s2_h, s2_pv[gv_p], s2_pi[2*gv_p +: 2]}),
+      .i_p(s2_c[128*gv_p +: 128]), .i_fu(s2_fu[6*gv_p +: 6]), .i_fv(s2_fv[6*gv_p +: 6]), .o_v(b_v[gv_p]), .o_tg(b_tg[gv_p]),
+      .o_c(b_c[gv_p]));
   end
+  endgenerate
 
   // M1-M3: the mip blend a + ((b - a) f >> 5), a the pixel's level 0 texel (acc), b its level 1 texel; f 0: b.
   // MIPL lanes: PIPES, or 1 (a mip word, k 1 f != 0, is split at S0 to one pipe a clock; the lane takes that pipe)
@@ -379,6 +398,7 @@ module crl_tex_filt
 
   // the output: a register (FLG 0: the texel FIFO is the tev's , credits in tex_addr , RTL.md 4.7 ; o_rdy is not
   // looked at) or a FIFO of 2^FLG words w/ credits: i_rdy reserves a word for each request in flight
+  generate
   if (FLG == 0) begin : g_or
     assign cok_n = 1'b1;
     always_ff @(posedge clk) begin
@@ -403,6 +423,7 @@ module crl_tex_filt
       for (int i = 0; i < 4; i++) itx_d[24*i +: 24] <= nob[i][31:8];
     end
   end
+  endgenerate
   // idle: the bilinear pipes' 5 stages mirrored (bq)
   logic [4:0] bq;
   always_ff @(posedge clk) bq <= rst ? '0 : {bq[3:0], s2_v};

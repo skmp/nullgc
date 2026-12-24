@@ -1,11 +1,10 @@
 # clipper-rtl-lite on the DE10-Nano (docs/fpga/BOARD.md 9): the project's settings, the device and the pins. build.sh
-# copies this into the build directory w/ the sv2v output (crl.v) and the parameters (CLK_FREQ, the seed).
+# copies this into the build directory w/ the rtl's files and the parameters (CLK_FREQ, the seed).
 # After polly2-rtl quartus/polly2/polly2.qsf (the pins and their IO standards, the settings).
 
 set_global_assignment -name FAMILY "Cyclone V"
 set_global_assignment -name DEVICE 5CSEBA6U23I7
 set_global_assignment -name TOP_LEVEL_ENTITY crl_de10
-set_global_assignment -name VERILOG_FILE crl.v
 set_global_assignment -name SDC_FILE clipper.sdc
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
 set_global_assignment -name NUM_PARALLEL_PROCESSORS 4

@@ -9,8 +9,8 @@
 // order); tex_filt does the byte swap.
 module crl_tex_l1_fill #(
   parameter  int NFILL = 8,
-  localparam int NFL   = $clog2(NFILL),
-  localparam int LA    = 21
+  parameter int NFL   = $clog2(NFILL),
+  parameter int LA    = 21
 ) (
   input  logic              clk,
   input  logic              rst,

@@ -73,35 +73,38 @@ module crl_pe4_buf (
 
   logic [1:0][3:0][23:0] crd;
   logic [1:0][7:0][23:0] zrd;
-  for (genvar b = 0; b < 2; b++) begin : g_buf
+  genvar gv_b, gv_k;
+  generate
+  for (gv_b = 0; gv_b < 2; gv_b++) begin : g_buf
     logic ren, zpt, pr, zr;
-    assign ren = rb == 1'(b);
-    assign zpt = zb == 1'(b);
+    assign ren = rb == 1'(gv_b);
+    assign zpt = zb == 1'(gv_b);
     assign pr  = ren && pz_re;
     assign zr  = zpt && zr_re;
-    for (genvar k = 0; k < 4; k++) begin : g_c
+    for (gv_k = 0; gv_k < 4; gv_k++) begin : g_c
       crl_sdp #(.W(24), .D(256)) u_ram (
-        .clk(clk), .we(ren ? pc_we[k] : oc_we), .wa(ren ? pc_wa[k] : oc_a), .wd(ren ? pc_wd[k] : oc_d[k]),
-        .re(ren ? pc_re : tb_re && !tb_z), .ra(ren ? pc_ra[k] : tb_a), .rd(crd[b][k])
+        .clk(clk), .we(ren ? pc_we[gv_k] : oc_we), .wa(ren ? pc_wa[gv_k] : oc_a), .wd(ren ? pc_wd[gv_k] : oc_d[gv_k]),
+        .re(ren ? pc_re : tb_re && !tb_z), .ra(ren ? pc_ra[gv_k] : tb_a), .rd(crd[gv_b][gv_k])
       );
     end
-    for (genvar k = 0; k < 8; k++) begin : g_z
+    for (gv_k = 0; gv_k < 8; gv_k++) begin : g_z
       logic        pw, zw, we;
       logic [6:0]  wa;
       logic [23:0] wd;
       always_comb begin
-        pw = ren && pz_we[k];
-        zw = zpt && zw_m[k];
-        we = pw || zw || (!ren && oz_we[k]);
+        pw = ren && pz_we[gv_k];
+        zw = zpt && zw_m[gv_k];
+        we = pw || zw || (!ren && oz_we[gv_k]);
         wa = pw ? pz_wa : zw ? zw_a : oz_a;
-        wd = pw ? pz_wd[k] : zw ? zw_d[k] : oz_d[k];
+        wd = pw ? pz_wd[gv_k] : zw ? zw_d[gv_k] : oz_d[gv_k];
       end
       crl_sdp #(.W(24), .D(128)) u_ram (
         .clk(clk), .we(we), .wa(wa), .wd(wd), .re(pr || zr || (!ren && tb_re && tb_z)),
-        .ra(pr ? pz_ra : zr ? zr_a : {tb_a[7:4], tb_a[2:0]}), .rd(zrd[b][k])
+        .ra(pr ? pz_ra : zr ? zr_a : {tb_a[7:4], tb_a[2:0]}), .rd(zrd[gv_b][gv_k])
       );
     end
   end
+  endgenerate
 
   // read data: the render buffer to the pe, buffer zb to the z port, the other buffer to tb (in pixel order)
   logic rb1, zb1, tz1, ty1;

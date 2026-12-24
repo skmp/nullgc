@@ -1,15 +1,16 @@
 #!/bin/bash
-#the de10-nano bitstream of clipper-rtl-lite (docs/fpga/BOARD.md 9) : sv2v of the rtl (crl_core's files as
-#fpga/sim/core/CMakeLists.txt lists them , crl_board's , crl_de10's) -> crl.v , the project (clipper.qsf / .sdc /
+#the de10-nano bitstream of clipper-rtl-lite (docs/fpga/BOARD.md 9) : the rtl as it is (crl_core's files as
+#fpga/sim/core/CMakeLists.txt lists them , crl_board's , crl_de10's) , the project (clipper.qsf / .sdc /
 #.qpf) in the build dir , quartus_sh --flow compile , the rbf (quartus_cpf , compressed : the de10-nano's msel) ,
 #then each corner's worst slack per clock (setup , hold , recovery , removal) , the clocks' fmax and the
 #unconstrained paths
-#  build.sh [--clk "100.0 MHz"] [--oc "140.0 MHz"] [--seed n] [--report] [-o dir]
+#  build.sh [--clk "100.0 MHz"] [--oc "140.0 MHz"] [--seed n] [--report] [--check] [-o dir]
 #--clk : the base core clock (crl_de10's CLK_FREQ , altera_pll's form , the one the sdc signs off) . --oc : the
 #overclock , the pll's second output (CLK_OC , never timing closed ; default the base * 1.4 , rounded to what one vco
 #makes w/ the base : 50 MHz * m / n in 600-1300 MHz , both outputs vco / c) . --seed : the fitter's seed (1) . --report : the
-#timing summary of the compile already in the dir , again . -o : the build dir (else $NGC_BOARD_OUT , else
-#/tmp/ngc-board-$USER) . QUARTUS_SH , SV2V as fpga/synth/quartus.sh . results : <dir>/result.txt , timing.txt ,
+#timing summary of the compile already in the dir , again . --check : quartus only reads the rtl and elaborates it (under a
+#minute , no bitstream) . -o : the build dir (else $NGC_BOARD_OUT , else
+#/tmp/ngc-board-$USER) . QUARTUS_SH as fpga/synth/quartus.sh . results : <dir>/result.txt , timing.txt ,
 #output_files/clipper.sof / .rbf
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,6 +18,7 @@ root=$(cd "$here/../../.." && pwd)
 clk="100.0 MHz"
 seed=1
 report=0
+check=0
 oc=
 out=
 while [ $# -gt 0 ]; do
@@ -25,8 +27,9 @@ while [ $# -gt 0 ]; do
 	--oc) oc=$2; shift 2 ;;
 	--seed) seed=$2; shift 2 ;;
 	--report) report=1; shift ;;
+	--check) check=1; shift ;;
 	-o) out=$2; shift 2 ;;
-	*) sed -n '2,12p' "$0" >&2; exit 2 ;;
+	*) sed -n '2,13p' "$0" >&2; exit 2 ;;
 	esac
 done
 #the pll : a vco that makes the base exactly (50 * m / n , n <= 10 for a pfd >= 5 MHz , c <= 512) and the counter
@@ -65,8 +68,6 @@ files="$files fpga/rtl/board/crl_de10_dsp.sv fpga/rtl/board/crl_de10_adv.sv fpga
 qsh=${QUARTUS_SH:-$(command -v quartus_sh || ls -d "$HOME"/altera_lite/*/quartus/bin/quartus_sh "$HOME"/intelFPGA_lite/*/quartus/bin/quartus_sh 2> /dev/null | tail -1)}
 [ -x "$qsh" ] || { echo "build.sh: no quartus_sh (QUARTUS_SH)" >&2; exit 2; }
 qbin=$(dirname "$qsh")
-sv2v=${SV2V:-$(command -v sv2v || ls "$root"/../sv2v/sv2v-Linux/sv2v "$root"/../nullgc-build/sv2v/sv2v-Linux/sv2v 2> /dev/null | head -1)}
-[ -x "$sv2v" ] || { echo "build.sh: no sv2v (SV2V)" >&2; exit 2; }
 [ -n "$out" ] || out=${NGC_BOARD_OUT:-/tmp/ngc-board-$USER}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -74,19 +75,30 @@ abs=$(for f in $files; do echo "$root/$f"; done)
 cd "$out"
 [ $report = 1 ] || {
 	rm -rf db incremental_db output_files
-	nice -n 10 "$sv2v" -DSYNTHESIS $abs > crl.v
 	cp "$here/clipper.qpf" "$here/clipper.sdc" .
 	{
 		cat "$here/clipper.qsf"
 		echo
+		for f in $abs; do echo "set_global_assignment -name SYSTEMVERILOG_FILE \"$f\""; done
+		echo "set_global_assignment -name VERILOG_MACRO \"SYNTHESIS=1\""
 		echo "set_parameter -name CLK_FREQ \"$clk\""
 		echo "set_parameter -name CLK_OC \"$oc\""
 		echo "set_parameter -name KHZ0 $khz0"
 		echo "set_parameter -name KHZ1 $khz1"
 		echo "set_global_assignment -name SEED $seed"
 	} > clipper.qsf
+	#a name used before its declaration in a port list is a 1 bit wire of its own to quartus , only a warning
+	implicit() { ! grep -E 'Warning \(10236\)' $1 >&2 || { echo "build.sh: implicit nets" >&2; exit 1; }; }
+	if [ $check = 1 ]; then
+		nice -n 10 "$qbin/quartus_map" --analysis_and_elaboration clipper > check.log 2>&1 ||
+			{ grep -E '^ *Error' check.log >&2; echo "build.sh: quartus doesn't take the rtl ($out/check.log)" >&2; exit 1; }
+		implicit check.log
+		echo "build.sh: quartus takes the rtl"
+		exit 0
+	fi
 	nice -n 10 "$qsh" --flow compile clipper > compile.log 2>&1 ||
 		{ tail -30 compile.log >&2; echo "build.sh: the compile failed ($out/compile.log)" >&2; exit 1; }
+	implicit compile.log
 	#the compressed rbf (the de10-nano's msel , 01010 : fpp x32 w/ compression)
 	nice -n 10 "$qbin/quartus_cpf" -c -o bitstream_compression=on output_files/clipper.sof output_files/clipper.rbf \
 		> cpf.log 2>&1 || { tail -10 cpf.log >&2; echo "build.sh: quartus_cpf failed" >&2; exit 1; }
@@ -155,7 +167,7 @@ worst() { awk -v k="$1" '$1 == k { if (w == "" || $4 + 0 < w + 0) w = $4 } END {
 {
 	echo "clk: $clk , seed $seed"
 	echo "overclock: $oc ($vco ; CLK_KHZ0 $khz0 , CLK_KHZ1 $khz1 ; not signed off)"
-	echo "tools: Quartus $(sed -n 's/^Quartus Prime Version : //p' $fs | head -1) , $("$sv2v" --version)"
+	echo "tools: Quartus $(sed -n 's/^Quartus Prime Version : //p' $fs | head -1)"
 	echo "alm: $(v 'Logic utilization (in ALMs)')"
 	echo "registers: $(v 'Total registers')"
 	echo "m10k: $(v 'Total RAM Blocks')"

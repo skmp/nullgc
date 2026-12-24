@@ -4,7 +4,7 @@
 module crl_sdp #(
   parameter int W = 32,
   parameter int D = 1024,
-  localparam int A = $clog2(D)
+  parameter int A = $clog2(D)
 ) (
   input  logic         clk,
   input  logic         we,

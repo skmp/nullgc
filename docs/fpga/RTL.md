@@ -103,8 +103,17 @@ edge.
 - Modules are `crl_<key>_<part>`, files `fpga/rtl/<key>/<module>.sv`, one module a file, the top `crl_<key>`.
   Shared pieces are in `fpga/rtl/common/` (`crl_fifo`, `crl_skid`, `crl_sdp`); a module branch adds files only
   in its own directory.
-- Types shared inside a module go into `fpga/rtl/<key>/crl_<key>_pkg.sv`. Packed structs and packages are fine
-  (sv2v and Verilator take them); interfaces are not used.
+- Types shared inside a module go into `fpga/rtl/<key>/crl_<key>_pkg.sv`. Packed structs and packages are fine;
+  interfaces are not used.
+- Quartus Lite reads the RTL as it is (`fpga/board/de10nano/build.sh --check`: under a minute), the same files
+  Verilator simulates. It wants: `parameter` for the derived ones in a `#( )` list (no `localparam` there), module
+  level `for` / `if` inside `generate`, the genvars declared before (`gv_*`), a signal declared above its first use
+  (in a port list it is a 1 bit wire otherwise: the build stops on that warning), struct patterns by position (a
+  field name that is a signal too is taken for an index), elaboration `$error`s under `ifndef SYNTHESIS`.
+- A truncated difference gets a wire of its own width, no cast in a cast: until r3-pre28 the bitstreams came from
+  sv2v's output, which dropped the inner cast of `7'(6'(a - b))` in crl_cp_iss: every bench passed, the board hung.
+  It also packed crl_tex_addr_ind's signed arrays and multiplied part selects of them, which are unsigned: negative
+  indirect offsets and matrix entries went wrong on the board only.
 - Lanes and depths are parameters with the r0 defaults (`PX`, `DIV`, `PIPES`, `LANES`, ...).
 - Style: as `crl_tpe.sv` and `crl_pe.sv`: terse, lowercase, a header comment that says what the module is, which
   model function it matches, its latency and what it derives from.
@@ -1983,7 +1992,7 @@ Results in `fpga/synth/results/fit.txt`, `fit_stub.txt` (the ledger does not rea
 
     fpga/synth/quartus.sh [--board] [--save] [--report] [-o dir]
 
-Quartus Prime 25.1 Lite (it has the 5CSEBA6U23I7) on this host: sv2v's netlist of crl_core (or crl_board around
+Quartus Prime 25.1 Lite (it has the 5CSEBA6U23I7) on this host: crl_core (or crl_board around
 it, `--board`: `SYNTH_1CLK` 1, `CORE_STUB` 0), every port but `clk` a virtual pin (the real top has the board's
 pins and the HPS atoms, not these), `clk` 10 ns, `quartus_sh --flow compile`. The result (`results/quartus_core.txt`,
 `quartus_board.txt`; the ledger does not read them): the fit's ALMs needed, registers, M10K, DSP blocks, the worst
@@ -2037,7 +2046,7 @@ make and on local retail vectors, 0 mismatches; a few pipeline stages move the c
   the z sums , compares and the quad word ~450 ; the half wait 140 ; the output word 290 ; the register file's write
   registers 112 ; the contexts 164 , the slots 150) and the operand selects (7 way AND-OR of 11 bits , 32 a lane ,
   and the bypass). Less of it means fewer stages or lanes, not a mapping fix.
-- **Indexes in DSP blocks.** sv2v writes a packed array's variable index as a part select at index x width; for a
+- **Indexes in DSP blocks.** sv2v (in front of Quartus then) wrote a packed array's variable index as a part select at index x width; for a
   width not a power of 2 Quartus made the product in a DSP block (9x9, ~3 ns) on the path: 10 of the 30 DSP blocks.
   cp_st's slot arrays, cp_mm's requests and tex_l1 fill's keys are unpacked, tex_addr's pixel coordinates and the
   TEV's fog z a case: 20 DSP blocks, all real products.

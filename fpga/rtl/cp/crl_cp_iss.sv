@@ -11,7 +11,7 @@
 module crl_cp_iss #(
   parameter int SETUP_SLOTS = 64,
   parameter int TYW         = 5,
-  localparam int LS         = $clog2(SETUP_SLOTS)
+  parameter int LS         = $clog2(SETUP_SLOTS)
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -57,6 +57,10 @@ module crl_cp_iss #(
   logic        near;       // the refs not done : few enough for dn's compares (crl_cp_st's lst)
   logic        sb_r, pe_r, bo_r;
   logic [5:0]  sb_q, pe_q;
+  // the steps mod SETUP_SLOTS , wires of their own : sv2v drops the inner of two nested casts (the subtraction gets the outer's width)
+  logic [LS-1:0] fr_s, dn_s;
+  assign fr_s = sb_q[LS-1:0] - fr_p[LS-1:0];
+  assign dn_s = pe_q[LS-1:0] - dn[LS-1:0];
   assign fr   = !pf_v || pf_rdy;
   assign go_r = go && h_v && !eot_p && !d_p && ic != wr_cnt && !loading[h[23:22]] && ld_cnt > {1'b0, h[11:3]} && fr && near;
   assign go_f = go && (h_v ? !near : (sd_req && sr_go || dr_req)) && !fl_s && !eot_p && !d_p && !pf_v && gc == 0 && bo_r;
@@ -123,9 +127,9 @@ module crl_cp_iss #(
       end
       if (!sd_req && !dr_req && near || go_r) fl_s <= 1'b0;
       // every issued slot is free when the front is idle w/ nothing in the output register
-      if (sb_r) fr_p <= fr_p + 7'(LS'(sb_q[LS-1:0] - fr_p[LS-1:0]));
+      if (sb_r) fr_p <= fr_p + 7'(fr_s);
       if (front_idle && !pf_v && gc == 0 && !sb_re && !sb_r) fr_p <= ip[6:0];
-      if (pe_r) dn <= dn + 8'(LS'(pe_q[LS-1:0] - dn[LS-1:0]));
+      if (pe_r) dn <= dn + 8'(dn_s);
       if (pipe_idle && !pf_v && gc == 0 && !pe_v && !pe_r) dn <= ip;
     end
   end

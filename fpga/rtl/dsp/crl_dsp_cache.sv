@@ -5,8 +5,8 @@
 // 0: all), wi: the one at a that the accelerator writes; both are taken (rdy) between two lines' reads.
 module crl_dsp_cache #(
   parameter  int SETS = 16,
-  localparam int L = $clog2(SETS),
-  localparam int T = 18 - L
+  parameter int L = $clog2(SETS),
+  parameter int T = 18 - L
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -53,12 +53,15 @@ module crl_dsp_cache #(
   assign ra  = go ? la[L-1:0] : f[L-1:0];
   assign cmp = lk ? la[17:L] : f[17:L];
   assign tv  = s == F_GET;
-  for (genvar i = 0; i < 2; i++) begin : g_w
+  genvar gv_i;
+  generate
+  for (gv_i = 0; gv_i < 2; gv_i++) begin : g_w
     logic [T:0] t;
-    crl_dsp_ram #(.W(T + 1), .D(SETS)) u_t (.clk, .we(tw[i]), .wa(f[L-1:0]), .wd({tv, f[17:L]}), .re(1'b1), .ra, .rd(t));
-    assign h[i]  = t == {1'b1, cmp};
-    assign tw[i] = s == F_CLR || (s == F_IVC && h[i]) || ((s == F_OUT || last) && way == 1'(i));
+    crl_dsp_ram #(.W(T + 1), .D(SETS)) u_t (.clk, .we(tw[gv_i]), .wa(f[L-1:0]), .wd({tv, f[17:L]}), .re(1'b1), .ra, .rd(t));
+    assign h[gv_i]  = t == {1'b1, cmp};
+    assign tw[gv_i] = s == F_CLR || (s == F_IVC && h[gv_i]) || ((s == F_OUT || last) && way == 1'(gv_i));
   end
+  endgenerate
   assign hit  = lk && h != 2'b00;
   assign miss = lk && h == 2'b00;
   crl_dsp_ram #(.W(64), .D(SETS * 16)) u_d (.clk, .we(s == F_GET && rv), .wa({f[L-1:0], way, bt}), .wd(rq), .re(hit),
