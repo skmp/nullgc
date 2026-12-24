@@ -211,6 +211,8 @@ struct cs_al
 };
 static cs_al al;
 
+//add : the plan's , its bytes count . else only for bytes the plan saw : a pointer that comes back from a stack slot as the
+//live in it is (the store's value stands for the load) has offsets the guard doesn't look at
 static u8 al_root(const nfn& f, opnd r, u32 k, u32 n, bool add)
 {
 	for (u32 i = 0; i < al.nr; i++)
@@ -224,6 +226,8 @@ static u8 al_root(const nfn& f, opnd r, u32 k, u32 n, bool add)
 			x.lo = d < x.lo ? d : x.lo;
 			x.hi = d + (s32)n > x.hi ? d + (s32)n : x.hi;
 		}
+		else if (d < x.lo || d + (s32)n > x.hi)
+			return 0xFF;
 		return (u8)i;
 	}
 	if (!add || al.nr == CS_ROOTS)

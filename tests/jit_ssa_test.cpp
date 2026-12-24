@@ -1230,6 +1230,15 @@ static u32 rg_guard(u32 iters)
 			set_fpr(i, (f64)(s32)fz_rnd());
 		u32 n = 0, k = 20 + fz_rnd() % 19;
 		w[n++] = 0x3C000000 | 9 << 21 | HI;//lis r9
+		//r10 : r30 through the stack , the others' places are at offsets of it r30 itself never has
+		C()->gpr[1] = T + 0x700;
+		const bool sp = fz_rnd() % 3 == 0;
+		if (sp)
+		{
+			w[n++] = 36u << 26 | 30 << 21 | 1 << 16;
+			w[n++] = 32u << 26 | 10 << 21 | 1 << 16;
+			k += 2;
+		}
 		while (n < k)
 		{
 			static const u32 ld[] = { 32, 48, 48, 48, 48, 32, 48, 50, 40, 34 }, sto[] = { 36, 52, 52, 54, 44, 38 };
@@ -1238,6 +1247,11 @@ static u32 rg_guard(u32 iters)
 			u32 b = st ? (fz_rnd() % 3 ? 9 : 30) : 28 + fz_rnd() % 2;
 			if (b == 9)
 				d = (d + T - (HI << 16)) & 0xFFFF;
+			else if (b == 30 && sp && fz_rnd() % 2)
+			{
+				b = 10;
+				d = (d - 0x200 * (1 + fz_rnd() % 2)) & 0xFFFF;
+			}
 			w[n++] = o << 26 | (o >= 48 ? fz_rnd() % 4 : fz_rnd() % 8) << 21 | b << 16 | d;
 		}
 		w[n++] = I_B_SELF;
@@ -1291,6 +1305,42 @@ static u32 rg_guard(u32 iters)
 	printf("  jit_region guard : %u held , %u failed , %llu ranges , %u mismatches\n", held, failed, (unsigned long long)(cse_st.guards - g0), bad);
 	CHECK(held > iters / 20 && failed > iters / 60);
 	return bad;
+}
+//--jit-alias-guard : a pointer that comes back from a stack slot : its accesses aren't in the range the guard looked at
+static void rg_guard_spill()
+{
+	const u32 T = FZ_WIN + 0x400;
+#define DF(o, d, a, i) ((o) << 26 | (d) << 21 | (a) << 16 | ((i) & 0xFFFF))
+	const u32 w[] = {
+		DF(36u, 30, 1, 0), DF(32u, 10, 1, 0),//stw r30,0(r1) ; lwz r10,0(r1)
+		DF(32u, 3, 28, 0), DF(32u, 4, 28, 4), DF(32u, 5, 28, 8), DF(32u, 6, 28, 12),
+		DF(36u, 7, 30, 0),//stw r7,0(r30)
+		DF(32u, 11, 28, 0), DF(32u, 12, 28, 4), DF(32u, 13, 28, 8), DF(32u, 14, 28, 12),
+		DF(36u, 7, 10, 0x100),//stw r7,100(r10) = 0(r28)
+		DF(32u, 15, 28, 0),//lwz r15,0(r28) : r7
+		I_B_SELF
+	};
+	const u32 n = sizeof(w) / 4;
+	bool was = jit_alias_guard;
+	for (u32 on = 0; on < 2; on++)
+	{
+		fz_prog_state();
+		C()->snext = C()->scyc + 100000;
+		C()->gpr[1] = T + 0x400;
+		C()->gpr[30] = T;
+		C()->gpr[28] = T + 0x100;
+		C()->gpr[7] = 0x12345678;
+		put_code(PC0, w, n);
+		hint_clear();
+		rt_flush();
+		jit_alias_guard = on;
+		u64 g = cse_st.guards;
+		CHECK(jit_compile(kJitA32Rgn, PC0, RF_RAN, err, sizeof(err)));
+		u32 ek = 0, why = rt_step(&ek);
+		printf("  guard_spill : on %u , guards %u , why %u ek %u , r15 %08X (want 12345678)\n", on, (u32)(cse_st.guards - g), why, ek, C()->gpr[15]);
+		CHECK(C()->gpr[15] == 0x12345678);
+	}
+	jit_alias_guard = was;
 }
 //a way out to no ram isn't looked at , the region is made
 static void rg_noram()
@@ -1498,6 +1548,7 @@ static int t_jit_region()
 		CHECK((hopi(OP_a32_fppk).hf & HF_SCR) != 0);
 		rg_cse_io();
 		rg_noram();
+		rg_guard_spill();
 		rg_dcst();
 		fails += rg_overlap(2 * it);
 		fails += rg_guard(2 * it);
