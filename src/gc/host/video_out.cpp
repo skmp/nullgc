@@ -8,6 +8,7 @@
 #include "gc/sched.h"
 #include "gc/cpu_if.h"
 #include "gc/jit/idle.h"
+#include "gc/host/time_rec.h"
 #include <stdio.h>
 
 #define VO_BUF_SIZE (VO_MAX_W * 2 * VO_MAX_H)
@@ -143,10 +144,11 @@ static void speed_field(const vo_field* f)
 		return;
 	u64 dc = sched_now() - c0, di = idle_st.cyc - i0;
 	u64 khz = dc * 1000 / dt;
-	printf("speed : %u%% (%u.%u MHz guest) , %u.%u fields/s , %u.%u frames/s , idle skipped %u%%\n",
+	printf("speed : %u%% (%u.%u MHz guest) , %u.%u fields/s , %u.%u frames/s , idle skipped %u%%",
 	       (u32)(dc * 100000 / ((u64)GEKKO_CLOCK / 1000 * dt)), (u32)(khz / 1000), (u32)(khz % 1000 / 100),
 	       (u32)(nf * 1000000ull / dt), (u32)(nf * 10000000ull / dt % 10), (u32)(nfr * 1000000ull / dt),
 	       (u32)(nfr * 10000000ull / dt % 10), dc ? (u32)(di * 100 / dc) : 0u);
+	trec_log(dt);
 	//the cpu thread's waits for the gx thread (room in the fifo , sync) , the gx thread w/ nothing to do , at the hw
 	static gx_act_cnt last;
 	gx_act_cnt a = gx_act_since(&last);
@@ -207,7 +209,8 @@ void vo_post(const vo_field* in)
 		gc_stop_emu();
 	}
 
-	if (vo_pace)
+	//(prefer audio : the clock paces it already)
+	if (vo_pace && !trec_on)
 		vo_do_pace(f.rate_mhz);
 }
 

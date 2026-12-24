@@ -260,6 +260,16 @@ VERTS_OPT = Option("Vertex Code", "GxVerts",
 # (DSP_ROMS), next to the binary or in a game dir
 DSP_OPT = Option("Audio DSP", "Dsp",
                  [("hle", "Off (HLE)"), ("fpga", "FPGA (needs ROMs)")], "hle")
+# guest time : the cycles that ran, or the wall clock (nullGC --time-rec ; as
+# DreamSTer's)
+TIMEREC_OPT = Option("Time Reconciliation", "TimeRec",
+                     [("video", "Prefer Video"), ("audio", "Prefer Audio")],
+                     "video")
+# prefer video : a frame's first interrupt no earlier than this rate has it
+# (nullGC --fps-target)
+FPS_OPT = Option("FPS Target", "FpsTarget",
+                 [("auto", "Auto"), ("60", "60 FPS"), ("50", "50 FPS"),
+                  ("30", "30 FPS"), ("25", "25 FPS")], "auto")
 # no faster than the console, or as fast as it goes (nullGC --throttle)
 LIMIT_OPT = Option("Speed Limit", "SpeedLimit",
                    [("on", "100%"), ("off", "Off")], "on")
@@ -271,7 +281,7 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                GXS_OPT, FIQ_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, STATS_OPT, VERTS_OPT, DSP_OPT,
-               LIMIT_OPT]
+               TIMEREC_OPT, FPS_OPT, LIMIT_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1951,6 +1961,11 @@ def input_mapper(scr, cfg):
             device_screen(scr, row[1], cfg, devices)
 
 
+def fps_target_enabled(cfg):
+    """Prefer Audio has no use for it: the wall clock says when."""
+    return TIMEREC_OPT.current(cfg) == "video"
+
+
 def configure_screen(scr, cfg, subtitle, launch=False):
     """Options on the global or a game view; with launch=True a Launch row
     on top: True to launch."""
@@ -1969,13 +1984,15 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", GRAM_OPT),
              ("opt", CLIPPER_CLOCK_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
-             ("opt", LIMIT_OPT),
+             ("opt", TIMEREC_OPT), ("opt", FPS_OPT), ("opt", LIMIT_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
     def enabled(row):
         if row[0] == "inputmap" and game_scope:
             return input_mapping_per_game(cfg)
+        if row[0] == "opt" and row[1] is FPS_OPT:
+            return fps_target_enabled(cfg)
         return True
 
     def render(row, y, selected):
@@ -1995,7 +2012,8 @@ def configure_screen(scr, cfg, subtitle, launch=False):
                                  else "Use Global"), selected)
         else:
             draw_row(scr, y, "%-24s" % row[1].label,
-                     "< %s >" % option_display(cfg, row[1]), selected)
+                     "< %s >" % option_display(cfg, row[1]), selected,
+                     enabled(row))
 
     while True:
         ch, state["sel"], idx = list_screen(scr, subtitle, rows, render,
@@ -2023,7 +2041,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
                                            not input_mapping_per_game(cfg))
                 rebuild_nav()
                 save_cfg(cfg)
-            elif row[0] == "opt":
+            elif row[0] == "opt" and enabled(row):
                 opt = row[1]
                 new = next_option_value(cfg, opt,
                                         -1 if ch == curses.KEY_LEFT else 1)
@@ -2402,6 +2420,9 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd += ["--cycle-checks", CYC_OPT.current(view)]
         cmd += ["--jit-irq-regs", IRQ_OPT.current(view)]
     cmd += ["--disc-speed", DISC_OPT.current(view)]
+    cmd += ["--time-rec", TIMEREC_OPT.current(view)]
+    if fps_target_enabled(view):
+        cmd += ["--fps-target", FPS_OPT.current(view)]
     if GX_OPT.current(view) == "threaded":
         cmd += ["--gx-sync", GXS_OPT.current(view)]
         # (strict and inline are polled always)

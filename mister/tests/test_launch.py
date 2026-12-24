@@ -36,7 +36,9 @@ class CommandLineTests(Sandbox):
             "--smc", "flush", "--jit-regions", "on",
             "--cycle-checks", "reduced",
             "--jit-irq-regs", "drop",
-            "--disc-speed", "16", "--gx-sync", "relaxed",
+            "--disc-speed", "16",
+            "--time-rec", "video", "--fps-target", "auto",
+            "--gx-sync", "relaxed",
             "--fpga-irq", "async",
             "--speed-log", "5",
             "--disc", GAME])
@@ -66,6 +68,30 @@ class CommandLineTests(Sandbox):
         self.assertEqual(L.FIQ_OPT.display(L.game_view(store, GAME)),
                          "Polling")
         self.assertEqual(L.FIQ_OPT.current(g), "async")
+
+    def test_time_rec_and_fps_target(self):
+        def cmd(**o):
+            return L.nullgc_command(self.view(**o), GAME, "75", 1)
+        c = cmd(FPS_OPT="30")
+        self.assertEqual(c[c.index("--time-rec") + 1], "video")
+        self.assertEqual(c[c.index("--fps-target") + 1], "30")
+        # Prefer Audio: no target, the one chosen is kept for later
+        c = cmd(TIMEREC_OPT="audio", FPS_OPT="30")
+        self.assertEqual(c[c.index("--time-rec") + 1], "audio")
+        self.assertNotIn("--fps-target", c)
+        self.assertFalse(L.fps_target_enabled(self.view(TIMEREC_OPT="audio")))
+
+    def test_time_rec_per_game(self):
+        store = L.open_store()
+        g, v = L.global_view(store), L.game_view(store, GAME)
+        L.set_option_value(v, L.TIMEREC_OPT, "audio")
+        L.set_option_value(v, L.FPS_OPT, "25")
+        L.save_cfg(v)
+        v = L.game_view(store, GAME)
+        self.assertEqual(L.TIMEREC_OPT.display(v), "Prefer Audio")
+        self.assertEqual(L.FPS_OPT.display(v), "25 FPS")
+        self.assertEqual(L.TIMEREC_OPT.current(g), "video")
+        self.assertEqual(L.FPS_OPT.current(g), "auto")
 
     def test_smc_and_disc_speed(self):
         cmd = L.nullgc_command(self.view(SMC_OPT="none", DISC_OPT="1"), GAME,

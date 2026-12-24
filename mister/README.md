@@ -46,7 +46,9 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Clipper Clock | Normal / Overclock | `--clipper-clock base` / `oc`: the core's PLL overclock (about 1.4x, not timing closed: a warning to confirm; a relaunch brings the base back) |
 | Vertex Code | Fast / Old | `--gx-verts`: the NEON path for the core's triangles, or the one before it (to compare) |
 | Audio DSP | Off (HLE) / FPGA | `--dsp fpga --dsp-stats`: the core's DSP, with your own ROM images `dsp_rom.bin` (8192 bytes) and `dsp_coef.bin` (4096 bytes), in `/media/fat/nullGC`, `/media/fat/games/GameCube` or the game dir in use (USB, `ContentPath`); needs Guest RAM Window. When one is missing or has another size, or Guest RAM is Mirror, the launch stops with an error that says so |
-| Speed Limit | 100% (default) / Off | `--throttle`: no faster than the console (the sound needs it); Off, or the Null GX Backend: as fast as it goes |
+| Time Reconciliation | Prefer Video (default) / Prefer Audio | `--time-rec video` / `audio`: Prefer Video: the console's clock counts what the CPU ran, a game that is too slow runs in slow motion, its sound with it. Prefer Audio: the console's clock is the real time, the sound keeps its speed and the game drops frames. Safe: Prefer Video |
+| FPS Target | Auto (default) / 60 / 50 / 30 / 25 FPS | `--fps-target`, Prefer Video only: the game hears that a frame is drawn no earlier than this rate allows, so it goes for that vblank instead of an earlier one it often misses (60 / 30 for NTSC, 50 / 25 for PAL). A game tied to its frame rate gets slower. A game that takes no such interrupts (Crash Bandicoot) is not affected. Auto: as soon as the frame is drawn |
+| Speed Limit | 100% (default) / Off | `--throttle`: no faster than the console (the sound needs it; Prefer Audio always does); Off, or the Null GX Backend: as fast as it goes |
 | Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target
@@ -73,10 +75,10 @@ left), except over ssh.
          [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline]
          [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off
          --cycle-checks reduced|full --jit-irq-regs drop|keep]
-         --disc-speed 16|1 [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
+         --disc-speed 16|1 --time-rec video|audio [--fps-target auto|60|50|30|25] [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
          [--dsp fpga --dsp-stats [--dsp-rom <file> --dsp-coef <file>]] --speed-log 5 --disc <image>
 
-   (`--pad-map` only when a device is mapped; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread, `--fpga-irq` with a relaxed one;
+   (`--pad-map` only when a device is mapped; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread, `--fpga-irq` with a relaxed one, `--fps-target` with Prefer Video;
    `--speed-log 5`: a speed line every 5 s, in the log and Last Run) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
    it and it is not loaded (a `mem_wc` of another build, mister-utils', another core's or an older nullGC's, is

@@ -12,6 +12,8 @@ struct gc_config
 	u32 speed_log;//--speed-log S : a speed line every S seconds (video_out) , 0 = off
 	const char* dump_file;
 	bool frame_crc;//--frame-crc : "vi: field N crc 0x........" per presented field
+	bool time_rec_audio;//--time-rec audio : guest time follows the wall clock (host/time_rec.h) , video (default) : the executed cycles
+	u32 fps_target;//--fps-target 60|50|30|25 : the pe's first interrupt after an xfb copy no earlier than that (pe/pe_gate.h) , 0 = auto
 	bool unthrottled;//--unthrottled : no realtime pacing
 	bool throttle;//--throttle : realtime pacing w/o a window too
 

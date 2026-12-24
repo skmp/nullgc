@@ -1,4 +1,5 @@
 #include "pe.h"
+#include "pe_gate.h"
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/sched.h"
@@ -27,7 +28,7 @@ static void pe_irq_update()
 	}
 }
 
-void pe_raise_token()
+void pe_do_token_int()
 {
 	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_TOKEN, __ATOMIC_ACQ_REL);
 	pe_irq_update();
@@ -35,23 +36,51 @@ void pe_raise_token()
 		pe_obs(PE_OBS_TOKEN_INT, __atomic_load_n(&pe.token, __ATOMIC_ACQUIRE) | (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
 }
 
-void pe_set_token(u16 token)
+void pe_do_token(u16 token)
 {
 	__atomic_store_n(&pe.token, token, __ATOMIC_RELEASE);
 	if (pe_obs)
 		pe_obs(PE_OBS_TOKEN, token | (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
 }
 
-void pe_raise_finish()
+void pe_do_finish()
 {
 	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_FINISH, __ATOMIC_ACQ_REL);
 	pe_irq_update();
 }
 
+//the gx is through w/ one : w/ an fps target in its turn (pe_gate.h)
+void pe_raise_token()
+{
+	if (pe_gate_on)
+		pe_gate_put(PEG_TOKEN_INT, 0, pe_gate_seq());
+	else
+		pe_do_token_int();
+}
+
+void pe_set_token(u16 token)
+{
+	if (pe_gate_on)
+		pe_gate_put(PEG_TOKEN, token, pe_gate_seq());
+	else
+		pe_do_token(token);
+}
+
+void pe_raise_finish()
+{
+	if (pe_gate_on)
+		pe_gate_put(PEG_FINISH, 0, pe_gate_seq());
+	else
+		pe_do_finish();
+}
+
 //gx side : counted , the cpu takes it at its next sync point
 void pe_draw_done()
 {
-	__atomic_add_fetch(&pe.fin_req, 1, __ATOMIC_ACQ_REL);
+	if (pe_gate_on)
+		pe_gate_put(PEG_FINISH, 0, pe_gate_seq());
+	else
+		__atomic_add_fetch(&pe.fin_req, 1, __ATOMIC_ACQ_REL);
 	if (pe_obs)
 		pe_obs(PE_OBS_FINISH, (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
 }
@@ -67,6 +96,11 @@ static void pe_finish_ev(u32 param, u32 late)
 
 void pe_sync()
 {
+	if (pe_gate_on)
+	{
+		pe_gate_run();
+		return;
+	}
 	u32 n = __atomic_load_n(&pe.fin_req, __ATOMIC_ACQUIRE);
 	if (n == pe.fin_seen)
 		return;
@@ -162,6 +196,7 @@ void pe_fifo_reset()
 	sched_cancel(pe.fin_ev);
 	pe.fin_ev = 0;
 	pe.fin_seen = __atomic_load_n(&pe.fin_req, __ATOMIC_ACQUIRE);
+	pe_gate_reset(false);
 	__atomic_store_n(&pe.isr, (u16)PE_ISR_FINISH_EN, __ATOMIC_RELEASE);
 	__atomic_store_n(&pe.token, (u16)0, __ATOMIC_RELEASE);
 	pe.r0c = 4;
@@ -180,6 +215,7 @@ void pe_reset()
 {
 	sched_cancel(pe.fin_ev);
 	memset(&pe, 0, sizeof(pe));
+	pe_gate_reset(true);
 	pe.cfg[0] = 0x10;
 	pe.cfg[1] = 0xF038;
 	pe.r0c = 6;

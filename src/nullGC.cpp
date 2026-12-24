@@ -5,6 +5,7 @@
 #include "gc/gc_config.h"
 #include "gc/host/video_out.h"
 #include "gc/host/fpga_irq.h"
+#include "gc/host/time_rec.h"
 #include "gc/mmio.h"
 #include "gc/mem/mem.h"
 #include "gc/bootrom/boot.h"
@@ -73,6 +74,10 @@ static void usage()
 	printf("  --frame-crc         print a crc32 of every presented vi field\n");
 	printf("  --unthrottled       no realtime pacing in the window\n");
 	printf("  --throttle          realtime pacing without a window too\n");
+	printf("  --time-rec m        guest time : video (default , the cycles executed) or audio (follows the real time , however\n");
+	printf("                      slow the host : the sound keeps its speed , frames are dropped ; no window or --throttle pacing)\n");
+	printf("  --fps-target n      --time-rec video : auto (default) or 60 , 50 , 30 , 25 : the first draw done / token interrupt\n");
+	printf("                      of a frame no earlier than that rate has it (neither is for --test , --frame-crc , lockstep , tapes)\n");
 	printf("  --pads N            standard controllers on ports 1..N (default 1)\n");
 	printf("  --input file        scripted pad input (see gc/host/pad_in.h)\n");
 	printf("  --pad-map file      evdev pads , the map (see gc/host/pad_evdev.h) , connects ports 1..the highest it maps\n");
@@ -236,6 +241,8 @@ int main(int argc, char* argv[])
 	s32 fpf = -1;
 	s32 gxs = -1;
 	s32 fiq = -1;
+	bool tr_audio = false, exact_ev = false;
+	u32 fps = 0;
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -255,7 +262,10 @@ int main(int argc, char* argv[])
 		else if (strcmp(a, "--halt-on-invalid") == 0)
 			halt_invalid = true;
 		else if (strcmp(a, "--cpu-exact-events") == 0)
+		{
 			gc_set_exact_events(true);
+			exact_ev = true;
+		}
 		else if (strcmp(a, "--idle-skip") == 0 && more && (strcmp(argv[i + 1], "off") == 0 || strcmp(argv[i + 1], "normal") == 0 || strcmp(argv[i + 1], "aggressive") == 0))
 		{
 			i++;
@@ -311,6 +321,18 @@ int main(int argc, char* argv[])
 			cfg->unthrottled = true;
 		else if (strcmp(a, "--throttle") == 0)
 			cfg->throttle = true;
+		else if (strcmp(a, "--time-rec") == 0 && more && (!strcmp(argv[i + 1], "video") || !strcmp(argv[i + 1], "audio")))
+			tr_audio = !strcmp(argv[++i], "audio");
+		else if (strcmp(a, "--fps-target") == 0 && more && !strcmp(argv[i + 1], "auto"))
+		{
+			fps = 0;
+			i++;
+		}
+		else if (strcmp(a, "--fps-target") == 0 && more && num_arg(argv[i + 1], &n) && (n == 60 || n == 50 || n == 30 || n == 25))
+		{
+			fps = (u32)n;
+			i++;
+		}
 		else if (strcmp(a, "--usbgecko") == 0)
 			cfg->usbgecko = true;
 		else if (strcmp(a, "--ipl-font-off") == 0)
@@ -504,6 +526,10 @@ int main(int argc, char* argv[])
 		cfg->fpga_irq = fpga_irq_mode(cfg, fiq, board, test || jit_lockstep || cfg->frame_crc, &why);
 		if (why)
 			printf("--fpga-irq async : %s ; sync\n", why);
+		bool tape = cfg->clipper_io && !strncmp(cfg->clipper_io, "tape:", 5);
+		trec_mode(cfg, tr_audio, fps, test || jit_lockstep || cfg->frame_crc || exact_ev || tape || cfg->gx_trace || cfg->gx_golden || cfg->gx_profile, &why);
+		if (why)
+			printf("time : %s\n", why);
 	}
 
 	//sw raster threads : the cpus the cpu thread (and the gx consumer) leave , 1 (serial) w/ 1-2 cpus inline ,

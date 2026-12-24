@@ -5,6 +5,7 @@
 
 #define AUD_FIFO 2048
 #define AUD_RATE 48000
+#define AUD_HIGH 1536//32 ms : --time-rec audio stops its clock there
 #define AUD_SPARE 8//never full : a write to a full queue holds the bus
 
 static clipper_io* io;
@@ -61,13 +62,18 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 		aud_line();
 }
 
+static bool aud_full()
+{
+	return (io->rd(CLIPPER_AUDIO_DATA) & 0xFFF) > AUD_HIGH;
+}
+
 void cb_audio_open(clipper_io* i)
 {
 	io = i;
 	pl = pr = 0;
 	pos = cur_rate = 0;
 	n_out = n_drop = n_dry = peak = 0;
-	audio_sink_set(cb_audio_push);
+	audio_sink_set(cb_audio_push, aud_full);
 }
 
 void cb_audio_close()
