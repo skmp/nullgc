@@ -13,6 +13,7 @@
 #include "gc/gc_config.h"
 #include "gc/sched.h"
 #include "gc/gx/gx.h"
+#include "gc/host/fpga_irq.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/clipper/clipper.h"
 #include "gc/gx/clipper/cb_stats.h"
@@ -947,6 +948,10 @@ static void as_idle()
 		CHECK(gx_idle_wait());
 	}
 	PE_IS(PE_ISR_FINISH | 3);
+	//(one that came late : not lost)
+	fpga_irq_raise(FPGA_IRQ_GX);
+	PI_SR();
+	CHECK(!gx_irq_lost);
 	io.iq.l[0].armed = false;
 	io.held = true;
 	gxt_bp(BP_TEX_INVAL, 0);
@@ -956,6 +961,35 @@ static void as_idle()
 	CHECK(!(PI_SR() & FIN));
 	sched_cyc += 486000;
 	CHECK(PI_SR() & FIN);
+	PE_IS(PE_ISR_FINISH | 3);
+	//it never came : polled from then on , a timeslice late
+	plat_sleep_ms(10);
+	PI_SR();
+	CHECK(gx_irq_lost);
+	for (u32 i = 0; i < 3; i++)
+	{
+		io.iq.l[0].armed = false;
+		io.held = true;
+		gxt_bp(BP_TEX_INVAL, 0);
+		gxt_bp(BP_DRAW_DONE, 2);
+		gxt_flush();
+		io.next();
+		sched_cyc += 16384;
+		CHECK(PI_SR() & FIN);
+		PE_IS(PE_ISR_FINISH | 3);
+	}
+	//(once : those came since the guest last idled)
+	CHECK(gx_idle_wait() && !gx_idle_wait());
+	io.held = true;
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	{
+		as_later l(&io, 5);
+		CHECK(gx_idle_wait());
+	}
+	CHECK(gc_ctx()->pi.intsr & FIN);
+	gx_irq_lost = false;
 	as_close();
 }
 

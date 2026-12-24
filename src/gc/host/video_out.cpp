@@ -174,8 +174,9 @@ static void speed_field(const vo_field* f)
 			fl = {};
 			il = 0;
 		}
-		printf("async : %u fences (%u w/ an interrupt) , %u interrupts , cpu waits at idle %u , %.1f ms (%.1f%%)\n", s.n - fl.n,
-		       s.nirq - fl.nirq, i.n - il, s.waits - fl.waits, (s.us - fl.us) * 1e-3, (s.us - fl.us) * 100.0 / dt);
+		printf("async : %u fences (%u w/ an interrupt) , %u interrupts , cpu waits at idle %u , %.1f ms (%.1f%%)%s\n", s.n - fl.n,
+		       s.nirq - fl.nirq, i.n - il, s.waits - fl.waits, (s.us - fl.us) * 1e-3, (s.us - fl.us) * 100.0 / dt,
+		       gx_irq_lost ? " , polled" : "");
 		fl = s;
 		il = i.n;
 	}

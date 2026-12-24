@@ -89,6 +89,8 @@ struct gx_fence_stat
 	u64 us;
 };
 extern gx_fence_stat gx_fst;
+//an interrupt didn't come : the fences are polled , for the rest of the run
+extern bool gx_irq_lost;
 //poll + the triangles still batched go to the backend , before efb peek/poke and in tests
 void gx_sync();
 //pi fifo reset (PI 0x18 bit 0) : the consumer drops a draw waiting for vertices

@@ -96,6 +96,9 @@ static bool warn_ring, warn_ovf, warn_rptr;
 #define FQ_LOOK 16384
 //an interrupt that never came
 #define FQ_SAFE 486000//1 ms
+//a fence was seen retired and its interrupt isn't there that long after (the host's time) : they don't come , said once ,
+//FENCE_DONE is looked at every FQ_LOOK cycles from then on , till the end of the run
+#define FQ_MISS_US 5000
 struct fq_ent
 {
 	u32 v;
@@ -118,6 +121,8 @@ static plat_mutex* fq_mx;
 //the cpu thread's : the last look , fq.acts when the idle guest last looked again
 static u64 fq_at;
 static u32 fq_idle;
+static u64 fq_miss;//when the cpu thread saw a fence whose interrupt is still to come , 0 : none
+bool gx_irq_lost;
 gx_fence_stat gx_fst;
 
 //inline mode has no other thread on these (sh is the cpu thread's alone) : plain accesses , no barriers (a dmb each on
@@ -171,9 +176,11 @@ static INLINE bool fq_empty()
 	return __atomic_load_n(&fq.w, __ATOMIC_RELAXED) == __atomic_load_n(&fq.r, __ATOMIC_RELAXED);
 }
 
-//locked : the entries whose fence d says has retired
-static void fq_pop(u32 d)
+//locked : the entries whose fence d says has retired . true : one w/ an interrupt , not through at the look before
+static bool fq_pop(u32 d)
 {
+	u32 o = fq.seen;
+	bool irq = false;
 	st(&fq.seen, d);
 	while (fq.r != fq.w)
 	{
@@ -190,6 +197,7 @@ static void fq_pop(u32 d)
 		if (e->act != GXF_NONE)
 			st(&fq.acts, fq.acts + 1);
 		st(&fq.nirq, fq.nirq - e->irq);
+		irq |= e->irq && (s32)(e->v - o) > 0;
 		if (fq.r + 1 != fq.w)
 		{
 			const fq_ent* n = &fq.e[(fq.r + 1) % FQ_N];
@@ -198,6 +206,7 @@ static void fq_pop(u32 d)
 		}
 		st(&fq.r, fq.r + 1);
 	}
+	return irq;
 }
 
 //gx thread , or the cpu's w/ the gx idle
@@ -236,13 +245,30 @@ bool gx_fence(u32 act, u32 tok)
 	return true;
 }
 
+//an interrupt will tell of the oldest one
+static INLINE bool fq_irq_first()
+{
+	return ld(&fq.first_irq) && !gx_irq_lost;
+}
+
 //cpu thread : what has retired goes to the pe . cheap w/ nothing in the queue or nothing new , never waits for the gx thread
 //or the fpga . the order (fpga_irq.h) : the flag down , FENCE_DONE read , then act
 static void fq_take(bool look)
 {
+	if (fq_miss)
+	{
+		if (fpga_irq_pending(FPGA_IRQ_GX))
+			fq_miss = 0;
+		else if (plat_time_us() - fq_miss > FQ_MISS_US)
+		{
+			fq_miss = 0;
+			gx_irq_lost = true;
+			printf("gx: a fence has retired and its interrupt didn't come : polled from here on (slower)\n");
+		}
+	}
 	if (fq_empty())
 		return;
-	if (!look && !fpga_irq_pending(FPGA_IRQ_GX) && (s32)(ld(&fq.seen) - ld(&fq.first)) < 0 && sched_now() - fq_at < (ld(&fq.first_irq) ? FQ_SAFE : FQ_LOOK))
+	if (!look && !fpga_irq_pending(FPGA_IRQ_GX) && (s32)(ld(&fq.seen) - ld(&fq.first)) < 0 && sched_now() - fq_at < (fq_irq_first() ? FQ_SAFE : FQ_LOOK))
 		return;
 	fq_at = sched_now();
 	bool irq = fpga_irq_take(FPGA_IRQ_GX);
@@ -251,9 +277,14 @@ static void fq_take(bool look)
 	//(the gx thread may have looked later)
 	if ((s32)(d - o) < 0)
 		d = o;
-	fq_pop(d);
+	bool ret = fq_pop(d);
 	bool none = irq && d == o && r == fq.r;
 	plat_mutex_unlock(fq_mx);
+	//it retired after the flag was taken (else the last look had seen it) : its interrupt is still to come
+	if (irq)
+		fq_miss = 0;
+	if (ret && !irq && !gx_irq_lost && !fq_miss)
+		fq_miss = plat_time_us();
 	//an interrupt for nothing : an error's ?
 	if (none)
 		gx_be->fence_watch();
@@ -1097,7 +1128,7 @@ bool gx_idle_wait()
 			if (!spin_us || !(i & 255))
 				plat_thread_yield();
 		}
-		else if (!fpga_irq_wait(lines, ld(&fq.first_irq) ? 1000000 : 50000))
+		else if (!fpga_irq_wait(lines, fq_irq_first() ? 1000000 : 50000))
 		{
 			look = true;
 			gx_be->fence_watch();
@@ -1242,6 +1273,7 @@ void gx_reset()
 	memset(&fq, 0, sizeof(fq));
 	fq_at = 0;
 	fq_idle = 0;
+	fq_miss = 0;
 	gx_fst = {};
 	if (gx_async())
 		fq.seen = gx_be->fence_done();

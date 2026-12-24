@@ -675,12 +675,20 @@ static void new_epoch()
 }
 
 //errors : the window's bytes not what the shadow says any more , owned lines lost
+//the fences so far count as retired , no interrupt says so : the flag as if
+static void fences_lost()
+{
+	u32 l = crl_enc_fence_last();
+	if (__atomic_exchange_n(&f_lost, l, __ATOMIC_ACQ_REL) != l)
+		fpga_irq_raise(FPGA_IRQ_GX);
+}
+
 static void lost()
 {
 	memset(sent, 0, RAM_SIZE / 256);
 	ow_n = 0;
 	new_epoch();
-	__atomic_store_n(&f_lost, crl_enc_fence_last(), __ATOMIC_RELEASE);
+	fences_lost();
 }
 
 static bool owned(u32 pa)
@@ -1305,7 +1313,7 @@ static void cb_sync()
 static void fence_off()
 {
 	if (io->off())
-		__atomic_store_n(&f_lost, crl_enc_fence_last(), __ATOMIC_RELEASE);
+		fences_lost();
 }
 
 static u32 cb_fence(bool irq)
