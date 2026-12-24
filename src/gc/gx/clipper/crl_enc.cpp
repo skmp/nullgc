@@ -40,11 +40,6 @@ static void w_need(e_words* a, u32 n)
 	a->w = m;
 	a->cap = c;
 }
-static INLINE void w_put(e_words* a, u32 v)
-{
-	w_need(a, 1);
-	a->w[a->n++] = v;
-}
 
 //the open segment
 static e_words s_prim, s_state;
