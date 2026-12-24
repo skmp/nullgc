@@ -8,6 +8,7 @@
 #include "gc/gx/gx.h"
 #include "gc/cp/cp.h"
 #include "gc/pe/pe.h"
+#include "gc/dsp/dsp.h"
 
 #define pi (gc_ctx()->pi)
 
@@ -61,6 +62,7 @@ static u32 pi_r32(u32 off)
 	{
 	case PI_INTSR:
 		//gx raises (finish , token , cp) are seen at the same time in both gx modes
+		dsp_irq_poll();
 		gx_poll();
 		return __atomic_load_n(&pi.intsr, __ATOMIC_ACQUIRE) | (__atomic_load_n(&pi.rsw_pressed, __ATOMIC_ACQUIRE) ? 0 : PI_RSWST);
 	case PI_INTMR:
