@@ -230,6 +230,12 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	set_tests_properties(ovh_decode PROPERTIES LABELS smoke)
 endif()
 
+#a number option w/ no number (or out of range) prints the usage , a good one gets to the (missing) dol
+if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING)
+	add_test(NAME cli_numbers COMMAND sh -c "for o in '--disc-speed abc' '--disc-speed 0' '--disc-speed 1001' '--speed-log abc' '--speed-log 5x' ; do \"$0\" $o /nonexistent.dol | grep -q '^usage' || { echo \"$o : taken\" ; exit 1 ; } ; done ; ! \"$0\" --disc-speed 16 --speed-log 5 /nonexistent.dol | grep -q '^usage'" $<TARGET_FILE:nullGC_headless>)
+	set_tests_properties(cli_numbers PROPERTIES LABELS smoke)
+endif()
+
 #hw-tests DOLs , built from source or the prebuilt ones in the hw-tests/bins submodule
 if(NGC_HW_TESTS)
 	add_subdirectory(hw-tests)
