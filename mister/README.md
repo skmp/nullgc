@@ -102,7 +102,8 @@ Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`,
 ~/toolchains or /opt) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given
 (default `/tmp/ngc-board-$USER/output_files/clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus)
 and writes `nullGC-r<release>.zip` to `DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the
-inputs only. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
+inputs only. `mister/CHANGELOG.md` has to start with the release's own section (`## r<release>`: what changed since the
+last one), else make-dist stops. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
 launcher in the zip says `r<release> <commit>` under its title. Both binaries link glibc dynamically (the MiSTer
 image's: Main_MiSTer is built with the same toolchain and links it dynamically) and the gcc runtime statically;
 make-dist checks the loader (`/lib/ld-linux-armhf.so.3`) and that only glibc's libraries are needed. `SOURCE.txt`
@@ -111,7 +112,7 @@ has nullGC's repository and commit and the toolchain. NOTICE's font licenses shi
     Scripts/nullGC.sh
     nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
     nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
-    nullGC/SOURCE.txt  [nullGC/mem_wc.ko]
+    nullGC/SOURCE.txt  nullGC/CHANGELOG.md  [nullGC/mem_wc.ko]
 
 ## Tests
 
