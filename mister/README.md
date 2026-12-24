@@ -44,7 +44,8 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Guest RAM | Window / Mirror | Window (default): guest RAM in the core's DDR3 through `mem_wc.ko`'s two views, nothing copied (nullGC mirrors and says why in the log when the module can't); Mirror: `--clipper-mem mirror`, the uploads / read backs (DE10.md 3.1) |
 | Clipper Clock | Normal / Overclock | `--clipper-clock base` / `oc`: the core's PLL overclock (about 1.4x, not timing closed: a warning to confirm; a relaunch brings the base back) |
 | Vertex Code | Fast / Old | `--gx-verts`: the NEON path for the core's triangles, or the one before it (to compare) |
-| Audio DSP | Off (HLE) / FPGA | `--dsp fpga --dsp-stats`: the core's DSP, with your own ROM images `nullGC/dsp_rom.bin` (8192 bytes) and `nullGC/dsp_coef.bin` (4096 bytes); needs Guest RAM Window. Without them HLE stays (Last Run says why). **There is no sound from the board yet with either**: FPGA is a test of the DSP, its result is the counters in the log |
+| Audio DSP | Off (HLE) / FPGA | `--dsp fpga --dsp-stats`: the core's DSP, with your own ROM images `dsp_rom.bin` (8192 bytes) and `dsp_coef.bin` (4096 bytes), in `/media/fat/nullGC`, `/media/fat/games/GameCube` or the game dir in use (USB, `ContentPath`); needs Guest RAM Window. When one is missing or has another size, or Guest RAM is Mirror, the launch stops with an error that says so |
+| Speed Limit | 100% (default) / Off | `--throttle`: no faster than the console (the sound needs it); Off, or the Null GX Backend: as fast as it goes |
 | Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target
@@ -113,7 +114,8 @@ Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`,
 ~/toolchains or /opt) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given
 (default `/tmp/ngc-board-$USER/output_files/clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus)
 and writes `nullGC-r<release>.zip` to `DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the
-inputs only. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
+inputs only. `mister/CHANGELOG.md` has to start with the release's own section (`## r<release>`: what changed since the
+last one), else make-dist stops. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
 launcher in the zip says `r<release> <commit>` under its title. Both binaries link glibc dynamically (the MiSTer
 image's: Main_MiSTer is built with the same toolchain and links it dynamically) and the gcc runtime statically;
 make-dist checks the loader (`/lib/ld-linux-armhf.so.3`) and that only glibc's libraries are needed. `SOURCE.txt`
@@ -122,7 +124,7 @@ has nullGC's repository and commit and the toolchain. NOTICE's font licenses shi
     Scripts/nullGC.sh
     nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
     nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
-    nullGC/SOURCE.txt  [nullGC/mem_wc.ko]
+    nullGC/SOURCE.txt  nullGC/CHANGELOG.md  [nullGC/mem_wc.ko]
 
 ## Tests
 

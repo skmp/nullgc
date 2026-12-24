@@ -94,8 +94,8 @@ def clipper_mhz_path():
     return nullgc_path("clipper.mhz")
 
 
-def dsp_roms():
-    return nullgc_path("dsp_rom.bin"), nullgc_path("dsp_coef.bin")
+# the audio dsp's rom images, the user's own dumps: name, bytes
+DSP_ROMS = (("dsp_rom.bin", 8192), ("dsp_coef.bin", 4096))
 
 
 def clipper_load():
@@ -253,11 +253,12 @@ CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
 VERTS_OPT = Option("Vertex Code", "GxVerts",
                    [("fast", "Fast"), ("old", "Old")], "fast")
 # the core's audio dsp : it runs with rom images of the user's own
-# (dsp_rom.bin 8192 bytes, dsp_coef.bin 4096 bytes, next to the binary)
-# no sound out of the board yet: nothing feeds the core's AUDIO_DATA, only the
-# counters in the log are the result
+# (DSP_ROMS), next to the binary or in a game dir
 DSP_OPT = Option("Audio DSP", "Dsp",
-                 [("hle", "Off (HLE)"), ("fpga", "FPGA (ROMs, no sound)")], "hle")
+                 [("hle", "Off (HLE)"), ("fpga", "FPGA (needs ROMs)")], "hle")
+# no faster than the console, or as fast as it goes (nullGC --throttle)
+LIMIT_OPT = Option("Speed Limit", "SpeedLimit",
+                   [("on", "100%"), ("off", "Off")], "on")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
 ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
@@ -265,7 +266,8 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
-               CLIPPER_CLOCK_OPT, STATS_OPT, VERTS_OPT, DSP_OPT]
+               CLIPPER_CLOCK_OPT, STATS_OPT, VERTS_OPT, DSP_OPT,
+               LIMIT_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -574,6 +576,55 @@ def resolve_game_dirs(cfg, system_dir=None, usb_glob=None):
     if external:
         return [external]
     return [os.path.normpath(system_dir or SYSTEM_DIR)]
+
+
+def dsp_rom_dirs(cfg):
+    """Where the dsp's rom images are looked for: next to nullGC, the
+    microSD's games/GameCube, then the game dirs in use."""
+    dirs = []
+    for d in [NULLGC_DIR, os.path.normpath(SYSTEM_DIR)] + \
+            resolve_game_dirs(cfg):
+        if d not in dirs:
+            dirs.append(d)
+    return dirs
+
+
+def find_dsp_roms(cfg):
+    """(the images' paths, what is wrong): a path is None when there is no
+    file of that name and size; a file of another size is passed over."""
+    paths, problems = [], []
+    for name, size in DSP_ROMS:
+        path, bad = None, None
+        for d in dsp_rom_dirs(cfg):
+            p = os.path.join(d, name)
+            try:
+                n = os.path.getsize(p) if os.path.isfile(p) else None
+            except OSError:
+                n = None
+            if n == size:
+                path = p
+                break
+            if n is not None and bad is None:
+                bad = "%s has %d bytes, not %d" % (p, n, size)
+        paths.append(path)
+        if path is None:
+            problems.append(bad or "missing: %s (%d bytes)" % (name, size))
+    return paths, problems
+
+
+def dsp_error(view):
+    """Audio DSP is FPGA and can't run: the error's lines, else []."""
+    if GXB_OPT.current(view) != "fpga" or DSP_OPT.current(view) != "fpga":
+        return []
+    problems = find_dsp_roms(view)[1]
+    if problems:
+        problems += ["", "Looked in:"] + dsp_rom_dirs(view)
+    if GRAM_OPT.current(view) != "window":
+        problems.append("it needs Guest RAM: Window")
+    if not problems:
+        return []
+    return ["ERROR: Audio DSP is set to FPGA, but"] + problems + \
+        ["", "Fix this or set Audio DSP to Off (HLE)"]
 
 
 def should_wait_for_external(cfg, game_dirs, games, system_dir=None):
@@ -1913,6 +1964,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", GRAM_OPT),
              ("opt", CLIPPER_CLOCK_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
+             ("opt", LIMIT_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -2062,6 +2114,10 @@ def ui_loop(scr):
         if configure_screen(scr, view, res[1], launch=True):
             if not over_ssh() and not exit_mapped(view):
                 error_screen(scr, NO_EXIT_ERROR)
+                continue
+            err = dsp_error(view)
+            if err:
+                error_screen(scr, err)
                 continue
             return store, res[2]
 
@@ -2317,12 +2373,14 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         if STATS_OPT.current(view) == "on":
             cmd.append("--stats-band")
         cmd += ["--gx-verts", VERTS_OPT.current(view)]
+        if LIMIT_OPT.current(view) == "on":
+            cmd.append("--throttle")
         if DSP_OPT.current(view) == "fpga":
-            # without the images nullGC says so and stays with hle
+            # (launch() doesn't come here without the images: dsp_error)
+            rom, coef = find_dsp_roms(view)[0]
             cmd += ["--dsp", "fpga", "--dsp-stats"]
-            if all(os.path.isfile(p) for p in dsp_roms()):
-                cmd += ["--dsp-rom", dsp_roms()[0],
-                        "--dsp-coef", dsp_roms()[1]]
+            if rom and coef:
+                cmd += ["--dsp-rom", rom, "--dsp-coef", coef]
     if pad_map:
         cmd += ["--pad-map", pads_cfg_path()]
     cmd += ["--pads", str(pads), "--sram", sram_path()]
@@ -2492,6 +2550,9 @@ def launch(store, game):
         except OSError:
             pass
     view = game_view(store, game)
+    err = dsp_error(view)
+    if err:
+        return launch_failed(1, "\n".join(err))
     PADS.clear()
     load_input_config(view)
     devices = scan_devices()
