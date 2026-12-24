@@ -11,6 +11,16 @@ static clipper_io* io;
 static s16 pl, pr;//the input frame before
 static u32 pos;//the next output frame's place after it , 16.16
 static u32 cur_rate;
+//a line in the log every 10 s of sound
+#define AUD_LOG (AUD_RATE * 10)
+static u32 n_out, n_drop, n_dry, peak;
+
+static void aud_line()
+{
+	printf("audio : %u ms sent , %u ms dropped (queue full) , ran dry %u times , peak %u%s\n", n_out / (AUD_RATE / 1000),
+	       n_drop / (AUD_RATE / 1000), n_dry, peak, peak ? "" : " (silence)");
+	n_out = n_drop = n_dry = peak = 0;
+}
 
 void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 {
@@ -22,6 +32,7 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 		pos = 0;
 	}
 	u32 lvl = io->rd(CLIPPER_AUDIO_DATA) & 0xFFF;
+	n_dry += !lvl;
 	u32 room = lvl + AUD_SPARE < AUD_FIFO ? AUD_FIFO - AUD_SPARE - lvl : 0;
 	u32 step = (u32)(((u64)rate << 16) / AUD_RATE);
 	for (u32 i = 0; i < frames; i++)
@@ -30,15 +41,24 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 		for (; pos < 0x10000; pos += step)
 		{
 			if (!room)
+			{
+				n_drop++;
 				continue;
+			}
 			room--;
+			n_out++;
 			s32 ol = pl + (s32)(((s64)(l - pl) * pos) >> 16), or_ = pr + (s32)(((s64)(r - pr) * pos) >> 16);
+			u32 a = ol < 0 ? -ol : ol, b = or_ < 0 ? -or_ : or_;
+			peak = a > peak ? a : peak;
+			peak = b > peak ? b : peak;
 			io->wr(CLIPPER_AUDIO_DATA, (u32)(u16)ol | (u32)(u16)or_ << 16);
 		}
 		pos -= 0x10000;
 		pl = (s16)l;
 		pr = (s16)r;
 	}
+	if (n_out + n_drop >= AUD_LOG)
+		aud_line();
 }
 
 void cb_audio_open(clipper_io* i)
@@ -46,6 +66,7 @@ void cb_audio_open(clipper_io* i)
 	io = i;
 	pl = pr = 0;
 	pos = cur_rate = 0;
+	n_out = n_drop = n_dry = peak = 0;
 	audio_sink_set(cb_audio_push);
 }
 
@@ -54,6 +75,8 @@ void cb_audio_close()
 	if (!io)
 		return;
 	audio_sink_set(0);
+	if (n_out + n_drop)
+		aud_line();
 	//an empty queue repeats its last sample : silence
 	if ((io->rd(CLIPPER_AUDIO_DATA) & 0xFFF) < AUD_FIFO - AUD_SPARE)
 		io->wr(CLIPPER_AUDIO_DATA, 0);

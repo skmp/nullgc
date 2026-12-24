@@ -78,6 +78,7 @@ u32 di_decode(u32 cmd0);
 #define DI_ERR_NO_MEDIA 0x023A00//not ready , medium not present
 #define DI_ERR_BAD_CMD 0x052000//illegal request , invalid command
 #define DI_ERR_LBA 0x052100//illegal request , address out of range
+#define DI_ERR_AUDIO 0x052401//invalid audio command
 
 //disc : the nominal gcm size , reads past it fail , reads past the image file (trimmed images) give 0s
 #define DI_DISC_SIZE 0x57058000ull

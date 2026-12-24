@@ -58,6 +58,8 @@ void dsp_write(u32 off, u32 v, u32 sz);
 
 //ai dma output : the ai calls it when its dma sample rate changes , queued samples go out first
 void dsp_aid_flush();
+//the ai dma plays
+bool dsp_aid_runs();
 
 //gc_init / gc_reset (state is zeroed before dsp_reset) / gc_term
 bool dsp_init();
