@@ -290,8 +290,8 @@ static void ar_dma(u32 mm, u32 ar, u32 n, bool to_mram)
 		run(500);
 }
 
-//the ucode in main memory , booted by the rom's mails or as the init code
-static void boot(tb_rng& r, const std::vector<u16>& w, bool rom)
+//the ucode in main memory , booted by the rom's mails or as the init code . early : a mail to it before HALT goes
+static void boot(tb_rng& r, const std::vector<u16>& w, bool rom, u32 early = 0)
 {
 	std::vector<u8> b((w.size() * 2 + 31) & ~31u);
 	for (u32 i = 0; i < w.size(); i++)
@@ -300,6 +300,11 @@ static void boot(tb_rng& r, const std::vector<u16>& w, bool rom)
 	put(r, at, b.data(), (u32)b.size());
 	WriteMem16(DSPR(DSP_CSR), (u16)(m | DSP_CSR_HALT | DSP_CSR_RES | DSP_CSR_DSPINT));
 	run(DSP_RES_CYC);
+	if (early)
+	{
+		WriteMem16(DSPR(DSP_CMB_HI), (u16)(early >> 16));
+		WriteMem16(DSPR(DSP_CMB_LO), (u16)early);
+	}
 	WriteMem16(DSPR(DSP_CSR), (u16)m);
 	if (rom)
 	{
@@ -310,6 +315,12 @@ static void boot(tb_rng& r, const std::vector<u16>& w, bool rom)
 	}
 	mail_from();
 	int_wait((u16)m);
+	if (early)
+	{
+		if (mail_from() != (early | 0x80000000))
+			FAIL("a mail from before HALT went");
+		int_wait((u16)m);
+	}
 }
 
 //256 samples of format f from a in aram on , added to as many words
@@ -351,7 +362,7 @@ static void guest(u32 seed, u32 iters)
 			if (i && r.pct(50))
 				WriteMem32(DSPR(DSP_CMB_HI), 0x00020000 | 0x0A);
 			rom = i ? r.pct(60) : true;
-			boot(r, w, rom);
+			boot(r, w, rom, !rom && r.pct(50) ? 0x00010000 | r.u32n(0x10000) : 0);
 		}
 		u16 csr = rom ? DSP_CSR_BOOTROM : 0;
 		u32 k = r.u32n(100), x = r.u32n(0x10000);
@@ -418,6 +429,27 @@ static void guest(u32 seed, u32 iters)
 	}
 }
 
+//the emulator ends w/ the dsp at work , its interrupt comes when nobody looks : the next run's guest doesn't see it (our boot
+//loader raises none)
+static void again(u32 seed)
+{
+	tb_rng r(seed);
+	std::vector<u16> w = as(ucode);
+	boot(r, w, false);
+	WriteMem32(DSPR(DSP_CMB_HI), 0x00010077);
+	ff_io()->wait(5000);
+	dsp_term();
+	dsp_init();
+	gc_reset(0x80003100);
+	WriteMem16(DSPR(DSP_CSR), DSP_CSR_BOOTROM | DSP_CSR_HALT | DSP_CSR_RES);
+	run(DSP_RES_CYC);
+	WriteMem16(DSPR(DSP_CSR), DSP_CSR_BOOTROM);
+	mail_from();
+	run(100000);
+	if (ReadMem16(DSPR(DSP_CSR)) & DSP_CSR_DSPINT)
+		FAIL("an interrupt of the run before");
+}
+
 static ff_cfg cfg;
 static void* open_sim()
 {
@@ -476,6 +508,12 @@ int main(int argc, char** argv)
 		guest(seed, iters);
 		if (!k)
 			ref = lg;
+		else
+		{
+			std::vector<u32> l = lg;
+			again(seed);
+			lg = l;
+		}
 	}
 	size_t i = 0;
 	while (i < ref.size() && i < lg.size() && ref[i] == lg[i])
