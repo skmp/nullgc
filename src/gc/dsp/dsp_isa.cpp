@@ -467,6 +467,13 @@ bool assembler::line(std::string s, u16* out, u32 out_max, u32* pc, u32* top)
 		s32 v;
 		if (!expr(rest, &v))
 			return false;
+		//(the first pass doesn't know all symbols yet)
+		if (v < 0 || (u32)v > out_max)
+		{
+			if (!first)
+				return fail(".org outside the memory");
+			v = 0;
+		}
 		*pc = (u32)v;
 		return true;
 	}
@@ -488,7 +495,7 @@ bool assembler::line(std::string s, u16* out, u32 out_max, u32* pc, u32* top)
 		ch = (char)tolower((u8)ch);
 	if (!op(name, rest, w, &n))
 		return false;
-	if (*pc + n > out_max)
+	if (n > out_max - *pc)
 		return fail("too long");
 	for (u32 i = 0; i < n; i++)
 		out[(*pc)++] = w[i];
