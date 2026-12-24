@@ -567,7 +567,8 @@ static void t_aid()
 	WriteMem16(DSPR(DSP_AID_CTL), 0x8001);
 	run(121500);
 	WriteMem16(DSPR(DSP_AID_CTL), 1);
-	CHECK(cap_n == 16 && cap_rate == 32000);
+	//(3 frames for 2 at the sink)
+	CHECK(cap_n == 24 && cap_rate == 48000);
 	audio_sink_set(0);
 	WriteMem32(0xCC003004, 0);
 }

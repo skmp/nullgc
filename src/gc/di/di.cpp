@@ -240,6 +240,19 @@ static void di_start()
 		err = DI_ERR_BAD_CMD;
 	else if (di_media_op(op) && !di_file)
 		err = DI_ERR_NO_MEDIA;
+	else if (op == DI_OP_AUDIO_STREAM)
+	{
+		u32 sub = di.cmd[0] >> 16 & 0xFF;
+		if (sub > 1)
+			err = DI_ERR_AUDIO;
+		else if (!sub && (di.cmd[1] || di.cmd[2]))
+		{
+			if (!di_file)
+				err = DI_ERR_NO_MEDIA;
+			else if (((u64)di.cmd[1] << 2) + di.cmd[2] > DI_DISC_SIZE)
+				err = DI_ERR_LBA;
+		}
+	}
 	if (err == DI_ERR_NONE && di_media_op(op))
 	{
 		di.op = op;

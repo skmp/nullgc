@@ -2,6 +2,7 @@
 #include "ai.h"
 #include "gc/cpu_if.h"
 #include "gc/di/di.h"
+#include "gc/dsp/dsp.h"
 #include "gc/gc_context.h"
 #include "gc/host/audio_out.h"
 #include "gc/sched.h"
@@ -16,14 +17,22 @@
 static u8 buf[AIS_BUF];
 static u32 buf_ofs, buf_n;
 
-//the ai dma's frames at the stream's rate , ahead of the track's by up to a push of them
+//all of it goes out at 48 khz . a 32 khz input is 3 frames for 2 , on the line between them
+#define OUT_RATE 48000
+struct ais_rs
+{
+	s32 l, r;//the input frame before
+	u32 pos;//the next output frame's place after it , in thirds
+};
+
+//the track's frames (at 48 khz) , AIS_LEAD of them behind : the ai dma's come up to 384 at a time and take as many of
+//these w/ them . w/o a dma the tick sends what is over the lead
 #define MIX_N 4096
-#define MIX_LEAD 512
+#define AIS_LEAD 768
 static s16 mix[MIX_N * 2];
 static u32 mix_r, mix_n;
-static s16 mix_l[2];//the input frame before
-static u32 mix_pos, mix_irate;//the next output frame's place after it , 16.16
-static u32 out_rate;//0 : no track plays
+static ais_rs rs_dma, rs_ais;
+static u32 cur_rate;//the track's , 0 : none plays
 
 void ais_decode(const u8* b, ais_hist* h, s16* lr)
 {
@@ -43,7 +52,7 @@ void ais_decode(const u8* b, ais_hist* h, s16* lr)
 			v += p;
 			s2 = s1;
 			s1 = v;
-			v = (v + 32) >> 6;
+			v >>= 6;
 			lr[i * 2 + c] = (s16)(v < -32768 ? -32768 : v > 32767 ? 32767
 			                                                      : v);
 		}
@@ -64,7 +73,7 @@ static bool next_block(u8* b)
 		ais.pos = 0;
 	}
 	u32 o = ais.start + ais.pos;
-	if (o < buf_ofs || o + AIS_BLOCK > buf_ofs + buf_n)
+	if (o < buf_ofs || (u64)o + AIS_BLOCK > (u64)buf_ofs + buf_n)
 	{
 		buf_ofs = o;
 		buf_n = AIS_BUF;
@@ -81,46 +90,46 @@ static bool next_block(u8* b)
 	return true;
 }
 
-static void mix_put(s16 l, s16 r)
+//-> 48 khz , up to 3 frames for 2 and one
+static u32 resample(ais_rs* s, const s16* lr, u32 n, u32 rate, s16* out)
 {
-	if (mix_n == MIX_N)
-		return;
-	u32 w = (mix_r + mix_n++) % MIX_N;
-	mix[w * 2] = l;
-	mix[w * 2 + 1] = r;
+	if (rate == OUT_RATE)
+	{
+		memcpy(out, lr, n * 4);
+		if (n)
+		{
+			s->l = lr[n * 2 - 2];
+			s->r = lr[n * 2 - 1];
+		}
+		s->pos = 0;
+		return n;
+	}
+	u32 k = 0;
+	for (; n; n--, lr += 2)
+	{
+		for (; s->pos < 3; s->pos += 2, k++)
+		{
+			out[k * 2] = (s16)(s->l + (lr[0] - s->l) * (s32)s->pos / 3);
+			out[k * 2 + 1] = (s16)(s->r + (lr[1] - s->r) * (s32)s->pos / 3);
+		}
+		s->pos -= 3;
+		s->l = lr[0];
+		s->r = lr[1];
+	}
+	return k;
 }
 
-void ais_dma_push(const s16* lr, u32 frames, u32 rate)
+static void mix_put(const s16* lr, u32 n)
 {
-	if (!out_rate)
+	for (; n && mix_n < MIX_N; n--, mix_n++)
 	{
-		audio_sink_push(lr, frames, rate);
-		return;
-	}
-	if (!mix_n)
-	{
-		//the first ones , or after a pause : a lead , so that it doesn't run dry between two pushes
-		for (u32 i = 0; i < MIX_LEAD; i++)
-			mix_put(0, 0);
-		mix_l[0] = mix_l[1] = 0;
-		mix_pos = 0;
-	}
-	if (rate != mix_irate)
-		mix_pos = 0;
-	mix_irate = rate;
-	u32 step = (u32)(((u64)rate << 16) / out_rate);
-	for (u32 i = 0; i < frames; i++, lr += 2)
-	{
-		for (; mix_pos < 0x10000; mix_pos += step)
-			mix_put((s16)(mix_l[0] + (s32)(((s64)(lr[0] - mix_l[0]) * mix_pos) >> 16)),
-			        (s16)(mix_l[1] + (s32)(((s64)(lr[1] - mix_l[1]) * mix_pos) >> 16)));
-		mix_pos -= 0x10000;
-		mix_l[0] = lr[0];
-		mix_l[1] = lr[1];
+		u32 w = (mix_r + mix_n) % MIX_N;
+		mix[w * 2] = lr ? *lr++ : 0;
+		mix[w * 2 + 1] = lr ? *lr++ : 0;
 	}
 }
 
-//adds the dma's frames to n of the track's
+//adds up to n of the track's frames
 static void mix_add(s16* lr, u32 n)
 {
 	for (u32 i = 0; i < n && mix_n; i++, mix_n--, mix_r = (mix_r + 1) % MIX_N)
@@ -132,30 +141,48 @@ static void mix_add(s16* lr, u32 n)
 		}
 }
 
-//no track any more : what is left of the dma's goes out , the next ones go out on their own
-static void mix_end()
+//the track's frames on their own , down to 'keep' of them
+static void mix_send(u32 keep)
 {
-	while (out_rate && mix_n)
+	while (mix_n > keep)
 	{
-		s16 t[AIS_TICK_FRAMES * 2] = {};
-		u32 n = mix_n < AIS_TICK_FRAMES ? mix_n : AIS_TICK_FRAMES;
+		s16 t[256 * 2] = {};
+		u32 n = mix_n - keep < 256 ? mix_n - keep : 256;
 		mix_add(t, n);
-		audio_sink_push(t, n, out_rate);
+		audio_sink_push(t, n, OUT_RATE);
 	}
-	out_rate = 0;
-	mix_n = 0;
+}
+
+void ais_dma_push(const s16* lr, u32 frames, u32 rate)
+{
+	while (frames)
+	{
+		s16 t[(256 * 3 / 2 + 1) * 2];
+		u32 n = frames < 256 ? frames : 256;
+		u32 k = resample(&rs_dma, lr, n, rate, t);
+		mix_add(t, k);
+		audio_sink_push(t, k, OUT_RATE);
+		lr += n * 2;
+		frames -= n;
+	}
+}
+
+void ais_dma_stop()
+{
+	if (!cur_rate)
+		mix_send(0);
 }
 
 static u64 tick_cyc()
 {
 	//(exact at both rates)
-	return (u64)AIS_TICK_FRAMES * GEKKO_CLOCK / out_rate;
+	return (u64)AIS_TICK_FRAMES * GEKKO_CLOCK / cur_rate;
 }
 
 static void ais_tick(u32 param, u32 late)
 {
 	ais.ev = 0;
-	s16 t[AIS_TICK_FRAMES * 2] = {};
+	s16 t[AIS_TICK_FRAMES * 2] = {}, o[(AIS_TICK_FRAMES * 3 / 2 + 1) * 2];
 	bool end = false;
 	for (u32 i = 0; i < AIS_TICK_BLOCKS && !end; i++)
 	{
@@ -173,8 +200,10 @@ static void ais_tick(u32 param, u32 late)
 		for (u32 i = 0; i < AIS_TICK_FRAMES; i++)
 			t[i * 2 + c] = (s16)((t[i * 2 + c] * v) >> 8);
 	}
-	mix_add(t, AIS_TICK_FRAMES);
-	audio_sink_push(t, AIS_TICK_FRAMES, out_rate);
+	u32 k = resample(&rs_ais, t, AIS_TICK_FRAMES, cur_rate, o);
+	mix_put(o, k);
+	if (!dsp_aid_runs())
+		mix_send(AIS_LEAD);
 	if (end)
 		ais_stop();
 	else
@@ -184,14 +213,20 @@ static void ais_tick(u32 param, u32 late)
 void ais_update()
 {
 	u32 r = ais.on && ai_stream_playing() ? ai_stream_rate() : 0;
-	if (r == out_rate)
+	if (r == cur_rate)
 		return;
 	sched_cancel(ais.ev);
 	ais.ev = 0;
-	mix_end();
-	out_rate = r;
+	cur_rate = r;
 	if (r)
+	{
+		rs_ais = {};
+		if (mix_n < AIS_LEAD)
+			mix_put(0, AIS_LEAD - mix_n);
 		ais.ev = sched_in(tick_cyc(), ais_tick, 0);
+	}
+	else if (!dsp_aid_runs())
+		mix_send(0);
 }
 
 void ais_play(u32 start, u32 len)
@@ -229,7 +264,7 @@ u32 ais_status(u32 sub)
 		return ais.on;
 	case 1:
 		//by the 32 kb it reads at a time
-		return ais.on ? ((ais.start + ais.pos) & ~0x7FFFu) >> 2 : 0;
+		return ais.on ? ((ais.start + (ais.pos ? ais.pos - AIS_BLOCK : 0)) & ~0x7FFFu) >> 2 : 0;
 	case 2:
 		return ais.on ? ais.start >> 2 : 0;
 	case 3:
@@ -241,10 +276,12 @@ u32 ais_status(u32 sub)
 void ais_reset()
 {
 	//(the state was zeroed)
-	out_rate = mix_n = mix_pos = mix_irate = buf_n = 0;
+	cur_rate = mix_n = buf_n = 0;
+	rs_dma = rs_ais = {};
 }
 
 void ais_term()
 {
-	mix_end();
+	mix_send(0);
+	cur_rate = 0;
 }

@@ -137,6 +137,26 @@ static u32 di_cmd(u32 c0, u32 c1, u32 c2)
 }
 
 #define TICK (224 * 10125)
+//silence ahead of a track w/o an ai dma
+#define LEAD 768
+
+//all frames of [a , b) are l , r
+static bool flat(size_t a, size_t b, s16 l, s16 r)
+{
+	for (size_t i = a; i < b; i++)
+		if (i * 2 + 1 >= cap.size() || cap[i * 2] != l || cap[i * 2 + 1] != r)
+			return false;
+	return true;
+}
+
+static void dma_flat(s16 l, s16 r)
+{
+	for (u32 i = 0; i < 8; i++)
+	{
+		g_w16(0x4000 + i * 4, (u16)r);
+		g_w16(0x4000 + i * 4 + 2, (u16)l);
+	}
+}
 
 static void t_stream()
 {
@@ -145,11 +165,14 @@ static void t_stream()
 	CHECK(fd >= 0);
 	std::vector<u8> d(0x20000);
 	//A , 16 blocks at 0x8000 : l 4096 , r -8192 . B , 8 at 0x10000 : l 512 (shift 3) , r 0x7000
-	for (u32 i = 0; i < 24; i++)
+	//C , 0x18000 .. 0x20000 : A's blocks
+	for (u32 i = 0; i < 24 + 1024; i++)
 	{
-		u8* b = &d[i < 16 ? 0x8000 + i * 32 : 0x10000 + (i - 16) * 32];
-		b[0] = b[2] = i < 16 ? 0 : 3;
-		memset(b + 4, i < 16 ? 0xE1 : 0x71, 28);
+		bool isb = i >= 16 && i < 24;
+		u8* b = &d[i < 16 ? 0x8000 + i * 32 : isb ? 0x10000 + (i - 16) * 32
+		                                          : 0x18000 + (i - 24) * 32];
+		b[0] = b[2] = isb ? 3 : 0;
+		memset(b + 4, isb ? 0x71 : 0xE1, 28);
 	}
 	CHECK(write(fd, d.data(), d.size()) == (ssize_t)d.size());
 	close(fd);
@@ -170,53 +193,82 @@ static void t_stream()
 	CHECK(cap.empty());
 	WriteMem32(AIR(AI_CR), AI_CR_PSTAT | AI_CR_AISFR);
 	run(TICK);
-	CHECK(cap.size() == 448 && cap_rate == 48000 && cap[0] == 4096 && cap[1] == -8192 && cap[447] == -8192);
 	//the volume , left the low byte
 	WriteMem32(AIR(AI_VR), 0x0040);
 	run(TICK);
-	CHECK(cap.size() == 896 && cap[448] == 1024 && cap[449] == 0);
-	//it loops
+	//it loops ; B follows at A's end , then the end
 	WriteMem32(AIR(AI_VR), 0xFFFF);
 	run(TICK);
-	CHECK(cap.size() == 1344 && cap[896] == 4096);
-	//B follows at A's end , then the end
 	di_cmd(0xE1000000, 0x10000 >> 2, 8 * 32);
 	CHECK(di_cmd(0xE2020000, 0, 0) == 0x8000 >> 2);
 	run(TICK * 2);
-	CHECK(cap[1344] == 4096 && cap[1792] == 512 && cap[1793] == 0x7000);
 	CHECK(di_cmd(0xE2020000, 0, 0) == 0x10000 >> 2);
 	di_cmd(0xE1000000, 0, 0);
 	CHECK(di_cmd(0xE2000000, 0, 0) == 1);
 	run(TICK * 2);
 	CHECK(di_cmd(0xE2000000, 0, 0) == 0);
-	size_t n = cap.size();
+	CHECK(cap_rate == 48000 && flat(0, LEAD, 0, 0));
+	CHECK(flat(LEAD, LEAD + 224, 4096, -8192) && flat(LEAD + 224, LEAD + 448, 1024, 0));
+	CHECK(flat(LEAD + 448, LEAD + 896, 4096, -8192) && flat(LEAD + 896, LEAD + 1120, 512, 0x7000));
+	//(the tick that finds the end is silent) , nothing after
+	CHECK(flat(LEAD + 1120, LEAD + 1344, 0, 0) && cap.size() == (LEAD + 1344) * 2);
 	run(TICK * 4);
-	CHECK(cap.size() == n);
-	//w/ the ai dma (32 khz , l 100 r 200) : both , all of the dma's , then the dma alone
-	for (u32 i = 0; i < 8; i++)
-	{
-		g_w16(0x4000 + i * 4, 200);
-		g_w16(0x4000 + i * 4 + 2, 100);
-	}
-	cap.clear();
-	di_cmd(0xE1000000, 0x8000 >> 2, 16 * 32);
-	WriteMem32(AIR(AI_CR), AI_CR_PSTAT | AI_CR_AISFR | AI_CR_AFR);
+	CHECK(cap.size() == (LEAD + 1344) * 2);
+
+	//w/ the ai dma , both rates of both : its sound has no hole and is as long as the time , over starts and stops
 	WriteMem32(0xCC005030, 0x4000);
+	for (u32 m = 0; m < 4; m++)
+	{
+		u32 cr = (m & 1 ? AI_CR_AISFR : 0) | (m & 2 ? AI_CR_AFR : 0);
+		WriteMem32(AIR(AI_CR), cr);
+		dma_flat(100, 200);
+		cap.clear();
+		WriteMem16(0xCC005036, 0x8001);
+		u64 t = sched_now();
+		run(TICK * 8);
+		for (u32 i = 0; i < 10; i++)
+		{
+			di_cmd(0xE1000000, 0x8000 >> 2, 16 * 32);
+			WriteMem32(AIR(AI_CR), cr | AI_CR_PSTAT);
+			run(TICK * 20);
+			di_cmd(0xE1010000, 0, 0);
+			CHECK(di_cmd(0xE2000000, 0, 0) == 0);
+			run(TICK * 20);
+		}
+		u32 bad = 0, both = 0;
+		//(the first ones are on the way up from 0)
+		for (size_t i = 2; i < cap.size(); i += 2)
+		{
+			bool a = cap[i] == 100 && cap[i + 1] == 200, b = cap[i] >= 100 && cap[i] <= 4196 && cap[i + 1] <= 200;
+			bad += !a && !b;
+			both += cap[i] == 4196 && cap[i + 1] == -7992;
+		}
+		CHECK(!bad);
+		CHECK(both > 10 * 224 * 19 && both < 10 * 224 * 21 * 3 / 2);
+		s64 dt = (s64)((sched_now() - t) / 10125) - (s64)(cap.size() / 2);
+		CHECK(dt >= 0 && dt <= 384);
+		CHECK(cap_rate == 48000);
+		WriteMem16(0xCC005036, 1);
+	}
+	//a long track over a 32 khz dma : no drift , no gap in it
+	WriteMem32(AIR(AI_CR), AI_CR_PSTAT | AI_CR_AISFR | AI_CR_AFR);
 	WriteMem16(0xCC005036, 0x8001);
-	run(TICK * 20);
-	CHECK(cap_rate == 48000 && cap.size() == 20 * 448);
+	di_cmd(0xE1000000, 0x8000 >> 2, 16 * 32);
+	run(TICK * 10);
 	u32 bad = 0;
-	for (size_t i = 16 * 448; i < cap.size(); i += 2)
-		bad += cap[i] != 4096 + 100 || cap[i + 1] != -8192 + 200;
+	for (u32 i = 0; i < 100; i++)
+	{
+		cap.clear();
+		run(TICK * 2000);
+		for (size_t k = 0; k < cap.size(); k += 2)
+			bad += cap[k] != 4196 || cap[k + 1] != -7992;
+	}
 	CHECK(!bad);
-	//stop now
-	di_cmd(0xE1010000, 0, 0);
-	CHECK(di_cmd(0xE2000000, 0, 0) == 0);
-	cap.clear();
-	run(121500 * 32);
-	CHECK(cap_rate == 32000 && cap.size() == 512 && cap[0] == 100 && cap[1] == 200);
 	WriteMem16(0xCC005036, 1);
+	di_cmd(0xE1010000, 0, 0);
+
 	//PSTAT off holds it
+	WriteMem32(AIR(AI_CR), AI_CR_PSTAT | AI_CR_AISFR);
 	di_cmd(0xE1000000, 0x8000 >> 2, 16 * 32);
 	run(TICK);
 	WriteMem32(AIR(AI_CR), AI_CR_AISFR);
@@ -227,8 +279,29 @@ static void t_stream()
 	WriteMem32(0xCC003024, 3);
 	WriteMem32(0xCC003024, 7);
 	CHECK(di_cmd(0xE2000000, 0, 0) == 0);
+
+	//where it is stays inside the track (32 kb , up to the next 32 kb)
+	WriteMem32(AIR(AI_CR), AI_CR_PSTAT | AI_CR_AISFR);
+	di_cmd(0xE1000000, 0x18000 >> 2, 0x8000);
+	bad = 0;
+	for (u32 i = 0; i < 1000; i++)
+	{
+		run(TICK / 4);
+		bad += di_cmd(0xE2010000, 0, 0) != 0x18000 >> 2;
+	}
+	CHECK(!bad);
+	//no such command , past the disc (a queued one too) : errors , the track goes on
+	di_cmd(0xE1020000, 0x8000 >> 2, 16 * 32);
+	CHECK(di_cmd(0xE0000000, 0, 0) == DI_ERR_AUDIO);
+	di_cmd(0xE1000000, 0x3FFFFFFF, 0x40);
+	CHECK(di_cmd(0xE0000000, 0, 0) == DI_ERR_LBA);
+	run(TICK * 200);
+	CHECK(di_cmd(0xE2020000, 0, 0) == 0x18000 >> 2);
 	audio_sink_set(0);
 	di_eject();
+	di_cmd(0xE1000000, 0x8000 >> 2, 16 * 32);
+	CHECK((di_cmd(0xE0000000, 0, 0) & 0xFFFFFF) == DI_ERR_NO_MEDIA);
+	CHECK(di_cmd(0xE2000000, 0, 0) == 0);
 	unlink(path);
 
 	//the predictors : filter 1 , 60 / 64 of the last one . full scale stays in range
@@ -237,7 +310,7 @@ static void t_stream()
 	s16 o[56];
 	b[4] = 0x71;
 	ais_decode(b, h, o);
-	CHECK(o[0] == 4096 && o[2] == 3840 && o[4] == 3600);
+	CHECK(o[0] == 4096 && o[2] == 3840 && o[4] == 3600 && o[12] == 2780);
 	CHECK(o[1] == 28672 && o[3] == 32767);
 	memset(b + 4, 0x77, 28);
 	for (u32 i = 0; i < 4; i++)

@@ -26,7 +26,7 @@ struct ais_state
 	u64 ev;
 };
 
-//the drive's commands : play (the next one while one plays) , stop at the track's end , stop now
+//the drive's commands (the track on the disc , di.cpp checks it) : play (the next one while one plays) , stop at the track's end , stop now
 void ais_play(u32 start, u32 len);
 void ais_stop_at_end();
 void ais_stop();
@@ -35,8 +35,9 @@ u32 ais_status(u32 sub);
 
 //AICR's PSTAT / rate changed
 void ais_update();
-//the ai dma's frames (l , r) : out as they are while no track plays , else mixed w/ it
+//the ai dma's frames (l , r) , out at 48 khz w/ the track's added , and its stop
 void ais_dma_push(const s16* lr, u32 frames, u32 rate);
+void ais_dma_stop();
 
 //a block -> 28 frames (l , r)
 void ais_decode(const u8* b, ais_hist* h, s16* lr);

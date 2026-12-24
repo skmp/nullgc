@@ -181,6 +181,11 @@ void dsp_aid_flush()
 	aid_qn = 0;
 }
 
+bool dsp_aid_runs()
+{
+	return dsp.aid_run != 0;
+}
+
 static u64 aid_block_cyc()
 {
 	//8 frames : 81000 @ 48k , 121500 @ 32k
@@ -204,6 +209,7 @@ static void aid_stop()
 	dsp.aid_ev = 0;
 	dsp.aid_run = 0;
 	dsp_aid_flush();
+	ais_dma_stop();
 }
 
 static void aid_tick(u32 param, u32 late)
