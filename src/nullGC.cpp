@@ -266,14 +266,16 @@ int main(int argc, char* argv[])
 			jit_irq_regs = strcmp(argv[++i], "keep") == 0;
 		else if (strcmp(a, "--jit-alias-guard") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
 			jit_alias_guard = strcmp(argv[++i], "on") == 0;
-		else if (strcmp(a, "--disc-speed") == 0 && more)
+		else if (strcmp(a, "--disc-speed") == 0 && more && num_arg(argv[i + 1], &n) && n >= 1 && n <= 1000)
 		{
-			long n = atol(argv[++i]);
-			gc_cfg.disc_speed = n < 1 ? 1 : n > 1000 ? 1000
-			                                         : (u32)n;
+			gc_cfg.disc_speed = (u32)n;
+			i++;
 		}
-		else if (strcmp(a, "--speed-log") == 0 && more)
-			gc_cfg.speed_log = (u32)atoi(argv[++i]);
+		else if (strcmp(a, "--speed-log") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
+		{
+			gc_cfg.speed_log = (u32)n;
+			i++;
+		}
 		else if (strcmp(a, "--cpu") == 0 && more && (strcmp(argv[i + 1], "interp") == 0 || strcmp(argv[i + 1], "irint") == 0))
 			core = strcmp(argv[++i], "irint") == 0 ? GC_CPU_IRINT : GC_CPU_INTERPRETER;
 		else if ((strcmp(a, "--cpu") == 0 && more && strcmp(argv[i + 1], "jit") == 0) || strcmp(a, "--jit-lockstep") == 0)
