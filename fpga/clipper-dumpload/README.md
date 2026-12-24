@@ -70,7 +70,7 @@ the ctests (`build/fpga/sim/core/core_*.ngv`, `gold_unit.ngv`). Retail vectors s
 | `--loop n` | Run the vector n times, with a SOFT_RESET before each pass |
 | `--mhz f` | The core clock (default the board's CLK_KHZ, BOARD_REV 2; else 75). Pass the clock the bitstream was built for. It turns the wall clock into clocks, for the timeouts and the `clock` in messages |
 | `--max-clk n` | Stop after n (estimated) clocks |
-| `--irq dev` | `/dev/uioN` (`uio_pdrv_genirq` on GIC 73, level high) or `/dev/polly2` (polly2-rtl's `polly2.ko`, SIGUSR1). Default: the line's terms are polled (IRQ_STATUS & IRQ_MASK, CTRL.IRQ_EN) |
+| `--irq dev` | `/dev/uioN` (`uio_pdrv_genirq` on GIC 73, level high), `/dev/mem_wc` (nullGC's `mem_wc.ko`, abi 2: the line masked at each interrupt, SIGUSR1) or `/dev/polly2` (polly2-rtl's `polly2.ko`, SIGUSR1). Default: the line's terms are polled (IRQ_STATUS & IRQ_MASK, CTRL.IRQ_EN) |
 | `--no-vi` | Leave the VI alone. By default each XFB copy is put on the VI (VI_XFB / SIZE / STRIDE / CTRL), so the frames show on HDMI |
 | `--no-frame-wait` | No wait for idle at a frame's end, and so no frame times |
 
@@ -132,7 +132,7 @@ These checks need no vector. They are run first on a new bitstream.
 
 On the board the first line adds `BOARD_REV 1`, and there is one more check (the VI) and the colour-bars line.
 The simulation has no board registers (reads of 0x100 and up return 0, writes are dropped) and polls the interrupt
-line: the VI, BOARD_REV, `--irq` (uio, polly2.ko) and the `/dev/mem` io run only on the board.
+line: the VI, BOARD_REV, `--irq` (uio, mem_wc.ko, polly2.ko) and the `/dev/mem` io run only on the board.
 
 A vector (`gx_golden`'s, in simulation through `core_sim --dumpload`, `-q`):
 

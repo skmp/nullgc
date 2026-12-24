@@ -93,6 +93,7 @@
 
 //f2h_irq[1] , GIC 73 (SPI 41) : crl_core's irq (a level : IRQ_STATUS & IRQ_MASK , CTRL.IRQ_EN)
 #define CLIPPER_GIC_IRQ 73
+//f2h_irq[2] , GIC 74 : the audio dsp's (a level , CLIPPER_DS_INT ; a write of DSP_DMBL takes it back)
 
 //ddr3 (the core's 256 MB at 0x30000000 , memory linux must not use) : what the vectors and the core need
 #define CLIPPER_DDR_BASE 0x30000000u

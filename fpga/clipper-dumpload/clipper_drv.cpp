@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 u64 clipper_ns()
 {
@@ -15,6 +17,90 @@ u64 clipper_ns()
 u64 clipper_io::ns()
 {
 	return clipper_ns();
+}
+
+const mem_wc_irq clipper_irq_def[CLIPPER_IRQ_N] = {
+	{ 1, 0, 0, MEM_WC_IRQ_ST | MEM_WC_IRQ_ACK, CLIPPER_IRQ_STATUS, 3, CLIPPER_IRQ_STATUS, 3 },
+	{ 2, 0, 0, MEM_WC_IRQ_ST | MEM_WC_IRQ_ACK, CLIPPER_DSP_STAT, CLIPPER_DS_INT, CLIPPER_DSP_DMBL, 0 },
+};
+
+bool clipper_irq_sw::on(u32 n, int sig)
+{
+	if (n >= CLIPPER_IRQ_N)
+		return false;
+	if (!l[n].on)
+		l[n].s = {};
+	l[n].sig = sig;
+	l[n].tid = (int)syscall(SYS_gettid);
+	l[n].on = true;
+	return arm(n);
+}
+
+void clipper_irq_sw::off(u32 n)
+{
+	if (n < CLIPPER_IRQ_N)
+		l[n].on = l[n].armed = false;
+}
+
+bool clipper_irq_sw::arm(u32 n)
+{
+	if (n >= CLIPPER_IRQ_N || !l[n].on)
+		return false;
+	l[n].run = 0;
+	l[n].armed = true;
+	return true;
+}
+
+bool clipper_irq_sw::stat(u32 n, mem_wc_irq_stat* s)
+{
+	if (n >= CLIPPER_IRQ_N || !l[n].on)
+		return false;
+	*s = l[n].s;
+	s->line = clipper_irq_def[n].line;
+	s->armed = l[n].armed;
+	return true;
+}
+
+//irq_take in mem_wc.c
+void clipper_irq_sw::run(clipper_io* io)
+{
+	if (in)
+		return;
+	in = true;
+	for (u32 n = 0; n < CLIPPER_IRQ_N; n++)
+	{
+		const mem_wc_irq& d = clipper_irq_def[n];
+		//(one that stays up : on w/ the next call)
+		for (u32 i = 0; i < 8 && l[n].armed && (io->irq_up() >> n & 1); i++)
+		{
+			bool hold = false;
+			if (!(io->rd(d.st) & d.st_mask))
+			{
+				l[n].s.n_none++;
+				hold = ++l[n].run >= MEM_WC_IRQ_RUN;
+			}
+			else
+			{
+				u32 k = 0;
+				l[n].s.n_irq++;
+				io->wr(d.ack, d.ack_val);
+				while (k < 16 && (io->rd(d.st) & d.st_mask))
+					k++;
+				l[n].run = k < 16 ? 0 : l[n].run + 1;
+				hold = l[n].run >= MEM_WC_IRQ_RUN;
+				if (!syscall(SYS_tgkill, getpid(), l[n].tid, l[n].sig))
+					l[n].s.n_sig++;
+				else
+					hold = true;
+			}
+			if (hold)
+			{
+				l[n].armed = false;
+				l[n].s.n_mask++;
+			}
+		}
+	}
+	in = false;
 }
 
 void clipper_drv_init(clipper_drv* d, clipper_io* io, const char* who)

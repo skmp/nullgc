@@ -1,5 +1,6 @@
 //crl_ff's io and memory (ff_io.h)
 #include "ff_io.h"
+#include <mutex>
 #include <sys/mman.h>
 #include "../win_sim.h"
 
@@ -203,29 +204,81 @@ void ff_reset(bool all, u32 n)
 	in_rst = false;
 }
 
-//the ARM's io . guest ram's window as core_io.cpp's : a second buffer (the ddr3's) that isn't coherent w/ the first
+//the ARM's io . guest ram's window as core_io.cpp's : a second buffer (the ddr3's) that isn't coherent w/ the first . one thread
+//at a time ; the interrupts as signals as mem_wc.ko makes them
 struct ffio : clipper_io
 {
+	std::recursive_mutex mx;
+	clipper_irq_sw iq;
+	//a call in , its interrupts after it
+	struct call
+	{
+		ffio* s;
+		std::lock_guard<std::recursive_mutex> g;
+		call(ffio* i) : s(i), g(i->mx)
+		{
+		}
+		~call()
+		{
+			s->iq.run(s);
+		}
+	};
+	u32 irq_up() override
+	{
+		return V->irq >> 1 & 3;
+	}
+	bool irq_on(u32 n, int sig, char* why, u32 nwhy) override
+	{
+		call c(this);
+		if (iq.on(n, sig))
+			return true;
+		snprintf(why, nwhy, "no such interrupt");
+		return false;
+	}
+	void irq_off(u32 n) override
+	{
+		call c(this);
+		iq.off(n);
+	}
+	bool irq_arm(u32 n) override
+	{
+		call c(this);
+		return iq.arm(n);
+	}
+	bool irq_stat(u32 n, mem_wc_irq_stat* s) override
+	{
+		call c(this);
+		return iq.stat(n, s);
+	}
+	void irq_spin() override
+	{
+		wait(64);
+	}
 	u8* ar = 0;
 	u32 rd(u32 r) override
 	{
+		call c(this);
 		return access(false, r, 0);
 	}
 	void wr(u32 r, u32 v) override
 	{
+		call c(this);
 		access(true, r, v);
 	}
 	void mwr(u32 pa, const void* s, u32 n) override
 	{
+		call c(this);
 		ff_d->wr(pa, s, n);
 	}
 	void mrd(u32 pa, void* d, u32 n) override
 	{
+		call c(this);
 		ff_d->rd(pa, d, n);
 	}
 	//aram only
 	void* map(u32 pa, u32 n) override
 	{
+		call c(this);
 		if (pa != 0x33000000 || n != 0x01000000)
 			return 0;
 		if (!ar)
@@ -238,19 +291,27 @@ struct ffio : clipper_io
 	}
 	void wait(u32 n) override
 	{
+		call c(this);
 		for (u64 t = ff_clk + n; ff_clk < t;)
+		{
 			ff_step();
+			if (V->irq & 6)
+				iq.run(this);
+		}
 	}
 	u64 clk() override
 	{
+		call c(this);
 		return ff_clk;
 	}
 	u64 ns() override
 	{
+		call c(this);
 		return ff_clk * 10;
 	}
 	bool irq_wait(u32 n) override
 	{
+		call c(this);
 		for (u64 t = ff_clk + n; ff_clk <= t; ff_step())
 			if (V->irq & 2)
 			{
@@ -267,6 +328,7 @@ struct ffio : clipper_io
 			snprintf(why, nwhy, "the sim's window : mmap failed");
 			return 0;
 		}
+		call c(this);
 		memcpy(uc, lo, n);
 		ff_d->ext_set((u8*)uc, pa, n);
 		win.set(lo, (u8*)uc, n);
@@ -274,6 +336,7 @@ struct ffio : clipper_io
 	}
 	bool cm(const mem_wc_range* r, u32 n) override
 	{
+		call c(this);
 		for (u32 i = 0; i < n; i++)
 		{
 			if (!win.cm(r[i]))

@@ -188,7 +188,7 @@ static int usage()
 	                "                     of the clock running , else 75 : build.sh)\n"
 	                "  --clock base|oc    switch the core clock first (CLK : the overclock isn't timing closed)\n"
 	                "  --max-clk n        stop after n clocks\n"
-	                "  --irq dev          /dev/uioN or /dev/polly2 : the core's interrupt (default : IRQ_STATUS polled)\n"
+	                "  --irq dev          /dev/uioN , /dev/mem_wc or /dev/polly2 : the core's interrupt (default : IRQ_STATUS polled)\n"
 	                "  --no-vi            leave the VI alone (default : each xfb copy scanned out)\n"
 	                "  --no-frame-wait    no idle wait at a frame's end (no frame times)\n");
 	return 2;
