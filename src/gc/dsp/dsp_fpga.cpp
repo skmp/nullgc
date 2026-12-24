@@ -208,7 +208,7 @@ static void fpga_event(u32 param, u32 late)
 			{
 				u64 l = g - (io->ns() - t_n);
 				fpga_irq_wait(1u << FPGA_IRQ_DSP, (s64)l < 0 ? 0 : l < WAIT_NS ? l
-				                                                         : WAIT_NS);
+				                                                               : WAIT_NS);
 			}
 			else
 				io->wait(50);
