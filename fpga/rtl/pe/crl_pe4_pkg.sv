@@ -40,8 +40,7 @@ package crl_pe4_pkg;
                                       input logic [7:0] da);
     logic [7:0] v;
     case (fs)
-      3'd0: return 9'd0;
-      3'd1: return 9'd256;
+      3'd0, 3'd1: v = 8'd0;
       3'd2: v = oc;
       3'd3: v = ~oc;
       3'd4: v = sa;
@@ -49,7 +48,7 @@ package crl_pe4_pkg;
       3'd6: v = da;
       default: v = ~da;
     endcase
-    return {1'b0, v} + {8'd0, v[7]};
+    return fs == 3'd1 ? 9'd256 : {1'b0, v} + {8'd0, v[7]};
   endfunction
 
   function automatic logic [7:0] lop8(input logic [3:0] op, input logic [7:0] s, input logic [7:0] d);
