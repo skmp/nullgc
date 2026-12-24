@@ -254,8 +254,10 @@ VERTS_OPT = Option("Vertex Code", "GxVerts",
                    [("fast", "Fast"), ("old", "Old")], "fast")
 # the core's audio dsp : it runs with rom images of the user's own
 # (dsp_rom.bin 8192 bytes, dsp_coef.bin 4096 bytes, next to the binary)
+# no sound out of the board yet: nothing feeds the core's AUDIO_DATA, only the
+# counters in the log are the result
 DSP_OPT = Option("Audio DSP", "Dsp",
-                 [("hle", "Off (HLE)"), ("fpga", "FPGA (needs ROMs)")], "hle")
+                 [("hle", "Off (HLE)"), ("fpga", "FPGA (ROMs, no sound)")], "hle")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
 ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
