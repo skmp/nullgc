@@ -135,10 +135,19 @@ bool rt_init()
 		rt_st.rwx_fallback = !force;
 		ngc_log(force ? "rt: NGC_RT_MMAP , the tcb is an rwx mmap" : "rt: the .text remap was refused , the tcb is an rwx mmap");
 	}
+	//perf looks into its map only for anonymous memory , .text is the binary's : anonymous pages over it , at the same
+	//address (the code is what it is without them)
+	bool over = !tcb_map && rt_perfmap_on();
+	if (over && mmap(t, RT_TCB_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+	{
+		//(a MAP_FIXED that failed may have taken the old pages)
+		ngc_log("rt: NGC_JIT_PERFMAP : no anonymous memory over the tcb");
+		return false;
+	}
 	rt.tcb = t;
 	//.text : the .fill traps already ; the mmap : the first step before the stubs (the rest of their page too)
 	dirty = 0;
-	filled = tcb_map ? 0 : RT_TCB_SIZE;
+	filled = tcb_map || over ? 0 : RT_TCB_SIZE;
 	rt_tcb_wrote(1);
 	//the side tables , one mapping each (untouched pages cost nothing)
 	rt.tab = (u32*)map_rw((u64)sizeof(u32) * (RAM_SIZE / 4));
@@ -163,6 +172,7 @@ bool rt_init()
 	}
 	rt_host_stubs();
 	rt_iflush(rt.tcb, rt.stub_end);
+	rt_perfmap_stubs();
 	rt.used = dirty = rt.stub_end;
 	rt_tcb_wrote(rt.used);
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;

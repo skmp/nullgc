@@ -453,6 +453,9 @@ void rt_tcb_trap(u32 lo, u32 hi);
 bool rt_iflushed(u32 lo, u32 hi);
 
 //---- host hooks (rt_x64.cpp , rt_a32.cpp) ----
+//NGC_JIT_PERFMAP (rt_blk.cpp) : asked for , the stubs' lines
+bool rt_perfmap_on();
+void rt_perfmap_stubs();
 //the stubs at rt.tcb (rt.s_* , rt.stub_end)
 void rt_host_stubs();
 //rt_begin : the stale record , the entry check of b's words (rt.wd[b.wd0 ..]) , b.pre the entry's offset
