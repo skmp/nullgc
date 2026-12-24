@@ -543,7 +543,8 @@ Whether the silicon runs it is for the board test.
 ### 9.8 With the audio DSP
 
 The renderer (TEV with 2 lanes, triangle setup) at 100 MHz and the DSP at 90 MHz, mapped for area
-(`fpga/synth/results/de10_fullfat.txt`). Worst of the four corners, setup / hold in ns:
+(`fpga/synth/results/de10_fullfat.txt`). Worst of the four corners, setup / hold in ns. The fits are from before the crossing's
+registers on the DSP's side (`crl_dsp_cdc`: `ar`, `dr`; DSP.md 9): a new one has to be run.
 
 | Seed | ALMs | M10K | `clk` 100 MHz | `clk_dsp` 90 MHz | `clk_hdmi` 148.5 MHz | |
 |---|---|---|---|---|---|---|
@@ -570,10 +571,11 @@ The renderer (TEV with 2 lanes, triangle setup) at 100 MHz and the DSP at 90 MHz
 3. nullGC with `--gx-backend clipper --clipper-io hw --clipper-mem window --dsp fpga --dsp-rom <file> --dsp-coef <file>
    --dsp-stats`, `mem_wc.ko` loaded. It prints `dsp: fpga :` and the clock, or why it stays with HLE. LED 6 is on while the
    DSP runs.
-4. A game's music in a scene with a lot to draw, and the counters every 4 s and at exit.
+4. A scene with music and a lot to draw, and the counters every 4 s and at exit. **There is no sound on the board yet**: nothing
+   feeds AUDIO_DATA. The counters are the result; `--wav <file>` writes what the AI plays, to listen to elsewhere.
 
 **What to read back**: the average and largest latency and the histogram, with a still picture and with a heavy scene; the
-commands' waits; the stretches past the deadline, which are what one hears. Then the same with `--clipper-clock oc`, which
+commands' waits; the stretches past the deadline, which are what one would hear. Then the same with `--clipper-clock oc`, which
 changes the load on the memory but not the DSP's clock. An average above 100 clocks (1.1 us) is trouble for Burnout 2.
 
 ## References
