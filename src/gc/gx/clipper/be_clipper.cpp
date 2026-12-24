@@ -684,7 +684,6 @@ static void new_epoch()
 	ep_n = 0;
 }
 
-//errors : the window's bytes not what the shadow says any more , owned lines lost
 //the fences so far count as retired , no interrupt says so : the flag as if
 static void fences_lost()
 {
@@ -693,6 +692,7 @@ static void fences_lost()
 		fpga_irq_raise(FPGA_IRQ_GX);
 }
 
+//errors : the window's bytes not what the shadow says any more , owned lines lost
 static void lost()
 {
 	memset(sent, 0, RAM_SIZE / 256);

@@ -283,7 +283,7 @@ stays. The ROM images are the user's files, loaded at every start; no bitstream 
   when the guest enables interrupts, when it reads PI's INTSR, before an idle skip, and at the guest's mailbox and CSR accesses.
   Translated code isn't left early, so the longest wait is a timeslice, 16,384 guest cycles (34 us), and the block it ends in. A
   skip that began just before the signal goes on to the next event, never past the point below.
-  - A look that finds STAT bit 3 up without the flag waits for the signal, normally a few us. If none comes within about 1 ms
+  - A look that finds STAT bit 3 up without the flag waits for the signal, normally a few us. If none comes within 5 ms
     it says so once in the log, takes the interrupt itself and polls for the rest of the run.
   - A mail without an interrupt sets no flag. The guest's own look finds it, and a guest that polls has the event within 50 us,
     so an idle skip of its loop is short. A HALT without one is seen at the guest's look or the next event.

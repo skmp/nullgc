@@ -41,7 +41,7 @@ void* (*dsp_fpga_sim_open)();
 //the interrupt's level is up but not its flag : the module is at it , this long mostly (ns) . a kernel that is busy takes
 //longer ; not in IRQ_LOST : it won't come , polled from there on . a slice of the event's wait
 #define IRQ_LATE 20000
-#define IRQ_LOST 1000000
+#define IRQ_LOST (FPGA_IRQ_LOST_US * 1000 - IRQ_LATE)
 #define WAIT_NS 25000
 //its counters are 32 bits , 47 s of clocks : read this often
 #define CNT_NS 4000000000ull
