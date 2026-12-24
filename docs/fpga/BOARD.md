@@ -571,8 +571,8 @@ registers on the DSP's side (`crl_dsp_cdc`: `ar`, `dr`; DSP.md 9): a new one has
 3. nullGC with `--gx-backend clipper --clipper-io hw --clipper-mem window --dsp fpga --dsp-rom <file> --dsp-coef <file>
    --dsp-stats`, `mem_wc.ko` loaded. It prints `dsp: fpga :` and the clock, or why it stays with HLE. LED 6 is on while the
    DSP runs.
-4. A scene with music and a lot to draw, and the counters every 4 s and at exit. **There is no sound on the board yet**: nothing
-   feeds AUDIO_DATA. The counters are the result; `--wav <file>` writes what the AI plays, to listen to elsewhere.
+4. A scene with music and a lot to draw, and the counters every 4 s and at exit. The sound goes to
+   HDMI (AUDIO_DATA, `cb_audio.cpp`; below full speed it breaks up); `--wav <file>` writes what the AI plays.
 
 **What to read back**: the average and largest latency and the histogram, with a still picture and with a heavy scene; the
 commands' waits; the stretches past the deadline, which are what one would hear. Then the same with `--clipper-clock oc`, which
