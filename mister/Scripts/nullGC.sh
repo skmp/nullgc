@@ -161,6 +161,8 @@ GxThread = threaded
 IdleSkip = normal
 Overclock = off
 ClipperClock = base
+Scanlines = off
+Deinterlace = auto
 Stats = off
 Pads = auto
 Version = __CFG_VERSION__
@@ -263,6 +265,22 @@ DSP_OPT = Option("Audio DSP", "Dsp",
 # no faster than the console, or as fast as it goes (nullGC --throttle)
 LIMIT_OPT = Option("Speed Limit", "SpeedLimit",
                    [("on", "100%"), ("off", "Off")], "on")
+# interlaced games : each field's lines at their own places, the other field's
+# black (nullGC --scanlines)
+SCAN_OPT = Option("Scanlines", "Scanlines",
+                  [("off", "Off"), ("fields", "Alternating Fields")], "off")
+
+
+class WeaveOption(Option):
+    """Scanlines Off only"""
+    def enabled(self, cfg):
+        return SCAN_OPT.current(cfg) == "off"
+
+
+# interlaced games w/ both fields in one frame buffer shown as 480p (nullGC
+# --deinterlace)
+WEAVE_OPT = WeaveOption("480i to 480p", "Deinterlace",
+                        [("auto", "On"), ("off", "Off")], "auto")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
 ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
@@ -270,7 +288,8 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, FIQ_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
-               CLIPPER_CLOCK_OPT, STATS_OPT, VERTS_OPT, DSP_OPT,
+               CLIPPER_CLOCK_OPT, SCAN_OPT, WEAVE_OPT, STATS_OPT, VERTS_OPT,
+               DSP_OPT,
                LIMIT_OPT]
 
 
@@ -1565,7 +1584,8 @@ def draw_title(scr, subtitle="", art=False):
 def draw_row(scr, y, text, value, selected, enabled=True):
     _, w = scr.getmaxyx()
     if not enabled:
-        safe_addstr(scr, y, 6, text, color(C_DIM))
+        safe_addstr(scr, y, 4, ("> " if selected else "  ") + text,
+                    color(C_DIM))
         if value:
             safe_addstr(scr, y, 6 + len(text) + 2, value, color(C_DIM))
     elif selected:
@@ -1967,7 +1987,8 @@ def configure_screen(scr, cfg, subtitle, launch=False):
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
              ("opt", GRAM_OPT),
-             ("opt", CLIPPER_CLOCK_OPT), ("opt", STATS_OPT),
+             ("opt", CLIPPER_CLOCK_OPT), ("opt", SCAN_OPT),
+             ("opt", WEAVE_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
              ("opt", LIMIT_OPT),
              ("header", "Danger Zone"), ("restore",)]
@@ -1976,6 +1997,8 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     def enabled(row):
         if row[0] == "inputmap" and game_scope:
             return input_mapping_per_game(cfg)
+        if row[0] == "opt":
+            return row[1].enabled(cfg)
         return True
 
     def render(row, y, selected):
@@ -1995,7 +2018,8 @@ def configure_screen(scr, cfg, subtitle, launch=False):
                                  else "Use Global"), selected)
         else:
             draw_row(scr, y, "%-24s" % row[1].label,
-                     "< %s >" % option_display(cfg, row[1]), selected)
+                     "< %s >" % option_display(cfg, row[1]), selected,
+                     enabled(row))
 
     while True:
         ch, state["sel"], idx = list_screen(scr, subtitle, rows, render,
@@ -2023,7 +2047,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
                                            not input_mapping_per_game(cfg))
                 rebuild_nav()
                 save_cfg(cfg)
-            elif row[0] == "opt":
+            elif row[0] == "opt" and enabled(row):
                 opt = row[1]
                 new = next_option_value(cfg, opt,
                                         -1 if ch == curses.KEY_LEFT else 1)
@@ -2375,6 +2399,10 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if fpga:
         cmd += ["--clipper-io", "hw",
                 "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]
+        # --deinterlace w/ scanlines too: a bitstream without them falls back
+        # to it
+        cmd += ["--scanlines", SCAN_OPT.current(view),
+                "--deinterlace", WEAVE_OPT.current(view)]
         if STATS_OPT.current(view) == "on":
             cmd.append("--stats-band")
         cmd += ["--gx-verts", VERTS_OPT.current(view)]

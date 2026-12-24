@@ -48,7 +48,7 @@ struct fk_io : clipper_io
 	bool err = false, hang = false, zd = false;
 	int arm = 0;//doorbells until an error
 	u32 nsoft = 0, nbusy = 0, nfault = 0, njump = 0, nnop = 0, nseg = 0, nzd = 0, ncopy = 0;
-	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0, vi_band = 0;
+	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0, vi_band = 0, vi_stride = 0, caps = 0;
 	u32 ver = GV_VERSION_RECORDS;//VERSION : a segment w/ the other kind of prims is a fault
 	u32 rev = 0, clk_ask = 0, clk_cur = 0, clk_sw = 0, nclkw = 0;//crl_board's CLK (BOARD_REV 2) : reads switching a while
 	double mhz = 0;
@@ -149,6 +149,8 @@ struct fk_io : clipper_io
 			fault("an aperture read w/ commands queued");
 		if (r == CLIPPER_BOARD_REV)
 			return rev;
+		if (r == CLIPPER_CAPS && rev >= 3)
+			return caps;
 		if (r == CLIPPER_CLK && rev >= 2)
 		{
 			if (clk_sw && !--clk_sw)
@@ -186,6 +188,8 @@ struct fk_io : clipper_io
 			vi_xfb = v;
 		else if (r == CLIPPER_VI_SIZE)
 			vi_size = v;
+		else if (r == CLIPPER_VI_STRIDE)
+			vi_stride = v;
 		else if (r == CLIPPER_VI_CTRL)
 			vi_ctrl = v;
 		else if (r == CLIPPER_VI_BAND)
@@ -1138,14 +1142,19 @@ static int t_async()
 UNIT_TEST(gx_clipper_async, t_async);
 
 //480i from two xfbs past 16 MB , flipped every frame , TFBL as addr>>5 w/ poff , BFBL w/o it : every field's VI_XFB and
-//the window's bytes there are the field's lines of its xfb , top and bottom
-static int t_vi()
+//the window's bytes there are the field's lines of its xfb , top and bottom . m 0 : --deinterlace off ; 1 : auto , each
+//time the whole frame ; 2 : --scanlines fields , the field w/ its place in VI_XFB's low bits ; 3 : asked from an older
+//bitstream , as 1 ; 4 : as 3 w/ --deinterlace off , as 0
+static void t_vi_m(u32 m)
 {
-	fails = 0;
-	const char* io0 = gc_cfg.clipper_io;
+	gc_config c0 = gc_cfg;
+	gc_cfg.scan_fields = m >= 2;
+	gc_cfg.no_weave = m == 0 || m == 4;
 	fk_io* io = new fk_io;
 	F = io;
 	io->board = true;
+	io->rev = 3;
+	io->caps = m >= 3 ? CLIPPER_CAPS_DSP : CLIPPER_CAPS_FIELDS;
 	bool ok = open_fake();
 	CHECK(ok);
 	if (ok)
@@ -1180,12 +1189,14 @@ static int t_vi()
 			sched_cyc = t;
 			t += 525 * 15444;
 			CHECK_EQ(vo_field_count() - n0, 1u);
-			CHECK_EQ(io->vi_xfb, xfb[b] + (i & 1) * 1280);
-			CHECK_EQ(io->vi_size, 640 | 240 << 16);
-			u32 bad = 0;
-			for (u32 y = 0; y < 240; y++)
+			u32 fr = m & 1, nl = fr ? 480 : 240, st = fr ? 1280 : 2560, bad = 0;
+			CHECK_EQ(io->vi_xfb, xfb[b] + (fr ? 0 : (i & 1) * 1280) + (m == 2 ? 1 + (i & 1) * 2 : 0));
+			CHECK_EQ(io->vi_size, 640 | nl << 16);
+			CHECK_EQ(io->vi_stride, st);
+			CHECK_EQ(io->vi_ctrl, fr ? 1u : 3u);
+			for (u32 y = 0; y < nl; y++)
 				for (u32 x = 0; x < 1280; x++)
-					bad += *win(io->vi_xfb + y * 2560 + x, 1) != 1 + b * 2 + (i & 1);
+					bad += *win((io->vi_xfb & ~31u) + y * st + x, 1) != 1 + b * 2 + (fr ? y & 1 : i & 1);
 			CHECK_EQ(bad, 0u);
 		}
 #undef VIR
@@ -1193,10 +1204,16 @@ static int t_vi()
 		CHECK_EQ(io->nfault, 0);
 		gc_reset(0x80003100);
 	}
-	gc_cfg.clipper_io = io0;
+	gc_cfg = c0;
 	gx_clipper_sim_open = 0;
 	F = 0;
 	delete io;
+}
+static int t_vi()
+{
+	fails = 0;
+	for (u32 m = 0; m < 5; m++)
+		t_vi_m(m);
 	return fails;
 }
 UNIT_TEST(gx_clipper_vi, t_vi);

@@ -150,11 +150,12 @@ module crl_board #(
   logic         req_t, req_first, req_band, req_buf, done_t, done_band, urun_t, lb_we;
   logic [9:0]   req_line, done_line, w_frm;
   logic [7:0]   lb_wa, lb_ra;
+  logic [1:0]   vi_scan;
   logic [127:0] lb_wd, lb_rd;
   crl_board_vif u_vif (
     .clk(clk), .rst(rst_core), .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band),
     .req_buf(req_buf), .done_t(done_t), .done_line(done_line), .done_band(done_band), .band(vi_band), .urun_t(urun_t),
-    .line_h(line_h), .urun(vi_urun), .line(vi_line), .xfb(vi_xfb), .stride(vi_stride), .w(w_frm),
+    .line_h(line_h), .urun(vi_urun), .line(vi_line), .scan(vi_scan), .xfb(vi_xfb), .stride(vi_stride), .w(w_frm),
     .guest_top(guest_top), .guest_fwd(guest_fwd), .vi_rd(vi_rd), .vi_a(vi_a), .vi_n(vi_n), .vi_wait(vi_wait),
     .vi_rv(vi_rv), .vi_d(vi_d), .lb_we(lb_we), .lb_wa(lb_wa), .lb_wd(lb_wd)
   );
@@ -162,7 +163,7 @@ module crl_board #(
   crl_board_vi u_vi (
     .clk(ch), .rst(rh), .cfg_on(vi_ctrl[0]), .cfg_dbl(vi_ctrl[1]), .cfg_w(vi_w), .cfg_h(vi_h), .cfg_band(vi_ctrl[2]),
     .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band), .req_buf(req_buf), .done_t(done_t),
-    .done_line(done_line), .done_band(done_band), .w_frm(w_frm), .urun_t(urun_t),
+    .done_line(done_line), .done_band(done_band), .w_frm(w_frm), .scan(vi_scan), .urun_t(urun_t),
     .line(line_h), .lb_ra(lb_ra),
     .lb_rd(lb_rd), .hd(hdmi_d), .hs(hdmi_hs), .vs(hdmi_vs), .de(hdmi_de)
   );

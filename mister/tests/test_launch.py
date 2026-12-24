@@ -28,6 +28,7 @@ class CommandLineTests(Sandbox):
         self.assertEqual(L.nullgc_command(self.view(), GAME, "75", 1), [
             os.path.join(n, "nullGC_headless"), "--gx-backend", "clipper",
             "--clipper-io", "hw", "--clipper-clock", "base",
+            "--scanlines", "off", "--deinterlace", "auto",
             "--gx-verts", "fast", "--throttle",
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
@@ -95,6 +96,21 @@ class CommandLineTests(Sandbox):
         self.assertIn("--gx-inline", cmd)
         self.assertEqual(cmd[cmd.index("--cpu") + 1], "irint")
         self.assertEqual(cmd[-2:], ["--disc", GAME])
+
+    def test_scanlines_and_deinterlace(self):
+        def of(**o):
+            return L.nullgc_command(self.view(**o), GAME, "75", 1)
+        cmd = of(WEAVE_OPT="off")
+        self.assertEqual(cmd[cmd.index("--scanlines") + 1], "off")
+        self.assertEqual(cmd[cmd.index("--deinterlace") + 1], "off")
+        # w/ scanlines too: an older bitstream falls back to it
+        for weave in ("auto", "off"):
+            cmd = of(SCAN_OPT="fields", WEAVE_OPT=weave)
+            self.assertEqual(cmd[cmd.index("--scanlines") + 1], "fields")
+            self.assertEqual(cmd[cmd.index("--deinterlace") + 1], weave)
+        # an unknown value in the store is the default
+        cmd = of(SCAN_OPT="crt")
+        self.assertEqual(cmd[cmd.index("--scanlines") + 1], "off")
 
     def test_clipper_clock_and_stats(self):
         cmd = L.nullgc_command(self.view(CLIPPER_CLOCK_OPT="oc",
@@ -210,7 +226,7 @@ class CommandLineTests(Sandbox):
                                          GRAM_OPT="mirror"), GAME, "75", 1)
         self.assertEqual(cmd[1:3], ["--gx-backend", "nodraw"])
         for a in ("--clipper-io", "--clipper-clock", "--clipper-mem",
-                  "--stats-band"):
+                  "--stats-band", "--scanlines", "--deinterlace"):
             self.assertNotIn(a, cmd)
         self.assertEqual(cmd[cmd.index("--speed-log") + 1], "5")
 

@@ -101,13 +101,18 @@ struct cb_io
 	virtual void aper_wr(u32, u32)
 	{
 	}
-	//crl_board's VI : pa 0 off
+	//crl_board's VI , s->height 0 off
 	virtual bool board()
 	{
 		return false;
 	}
-	virtual void vi(u32, u32, u32, u32)
+	virtual void vi(const vo_scan*)
 	{
+	}
+	//it has alternating fields (CAPS)
+	virtual bool vi_lit()
+	{
+		return false;
 	}
 	//gc_reset : SOFT_RESET , the start registers , RUN
 	virtual void restart()
@@ -450,10 +455,11 @@ struct drv_io : cb_io
 	}
 	//as the driver's xfb_vi : 640 x 576 at most , lines doubled up to 270 (1080p shows 540 source lines) . VI_XFB 32
 	//byte aligned (RTL.md 6.14) : an xfb that isn't (XOF , a base w/o the shift) starts at the 32 byte boundary before
-	//it , the width grown by the pixels in front
-	void vi(u32 pa, u32 w, u32 nl, u32 st) override
+	//it , the width grown by the pixels in front ; its bits 0-1 the lit lines (an older bitstream drops them)
+	void vi(const vo_scan* s) override
 	{
-		if (!pa)
+		u32 pa = s->xfb, w = s->width, nl = s->height;
+		if (!nl)
 		{
 			vc = 0;
 			c()->wr(CLIPPER_VI_CTRL, bnd);
@@ -463,11 +469,15 @@ struct drv_io : cb_io
 		pa &= ~31u;
 		w = w > 640 ? 640 : (w + 1) & ~1u;
 		nl = nl > 576 ? 576 : nl;
-		c()->wr(CLIPPER_VI_XFB, pa);
+		c()->wr(CLIPPER_VI_XFB, pa | s->lit);
 		c()->wr(CLIPPER_VI_SIZE, w | nl << 16);
-		c()->wr(CLIPPER_VI_STRIDE, st);
-		vc = 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0);
+		c()->wr(CLIPPER_VI_STRIDE, s->stride);
+		vc = 1 | (!s->frame && nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0);
 		c()->wr(CLIPPER_VI_CTRL, vc | bnd);
+	}
+	bool vi_lit() override
+	{
+		return c()->rd(CLIPPER_BOARD_REV) >= 3 && (c()->rd(CLIPPER_CAPS) & CLIPPER_CAPS_FIELDS);
 	}
 	u32 perf0() override
 	{
@@ -949,7 +959,11 @@ static void stats_field(const vo_field* f)
 	st_wmax = 0;
 }
 
-//the board's VI : the field's xfb (a cpu drawn one uploaded , a gx copy is in the window already) ; the stats band
+//--scanlines fields and the board can
+static bool vi_fields;
+
+//the board's VI : the field's xfb (a cpu drawn one uploaded , a gx copy is in the window already) , or the whole
+//frame's (vo_scan_out) ; the stats band
 static void cb_vi(const vo_field* f)
 {
 	if (!io || !io->board())
@@ -963,15 +977,15 @@ static void cb_vi(const vo_field* f)
 		plat_mutex_lock(mx);
 		gx_act_set(&gx_act.cpu, 0);
 	}
-	if (!f->width || !f->height)
-		io->vi(0, 0, 0, 0);
-	else
+	vo_scan s;
+	vo_scan_out(&s, f, vi_fields, !gc_cfg.no_weave);
+	if (s.height)
 	{
 		//a cpu drawn xfb : uploaded , or flushed by the guest (window)
 		gmem_cm_flush();
-		sync_range(f->xfb, f->xfb + (f->height - 1) * f->stride + f->width * 2);
-		io->vi(f->xfb, f->width, f->height, f->stride);
+		sync_range(s.xfb, s.xfb + (s.height - 1) * s.stride + s.width * 2);
 	}
+	io->vi(&s);
 	if (gc_cfg.stats_band)
 		stats_field(f);
 	if (lk)
@@ -1115,6 +1129,9 @@ static bool cb_init()
 	sb = {};
 	bb_warn = false;
 	vo_post_hook = cb_vi;
+	vi_fields = gc_cfg.scan_fields && io->board() && io->vi_lit();
+	if (gc_cfg.scan_fields && io->board() && !vi_fields)
+		printf("gx: clipper : --scanlines fields : not in this bitstream , off (--deinterlace %s)\n", gc_cfg.no_weave ? "off" : "auto");
 #ifdef NGC_CLIPPER_DRV
 	if (io->board())
 		cb_audio_open((clipper_io*)io->drv());

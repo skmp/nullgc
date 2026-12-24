@@ -18,6 +18,10 @@
 // XFB line shown on line 60 (asked on line 58); an XFB line asked on line 59 into the band's buffer (line 60 the last
 // of its source line) waits for hc 1920, the band's reads done, still over a line ahead. After polly2-rtl spg.sv's
 // FB_TOP band (640 x 30 shown 2x above the game).
+// Alternating fields (scan bit 0: on, bit 1: the XFB is the lower field; crl_board_vif's, sampled w/ the address the frame
+// shows, so the two can't split): each line of the field on its own place of the frame, the other field's lines black:
+// 2 output lines lit, 2 black w/ line double (the lower field 2 lines lower), 1 and 1 without. Only the pixels are
+// gated: the window, the requests, the underrun check and the band are the same.
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the raster, the two-line lookahead, the request toggle, the underrun).
 module crl_board_vi (
   input  logic         clk,      // clk_hdmi
@@ -38,6 +42,7 @@ module crl_board_vi (
   input  logic [9:0]   done_line,
   input  logic         done_band,
   output logic [9:0]   w_frm,
+  input  logic [1:0]   scan,     // clk's, moves w/ the frame's first request only
   output logic         urun_t,
   output logic [10:0]  line,
   // line buffers
@@ -96,9 +101,12 @@ module crl_board_vi (
   // line constants (vc moves at hc 0; settled from hc 3): the lookahead line (vc + 2) and the displayed one; the band's
   // lines (bl, bv*) take the place of the XFB's
   logic [11:0] yl, lrel, vrel, xs, ws;
-  logic        lin, lin3, vin, vin2, dfirst, bl, bl3, bv1, bv2, db, lb;
+  logic        lin, lin3, vin, vin2, vlit, dfirst, bl, bl3, bv1, bv2, db, lb;
   logic [9:0]  lsrc, dsrc;
+  logic [1:0]  sc1, sc2;
   always_ff @(posedge clk) begin
+    sc1 <= scan;
+    sc2 <= sc1;
     yl <= vc >= VT - 11'd2 ? 12'(vc) + 12'd2 - 12'(VT) : 12'(vc) + 12'd2;
     vrel <= 12'(vc) - y0;
     bv1 <= band_f && vc < 11'(2 * BH);
@@ -110,6 +118,7 @@ module crl_board_vi (
     db <= bv1 ? vc[1] ^ kb : dbl_f ? vrel[2] : vrel[1];
     dfirst <= bv1 ? !vc[0] : dbl_f ? vrel[1:0] == 2'd0 : !vrel[0];
     vin2 <= vin;
+    vlit <= vin && (bv1 || !sc2[0] || (dbl_f ? vrel[1] : vrel[0]) == sc2[1]);
     bv2 <= bv1;
     xs <= bv1 ? 12'(960 - BW) : x0;
     ws <= bv1 ? 12'(2 * BW) : w2;
@@ -195,7 +204,7 @@ module crl_board_vi (
       m4 <= 1'b0;
       sp <= '0;
     end else begin
-      m2 <= vin2 && xr < ws;
+      m2 <= vlit && xr < ws;
       m3 <= m2;
       m4 <= m3;
       sp <= {sp[6:0], hc < 12'(HA) && vc < 11'(VA), hc >= HS0 && hc < HS1,

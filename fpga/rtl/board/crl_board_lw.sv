@@ -6,13 +6,13 @@
 // register port (rg_*: held until !rg_wait, a read's data rg_rdv any number of clocks later); 0x100-0x13C are the
 // board's own registers; everything else is taken and reads 0. Writes w/ wstrb != 0xF are taken and ignored (32-bit
 // accesses only). 0x100 VI_CTRL    RW  bit 0 scan out on, bit 1 line double, bit 2 the stats band 0x104 VI_XFB     RW
-// the XFB's guest address (bits 5-31) 0x108 VI_SIZE    RW  width bits 0-9, lines bits 16-25 0x10C VI_STRIDE  RW  bytes
+// the XFB's guest address (bits 5-31), bit 0 alternating fields, bit 1 this one the lower field 0x108 VI_SIZE    RW  width bits 0-9, lines bits 16-25 0x10C VI_STRIDE  RW  bytes
 // a line (bits 5-15) 0x110 AUDIO_DATA RW  a write pushes a sample (waits while the FIFO is full), a read gives the fill
 // level 0x114 VI_STATUS  RO  bits 0-10 the raster's line, bit 16 underrun (sticky, cleared by this read) 0x118 CLK
 // RW  bit 0 the core clock asked (0 base, 1 overclock); reads bit 1 switching (crl_de10's sequencer busy, the asked
 // and running clocks differ, or crl_core's reset held), bit 4 the clock running 0x11C BOARD_REV  RO  3 0x120 CLK_KHZ0
 // RO  the base clock in kHz (KHZ0) 0x124 CLK_KHZ1   RO  the overclock in kHz (KHZ1) 0x128 VI_BAND    RW  the stats
-// band's phys address (bits 5-31; 640 x 30 YUYV, 1280 bytes a line) 0x12C CAPS RO  bit 0 the audio DSP is there (0 up to BOARD_REV 2) 0x130 DSP_KHZ RO  its clock. 0x140-0x1FF
+// band's phys address (bits 5-31; 640 x 30 YUYV, 1280 bytes a line) 0x12C CAPS RO  bit 0 the audio DSP is there, bit 1 VI_XFB's bits 0-1 (0 up to BOARD_REV 2) 0x130 DSP_KHZ RO  its clock. 0x140-0x1FF
 // the audio DSP's (docs/fpga/DSP.md 9; DSP_KHZ 0: nothing there, as outside): dsp_* goes to crl_dsp_top's h_* and an access waits
 // for its answer, but 0x150 DSP_STAT (RO), its levels, answered here. 0x140 + 4 k its register k, 0x180 + 4 k its counter k. The board's registers live on clk but are reset
 // by rst only (not by a clock switch's crl_core reset). clk_busy / clk_cur come from crl_de10's 50 MHz sequencer
@@ -128,7 +128,7 @@ module crl_board_lw #(
       4'd8: br = KHZ0;
       4'd9: br = KHZ1;
       4'd10: br = vi_band;
-      4'd11: br = 32'(DSP_KHZ != '0);
+      4'd11: br = {30'b0, 1'b1, DSP_KHZ != '0};
       4'd12: br = DSP_KHZ;
       default: br = '0;
     endcase
@@ -163,7 +163,7 @@ module crl_board_lw #(
         if (brd && f && !(a[5:2] == 4'd4 && (aud_full || aud_wr)))
           case (a[5:2])
             4'd0: vi_ctrl <= d[2:0];
-            4'd1: vi_xfb <= {d[31:5], 5'b0};
+            4'd1: vi_xfb <= {d[31:5], 3'b0, d[1:0]};
             4'd2: {vi_h, vi_w} <= {d[25:16], d[9:0]};
             4'd3: vi_stride <= {d[15:5], 5'b0};
             4'd4: aud_wd <= d;

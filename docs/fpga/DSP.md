@@ -222,7 +222,7 @@ Registers, offsets from the bridge's 0xFF200000:
 
 | Offset | Name | | |
 |---|---|---|---|
-| 0x12C | CAPS | r | bit 0: there is a DSP. 0 on a core without one, and before `BOARD_REV` 3 |
+| 0x12C | CAPS | r | bit 0: there is a DSP (bit 1: the VI's alternating fields, RTL.md 6.14). 0 on a core without one, and before `BOARD_REV` 3 |
 | 0x130 | DSP_KHZ | r | its clock, 90000 |
 | 0x140, 0x144 | CMB | r/w | mail to the DSP, high and low half |
 | 0x148 | DMB_H | r | mail from the DSP, high half |

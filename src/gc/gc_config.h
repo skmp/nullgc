@@ -46,6 +46,8 @@ struct gc_config
 	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko) , else mirror
 	u32 clipper_clock;//--clipper-clock base|oc : the core clock the board runs (0 base , 1 the overclock)
 	bool fpga_irq;//--fpga-irq async / sync : gx and dsp completion by the fpga's interrupts (host/fpga_irq.h) , off : waited for and polled . on by default on the board (threaded , relaxed ; not w/ --test , the lockstep or --frame-crc)
+	bool scan_fields;//--scanlines off|fields : the clipper VI shows each field's lines on their own places , black between them (interlaced modes)
+	bool no_weave;//--deinterlace auto|off : off : the clipper VI shows the fields one by one , never the frame both are in (vo_scan_out)
 	bool stats_band;//--stats-band : the clipper VI's stats band (speed , fields , copies , core busy , waits)
 	const char* cpu_name;//the cpu core's name (the stats) , 0 : interp
 	const char* gx_profile;//--gx-profile file : gx workload profile + cache models (gx/prof/prf.h) , 0 = off , needs gx_inline
