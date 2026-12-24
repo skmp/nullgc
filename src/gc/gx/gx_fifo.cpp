@@ -198,12 +198,14 @@ static void publish()
 {
 	if (!pend && !xmoved)
 		return;
+	//dist first : w/ the pointers at wptr (can_run) the cpu doesn't wait at the hi watermark , a dist from before the fetch
+	//would go over it then
+	const u32 d0 = pend ? add_sc(&sh.dist, 0 - pend) : 0;
 	st(&sh.xrd, rd);
 	xmoved = 0;
 	if (pend)
 	{
 		st(&sh.rptr, fp);
-		u32 d0 = add_sc(&sh.dist, 0 - pend);
 		bool wrap = (d0 & FIFO_ADDR) < pend;
 		u32 d = d0 - pend;
 		pend = 0;
@@ -351,6 +353,9 @@ static bool gx_drain_run()
 		{
 			//out of bytes mid command : fetched up to wptr , sleep until it moves
 			fetch_to(w);
+			//out before the stall is : w/ xrd new and rptr still a lap old the cpu fills the ring up to that rptr , it would
+			//look like a consumer that waits for more there and unread commands would be written over
+			publish();
 			if (!stall)
 				status_set(GXS_STALL, true);
 			stall = true;
@@ -580,6 +585,9 @@ void gx_fifo_reserve()
 		gx_act_set(&gx_act.cpu, 0);
 		plat_mutex_unlock(gx_mtx);
 	}
+	//(it may have got there between the two looks)
+	if (ring_room())
+		return;
 	if (!warn_ovf)
 		printf("gx: cp fifo overflow , the gather pipe overwrites unread commands (dist 0x%X , size 0x%X)\n", dist_rd(), sh.size);
 	warn_ovf = true;

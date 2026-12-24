@@ -438,6 +438,21 @@ static void t_ovf_race()
 			CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, 0);
 		}
 	}
+	//hi 2 bursts , the consumer always about to be done : the pointers were at wptr before dist was down , the wait at hi
+	//was skipped then
+	for (u32 m = 0; m < 2; m++)
+	{
+		gc_cfg.gx_relaxed = m != 0;
+		gxt_mode(false, BASE, 0x10000);
+		WriteMem32(0xCC000028, 64 << 16);
+		WriteMem16(0xCC000004, CP_SR_OVF | CP_SR_UNF);
+		for (u32 k = 0; k < 40; k++)
+		{
+			for (u32 i = 0; i < 5000 * 8; i++)
+				gxt_u32(0);
+			CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, 0);
+		}
+	}
 	gc_cfg.gx_relaxed = false;
 }
 
