@@ -4,6 +4,8 @@ What is new in each test build since the one before it, newest first.
 
 ## r3-pre30
 
+- **FPGA:** a new bitstream that meets its timing everywhere. pre29's missed it slightly, which could have caused wrong
+  pixels or hangs. It has the same fixes as pre29's; the lockup fix is still to be confirmed on a board.
 - **Music and voices:** nullGC now plays the sound that games stream straight from the disc. Crazy Taxi and Crash Bandicoot
   play their music that way; it was silent in every build so far. It works with Audio DSP on or off.
 - **Left and right** were swapped, and are right now.
