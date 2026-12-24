@@ -103,7 +103,7 @@ foreach(c "cube_tex|opengx/cube_tex/cube_tex|31|20:2|--ddr-lat 20:200 --ddr-wait
 	list(GET c 3 fr)
 	list(GET c 4 a)
 	if(EXISTS ${NGC_HB}/${dol}.dol)
-		add_test(NAME core_${n} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $5 --gx-golden \"$2\" --gx-golden-frames $6 \"$3\" > /dev/null && \"$4\" \"$2\" -q $7" sh
+		add_test(NAME core_${n} COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $5 --gx-golden \"$2\" --gx-golden-frames $6 \"$3\" > /dev/null && \"$4\" \"$2\" -q $7" sh
 			$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/core_${n}.ngv ${NGC_HB}/${dol}.dol
 			$<TARGET_FILE:core_sim> ${nf} ${fr} "${a}")
 		set_tests_properties(core_${n} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1800
@@ -124,7 +124,7 @@ add_test(NAME dumpload_sim_selftest COMMAND sh -c "\"$1\" --dumpload --selftest 
 set_tests_properties(dumpload_sim_unit dumpload_sim_selftest PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
 	PASS_REGULAR_EXPRESSION "${dl_pass}" FAIL_REGULAR_EXPRESSION "${dl_fail}")
 if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
-	add_test(NAME dumpload_sim_cube_tex COMMAND sh -c "(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 31 --gx-golden \"$2\" --gx-golden-frames 20:2 \"$3\" > /dev/null && mkdir -p \"$2.d\" && rm -f \"$2.d\"/xfb_*.ppm && \"$4\" --dumpload \"$2\" -q --dump \"$2.d\" && test -s \"$2.d/xfb_1.ppm\") || echo dumpload_sim: a step failed" sh
+	add_test(NAME dumpload_sim_cube_tex COMMAND sh -c "(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames 31 --gx-golden \"$2\" --gx-golden-frames 20:2 \"$3\" > /dev/null && mkdir -p \"$2.d\" && rm -f \"$2.d\"/xfb_*.ppm && \"$4\" --dumpload \"$2\" -q --dump \"$2.d\" && test -s \"$2.d/xfb_1.ppm\") || echo dumpload_sim: a step failed" sh
 		$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/dumpload_cube_tex.ngv ${NGC_HB}/opengx/cube_tex/cube_tex.dol
 		$<TARGET_FILE:core_sim>)
 	set_tests_properties(dumpload_sim_cube_tex PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1800
@@ -141,7 +141,7 @@ target_link_libraries(nullGC_clipsim core_vl ngc_core)
 #clocks , 3D_Light1 19.7 M , fbo 89.3 M , 240p_menu 56.5 M) : name , dol , fields , label .
 #the sim run's exit status 0 and no core error (the driver's 'stopped' , the backend's recovery) , not only the crcs : an
 #error after the last crc , or in a segment drawn over , fails too
-set(cs_cmp "o=$(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 --gx-backend clipper --clipper-io sim $5 \"$4\"); s=$?; printf '%s\\n' \"$o\" | grep '^gx: clipper : guest ram'; a=$(printf '%s\\n' \"$o\" | grep 'vi: field'); e=$(printf '%s\\n' \"$o\" | grep -E ': stopped$|^gx: clipper : (the core|SOFT_RESET)'); b=$(\"$2\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 \"$4\" | grep 'vi: field'); if [ $s -ne 0 ] || [ -n \"$e\" ]; then printf '%s\\n' \"$e\"; echo \"clipsim: exit $s , differ\"; elif [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"clipsim: $(echo \"$a\" | wc -l) fields the same\"; else echo 'clipsim: differ'; fi")
+set(cs_cmp "o=$(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames $3 --gx-backend clipper --clipper-io sim $5 \"$4\"); s=$?; printf '%s\\n' \"$o\" | grep '^gx: clipper : guest ram'; a=$(printf '%s\\n' \"$o\" | grep 'vi: field'); e=$(printf '%s\\n' \"$o\" | grep -E ': stopped$|^gx: clipper : (the core|SOFT_RESET)'); b=$(\"$2\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames $3 \"$4\" | grep 'vi: field'); if [ $s -ne 0 ] || [ -n \"$e\" ]; then printf '%s\\n' \"$e\"; echo \"clipsim: exit $s , differ\"; elif [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"clipsim: $(echo \"$a\" | wc -l) fields the same\"; else echo 'clipsim: differ'; fi")
 foreach(c "smoke|opengx/cube_tex/cube_tex|8|unit;fpga;sim" "cube_tex|opengx/cube_tex/cube_tex|31|full;fpga;sim"
 		"3D_Light1|grrlib/3D_Light1/3D_Light1|31|full;fpga;sim" "fbo|opengx/fbo/fbo|31|full;fpga;sim"
 		"240p_menu|240p/240pSuite-1.10b|141|full;fpga;sim")
@@ -179,7 +179,7 @@ foreach(c "smoke_window|opengx/cube_tex/cube_tex|8||unit;fpga;sim" "smoke_window
 endforeach()
 #the backend's tape (no core) is a vector core_sim runs : the guest ram it sends , the arenas , the ring , no error
 if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
-	add_test(NAME gx_clipper_tape_core COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 8 --gx-backend clipper --clipper-io \"tape:$2\" \"$3\" > /dev/null && \"$4\" \"$2\" -q" sh
+	add_test(NAME gx_clipper_tape_core COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames 8 --gx-backend clipper --clipper-io \"tape:$2\" \"$3\" > /dev/null && \"$4\" \"$2\" -q" sh
 		$<TARGET_FILE:nullGC_headless> ${CMAKE_CURRENT_BINARY_DIR}/clipper_tape.ngv ${NGC_HB}/opengx/cube_tex/cube_tex.dol
 		$<TARGET_FILE:core_sim>)
 	set_tests_properties(gx_clipper_tape_core PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
