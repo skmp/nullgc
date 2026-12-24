@@ -45,6 +45,21 @@ void clipper_diag(clipper_drv* d)
 	printf("%s: STATUS %08X , RPTR %X , WPTR %X , ERR_INFO %X , ERR_DATA %08X , FENCE_DONE %08X , PERF 0 %u\n", d->who,
 	       io->rd(CLIPPER_STATUS), io->rd(CLIPPER_RING_RPTR), io->rd(CLIPPER_RING_WPTR), io->rd(CLIPPER_ERR_INFO),
 	       io->rd(CLIPPER_ERR_DATA), io->rd(CLIPPER_FENCE_DONE), io->rd(CLIPPER_PERF(0)));
+	//where it stopped : the counters (COMMANDS.md 2) , what still moves 4096 clocks later
+	u32 p[32];
+	for (u32 k = 1; k < 32; k++)
+		p[k] = io->rd(CLIPPER_PERF(k));
+	io->wait(4096);
+	printf("%s: PERF", d->who);
+	for (u32 k = 1; k < 32; k++)
+	{
+		u32 v = io->rd(CLIPPER_PERF(k));
+		if (v != p[k])
+			printf(" %u:%u+%u", k, p[k], v - p[k]);
+		else if (v)
+			printf(" %u:%u", k, v);
+	}
+	printf("\n");
 }
 
 void clipper_start(clipper_drv* d)

@@ -93,5 +93,4 @@ Core clocks for the runs: cube_tex 24.9 M (31 fields), 3D_Light1 19.7 M, fbo 89.
 
 ## Not in r0
 
-The IRQ (the backend polls), arena double buffering (one idle wait a segment), gmem in the window, audio through the
-board, bbox counting (as `be_null`: the values written; a line when a game reads them).
+The IRQ (the backend polls), arena double buffering (one idle wait a segment), gmem in the window, bbox counting (as `be_null`: the values written; a line when a game reads them).

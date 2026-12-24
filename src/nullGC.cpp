@@ -3,6 +3,7 @@
 #include "types.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
+#include "gc/host/video_out.h"
 #include "gc/mmio.h"
 #include "gc/mem/mem.h"
 #include "gc/bootrom/boot.h"
@@ -70,6 +71,7 @@ static void usage()
 	printf("  --dump-frame N f    write vi field N (0 based) to f as a ppm\n");
 	printf("  --frame-crc         print a crc32 of every presented vi field\n");
 	printf("  --unthrottled       no realtime pacing in the window\n");
+	printf("  --throttle          realtime pacing without a window too\n");
 	printf("  --pads N            standard controllers on ports 1..N (default 1)\n");
 	printf("  --input file        scripted pad input (see gc/host/pad_in.h)\n");
 	printf("  --pad-map file      evdev pads , the map (see gc/host/pad_evdev.h) , connects ports 1..the highest it maps\n");
@@ -298,6 +300,8 @@ int main(int argc, char* argv[])
 			cfg->frame_crc = true;
 		else if (strcmp(a, "--unthrottled") == 0)
 			cfg->unthrottled = true;
+		else if (strcmp(a, "--throttle") == 0)
+			cfg->throttle = true;
 		else if (strcmp(a, "--usbgecko") == 0)
 			cfg->usbgecko = true;
 		else if (strcmp(a, "--ipl-font-off") == 0)
@@ -545,7 +549,10 @@ int main(int argc, char* argv[])
 	bool sdl = !headless && sdl_frontend_init();
 #else
 	(void)headless;
+	bool sdl = false;
 #endif
+	if (!sdl && cfg->throttle)
+		vo_set_pacing(true);
 
 	//the cpu is reset (bootrom_boot too) : a signal noted until now stops it before its first slice
 #ifndef __PSL1GHT__

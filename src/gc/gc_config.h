@@ -12,7 +12,8 @@ struct gc_config
 	u32 speed_log;//--speed-log S : a speed line every S seconds (video_out) , 0 = off
 	const char* dump_file;
 	bool frame_crc;//--frame-crc : "vi: field N crc 0x........" per presented field
-	bool unthrottled;//--unthrottled : no realtime pacing (headless never paces)
+	bool unthrottled;//--unthrottled : no realtime pacing
+	bool throttle;//--throttle : realtime pacing w/o a window too
 
 	//si / pads (host/pad_in)
 	u32 pads;//--pads N : standard controllers on ports 1..N (0-4) , default 1

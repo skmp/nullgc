@@ -13,6 +13,10 @@ What is new in each test build since the one before it, newest first.
     folder in use.
   - If they are missing or have the wrong size, or Guest RAM is Mirror, the launcher shows an error instead of quietly
     starting without the DSP.
+- **Sound over HDMI:** nullGC now sends its sound to the board. Most games need Audio DSP: FPGA and the two ROM files
+  for it; below full speed it breaks up. Not yet run on a board.
+- **Speed Limit:** games no longer run faster than the console. The new launcher option turns the limit off.
+- **Lockups:** the log says more about where the FPGA stopped (the `PERF` line).
 - **This file** comes with every test build.
 
 ## r3-pre28

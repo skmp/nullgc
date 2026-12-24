@@ -28,7 +28,7 @@ class CommandLineTests(Sandbox):
         self.assertEqual(L.nullgc_command(self.view(), GAME, "75", 1), [
             os.path.join(n, "nullGC_headless"), "--gx-backend", "clipper",
             "--clipper-io", "hw", "--clipper-clock", "base",
-            "--gx-verts", "fast",
+            "--gx-verts", "fast", "--throttle",
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
@@ -168,6 +168,10 @@ class CommandLineTests(Sandbox):
             self.assertEqual(shown, [])
 
     def test_verts_and_dsp(self):
+        cmd = L.nullgc_command(self.view(LIMIT_OPT="off"), GAME, "75", 1)
+        self.assertNotIn("--throttle", cmd)
+        cmd = L.nullgc_command(self.view(GXB_OPT="null"), GAME, "75", 1)
+        self.assertNotIn("--throttle", cmd)
         cmd = L.nullgc_command(self.view(VERTS_OPT="old"), GAME, "75", 1)
         self.assertEqual(cmd[cmd.index("--gx-verts") + 1], "old")
         self.assertNotIn("--dsp", cmd)

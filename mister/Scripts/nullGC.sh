@@ -256,6 +256,9 @@ VERTS_OPT = Option("Vertex Code", "GxVerts",
 # (DSP_ROMS), next to the binary or in a game dir
 DSP_OPT = Option("Audio DSP", "Dsp",
                  [("hle", "Off (HLE)"), ("fpga", "FPGA (needs ROMs)")], "hle")
+# no faster than the console, or as fast as it goes (nullGC --throttle)
+LIMIT_OPT = Option("Speed Limit", "SpeedLimit",
+                   [("on", "100%"), ("off", "Off")], "on")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
 ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
@@ -263,7 +266,8 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
-               CLIPPER_CLOCK_OPT, STATS_OPT, VERTS_OPT, DSP_OPT]
+               CLIPPER_CLOCK_OPT, STATS_OPT, VERTS_OPT, DSP_OPT,
+               LIMIT_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1960,6 +1964,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", GRAM_OPT),
              ("opt", CLIPPER_CLOCK_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
+             ("opt", LIMIT_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -2368,6 +2373,8 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         if STATS_OPT.current(view) == "on":
             cmd.append("--stats-band")
         cmd += ["--gx-verts", VERTS_OPT.current(view)]
+        if LIMIT_OPT.current(view) == "on":
+            cmd.append("--throttle")
         if DSP_OPT.current(view) == "fpga":
             # (launch() doesn't come here without the images: dsp_error)
             rom, coef = find_dsp_roms(view)[0]
