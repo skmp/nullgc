@@ -1,4 +1,5 @@
 #include "di.h"
+#include "gc/ai/ai_stream.h"
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
@@ -183,12 +184,21 @@ static void di_done(u32 param, u32 late)
 		di.err = DI_ERR_NONE;
 		break;
 	case DI_OP_AUDIO_STATUS:
-		//no dvd audio streaming , nothing playing
-		di.imm = 0;
+		di.imm = ais_status(di.cmd[0] >> 16 & 0xFF);
+		break;
+	case DI_OP_AUDIO_STREAM:
+		//0 play (no track : stop at the end of this one) , 1 stop
+		if ((di.cmd[0] >> 16 & 0xFF) == 1)
+			ais_stop();
+		else if (di.cmd[1] || di.cmd[2])
+			ais_play(di.cmd[1] << 2, di.cmd[2]);
+		else
+			ais_stop_at_end();
+		break;
+	case DI_OP_STOP_MOTOR:
+		ais_stop();
 		break;
 	case DI_OP_SEEK:
-	case DI_OP_AUDIO_STREAM:
-	case DI_OP_STOP_MOTOR:
 	case DI_OP_AUDIO_CFG:
 		break;
 	default:
@@ -399,6 +409,7 @@ void di_eject()
 	di_file = 0;
 	di_file_size = 0;
 	di.motor = 0;
+	ais_stop();
 	di_cover(true);
 }
 

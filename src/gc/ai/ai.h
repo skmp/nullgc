@@ -4,7 +4,7 @@
 
 //ai : audio interface : sample counter , rate , volume , 0xCC006C00 , 32 bit regs
 //interrupt : PI_INT_AI , a level while AIINT & AIINTMSK
-//dvd streaming audio is not emulated (silence) , the counter still runs at the stream rate
+//the counter runs at the stream rate , a track playing or not (dvd streaming audio : ai_stream.h)
 
 //register offsets
 #define AI_CR 0x00
@@ -30,6 +30,10 @@ void ai_write(u32 off, u32 v, u32 sz);
 u32 ai_dma_rate();
 //stream rate (32000/48000) , AISCNT counts at it
 u32 ai_stream_rate();
+//AICR's PSTAT
+bool ai_stream_playing();
+//AIVR : left | right << 8
+u32 ai_volume();
 //AISCNT now
 u32 ai_sample_count();
 

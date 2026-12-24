@@ -515,11 +515,11 @@ static void t_aid()
 	gc_reset(0x80003100);
 	audio_sink_set(cap_sink);
 	cap_n = cap_calls = 0;
-	//2 blocks (16 frames) : l = 100 + i , r = -i
+	//2 blocks (16 frames) : l = 100 + i , r = -i , r first in ram
 	for (u32 i = 0; i < 16; i++)
 	{
-		g_w16(0x4000 + i * 4, (u16)(100 + i));
-		g_w16(0x4000 + i * 4 + 2, (u16)(0u - i));
+		g_w16(0x4000 + i * 4 + 2, (u16)(100 + i));
+		g_w16(0x4000 + i * 4, (u16)(0u - i));
 	}
 	WriteMem32(DSPR(DSP_AID_HI), 0x80004000);
 	CHECK(ReadMem32(DSPR(DSP_AID_HI)) == 0x4000);

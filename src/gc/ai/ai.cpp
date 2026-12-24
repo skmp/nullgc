@@ -1,4 +1,5 @@
 #include "ai.h"
+#include "ai_stream.h"
 #include "gc/mem/gmem.h"
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
@@ -17,6 +18,16 @@ u32 ai_dma_rate()
 u32 ai_stream_rate()
 {
 	return (ai.cr & AI_CR_AISFR) ? 48000 : 32000;
+}
+
+bool ai_stream_playing()
+{
+	return (ai.cr & AI_CR_PSTAT) != 0;
+}
+
+u32 ai_volume()
+{
+	return ai.vr;
 }
 
 //samples counted since cnt_t0
@@ -106,6 +117,7 @@ static void ai_w32(u32 off, u32 v)
 		if (v & AI_CR_AIINT)
 			cr &= ~AI_CR_AIINT;
 		ai.cr = cr;
+		ais_update();
 		if (v & AI_CR_SCRESET)
 		{
 			ai.cnt_base = 0;
@@ -152,8 +164,10 @@ bool ai_init()
 
 void ai_reset()
 {
+	ais_reset();
 }
 
 void ai_term()
 {
+	ais_term();
 }

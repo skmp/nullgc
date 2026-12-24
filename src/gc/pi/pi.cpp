@@ -1,4 +1,5 @@
 #include "pi.h"
+#include "gc/ai/ai_stream.h"
 #include "gc/gc.h"
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
@@ -124,6 +125,8 @@ static void pi_w32(u32 off, u32 v)
 	case PI_RESET:
 		printf("pi: reset reg <- 0x%X\n", v);
 		pi.reset = v & PI_RESET_INIT;
+		if (!(v & PI_RESET_DI))
+			ais_stop();
 		if (!(v & PI_RESET_SYS))
 		{
 			printf("pi: hot reset requested , stopping\n");
