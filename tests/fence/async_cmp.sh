@@ -8,5 +8,6 @@ NGC_FIELD_CRC=1 "$exe" --rtc 0 --frames $nf --gx-backend clipper --clipper-io si
 	--speed-log 4 "$@" "$dol" > "$out.a.log" 2>&1 || echo "async_cmp: differ , the async run's exit"
 grep -E '^async :|^gx: fpga :|: stopped$|^gx: clipper : (the core|SOFT_RESET)' "$out.a.log" | tail -4
 grep -qE ': stopped$|^gx: clipper : (the core|SOFT_RESET)' "$out.a.log" && echo "async_cmp: differ , the core stopped"
+grep -q "its interrupt didn't come" "$out.a.log" && echo "async_cmp: differ , an interrupt got lost"
 grep -qE '^gx: fpga : [1-9][0-9]* interrupts' "$out.a.log" || echo "async_cmp: differ , no interrupts"
 "$py" -I "$(dirname "$0")/crc_seq.py" "$out.s.log" "$out.a.log"
