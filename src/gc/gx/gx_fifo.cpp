@@ -256,9 +256,11 @@ static void fq_take(bool look)
 {
 	if (fq_miss)
 	{
+		//the clock , then the flag : it may come while the thread is scheduled out between the two
+		u64 t = plat_time_us() - fq_miss;
 		if (fpga_irq_pending(FPGA_IRQ_GX))
 			fq_miss = 0;
-		else if (plat_time_us() - fq_miss > FPGA_IRQ_LOST_US)
+		else if (t > FPGA_IRQ_LOST_US)
 		{
 			fq_miss = 0;
 			gx_irq_lost = true;
