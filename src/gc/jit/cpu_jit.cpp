@@ -14,6 +14,7 @@
 #include "platform/plat.h"
 #include "gc/gc_context.h"
 #include "gc/sched.h"
+#include "gc/gekko/gekko_int.h"
 #include "gc/mem/gmem.h"
 #include "gc/gx/gx.h"
 
@@ -504,8 +505,7 @@ static void jit_thread_run()
 		}
 		std::atomic_signal_fence(std::memory_order_seq_cst);
 
-		sched_run_due();
-		check_interrupts();
+		cpu_events();
 
 		if (int_max_cycles && sched_now() >= int_max_cycles)
 			b_cpu_run = false;

@@ -48,7 +48,8 @@ void idle_exit(gc_context* c)
 			//the timeslice only bounds the run for raises from the gx thread : w/ the gx drained (what
 			//check_interrupts does at each slice , both gx modes , inline it may raise and break) and nothing
 			//pending , none can come before the next real event , every slice up to it would find the same
-			bool quiet = !ext_irq_pending();
+			//(prefer audio : the time doesn't jump , each slice waits for the clock and sees what came meanwhile)
+			bool quiet = !trec_on && !ext_irq_pending();
 			t = c->snext;
 			if (quiet && c->scyc < t)
 			{

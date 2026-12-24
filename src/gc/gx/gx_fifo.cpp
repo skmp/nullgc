@@ -18,11 +18,13 @@
 #include "gc/cp/cp.h"
 #include "gc/pi/pi.h"
 #include "gc/pe/pe.h"
+#include "gc/pe/pe_gate.h"
 #include "gc/mem/gpipe.h"
 #include "gc/gekko/bits.h"
 #include "gc/sched.h"
 #include "gc/cpu_if.h"
 #include "gc/host/fpga_irq.h"
+#include "gc/host/time_rec.h"
 #include "platform/plat.h"
 #include "prof/prf.h"
 
@@ -98,9 +100,11 @@ static bool warn_ring, warn_ovf, warn_rptr;
 #define FQ_SAFE 486000//1 ms
 //a fence was seen retired and its interrupt isn't there FPGA_IRQ_LOST_US after : they don't come , said once , FENCE_DONE is
 //looked at every FQ_LOOK cycles from then on , till the end of the run
+static_assert((u32)GXF_FINISH == PEG_FINISH && (u32)GXF_TOKEN == PEG_TOKEN && (u32)GXF_TOKEN_INT == PEG_TOKEN_INT, "pe_gate_put's");
 struct fq_ent
 {
 	u32 v;
+	u32 xfb;//pe_gate_seq then
 	u16 tok;
 	u8 act;
 	bool irq;
@@ -187,7 +191,9 @@ static bool fq_pop(u32 d)
 		if ((s32)(d - e->v) < 0)
 			break;
 		//(no finish latency : pe.h)
-		if (e->act == GXF_FINISH)
+		if (pe_gate_on && e->act != GXF_NONE)
+			pe_gate_put(e->act, e->tok, e->xfb);
+		else if (e->act == GXF_FINISH)
 			pe_raise_finish();
 		else if (e->act == GXF_TOKEN)
 			pe_set_token(e->tok);
@@ -220,7 +226,7 @@ static void fq_push(u32 act, u32 tok, u32 v, bool irq)
 		plat_mutex_unlock(fq_mx);
 	}
 	plat_mutex_lock(fq_mx);
-	fq.e[fq.w % FQ_N] = { v, (u16)tok, (u8)act, irq };
+	fq.e[fq.w % FQ_N] = { v, pe_gate_seq(), (u16)tok, (u8)act, irq };
 	if (fq.r == fq.w)
 	{
 		st(&fq.first, v);
@@ -1058,6 +1064,8 @@ void gx_poll(bool look)
 	if (gx_async())
 	{
 		fq_take(look);
+		//(an fps target's queue)
+		pe_sync();
 		return;
 	}
 	if (!quiet)
@@ -1091,7 +1099,8 @@ void gx_poll_irq()
 //thread's own waits (its watchdog) end by themselves , a fence's is watched here
 bool gx_idle_wait()
 {
-	if (!gx_async())
+	//(prefer audio : the time goes on , trec_look waits and sees the interrupt)
+	if (!gx_async() || trec_on)
 		return false;
 	gp_settle();
 	//the dsp's interrupt ends it too , when the guest can take one

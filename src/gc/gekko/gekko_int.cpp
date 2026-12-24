@@ -92,6 +92,7 @@ void int_cpu_reset(u32 reset_vector)
 	//the ipl/os leaves paired singles , psq and the gather pipe on
 	HID2 = HID2_LSQE | HID2_WPE | HID2_PSE;
 	timer_reset();
+	trec_reset();
 	mtag_reset();
 
 	sched_cancel(slice_ev);
@@ -172,8 +173,7 @@ void int_cpu_thread_run()
 			std::atomic_signal_fence(std::memory_order_seq_cst);
 		}
 
-		sched_run_due();
-		check_interrupts();
+		cpu_events();
 
 		if (int_max_cycles && sched_now() >= int_max_cycles)
 			b_cpu_run = false;

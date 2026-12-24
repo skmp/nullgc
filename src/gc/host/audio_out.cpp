@@ -3,6 +3,7 @@
 #include "platform/plat.h"
 
 static audio_sink_fn* sink;
+static audio_full_fn* sink_full;
 static plat_file* wav;
 static u64 wav_bytes;
 static u32 wav_rate;
@@ -66,9 +67,15 @@ void audio_sink_push(const s16* lr, u32 frames, u32 rate)
 		sink(lr, frames, rate);
 }
 
-void audio_sink_set(audio_sink_fn* fn)
+void audio_sink_set(audio_sink_fn* fn, audio_full_fn* full)
 {
 	sink = fn;
+	sink_full = full;
+}
+
+bool audio_sink_full()
+{
+	return sink_full && sink_full();
 }
 
 bool audio_out_init()
