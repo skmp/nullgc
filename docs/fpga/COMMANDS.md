@@ -375,7 +375,7 @@ A vertex, pairs of words on an 8-byte boundary. Its size follows from the draw w
   ARM has nothing to do. (tex_addr starts a quad's requests with its last coordinate: without any the TEV would wait forever.)
 - A vertex may be used by any prim of the segment whose state header gives it the same size. Nothing lasts past the segment: the core
   forgets its vertices at every SEGMENT.
-- Checks, error 0x04 with the reference in ERR_DATA: the prim not on 4 words or past PRIM_SIZE, the tile outside its bbox, ncol 3 or
+- Checks, error 0x04 with the reference in ERR_DATA (a header past STATE_SIZE: its offset, or the reference when what is there fails one of these): the prim not on 4 words or past PRIM_SIZE, the tile outside its bbox, ncol 3 or
   ntex > 8 in its header, a vertex that ends past PRIM_SIZE.
 - The encoder writes a draw's vertices as they come, then its prims (at most 64 at a time), so that the arena is written in order. When
   the segment fills up in the middle of a draw, the prims that wait are written, the segment closes with `GV_SI_SPLIT`, and the

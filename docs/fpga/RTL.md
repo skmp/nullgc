@@ -1175,7 +1175,7 @@ tile state, TMEM loads, the registers.
     next pointer; misaligned: 0x04) a tile ahead; per ref, its compact prim (COMMANDS.md 5.4.1): one beat, read ahead (up to 256 held in
     M10K, 8 in flight). In ref order, without a wait for a state slot or a tile: the header's draw words (below), a free setup slot,
     the checks (0x04: a ref not on 4 words or past PRIM_SIZE, the tile outside the bbox's tiles, `ncol <= 2`, `ntex <= 8`, a
-    vertex past PRIM_SIZE), then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 8,
+    vertex past PRIM_SIZE), then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 16,
     forgotten at every SEGMENT) and writes the prim's quads into both stores (A: quads 0-5; B: quads 0-47; half quads with their own
     write enable). So the setup runs up to a ring (64 prims) ahead of the pipe, into the next tiles.
     A ref dispatched goes to the resolver (a FIFO of 64, 1 M10K), which gets each its state slot in ref order (below), raises the
@@ -1184,7 +1184,7 @@ tile state, TMEM loads, the registers.
     at every SEGMENT in 256 clocks), read through the prims' client on a miss. For ntex 0 the unit has to know whether the state makes texture requests (`crl_cp_st`'s `tx`, from the GENMODE and TEV order words it
     broadcasts): then the prim's flags say one TC0 coordinate. The first such prim of a header goes to the resolver before its job and waits for the load; the header's entry
     keeps the answer for the next.
-  - **State:** a ref's header offset (the prim's `st`, < STATE_SIZE else 0x04) picks the slot holding it, else a
+  - **State:** a ref's header offset (the prim's `st`, < STATE_SIZE else 0x04; ERR_DATA the offset, or the ref when the words there fail a check of the prim's, they are read first) picks the slot holding it, else a
     slot is loaded: the header (2 beats), then each of its 4 groups, from the state store when a slot already
     holds a group at the same pointer (the store keeps every slot's raw group words: 4 x 192 words, 3 M10K), else
     from DDR3 (every word's address byte checked, 0x03). The load is a broadcast on the state port: first a header
