@@ -11,3 +11,5 @@
 __pycache__/
 #mister/make-dist.sh output
 /mister/dist/
+#mister/mem_wc/build.sh output (a release artifact)
+/mister/mem_wc/*.ko

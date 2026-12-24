@@ -106,7 +106,8 @@ void l2c_zero_line(u32 ea)
 
 //dmau : mem addr (0-26) , len_u (27-31) . dmal : lc addr (0-26) , ld (27) , len_l (28-29) , t , f
 //len = len_u:len_l lines , 0 is 128 . ld=1 : ram -> lc , ld=0 : lc -> ram
-//the memory side takes a physical or 0x8/0xC address (mem_ram_pa) , non ram lines are skipped
+//the memory side takes a physical or 0x8/0xC address (mem_ram_pa) , non ram lines are skipped . a dma : the write
+//combining view w/ two (gmem.h)
 void l2c_dma(u32 dmau, u32 dmal)
 {
 	if (!l2c_enabled())
@@ -118,6 +119,10 @@ void l2c_dma(u32 dmau, u32 dmal)
 	u32 lo = dmal & DMAL_LC_ADDR & L2C_MASK;
 	bool ld = (dmal & DMAL_LD) != 0;
 
+	gmem_cm_flush();
+	u32 pa0 = mem_ram_pa(ma, 32);
+	if (!ld && pa0 != 0xFFFFFFFF)
+		gmem_dma_pre(pa0, lines * 32);
 	for (u32 i = 0; i < lines; i++)
 	{
 		u32 pa = mem_ram_pa(ma, 32);
@@ -125,14 +130,18 @@ void l2c_dma(u32 dmau, u32 dmal)
 		{
 			//same byte order on both sides
 			if (ld)
-				memcpy(lcptr(lo, 32), gptr(pa, 32), 32);
+				memcpy(lcptr(lo, 32), gptr_dma(pa, 32), 32);
 			else
 			{
-				memcpy(gptr(pa, 32), lcptr(lo, 32), 32);
+				memcpy(gptr_dma(pa, 32), lcptr(lo, 32), 32);
 				gmem_dirty(pa, 32);
 			}
 		}
 		ma += 32;
 		lo = (lo + 32) & L2C_MASK;
 	}
+	if (gmem_uc && !ld)
+		gmem_uc_barrier();
+	if (!ld && pa0 != 0xFFFFFFFF)
+		gmem_dma_post(pa0, lines * 32);
 }

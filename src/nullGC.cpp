@@ -83,6 +83,8 @@ static void usage()
 #endif
 	printf("  --clipper-mhz f     the core's clock in MHz for the board's timeouts (default : the board's CLK_KHZ\n");
 	printf("                      of the clock running , else 75)\n");
+	printf("  --clipper-mem m     guest ram : window (in the core's ddr3 , mem_wc.ko's cached + write combining views ,\n");
+	printf("                      the default on hw when it's loaded) or mirror (uploads , read backs ; the default else)\n");
 	printf("  --clipper-clock c   base (default) or oc : the core clock (oc : the overclock , not timing closed)\n");
 	printf("  --stats-band        the clipper VI's stats band above the picture (speed , fields / s , copies / s ,\n");
 	printf("                      core busy , max wait , max core frame , clock , cpu)\n");
@@ -286,6 +288,8 @@ int main(int argc, char* argv[])
 			cfg->clipper_io = argv[++i];
 		else if (strcmp(a, "--clipper-mhz") == 0 && more && atof(argv[i + 1]) > 0)
 			cfg->clipper_mhz = atof(argv[++i]);
+		else if (strcmp(a, "--clipper-mem") == 0 && more && (!strcmp(argv[i + 1], "window") || !strcmp(argv[i + 1], "mirror")))
+			cfg->clipper_mem = argv[++i];
 		else if (strcmp(a, "--clipper-clock") == 0 && more && (!strcmp(argv[i + 1], "base") || !strcmp(argv[i + 1], "oc")))
 			cfg->clipper_clock = !strcmp(argv[++i], "oc");
 		else if (strcmp(a, "--stats-band") == 0)

@@ -72,6 +72,9 @@ const u8* dspif_aram()
 //aram past the internal 16 mb (no expansion) the same
 static void ar_copy(u32 mm, u32 ar, u32 len, bool to_mram)
 {
+	u32 m0 = mm & 0x03FFFFE0;
+	if (to_mram)
+		gmem_dma_pre(m0, len);
 	for (u32 i = 0; i < len; i += 32)
 	{
 		u32 m = (mm + i) & 0x03FFFFE0;
@@ -95,6 +98,8 @@ static void ar_copy(u32 mm, u32 ar, u32 len, bool to_mram)
 				memset(aram + a, 0, 32);
 		}
 	}
+	if (to_mram)
+		gmem_dma_post(m0, len);
 }
 
 static void ar_finish()
@@ -172,8 +177,14 @@ static void aid_tick(u32 param, u32 late)
 	s16* q = aid_q + aid_qn * 2;
 	if (a + 32 <= RAM_SIZE)
 	{
+		//a dma : the write combining view w/ two (gmem.h)
+		gmem_cm_flush();
 		for (u32 i = 0; i < 16; i++)
-			q[i] = (s16)g_r16(a + i * 2);
+		{
+			u16 v;
+			memcpy(&v, gptr_dma(a + i * 2, 2), 2);
+			q[i] = (s16)v;
+		}
 	}
 	else
 		memset(q, 0, 16 * sizeof(s16));

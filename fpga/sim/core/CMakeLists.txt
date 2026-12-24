@@ -141,7 +141,7 @@ target_link_libraries(nullGC_clipsim core_vl ngc_core)
 #clocks , 3D_Light1 19.7 M , fbo 89.3 M , 240p_menu 56.5 M) : name , dol , fields , label .
 #the sim run's exit status 0 and no core error (the driver's 'stopped' , the backend's recovery) , not only the crcs : an
 #error after the last crc , or in a segment drawn over , fails too
-set(cs_cmp "o=$(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 --gx-backend clipper --clipper-io sim \"$4\"); s=$?; a=$(printf '%s\\n' \"$o\" | grep 'vi: field'); e=$(printf '%s\\n' \"$o\" | grep -E ': stopped$|^gx: clipper : (the core|SOFT_RESET)'); b=$(\"$2\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 \"$4\" | grep 'vi: field'); if [ $s -ne 0 ] || [ -n \"$e\" ]; then printf '%s\\n' \"$e\"; echo \"clipsim: exit $s , differ\"; elif [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"clipsim: $(echo \"$a\" | wc -l) fields the same\"; else echo 'clipsim: differ'; fi")
+set(cs_cmp "o=$(\"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 --gx-backend clipper --clipper-io sim $5 \"$4\"); s=$?; printf '%s\\n' \"$o\" | grep '^gx: clipper : guest ram'; a=$(printf '%s\\n' \"$o\" | grep 'vi: field'); e=$(printf '%s\\n' \"$o\" | grep -E ': stopped$|^gx: clipper : (the core|SOFT_RESET)'); b=$(\"$2\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 \"$4\" | grep 'vi: field'); if [ $s -ne 0 ] || [ -n \"$e\" ]; then printf '%s\\n' \"$e\"; echo \"clipsim: exit $s , differ\"; elif [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"clipsim: $(echo \"$a\" | wc -l) fields the same\"; else echo 'clipsim: differ'; fi")
 foreach(c "smoke|opengx/cube_tex/cube_tex|8|unit;fpga;sim" "cube_tex|opengx/cube_tex/cube_tex|31|full;fpga;sim"
 		"3D_Light1|grrlib/3D_Light1/3D_Light1|31|full;fpga;sim" "fbo|opengx/fbo/fbo|31|full;fpga;sim"
 		"240p_menu|240p/240pSuite-1.10b|141|full;fpga;sim")
@@ -152,9 +152,29 @@ foreach(c "smoke|opengx/cube_tex/cube_tex|8|unit;fpga;sim" "cube_tex|opengx/cube
 	list(SUBLIST c 3 -1 lb)
 	if(EXISTS ${NGC_HB}/${dol}.dol)
 		add_test(NAME gx_clipper_sim_${n} COMMAND sh -c "${cs_cmp}" sh $<TARGET_FILE:nullGC_clipsim> $<TARGET_FILE:nullGC_headless>
-			${nf} ${NGC_HB}/${dol}.dol)
+			${nf} ${NGC_HB}/${dol}.dol "")
 		set_tests_properties(gx_clipper_sim_${n} PROPERTIES LABELS "${lb}" TIMEOUT 1800
 			PASS_REGULAR_EXPRESSION "clipsim: ${nf} fields the same" FAIL_REGULAR_EXPRESSION "clipsim: differ")
+	endif()
+endforeach()
+#window mode (--clipper-mem window , DE10.md 3.1) : the model's ddr3 is guest ram's second view , not coherent w/ gmem
+#(the cached one : only the guest's maintenance moves lines , core_io.cpp) , no uploads or read backs : the sw backend's
+#crcs still ; on the jit too (the cache ops lifted to the interpreter , 0xC through the slow path) : name , dol ,
+#fields , more args , label
+foreach(c "smoke_window|opengx/cube_tex/cube_tex|8||unit;fpga;sim" "smoke_window_jit|opengx/cube_tex/cube_tex|8|--cpu jit|unit;fpga;sim;jit"
+		"3D_Light1_window|grrlib/3D_Light1/3D_Light1|31||full;fpga;sim" "fbo_window|opengx/fbo/fbo|31||full;fpga;sim")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 dol)
+	list(GET c 2 nf)
+	list(GET c 3 x)
+	list(SUBLIST c 4 -1 lb)
+	if(EXISTS ${NGC_HB}/${dol}.dol AND (x STREQUAL "" OR NGC_JIT_RT))
+		add_test(NAME gx_clipper_sim_${n} COMMAND sh -c "${cs_cmp}" sh $<TARGET_FILE:nullGC_clipsim> $<TARGET_FILE:nullGC_headless>
+			${nf} ${NGC_HB}/${dol}.dol "--clipper-mem window ${x}")
+		set_tests_properties(gx_clipper_sim_${n} PROPERTIES LABELS "${lb}" TIMEOUT 1800
+			PASS_REGULAR_EXPRESSION "guest ram : the window.*clipsim: ${nf} fields the same"
+			FAIL_REGULAR_EXPRESSION "clipsim: differ;guest ram : the mirror;--clipper-mem window :")
 	endif()
 endforeach()
 #the backend's tape (no core) is a vector core_sim runs : the guest ram it sends , the arenas , the ring , no error

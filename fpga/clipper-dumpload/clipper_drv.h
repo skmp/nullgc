@@ -2,6 +2,7 @@
 #include "types.h"
 #include "clipper_regs.h"
 #include "gc/gx/sw/sw_gold_fmt.h"
+#include "../../mister/mem_wc/mem_wc_abi.h"
 
 //the ARM's driver for clipper-rtl-lite (COMMANDS.md 4 , 11 , 12) w/o the golden vectors : the io , the start registers ,
 //the ring , the waits , SOFT_RESET . clipper.cpp's vector run (core_sim , clipper-dumpload) and nullGC's clipper backend
@@ -22,6 +23,19 @@ struct clipper_io
 	virtual u64 clk() = 0;
 	//the core's irq (f2h_irq[1]) up , within n clocks
 	virtual bool irq_wait(u32 n) = 0;
+	//guest ram in the window (nullGC's window mode , docs/de10/DE10.md 3.1) : the n host bytes at lo (page aligned ,
+	//their contents kept) become ddr3 [pa , pa + n) , cached ; returns a write combining view of the same bytes , 0 :
+	//not (why , lo as it was)
+	virtual u8* gram(u8* lo, u32 pa, u32 n, char* why, u32 nwhy)
+	{
+		snprintf(why, nwhy, "this io has no window mode");
+		return 0;
+	}
+	//cache maintenance of the cached view (mem_wc_abi.h : va , len , op) , in order ; false : failed (a line said why)
+	virtual bool cm(const mem_wc_range*, u32)
+	{
+		return true;
+	}
 	//the core's clock moved (clipper_set_clock) : clk / wait / irq_wait count at it
 	virtual void set_mhz(double)
 	{

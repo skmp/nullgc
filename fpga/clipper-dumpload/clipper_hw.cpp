@@ -5,13 +5,17 @@
 //words when aligned , bytes else . /dev/mem_wc (mister-utils' mem_wc.ko , loaded) maps the ddr3 window write combining
 //(normal non-cacheable , stores posted) : the dsb before each register write is the one the doorbell needs (minicast
 //maps its vram the same way) . after polly2-rtl driver/polly2_dumpload.c and driver/polly2_mmio.h (the mappings) ,
-//driver/polly2/README.md (the irq as SIGUSR1)
+//driver/polly2/README.md (the irq as SIGUSR1) . nullGC's window mode (gram , cm) : nullGC's mem_wc.ko (mister/mem_wc ,
+//abi 1) maps guest ram's part of the window twice , /dev/mem_wb (cached) over the process' guest ram , /dev/mem_wc
+//(write combining) , and cleans / invalidates the cached one's lines (MEM_WC_IOC_MAINT , l1 and the pl310)
 #include "clipper_drv.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
@@ -34,6 +38,8 @@ struct clipper_hw : clipper_io
 	u64 t0, c0 = 0;
 	double mhz;
 	int fd = -1;//the irq's
+	int fwb = -1;//window mode : /dev/mem_wb (the ioctls)
+	bool cm_err = false;
 	bool uio = false, armed = false;
 	sigset_t ss;
 
@@ -154,6 +160,97 @@ struct clipper_hw : clipper_io
 			return false;
 		n_irq++;
 		return true;
+	}
+	bool maint(const mem_wc_range* r, u32 n)
+	{
+		while (n)
+		{
+			u32 k = n > MEM_WC_MAX ? MEM_WC_MAX : n;
+			mem_wc_batch b = { (u64)(uintptr_t)r, k, 0 };
+			if (ioctl(fwb, MEM_WC_IOC_MAINT, &b) < 0)
+			{
+				if (!cm_err)
+					fprintf(stderr, "%s: MEM_WC_IOC_MAINT : %s (range %u of %u , va %llx + %u op %u)\n", clipper_hw_who,
+					        strerror(errno), b.done, k, (unsigned long long)r[b.done < k ? b.done : 0].va,
+					        r[b.done < k ? b.done : 0].len, r[b.done < k ? b.done : 0].op);
+				cm_err = true;
+				return false;
+			}
+			r += k;
+			n -= k;
+		}
+		return true;
+	}
+	bool cm(const mem_wc_range* r, u32 n) override
+	{
+		return fwb < 0 || maint(r, n);
+	}
+	//the cached view over lo (MAP_FIXED : tried at another address first , so that one doesn't fail) , its old lines
+	//flushed (a process before may have left some) , lo's bytes into it through the write combining view
+	u8* gram(u8* lo, u32 pa, u32 n, char* why, u32 nwhy) override
+	{
+		int b = open("/dev/mem_wb", O_RDWR | O_CLOEXEC);
+		if (b < 0)
+		{
+			snprintf(why, nwhy, "/dev/mem_wb : %s (nullGC's mem_wc.ko not loaded , an older one is ?)", strerror(errno));
+			return 0;
+		}
+		u32 abi = 0;
+		if (ioctl(b, MEM_WC_IOC_ABI, &abi) < 0 || abi != MEM_WC_ABI)
+		{
+			snprintf(why, nwhy, "mem_wc.ko's abi %u , not %u", abi, MEM_WC_ABI);
+			close(b);
+			return 0;
+		}
+		int w = open("/dev/mem_wc", O_RDWR | O_CLOEXEC);
+		void* uc = w < 0 ? MAP_FAILED : mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, w, pa);
+		void* t = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, b, pa);
+		if (w >= 0)
+			close(w);
+		u8* keep = (u8*)malloc(n);
+		if (uc == MAP_FAILED || t == MAP_FAILED || !keep)
+		{
+			snprintf(why, nwhy, "the views' mmap : %s", strerror(errno));
+			if (uc != MAP_FAILED)
+				munmap(uc, n);
+			if (t != MAP_FAILED)
+				munmap(t, n);
+			free(keep);
+			close(b);
+			return 0;
+		}
+		munmap(t, n);
+		memcpy(keep, lo, n);
+		const char* bad = 0;
+		if (mmap(lo, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, b, pa) != lo)
+			bad = "the cached view over guest ram";
+		else
+		{
+			fwb = b;
+			mem_wc_range r = { (u64)(uintptr_t)lo, n, MEM_WC_FLUSH };
+			if (!maint(&r, 1))
+				bad = "the cached view's first flush";
+		}
+		if (bad)
+		{
+			//lo may be gone : anonymous memory there again , the bytes back
+			snprintf(why, nwhy, "%s : %s", bad, strerror(errno));
+			if (mmap(lo, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != lo)
+			{
+				fprintf(stderr, "%s: guest ram lost (%s)\n", clipper_hw_who, strerror(errno));
+				exit(3);
+			}
+			memcpy(lo, keep, n);
+			free(keep);
+			munmap(uc, n);
+			close(b);
+			fwb = -1;
+			return 0;
+		}
+		memcpy(uc, keep, n);
+		dsb();
+		free(keep);
+		return (u8*)uc;
 	}
 };
 

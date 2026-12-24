@@ -104,6 +104,8 @@ static void di_dma_in(u64 ofs, u32 pa, u32 len)
 		di_warned_ram = true;
 		len = pa >= RAM_SIZE ? 0 : RAM_SIZE - pa;
 	}
+	u32 pa0 = pa, len0 = len;
+	gmem_dma_pre(pa0, len0);
 	while (len)
 	{
 		u32 n = len < DI_CHUNK ? len : DI_CHUNK;
@@ -113,6 +115,7 @@ static void di_dma_in(u64 ofs, u32 pa, u32 len)
 		pa += n;
 		len -= n;
 	}
+	gmem_dma_post(pa0, len0);
 }
 
 //disc offset / byte count of a read command
@@ -151,7 +154,11 @@ static void di_done(u32 param, u32 late)
 		{
 			u32 n = di.len < sizeof(r) ? di.len : (u32)sizeof(r);
 			if (pa < RAM_SIZE && n <= RAM_SIZE - pa)
+			{
+				gmem_dma_pre(pa, n);
 				g_copy_in(pa, r, n);
+				gmem_dma_post(pa, n);
+			}
 		}
 		break;
 	}

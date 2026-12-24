@@ -31,6 +31,7 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Controllers | Auto (up to the highest mapped port) / 1-4 | `--pads N` |
 | Pad Mapping Source (games) | Use Global / Per Game | which `[inputN]` sections go to `--pad-map` |
 | Overclock | off / 1 GHz | DreamSTer's cpufreq boost, restored after |
+| Guest RAM | Window / Mirror | Window (default): guest RAM in the core's DDR3 through `mem_wc.ko`'s two views, nothing copied (nullGC mirrors and says why in the log when the module can't); Mirror: `--clipper-mem mirror`, the uploads / read backs (DE10.md 3.1) |
 | Clipper Clock | Normal / Overclock | `--clipper-clock base` / `oc`: the core's PLL overclock (about 1.4x, not timing closed: a warning to confirm; a relaunch brings the base back) |
 | Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
 
@@ -55,11 +56,13 @@ left), except over ssh.
    the clipper bitstream, or the core does not answer), then
 
        nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc [--stats-band]
-         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint] --disc <image>
+         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint]
+         [--clipper-mem mirror] --disc <image>
 
    (`--pad-map` only when a device is mapped) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
-   it and it is not loaded. Every child runs in its own session (stdin /dev/null): a dropped ssh reaches the
+   it and it is not loaded (a `mem_wc` of another build, mister-utils', another core's or an older nullGC's, is
+   `rmmod`ed first, a failure said: nullGC's keeps `/dev/mem_wc` as it was; `/dev/mem_wb` gets the window's range). Every child runs in its own session (stdin /dev/null): a dropped ssh reaches the
    launcher only, which stops nullGC with SIGTERM.
 4. On every way out (Exit, a failed launch, an exception, SIGTERM / SIGHUP, Ctrl-C, a dropped ssh: output to the
    dead tty is dropped, never raised): nullGC stopped if it still runs, the CPU clock put back,
@@ -84,6 +87,12 @@ lightweight bridge out of reset, the FPGA-to-SDRAM ports out of reset (released 
 
     [RBF=clipper.rbf] [CLIPPER_MHZ=75] [MEM_WC_KO=mem_wc.ko] mister/make-dist.sh [--dry-run] <release>
 
+`mem_wc.ko` is `mister/mem_wc/build.sh`'s (the MiSTer kernel `MiSTer-v6.18` cloned, `MiSTer_defconfig`,
+`modules_prepare` with `LOCALVERSION=-MiSTer`, the Arm 10.2 toolchain; flex, bison and bc on the host,
+`HOSTTOOLS=<dir>` when they're not installed; `FULL=1` builds the kernel too so modpost checks every symbol). Its
+default output `mister/mem_wc/mem_wc.ko` (ignored by git) is make-dist's default `MEM_WC_KO`; make-dist checks
+the `-MiSTer` vermagic and that it is nullGC's (the `abi` parameter, a `build`). Without it the release mirrors guest RAM.
+
 Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`, the MiSTer toolchain from
 ~/toolchains or /opt) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given
 (default `/tmp/ngc-board-$USER/output_files/clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus)
@@ -104,7 +113,7 @@ has nullGC's repository and commit and the toolchain. NOTICE's font licenses shi
     python3 -I -m unittest discover -s mister/tests      # or ctest -L unit (mister_launcher*)
 
 The config store and its per game overrides, the game scan (SD / USB dirs, extensions, pruning), the mapping
-codec, the pads.cfg writer (against DE10.md 5's example), device id suffixing, the nullGC command line, the
+codec, the pads.cfg writer (against DE10.md 5's example), device id suffixing, the nullGC command line (Guest RAM), mem_wc.ko loaded (an older one swapped), the
 `/proc/iomem` check, and MiSTer restored on every path (fakes for the processes: an exception in the UI and in
 the launch, a failed `clipper-load` or `--post`, SIGTERM / SIGHUP, a dead tty (EIO stdout), a missing payload never
 killing MiSTer), Last Run (status and tail, a failed load's reason, a stale one cleared), the Exit Emulator check
