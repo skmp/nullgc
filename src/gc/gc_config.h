@@ -43,8 +43,9 @@ struct gc_config
 	bool gx_compact;//--gx-prims records|compact : what --gx-golden and --clipper-io tape: write (docs/fpga/COMMANDS.md 5.4) ; a core says its own (VERSION)
 	const char* clipper_io;//--clipper-io hw|sim|tape:file : the clipper backend's io (gx/clipper/clipper.h) , 0 : hw on arm
 	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts , the stats) , 0 : CLK_KHZ's , else 75
-	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko abi 1) , else mirror
+	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko) , else mirror
 	u32 clipper_clock;//--clipper-clock base|oc : the core clock the board runs (0 base , 1 the overclock)
+	bool fpga_irq;//--fpga-irq async / sync : gx and dsp completion by the fpga's interrupts (host/fpga_irq.h) , off : waited for and polled . on by default on the board (threaded , relaxed ; not w/ --test , the lockstep or --frame-crc)
 	bool stats_band;//--stats-band : the clipper VI's stats band (speed , fields , copies , core busy , waits)
 	const char* cpu_name;//the cpu core's name (the stats) , 0 : interp
 	const char* gx_profile;//--gx-profile file : gx workload profile + cache models (gx/prof/prf.h) , 0 = off , needs gx_inline

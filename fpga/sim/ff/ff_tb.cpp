@@ -3,9 +3,11 @@
 //program of our own in its rom) : a dma in from guest ram , samples out of aram meanwhile , their sums out by dma , mails and the
 //interrupt ; every sum checked . --resets n : first n passes cut by a reset at a random moment (all of the board , or the core's
 //only , the dsp works on) , a pass after them whole . then the latency counters against the bench's port
-//  ff_sim [file.ngv] [--jobs n] [--resets n] [--seed s] [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f] [--dsp-lat a:b] [-q]
+//  ff_sim [file.ngv] [--jobs n] [--resets n] [--seed s] [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f] [--dsp-lat a:b] [--irq] [-q]
 //w/o a file (or built w/ the stub) : the jobs alone
 #include "ff_io.h"
+#include "gc/gc_config.h"
+#include "gc/host/fpga_irq.h"
 #include "clipper.h"
 #include "gc/dsp/dsp_isa.h"
 
@@ -86,6 +88,8 @@ enum
 	J_DONE
 };
 
+static bool irq;//--irq : the end of a job by its interrupt (gc/host/fpga_irq.h) , taken back by the io
+
 static void job_step()
 {
 	u32 m[3] = { J.src, J.ar, J.dst }, v;
@@ -128,8 +132,16 @@ static void job_step()
 		J.st = J_CMB;
 		return;
 	case J_WAIT:
+		if (irq && fpga_irq_wait(1u << FPGA_IRQ_DSP, 100000) && fpga_irq_take(FPGA_IRQ_DSP))
+		{
+			v = io->rd(D_REG(4));
+			if ((v & 0xA) != 2)
+				FAIL("job %u : DSP_STAT %02X after its interrupt", J.n, v);
+			J.st = J_TAKE;
+			return;
+		}
 		v = io->rd(D_REG(4));
-		if ((v & 0xA) == 0xA)
+		if (!irq && (v & 0xA) == 0xA)
 			J.st = J_TAKE;
 		else if (ff_dclk - J.t0 > 2000000)
 		{
@@ -150,7 +162,8 @@ static void job_step()
 		J.st = J_INT;
 		return;
 	case J_INT:
-		io->wr(D_REG(5), 0x0980);
+		if (!irq)
+			io->wr(D_REG(5), 0x0980);
 		J.st = J_INT2;
 		return;
 	case J_INT2:
@@ -249,6 +262,8 @@ int main(int argc, char** argv)
 		bool m = i + 1 < argc;
 		if (!strcmp(argv[i], "-q"))
 			quiet = true;
+		else if (!strcmp(argv[i], "--irq"))
+			irq = true;
 		else if (m && !strcmp(argv[i], "--jobs"))
 			J.max = (u32)atoi(argv[++i]);
 		else if (m && !strcmp(argv[i], "--resets"))
@@ -269,7 +284,7 @@ int main(int argc, char** argv)
 			path = argv[i];
 		else
 		{
-			fprintf(stderr, "usage: ff_sim [file.ngv] [--jobs n] [--resets n] [--seed s] [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f] [--dsp-lat a:b] [-q]\n");
+			fprintf(stderr, "usage: ff_sim [file.ngv] [--jobs n] [--resets n] [--seed s] [--ddr-lat a:b] [--ddr-wait pct] [--ddr-bw f] [--dsp-lat a:b] [--irq] [-q]\n");
 			return 2;
 		}
 	}
@@ -290,6 +305,9 @@ int main(int argc, char** argv)
 	mio.board = true;
 	if (!(io->rd(0x12C) & 1) || io->rd(0x130) != 90000 || io->rd(0x11C) != 3)
 		FAIL("CAPS %X , DSP_KHZ %u , BOARD_REV %u", io->rd(0x12C), io->rd(0x130), io->rd(0x11C));
+	gc_cfg.fpga_irq = irq;
+	if (irq && !fpga_irq_open(FPGA_IRQ_DSP, io))
+		FAIL("no interrupt");
 	static clipper_run run;
 	hooks hk;
 	u32 chk = 0, all = 0, keep = J.max, ndone = 0;

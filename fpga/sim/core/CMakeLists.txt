@@ -143,6 +143,12 @@ if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
 		PASS_REGULAR_EXPRESSION "${dl_pass}" FAIL_REGULAR_EXPRESSION "${dl_fail}")
 endif()
 
+#core_irq_sim : crl_core's interrupt as the emulator takes it (gc/host/fpga_irq.h) , w/ two threads
+add_executable(core_irq_sim irq_tb.cpp)
+target_link_libraries(core_irq_sim PRIVATE core_vl clipper ngc_core)
+add_test(NAME core_irq COMMAND core_irq_sim)
+set_tests_properties(core_irq PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "core_irq_sim: .* , 0 failures" FAIL_REGULAR_EXPRESSION "FAIL")
+
 #nullGC_clipsim : nullGC w/ the clipper backend on the verilated core (--clipper-io sim , clipsim.cpp) , the only binary
 #that links verilator . the frames it presents (--frame-crc) are the core's copies read back into guest ram : the sw
 #backend's crcs at the same fields

@@ -4,6 +4,7 @@
 #include "gc/gc.h"
 #include "gc/gc_config.h"
 #include "gc/host/video_out.h"
+#include "gc/host/fpga_irq.h"
 #include "gc/mmio.h"
 #include "gc/mem/mem.h"
 #include "gc/bootrom/boot.h"
@@ -114,6 +115,9 @@ static void usage()
 	printf("  --clipper-mem m     guest ram : window (in the core's ddr3 , mem_wc.ko's cached + write combining views ,\n");
 	printf("                      the default on hw when it's loaded) or mirror (uploads , read backs ; the default else)\n");
 	printf("  --clipper-clock c   base (default) or oc : the core clock (oc : the overclock , not timing closed)\n");
+	printf("  --fpga-irq m        gx and dsp completion : async (the fpga's interrupts , mem_wc.ko ; the default on the board\n");
+	printf("                      w/ a relaxed gx thread) or sync (waited for , polled ; always w/ --test , --frame-crc ,\n");
+	printf("                      --jit-lockstep , --gx-inline , --gx-sync strict)\n");
 	printf("  --stats-band        the clipper VI's stats band above the picture (speed , fields / s , copies / s ,\n");
 	printf("                      core busy , max wait , max core frame , clock , cpu)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
@@ -231,6 +235,7 @@ int main(int argc, char* argv[])
 	//--fp , -1 : not given
 	s32 fpf = -1;
 	s32 gxs = -1;
+	s32 fiq = -1;
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -382,6 +387,8 @@ int main(int argc, char* argv[])
 			cfg->clipper_mem = argv[++i];
 		else if (strcmp(a, "--clipper-clock") == 0 && more && (!strcmp(argv[i + 1], "base") || !strcmp(argv[i + 1], "oc")))
 			cfg->clipper_clock = !strcmp(argv[++i], "oc");
+		else if (strcmp(a, "--fpga-irq") == 0 && more && (!strcmp(argv[i + 1], "async") || !strcmp(argv[i + 1], "sync")))
+			fiq = !strcmp(argv[++i], "async");
 		else if (strcmp(a, "--stats-band") == 0)
 			cfg->stats_band = true;
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
@@ -486,6 +493,18 @@ int main(int argc, char* argv[])
 	cfg->xf_fast = xf > 0;
 	cfg->gx_relaxed = gxs > 0;
 #endif
+	{
+#if defined(__arm__) || defined(__aarch64__)
+		bool board = true;
+#else
+		//(asked for by name there : --clipper-io hw)
+		bool board = cfg->clipper_io != 0;
+#endif
+		const char* why;
+		cfg->fpga_irq = fpga_irq_mode(cfg, fiq, board, test || jit_lockstep || cfg->frame_crc, &why);
+		if (why)
+			printf("--fpga-irq async : %s ; sync\n", why);
+	}
 
 	//sw raster threads : the cpus the cpu thread (and the gx consumer) leave , 1 (serial) w/ 1-2 cpus inline ,
 	//1-3 threaded (mister's 2 cores : the sw backend is a fallback there , serial stays lean) ; at most 8 (a frame

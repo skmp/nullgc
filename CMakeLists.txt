@@ -71,8 +71,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	set(ngc_clip_dir ${CMAKE_SOURCE_DIR}/fpga/clipper-dumpload)
 	list(APPEND NGC_CORE_SRC ${ngc_clip_dir}/clipper_drv.cpp ${ngc_clip_dir}/clipper_hw.cpp)
 	file(GLOB ngc_clip_src CONFIGURE_DEPENDS src/gc/gx/clipper/*.cpp)
-	#the dsp's fpga core talks through its io too
-	list(APPEND ngc_clip_src src/gc/dsp/dsp_fpga.cpp)
+	#the dsp's fpga core talks through its io too , the interrupts come from it
+	list(APPEND ngc_clip_src src/gc/dsp/dsp_fpga.cpp src/gc/host/fpga_irq.cpp)
 	set_source_files_properties(${ngc_clip_src} PROPERTIES INCLUDE_DIRECTORIES ${ngc_clip_dir} COMPILE_DEFINITIONS NGC_CLIPPER_DRV=1)
 endif()
 

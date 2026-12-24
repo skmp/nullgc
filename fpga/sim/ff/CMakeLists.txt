@@ -22,6 +22,8 @@ macro(ff_test name)
 	list(APPEND ff_tests ${name})
 endmacro()
 ff_test(ff_dsp_jobs ff_dsp_sim --jobs 60)
+#the jobs' ends by the dsp's interrupt
+ff_test(ff_dsp_irq ff_dsp_sim --jobs 60 --irq --seed 5)
 ff_test(ff_dsp_jobs_slow ff_dsp_sim --jobs 40 --seed 2 --dsp-lat 80:200 --ddr-wait 50 --ddr-bw 0.3)
 ff_test(ff_dsp_resets ff_dsp_sim --jobs 10 --resets 60 --seed 3)
 #the golden unit test's vectors next to the dsp's jobs
