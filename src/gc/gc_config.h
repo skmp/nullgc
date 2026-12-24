@@ -61,8 +61,8 @@ struct gc_config
 	//dsp (dsp/dsp_lle.h)
 	bool dsp_lle;//--dsp lle : run the games' audio ucodes , default hle (answers for them , no sound)
 	bool dsp_fpga;//--dsp fpga : the dsp in clipper's bitstream runs them (dsp/dsp_fpga.cpp) ; hle when it isn't there
-	const char* dsp_rom;//--dsp-rom file : an instruction rom image of the user's (8 KB) , 0 : our own boot loader
-	const char* dsp_coef;//--dsp-coef file : a coefficient rom image of the user's (4 KB) , 0 : our own table
+	const char* dsp_rom;//--dsp-rom file : an instruction rom image of the user's (8 KB) , 0 : our own boot loader , its routines just return
+	const char* dsp_coef;//--dsp-coef file : a coefficient rom image of the user's (4 KB) , 0 : reads give 0
 	bool dsp_stats;//--dsp-stats : what the ucodes ran , at the end
 	const char* dsp_trace;//--dsp-trace file : every instruction (large)
 	const char* dsp_dump;//--dsp-dump prefix : the images the ucodes load , <prefix><crc>.bin

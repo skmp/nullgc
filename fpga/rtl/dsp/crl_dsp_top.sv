@@ -32,9 +32,9 @@ module crl_dsp_top #(
   logic [7:0]  st;
   logic [3:0]  sq;       // the ones that are logic: a register before the crossing
   logic [31:0] c_q;
-  logic [2:0]  a;
+  logic [2:0]  a /*verilator public_flat_rd*/;
   logic [15:0] q;
-  logic [31:0] d;
+  logic [31:0] d /*verilator public_flat_rd*/;
   always_ff @(posedge clk) sq <= {st[6], idle, st[5:4]};
   crl_dsp_cdc u_cdc (.h_clk, .h_rst, .h_v, .h_we, .h_a, .h_d, .h_ack, .h_q, .h_irq, .h_st, .clk, .rst, .we, .re, .ld_we, .iv, .iv_rdy, .a, .d, .q, .irq,
     .st({sq, st[3:0]}), .c_rd, .c_rdy, .c_q, .c_clr, .c_dl);

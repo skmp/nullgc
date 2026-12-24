@@ -1,6 +1,8 @@
 // crl_dsp_cdc: the CPU side's requests from its clock to the DSP's (docs/fpga/DSP.md 6): one at a time. h_v holds we, a, d
 // till h_ack (one clock, h_q w/ it). They are kept in registers and only a toggle goes through synchronizers, so the
-// other side finds them settled; the answer comes back the same way. irq: a level. 8 to 10 clocks of the slower side.
+// other side finds them settled; the answer comes back the same way. irq: a level. 9 to 11 clocks of the slower side.
+// The DSP's side takes them into registers of its own before go: a, d are RAM addresses and data there, and a block RAM's
+// address must not move at its clock's edge, enabled or not (its contents can go).
 //   a 0 1 mail to the DSP, 2 3 mail from it, 5 control: crl_dsp_io's, d 15:0
 //   a 8: the ROMs' load: d 15:0 the word, 27:16 its address, 28 set: the coefficients'
 //   a 9: ARAM written: lines of 64 bytes out of the cache: d 17:0 the first (address / 64), 31:24 how many, 0 all of them
@@ -79,25 +81,35 @@ module crl_dsp_cdc (
 
   // clk
   (* altera_attribute = SYN *) logic [2:0] ds;
-  logic       go;
-  assign go    = ds[2] != ak;
-  assign we    = go && wq && !aq[3];
-  assign re    = go && !wq && !aq[3];
-  assign ld_we = go && wq && aq[3] && !aq[0];
-  assign iv    = go && wq && aq[3] && aq[0];
-  assign c_rd  = go && !wq && aq == 4'd7;
-  assign c_clr = go && wq && aq == 4'd7;
-  assign c_dl  = go && wq && aq == 4'd6;
-  assign a     = aq[2:0];
-  assign d     = dq;
+  logic        d3, go, wr;
+  logic [3:0]  ar;
+  logic [31:0] dr;
+  assign go    = d3 != ak;
+  assign we    = go && wr && !ar[3];
+  assign re    = go && !wr && !ar[3];
+  assign ld_we = go && wr && ar[3] && !ar[0];
+  assign iv    = go && wr && ar[3] && ar[0];
+  assign c_rd  = go && !wr && ar == 4'd7;
+  assign c_clr = go && wr && ar == 4'd7;
+  assign c_dl  = go && wr && ar == 4'd6;
+  assign a     = ar[2:0];
+  assign d     = dr;
   always_ff @(posedge clk) begin
     ds <= {ds[1:0], rq};
+    d3 <= ds[2];
+    // two clocks before go: a RAM read by a has its word at go
+    if (ds[1] != ak) begin
+      wr <= wq;
+      ar <= aq;
+      dr <= dq;
+    end
     if (go && (!iv || iv_rdy) && (!c_rd || c_rdy)) begin
-      ak <= ds[2];
+      ak <= d3;
       qq <= c_rd ? c_q : {16'h0, q};
     end
     if (rst) begin
       ds <= '0;
+      d3 <= 1'b0;
       ak <= 1'b0;
     end
   end

@@ -197,7 +197,8 @@ void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem);
 void rt_c_gpburst(u32 idx);
 //---- batched pipe writes ---- (a32_mem) the bytes of a run go to gp_buf past gp_fill , gp_fill moves at its end . what
 //needs the pipe's real state in the middle (a slow access at a fastmem site in the run , go = the run's bytes so far) :
-//gp_mid_in makes it (the bytes counted , full bursts sent) , gp_mid_out puts what is left aside (gp_mid.pre) and marks
+//gp_mid_in makes it (the bytes counted , full bursts sent ; after a slow pipe write in a run in the ring (pipe) as many
+//bytes as it wrote stay behind , rt_fault.cpp) , gp_mid_out puts what is left aside (gp_mid.pre) and marks
 //gp_fill GP_STASH : the run writes on where it was , its end comes to rt_c_gpburst (>= GP_BURST) , which joins them .
 //a run whose ea isn't the pipe (gptst's tail , rt_c_gpmiss) : gp_fill GP_MISS , the writes land in the window's
 //unmapped part and fault , each a slow store to its ea in order
@@ -208,12 +209,14 @@ struct gp_midst
 	u32 fill;//the run's first byte (GP_STASH) , the pipe's real fill (GP_MISS)
 	u32 from, npre;//the bytes before from are pre[npre]
 	u32 ea;//GP_MISS : the ea tested
-	u8 pre[32];//< a burst
+	u32 over;//bytes slow pipe writes put in the middle of a run in the ring
+	bool ring;
+	u8 pre[1024];//< a burst , + over
 };
 extern gp_midst gp_mid;
 struct gc_context;
-u32 gp_mid_in(gc_context* c, u32 go);
-void gp_mid_out(gc_context* c, u32 st, u32 go);
+u32 gp_mid_in(gc_context* c, u32 go, bool pipe);
+void gp_mid_out(gc_context* c, u32 st, u32 go, bool pipe);
 //gp_fill >= GP_MISS at the end of a run (the bytes added) : back to the real one
 void gp_mid_end(gc_context* c);
 //str lr , [sp , #SAVE_LR] ; bl s_gpmiss ; .word rec . ea the gpr w/ the ea
@@ -256,6 +259,19 @@ struct rt_stats
 	u64 regions;//tier 2 blocks
 };
 extern rt_stats rt_st;
+
+//--smc : when a block's guest words are looked at again (a store or a disc load over them) . full : at every entry .
+//flush : all of them once , when the guest drops its icache (hid0[icfi]) , entries cost nothing . none : never . icbi and
+//dma retire the changed blocks of their range in all three . (every host : the options and the lifters use them)
+enum : u32
+{
+	SMC_NONE,
+	SMC_FLUSH,
+	SMC_FULL
+};
+extern u32 jit_smc;
+//hid0[icfi] checks what was written back since the last one only (a32 , --fp fast)
+bool rt_icfi_lazy();
 
 
 //---- rt internal (rt_tcb.cpp , rt_blk.cpp , rt_call.cpp , rt_x64.cpp , rt_a32.cpp) ----
@@ -345,19 +361,6 @@ struct rt_glob
 	u8* s_gpmiss;//a run of them , another ea
 };
 extern rt_glob rt;
-
-//--smc : when a block's guest words are looked at again (a store or a disc load over them) . full : at every entry .
-//flush : all of them once , when the guest drops its icache (hid0[icfi]) , entries cost nothing . none : never . icbi and
-//dma retire the changed blocks of their range in all three
-enum : u32
-{
-	SMC_NONE,
-	SMC_FLUSH,
-	SMC_FULL
-};
-extern u32 jit_smc;
-//hid0[icfi] checks what was written back since the last one only (a32 , --fp fast)
-bool rt_icfi_lazy();
 
 //the dispatch cache (A32 , s_dispf) : direct mapped by pc , what rt_lookup found last . filled by rt_c_disp , a
 //retired block's line and a flush clear it ; step (rt_step : no chaining) sits before it , the stub reads both

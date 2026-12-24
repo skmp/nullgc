@@ -47,7 +47,9 @@ muts = [
 	("crl_dsp_io.sv", "if (a_idle) bs <= B_CLR;", "bs <= B_CLR;", P),
 	("crl_dsp_cdc.sv", "go && (!iv || iv_rdy)", "go", C),
 	("crl_dsp_cdc.sv", "if (h_v && !bz && !h_ack)", "if (h_v && !h_ack)", C),
-	("crl_dsp_cdc.sv", "assign go    = ds[2] != ak;", "assign go    = ds[1] != ds[2];", C),
+	("crl_dsp_cdc.sv", "assign go    = d3 != ak;", "assign go    = ds[2] != d3;", C),
+	("crl_dsp_cdc.sv", "assign a     = ar[2:0];", "assign a     = aq[2:0];", C),
+	("crl_dsp_cdc.sv", "assign d     = dr;", "assign d     = dq;", C),
 ]
 b = sys.argv[1]
 first = int(sys.argv[2]) if len(sys.argv) > 2 else 0

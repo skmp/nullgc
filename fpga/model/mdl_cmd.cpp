@@ -6,7 +6,6 @@
 //into the buffer tile k - 1 stored from) , the isp starts a tile once its load is in
 #include "mdl.h"
 #include "mdl_suc.h"
-#include "mdl_suc.h"
 
 const char* mdl_perf_name[P_N] = {
 	"busy clocks", "segments", "tiles run", "prim refs", "prims w/o pixels", "batches", "ordered prims", "spans",
@@ -396,7 +395,8 @@ static void run_segment(mdl* m, const u32* w, u32 n)
 		ld[0] = sd_xfer(m, t0, b);
 	}
 	std::vector<u32> refs;
-	u32 vc[8], vn = 0;//compact prims : the unit's vertex cache , in ring order (crl_su_vc)
+	const u32 VS = 16;//(crl_su's)
+	u32 vc[VS], vn = 0;//compact prims : the unit's vertex cache , in ring order (crl_su_vc)
 	memset(vc, 0xFF, sizeof(vc));
 	for (u32 k = 0; k < sg->ntiles && !m->err; k++)
 	{
@@ -449,11 +449,11 @@ static void run_segment(mdl* m, const u32* w, u32 n)
 				u32 h[2] = { gold_ddr_r32(&m->ddr, sg->state_base + pr.p.st * 32 + 24), 0 }, j = 0;
 				suc_draw d;
 				suc_hdr_get(h, &d);
-				while (j < 8 && vc[j] != c.v[i])
+				while (j < VS && vc[j] != c.v[i])
 					j++;
-				if (j < 8)
+				if (j < VS)
 					continue;
-				vc[vn++ & 7] = c.v[i];
+				vc[vn++ % VS] = c.v[i];
 				//whole 16 byte beats
 				pb += ((c.v[i] * 8 + suc_vwords(&d) * 4 + 15) & ~15u) - ((c.v[i] * 8) & ~15u);
 			}

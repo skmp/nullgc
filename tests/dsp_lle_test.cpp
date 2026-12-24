@@ -127,6 +127,11 @@ static void t_asm()
 	u16 w[16];
 	CHECK(dsp_asm("\tlri $ar0, nolabel\n", w, 16, err, sizeof(err)) < 0);
 	CHECK(dsp_asm("\tsbset #5\n", w, 16, err, sizeof(err)) < 0);
+	//outside the memory , a two word op over its end
+	CHECK(dsp_asm(".org -1\n\tnop\n", w, 16, err, sizeof(err)) < 0);
+	CHECK(dsp_asm(".org 17\n\tnop\n", w, 16, err, sizeof(err)) < 0);
+	CHECK(dsp_asm(".org 15\n\tlri $ar0, #1\n", w, 16, err, sizeof(err)) < 0);
+	EQ(dsp_asm(".org x-1\n\tnop\nx equ 5\n", w, 16, err, sizeof(err)), 5);
 	//an equ of a later label
 	EQ(dsp_asm("e equ x-1\n\tlri $ar0, #e\n\tnop\nx:\n", w, 16, err, sizeof(err)), 3);
 	EQ(w[1], 2);

@@ -1,4 +1,4 @@
-#crl_su , the setup unit (docs/fpga/SETUP.md) : a prototype , no other unit instantiates it . vs gx_prim_setup
+#crl_su , the setup unit (docs/fpga/SETUP.md) : on its own (in the core it is inside crl_cp_rec) . vs gx_prim_setup
 set(su_rtl common/crl_fifo.sv cp/crl_cp_ram.sv common/crl_mlab.sv su/crl_su_m27.sv su/crl_su_m18.sv su/crl_su_vc.sv su/crl_su_rd.sv
 	su/crl_su_op.sv su/crl_su_geo.sv su/crl_su_pl.sv su/crl_su.sv)
 crl_bench(su TOP crl_su RTL ${su_rtl} SRCS su_tb.cpp su_vec.cpp su_vec.h)

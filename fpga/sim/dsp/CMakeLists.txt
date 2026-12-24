@@ -1,4 +1,4 @@
-#crl_dsp , the audio dsp (docs/fpga/DSP.md) vs the c++ lle core (src/gc/dsp) . no other unit instantiates it
+#crl_dsp , the audio dsp (docs/fpga/DSP.md) vs the c++ lle core (src/gc/dsp) , on its own (w/ the renderer : fpga/sim/ff)
 #dsp_rec : nullGC_headless that records what the dsp gets from outside , for local runs of real ucodes (never committed)
 add_executable(dsp_rec ${CMAKE_SOURCE_DIR}/src/nullGC.cpp dsp_rec.cpp dsp_env.h)
 target_link_libraries(dsp_rec PRIVATE ngc_core)
