@@ -236,6 +236,15 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	set_tests_properties(ovh_decode PROPERTIES LABELS smoke)
 endif()
 
+#a number option w/ no number (or out of range) prints the usage , a good one gets to the (missing) dol
+if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING)
+	add_test(NAME cli_numbers COMMAND sh -c "for o in '--disc-speed abc' '--disc-speed 0' '--disc-speed 1001' '--speed-log abc' '--speed-log 5x' ; do \"$0\" $o /nonexistent.dol | grep -q '^usage' || { echo \"$o : taken\" ; exit 1 ; } ; done ; ! \"$0\" --disc-speed 16 --speed-log 5 /nonexistent.dol | grep -q '^usage'" $<TARGET_FILE:nullGC_headless>)
+	set_tests_properties(cli_numbers PROPERTIES LABELS smoke)
+	#the audio dsp's : a rom image of the wrong size , a trace that can't be written , options that do nothing are said
+	add_test(NAME cli_dsp COMMAND sh -c "f=cli_dsp.rom ; e=\"$0 --dsp lle --dsp-rom $f\" ; dd if=/dev/zero of=$f bs=8193 count=1 2>/dev/null ; $e /nonexistent.dol | grep -q \"^dsp: $f isn't a 8192\" || { echo 'a long rom : taken' ; exit 1 ; } ; dd if=/dev/zero of=$f bs=8192 count=1 2>/dev/null ; ! $e /nonexistent.dol | grep -q \"isn't\" || { echo 'a rom : not taken' ; exit 1 ; } ; $e --dsp-trace /nonexistent/t /nonexistent.dol | grep -q '^dsp: /nonexistent/t can' || { echo 'the trace : not said' ; exit 1 ; } ; \"$0\" --dsp-stats /nonexistent.dol | grep -q 'do nothing w/o --dsp'" $<TARGET_FILE:nullGC_headless>)
+	set_tests_properties(cli_dsp PROPERTIES LABELS smoke)
+endif()
+
 #hw-tests DOLs , built from source or the prebuilt ones in the hw-tests/bins submodule
 if(NGC_HW_TESTS)
 	add_subdirectory(hw-tests)

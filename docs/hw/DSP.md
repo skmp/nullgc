@@ -69,7 +69,7 @@ Vector n is at 2n (D): 1 stack, 3 accelerator raw read at the end, 4 raw write, 
 
 ## Time (M)
 
-A cycle per instruction word, except: one word `jmpr`, `ret`, `rti`, `callr` 2, taken or not; two word jumps and calls 2 taken, 3 not; `ilrr` 3; `bloopi 0` 4; a skipped word 1. Memory and register accesses cost nothing extra, two loads and a multiply included. ACDSAMP is ready 4 cycles after the last read, an earlier read waits. ACDRAW does not wait: read right after its address was set it can return old data without stepping (seen in some runs, not modelled).
+A cycle per instruction word, except: one word `jmpr`, `ret`, `rti`, `callr` 2, taken or not (a `ret` or `jmpr` not taken: A, their probes gave no time); two word jumps and calls 2 taken, 3 not; `ilrr` 3; `bloopi 0` 4; a skipped word 1. Memory and register accesses cost nothing extra, two loads and a multiply included. ACDSAMP is ready 4 cycles after the last read, an earlier read waits. ACDRAW does not wait: read right after its address was set it can return old data without stepping (seen in some runs, not modelled).
 
 81 MHz (D) is 1/6 of the 486 MHz CPU clock.
 

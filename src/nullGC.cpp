@@ -117,8 +117,10 @@ static void usage()
 	printf("  --dsp core          audio dsp : hle (default , answers for the ucodes , no sound) , lle (runs them , slow) ,\n");
 	printf("                      fpga (the one in clipper's bitstream runs them : --gx-backend clipper in its window\n");
 	printf("                      mode , both rom images ; hle when something is missing)\n");
-	printf("  --dsp-rom file      lle , fpga : an instruction rom image of yours (lle : else our own boot loader)\n");
-	printf("  --dsp-coef file     lle , fpga : a coefficient rom image of yours (lle : else our own table)\n");
+	printf("  --dsp-rom file      lle , fpga : an instruction rom image of yours (8192 bytes) , lle : else our own boot loader ,\n");
+	printf("                      the rom's routines do nothing then (some games are silent)\n");
+	printf("  --dsp-coef file     lle , fpga : a coefficient rom image of yours (4096 bytes) , lle : else its reads give 0 (some\n");
+	printf("                      games are silent)\n");
 	printf("  --dsp-stats         lle : what ran , at the end ; fpga : its memory port's counters every 4 s too\n");
 	printf("  --dsp-trace file    lle : every instruction w/ the registers (large)\n");
 	printf("  --dsp-dump prefix   lle : writes the images loaded into iram\n");
@@ -268,14 +270,16 @@ int main(int argc, char* argv[])
 			jit_irq_regs = strcmp(argv[++i], "keep") == 0;
 		else if (strcmp(a, "--jit-alias-guard") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
 			jit_alias_guard = strcmp(argv[++i], "on") == 0;
-		else if (strcmp(a, "--disc-speed") == 0 && more)
+		else if (strcmp(a, "--disc-speed") == 0 && more && num_arg(argv[i + 1], &n) && n >= 1 && n <= 1000)
 		{
-			long n = atol(argv[++i]);
-			gc_cfg.disc_speed = n < 1 ? 1 : n > 1000 ? 1000
-			                                         : (u32)n;
+			gc_cfg.disc_speed = (u32)n;
+			i++;
 		}
-		else if (strcmp(a, "--speed-log") == 0 && more)
-			gc_cfg.speed_log = (u32)atoi(argv[++i]);
+		else if (strcmp(a, "--speed-log") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
+		{
+			gc_cfg.speed_log = (u32)n;
+			i++;
+		}
 		else if (strcmp(a, "--cpu") == 0 && more && (strcmp(argv[i + 1], "interp") == 0 || strcmp(argv[i + 1], "irint") == 0))
 			core = strcmp(argv[++i], "irint") == 0 ? GC_CPU_IRINT : GC_CPU_INTERPRETER;
 		else if ((strcmp(a, "--cpu") == 0 && more && strcmp(argv[i + 1], "jit") == 0) || strcmp(a, "--jit-lockstep") == 0)
@@ -462,6 +466,10 @@ int main(int argc, char* argv[])
 #else
 	jit_fp_fast = fpf > 0;
 #endif
+	if (!cfg->dsp_lle && !cfg->dsp_fpga && (cfg->dsp_rom || cfg->dsp_coef || cfg->dsp_stats))
+		printf("--dsp-rom , -coef , -stats do nothing w/o --dsp lle or fpga\n");
+	if (!cfg->dsp_lle && (cfg->dsp_trace || cfg->dsp_dump))
+		printf("--dsp-trace , -dump do nothing w/o --dsp lle\n");
 	jit_smc = smc >= 0 ? (u32)smc : test ? SMC_FULL
 	                                     : SMC_FLUSH;
 #if defined(__arm__)

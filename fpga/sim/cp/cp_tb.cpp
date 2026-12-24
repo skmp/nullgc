@@ -1809,14 +1809,29 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 					vput(hs);//one nobody uses , or a later prim does
 				cur = (cur + 3) & ~3u;
 				g.ref = cur + (brk == X_PALIGN && pr.size() == 1 ? 1 + R.u32n(3) : 0);
-				u32 bx = brk == X_BBOX && pr.empty() ? 1 : 0;//the first prim : the bbox one tile off
-				c.x0 = g.x0 + (bx && tx < 19 ? 64 : 0);
-				c.x1 = g.x1 + (bx && tx < 19 ? 64 : 0);
-				c.y0 = g.y0 + (bx && tx == 19 ? 64 : 0);
-				c.y1 = g.y1 + (bx && tx == 19 ? 64 : 0);
+				c.x0 = g.x0, c.x1 = g.x1, c.y0 = g.y0, c.y1 = g.y1;
+				if (brk == X_BBOX && pr.empty())
+				{
+					//the first prim : the box next to the tile , right left below above it (x_rep) , at the efb's edge the other way
+					const u32 e = x_rep & 2 ? ty * 32 : tx * 32, l = x_rep & 2 ? c.y1 - c.y0 : c.x1 - c.x0;
+					const bool up = x_rep & 1 ? !e : e < (x_rep & 2 ? 16u : 19u) * 32;
+					const u32 a = up ? e + 32 : e > l ? e - 1 - l
+					                                  : 0,
+					          z = up ? a + l : e - 1;
+					if (x_rep & 2)
+						c.y0 = a, c.y1 = z;
+					else
+						c.x0 = a, c.x1 = z;
+				}
 				c.st = hst[hs];
 				if (brk == X_HDR && pr.size() == 2)
+				{
+					//what's there may look good or bad (x_rep's bit 0 : ncol 3) : its draw words are read before the resolver sees
+					//the offset
 					c.st = ssize / 32 + R.u32n(3);
+					put32(SB + c.st * 32 + 24, x_rep & 1 ? 0x30 : 0);
+					x_ref = x_rep & 1 ? g.ref : c.st;
+				}
 				if ((brk == X_NCOL3 || brk == X_NTEX9) && pr.size() == 1)
 				{
 					u32 a = SB + c.st * 32 + 24, v = D->r32(a);
@@ -1845,9 +1860,10 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		psize = lp * 4 + 12, x_ref = lp;
 	if (brk == X_VTX || brk == X_VTXST || (brk == X_NONE && R.pct(30)))
 	{
-		//the last prim's last vertex ends at PRIM_SIZE ; or a word past it
-		u32 v, o[2] = { D->r32(PB + (lp + 2) * 4) & 0x1FFFFF, 0 };
-		o[1] = (u32)((D->r32(PB + (lp + 2) * 4) | (u64)D->r32(PB + (lp + 3) * 4) << 32) >> 21) & 0x1FFFFF;
+		//the last prim's last vertex ends at PRIM_SIZE ; or a word past it , any of the three
+		const u32 vi = brk == X_VTX ? x_rep % 3 : 2;
+		const u64 vw = D->r32(PB + (lp + 2) * 4) | (u64)D->r32(PB + (lp + 3) * 4) << 32;
+		u32 v, o[2] = { (u32)(vw >> 21 * ((vi + 1) % 3)) & 0x1FFFFF, (u32)(vw >> 21 * ((vi + 2) % 3)) & 0x1FFFFF };
 		if (brk == X_VTXST)
 		{
 			//the good prim : the last one's copy , both of the new header
@@ -1871,8 +1887,8 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 				break;
 		}
 		u32 w2 = D->r32(PB + (lp + 2) * 4), w3 = D->r32(PB + (lp + 3) * 4);
-		u64 q = (w2 | (u64)w3 << 32) & ((1ull << 42) - 1);
-		q |= (u64)v << 42;
+		u64 q = (w2 | (u64)w3 << 32) & ~(0x1FFFFFull << 21 * vi);
+		q |= (u64)v << 21 * vi;
 		put32(PB + (lp + 2) * 4, (u32)q);
 		put32(PB + (lp + 3) * 4, (u32)(q >> 32));
 		psize = cur * 4 - (brk == X_VTX || brk == X_VTXST ? 4 : 0);
@@ -2125,7 +2141,11 @@ static int directed_t()
 	//---- segments (the model's code)
 	for (int b = X_T340; b < X_N; b++)
 	{
-		for (u32 rep = 0; rep < 6; rep++)
+		//both kinds , each vertex , each side
+		u32 kinds = b == X_GPTR || b == X_VTXST || b == X_HDR ? 2 : 1;
+		if (b == X_VTX || b == X_BBOX)
+			kinds = b == X_VTX ? 6 : 4;
+		for (u32 rep = 0, done = 0; rep < 12 && done < kinds; rep++)
 		{
 			u32 cmd[9];
 			x_rep = rep;
@@ -2161,8 +2181,7 @@ static int directed_t()
 				fail("SEGMENT , %s : error 0x%02X (ERR_INFO %X , ERR_DATA %08X) , model 0x%02X (%s)", x_name[b], c, ei, reg_rd(R_EDATA), ec,
 				     MX->errs);
 			mdl_term(MX);
-			if ((b != X_GPTR && b != X_VTX && b != X_VTXST) || rep)//both kinds
-				break;
+			done++;
 		}
 	}
 	//a segment of prim records (GV_SEG_COMPACT not set) : this core doesn't take it
@@ -2295,7 +2314,7 @@ static int directed_t()
 		RING_SZ = rs;
 	}
 	//---- SOFT_RESET in a segment , then a segment runs
-	for (u32 rep = 0; rep < 3; rep++)
+	for (u32 rep = 0; rep < 24; rep++)
 	{
 		dut_reset_regs();
 		for (u32 t = 0; t < MDL_TILES; t++)
@@ -2306,7 +2325,7 @@ static int directed_t()
 		put_cmd(cmd, 9);
 		ring_go();
 		nfail_mute = true;
-		clocks(2000 + R.u32n(30000));
+		clocks(rep & 1 ? 300 + R.u32n(3000) : 2000 + R.u32n(30000));
 		inv_chk = false;
 		reg_wr(R_CTRL, 2 | 0x10);
 		u32 st = wait_idle(10000000, false);
@@ -2327,7 +2346,7 @@ static int directed_t()
 			fail("a segment after SOFT_RESET : error 0x%02X", st >> 8 & 0xFF);
 		seg_end();
 		if (cmd[7] >> 31)
-			break;//ZDEAD : the next command must be a copy ; enough here
+			continue;//ZDEAD : the next command must be a copy
 		cmp_ts(tsm, "a segment after SOFT_RESET");
 	}
 	//---- TMEM loads : PRELOAD (every type , counts , ranges partly or wholly outside RAM) , TLUT_LOAD (n 0 , the
