@@ -195,6 +195,22 @@ foreach(c "smoke_window|opengx/cube_tex/cube_tex|8||unit;fpga;sim" "smoke_window
 			FAIL_REGULAR_EXPRESSION "clipsim: differ;guest ram : the mirror;--clipper-mem window :")
 	endif()
 endforeach()
+#--fpga-irq async on the rtl : the core's fences and interrupts , two threads ; the strict run's pictures (tests/fence/)
+foreach(c "smoke_async|opengx/cube_tex/cube_tex|8|irint|unit;fpga;sim" "3D_Light1_async|grrlib/3D_Light1/3D_Light1|31|jit|full;fpga;sim"
+		"cube_tex_async|opengx/cube_tex/cube_tex|31|jit|full;fpga;sim" "fbo_async|opengx/fbo/fbo|31|jit|full;fpga;sim")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 dol)
+	list(GET c 2 nf)
+	list(GET c 3 cpu)
+	list(SUBLIST c 4 -1 lb)
+	if(EXISTS ${NGC_HB}/${dol}.dol AND Python3_Interpreter_FOUND AND (cpu STREQUAL "irint" OR NGC_JIT_RT))
+		add_test(NAME gx_clipper_sim_${n} COMMAND ${CMAKE_SOURCE_DIR}/tests/fence/async_cmp.sh ${Python3_EXECUTABLE} $<TARGET_FILE:nullGC_headless>
+			$<TARGET_FILE:nullGC_clipsim> ${nf} ${NGC_HB}/${dol}.dol ${CMAKE_CURRENT_BINARY_DIR}/${n} --cpu ${cpu})
+		set_tests_properties(gx_clipper_sim_${n} PROPERTIES LABELS "${lb}" TIMEOUT 1800
+			PASS_REGULAR_EXPRESSION "crc_seq: ok" FAIL_REGULAR_EXPRESSION "async_cmp: differ;crc_seq: differ")
+	endif()
+endforeach()
 #a disc in the window : the ipl hle's runner invalidates what its reads wrote . the test's own checks 24 - 26 (a buffer
 #stored to , read into by the di , no dcbi) see the cache , as a console's would
 if(EXISTS ${CMAKE_SOURCE_DIR}/hw-tests/bins/boot_disc.gcm)

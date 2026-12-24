@@ -36,7 +36,7 @@ struct gc_config
 	const char* gx_compare_dump;//--gx-compare-dump prefix : sw+webgpu dumps both efbs on the first mismatch
 	const char* gx_trace;//--gx-trace file : the sw renderer's trace (docs/fpga/TRACE.md) , 0 = off
 	u32 gx_trace_skip, gx_trace_count;//--gx-trace-frames skip:count : xfb copies before the trace starts , how many it keeps (0 all)
-	u32 pe_finish_delay;//--pe-finish-delay N : cycles from a draw done taken by the cpu to the pe finish , default PE_FINISH_DELAY
+	u32 pe_finish_delay;//--pe-finish-delay N : cycles from a draw done taken by the cpu to the pe finish , default PE_FINISH_DELAY (async : unused)
 	const char* gx_golden;//--gx-golden file : fpga golden vectors from the sw renderer (docs/fpga/GOLDEN.md) , 0 = off
 	u32 gx_golden_skip, gx_golden_count;//--gx-golden-frames skip:count : xfb copies before recording , how many it keeps (0 all)
 	bool gx_old_verts;//--gx-verts old : compact prims the scalar way (to compare)

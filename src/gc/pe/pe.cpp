@@ -86,8 +86,9 @@ static const u16 cfg_mask[5] = { 0x1F, 0xFFFF, 0x1FF, 0x7FF, 0x7 };
 
 static u16 pe_r16(u32 off)
 {
-	//a read is a sync point (threaded : waits for the consumer)
-	gx_poll();
+	//a read is a sync point (threaded : waits for the consumer) . async : a guest that polls the token gets the last one
+	//that is through , w/ or w/o an interrupt
+	gx_poll(off == PE_TOKEN);
 	if (off < PE_ISR)
 		return pe.cfg[off >> 1];
 	if (off >= PE_BBOX && off < PE_PERF)
@@ -112,8 +113,10 @@ static u16 pe_r16(u32 off)
 
 static void pe_w16(u32 off, u16 v)
 {
-	//acks after the raises of everything already sent
-	gx_poll();
+	//acks after the raises of everything already sent . async : not what came after the interrupt it acks , that one would be
+	//gone w/ it
+	if (!gx_async())
+		gx_poll();
 	if (off < PE_ISR)
 	{
 		pe.cfg[off >> 1] = v & cfg_mask[off >> 1];

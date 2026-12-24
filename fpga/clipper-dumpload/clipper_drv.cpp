@@ -197,6 +197,34 @@ u32 clipper_wait_idle(clipper_drv* d)
 	}
 }
 
+bool clipper_wait_fence(clipper_drv* d, u32 v)
+{
+	clipper_io* io = d->io;
+	u64 t0 = io->clk();
+	u32 o = 0;
+	for (bool first = true;; first = false)
+	{
+		u32 f = io->rd(CLIPPER_FENCE_DONE);
+		if ((s32)(f - v) >= 0)
+			return true;
+		if (first || f != o)
+			t0 = io->clk();
+		o = f;
+		bool e = (io->rd(CLIPPER_STATUS) & CLIPPER_ST_ERROR) != 0;
+		if (e || io->clk() - t0 > 200000000ull || io->clk() > d->max_clk)
+		{
+			char b[96];
+			snprintf(b, sizeof(b), "fence %u never retired (FENCE_DONE %u)", v, f);
+			hang(d, e ? "ERROR" : b);
+			if (d->err_reset && !d->quiet)
+				clipper_diag(d);
+			d->stop = true;
+			return false;
+		}
+		io->wait(256);
+	}
+}
+
 bool clipper_soft_reset(clipper_drv* d)
 {
 	clipper_io* io = d->io;

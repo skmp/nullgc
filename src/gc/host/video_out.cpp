@@ -8,6 +8,7 @@
 #include "gc/sched.h"
 #include "gc/cpu_if.h"
 #include "gc/jit/idle.h"
+#include "gc/host/fpga_irq.h"
 #include <stdio.h>
 
 #define VO_BUF_SIZE (VO_MAX_W * 2 * VO_MAX_H)
@@ -159,6 +160,24 @@ static void speed_field(const vo_field* f)
 		else
 			printf("threads : cpu waits for gx %.1f%% (room %.1f%% , sync %.1f%%) , gx idle %.1f%% , gx at the core %.1f%%%s\n",
 			       (a.room + a.sync) * k, a.room * k, a.sync * k, a.idle * k, a.core * k, no);
+	}
+	if (gx_async())
+	{
+		static gx_fence_stat fl;
+		static u32 il;
+		gx_fence_stat s = gx_fst;
+		fpga_irq_stat i;
+		fpga_irq_get(FPGA_IRQ_GX, &i);
+		//(a reset counts from 0 again)
+		if (s.n < fl.n || i.n < il)
+		{
+			fl = {};
+			il = 0;
+		}
+		printf("async : %u fences (%u w/ an interrupt) , %u interrupts , cpu waits at idle %u , %.1f ms (%.1f%%)\n", s.n - fl.n,
+		       s.nirq - fl.nirq, i.n - il, s.waits - fl.waits, (s.us - fl.us) * 1e-3, (s.us - fl.us) * 100.0 / dt);
+		fl = s;
+		il = i.n;
 	}
 	fflush(stdout);
 	t0 = now;

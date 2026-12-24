@@ -3,6 +3,7 @@
 //register access , STATUS.IDLE) : what a run costs is the core's clocks , printed at exit
 #include "core_io.h"
 #include "gc/gx/clipper/clipper.h"
+#include "../../../tests/fence/field_crc.h"
 #include <time.h>
 
 static u64 t0;
@@ -34,5 +35,6 @@ static struct clipsim_reg
 	clipsim_reg()
 	{
 		gx_clipper_sim_open = open_sim;
+		field_crc_on();
 	}
 } reg;

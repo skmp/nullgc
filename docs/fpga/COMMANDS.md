@@ -909,6 +909,11 @@ writes FENCE and, in the MVP, waits for it before returning (the backend contrac
 submitted before is done when sync returns; the CP raises the PE interrupt right after). The fence value is a
 counter kept by the ARM, not the guest's token value (the CP handles the token itself).
 
+With `--fpga-irq async` (window mode, 12.1) the backend's fence() writes the same FENCE with FLAGS bit 0 and returns its
+value; the PE's part (finish, token, token interrupt) is queued with it and done in order once FENCE_DONE has reached
+it (`gx_fifo.cpp`). At most 4 fences with an interrupt are on their way at a time: more go without one, and are looked for.
+A draw done with nothing new before it shares the last fence. SOFT_RESET leaves FENCE_DONE, so the counter goes on from it.
+
 ### 7.7 End of frame
 
 GX has no end-of-frame command: a frame ends with an XFB copy (a COPY barrier) followed by draw done. The ARM
@@ -1077,16 +1082,16 @@ expected tiles.
 
 ### 11.1 Completion
 
-- FENCE_DONE register: the ARM polls it (MVP).
+- FENCE_DONE register: the ARM polls it (sync), or reads it after the interrupt (async).
 - FENCE_ADDR memory write: the ARM polls a non-cacheable word instead of the bridge.
 - RING_RPTR: tells only that commands were read, not retired; use it only to reuse ring space.
-- Arena reuse: after the FENCE that follows the SEGMENT using the arena.
+- Arena reuse: after the FENCE that follows the SEGMENT using the arena (async; sync waits for IDLE at each close).
 
 ### 11.2 Interrupt
 
 IRQ_STATUS bit 0 (fence with FLAGS bit 0) and bit 1 (error), masked by IRQ_MASK and CTRL.IRQ_EN, drive one
-FPGA-to-HPS interrupt. polly2 used f2h interrupt 1 (GIC 73) with a small kernel driver (BOARD.md 3); whether
-the MiSTer framework leaves a line free is [U]. The MVP polls; the IRQ needs the kernel driver of 12.2 anyway.
+FPGA-to-HPS interrupt. polly2 used f2h interrupt 1 (GIC 73) with a small kernel driver (BOARD.md 3); nullGC
+uses the same line through its own module, mem_wc.ko (docs/de10/DE10.md 3.2); without it the ARM polls.
 
 ### 11.3 EFB aperture (peek/poke)
 
@@ -1143,6 +1148,7 @@ Errors are for catching ARM-side bugs in development; a correct ARM never trigge
 | op BP_PRELOAD / BP_TLUT_LOAD | conflict test (7.4): close the segment on conflict; clean the source range | (SEGMENT,) PRELOAD / TLUT_LOAD |
 | op BP_TEX_INVAL | lazy: start a new clean epoch; strict: close the segment if it sampled a RAM texture | (SEGMENT,) TEX_INVAL |
 | sync | close the segment; FENCE; wait for FENCE_DONE (MVP); invalidate ARM caches over the guest ranges written by copies since the last sync; `gmem_dirty()` them | SEGMENT, FENCE |
+| fence (async) | close the segment; FENCE with FLAGS bit 0; no wait. Window mode only: nothing to read back or invalidate | SEGMENT, FENCE |
 | peek / poke | close the segment, FENCE, wait; aperture accesses; format conversion as `sw_peek` / `sw_poke` | SEGMENT, FENCE |
 | term | wait idle, RUN = 0 | - |
 
@@ -1251,8 +1257,8 @@ Changed for GX (owner decisions 2026-12-15):
 5. Blocking sync (MVP) stalls the GX thread for the whole segment. Programs sync far more often than once a
    frame: opengx's gl2gears issues about 560 draw-done/token syncs per frame, which split its frame into about
    130 segments of one draw each (each one a tile load/store round trip for the tiles it touches); cube_tex
-   syncs 7 times per frame, mostly with nothing drawn in between (GOLDEN.md section 6). An asynchronous fence with the PE interrupt
-   raised on completion needs a change to the backend contract (`backend.h`) and to `gx_cp.cpp`; not in v0.1.
+   syncs 7 times per frame, mostly with nothing drawn in between (GOLDEN.md section 6). `--fpga-irq async`
+   (7.6) takes the wait off the GX thread; the segments are still split at every sync.
    In the homebrew traces the CPU reads PE_ISR or PE_TOKEN after every sync (TEXTURE_STUDY.md Table 9), so ending
    segments only at observed syncs gains nothing; only an early acknowledgement (with texture-write ordering,
    since 7.5 relies on the FENCE) would.

@@ -1,6 +1,7 @@
 //command processor : opcode decode , cp/xf/bp register storage , indexed xf loads , display lists ,
 //draws (vertex loader -> xf -> backend) , pe finish/token
 #include "gx_cp.h"
+#include "gx.h"
 #include "gx_fifo.h"
 #include "backend.h"
 #include "vtx/vtx.h"
@@ -273,15 +274,21 @@ static void bp_write(u32 v)
 	switch (reg)
 	{
 	case BP_DRAW_DONE:
+		if (gx_fence(GXF_FINISH, 0))
+			break;
 		gx_be->sync();
 		pe_draw_done();
 		break;
 	case BP_TOKEN:
+		if (gx_fence(GXF_TOKEN, nv))
+			break;
 		gx_be->sync();
 		pe_set_token((u16)nv);
 		break;
 	case BP_TOKEN_INT:
 		//the interrupt , PE_TOKEN keeps what the last BP_TOKEN wrote (measured)
+		if (gx_fence(GXF_TOKEN_INT, 0))
+			break;
 		gx_be->sync();
 		pe_raise_token();
 		break;

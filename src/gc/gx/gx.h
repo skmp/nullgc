@@ -61,11 +61,34 @@ void gx_cp_clear(u16 bits);
 //finish latency , pe.h , counted from the poll that saw the draw done)
 //inline : drains , threaded : waits until the consumer did all it can (fifo drained , parked on a
 //breakpoint , or out of data) , two atomic loads when it's idle
-void gx_poll();
+//--fpga-irq async (gx_async) : no wait . the pe's part of the draw dones / tokens whose fence has retired , the rest as it
+//is now ; look : the fpga is asked , not only the interrupt's flag looked at
+void gx_poll(bool look = false);
 //the interrupt checks' (every timeslice , ee on) : gx_poll , or (threaded , --gx-sync relaxed) no wait : the thread's
 //raises are seen when it gets there , as from a gp that takes time . the rest still waits : register reads , the idle
 //skip , every vi field , so the gx is a field behind at most . when is the host's timing : not deterministic
 void gx_poll_irq();
+//async : the fpga's interrupt says when a draw done / token is through , the cpu only waits where the guest does nothing (an
+//idle loop , 'b .') : until something came (true , the guest looks again) or no gx work is left (false : the time may
+//go on to the next event) . else false at once
+bool gx_async();
+bool gx_idle_wait();
+//gx side , GXF_* : the pe hears of it once all the work so far is done , false : not async , nothing done
+enum
+{
+	GXF_NONE,
+	GXF_FINISH,
+	GXF_TOKEN,//PE_TOKEN = tok
+	GXF_TOKEN_INT
+};
+bool gx_fence(u32 act, u32 tok);
+struct gx_fence_stat
+{
+	u32 n, nirq;//fences queued , of them w/ an interrupt
+	u32 waits;//at idle
+	u64 us;
+};
+extern gx_fence_stat gx_fst;
 //poll + the triangles still batched go to the backend , before efb peek/poke and in tests
 void gx_sync();
 //pi fifo reset (PI 0x18 bit 0) : the consumer drops a draw waiting for vertices

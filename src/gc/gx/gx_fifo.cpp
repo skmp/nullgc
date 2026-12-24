@@ -5,6 +5,9 @@
 //known once they ran , so the waits stay (skipping one would need the cpu to parse the stream) ; they are
 //made cheap instead : both sides spin a while (spin_us) before the condvars , wake ups only for a waiter . A32 : they
 //only spin (NO_SLEEP)
+//async (--fpga-irq async , a backend w/ fences) : none of these waits but room in the fifo , the efb and the config (park) .
+//a draw done / token queues what the pe does behind a fence , the cpu does it once the fpga's interrupt said the fence
+//has retired ; the wait is where the guest idles (gx_idle_wait)
 #include "gx.h"
 #include "gx_cp.h"
 #include "gx_fifo.h"
@@ -16,6 +19,10 @@
 #include "gc/pi/pi.h"
 #include "gc/pe/pe.h"
 #include "gc/mem/gpipe.h"
+#include "gc/gekko/bits.h"
+#include "gc/sched.h"
+#include "gc/cpu_if.h"
+#include "gc/host/fpga_irq.h"
 #include "platform/plat.h"
 #include "prof/prf.h"
 
@@ -79,6 +86,40 @@ static u32 inl_sent;
 
 static bool warn_ring, warn_ovf, warn_rptr;
 
+//async : what the pe does once each fence has retired , in order . the gx thread puts them in , the cpu thread takes them
+//out (the gx thread too when it's full , or the two could wait for each other) , under fq_mx ; w , r , first , .. are
+//read w/o it , to see that there's nothing to do
+#define FQ_N 64
+//that many fences w/ an interrupt on their way : the next ones go w/o , a guest that sends hundreds of tokens a frame would
+//only be interrupted . they (and tokens the guest gets no interrupt for) are looked for every FQ_LOOK cycles
+#define FQ_IRQS 4
+#define FQ_LOOK 16384
+//an interrupt that never came
+#define FQ_SAFE 486000//1 ms
+struct fq_ent
+{
+	u32 v;
+	u16 tok;
+	u8 act;
+	bool irq;
+};
+static struct
+{
+	alignas(64) u32 w;//entries ever put in
+	u32 r;//taken out
+	u32 first;//the oldest one's fence
+	u32 first_irq;
+	u32 nirq;//w/ an interrupt , in it now
+	u32 seen;//FENCE_DONE at the last look
+	u32 acts;//what the pe did so far (not GXF_NONE)
+	fq_ent e[FQ_N];
+} fq;
+static plat_mutex* fq_mx;
+//the cpu thread's : the last look , fq.acts when the idle guest last looked again
+static u64 fq_at;
+static u32 fq_idle;
+gx_fence_stat gx_fst;
+
 //inline mode has no other thread on these (sh is the cpu thread's alone) : plain accesses , no barriers (a dmb each on
 //armv7 , several a burst)
 static INLINE u32 ld(u32* p)
@@ -116,6 +157,116 @@ static INLINE u32 add_sc(u32* p, u32 v)
 bool gx_is_inline()
 {
 	return gx_inline;
+}
+
+//(asked each time : the line is closed when the emulation thread can't have it , before the guest runs)
+bool gx_async()
+{
+	return !gx_inline && gx_be->fence && fpga_irq_on(FPGA_IRQ_GX);
+}
+
+//(no barrier : asked at every interrupt check ; what goes on from there takes the lock , or saw the consumer idle first)
+static INLINE bool fq_empty()
+{
+	return __atomic_load_n(&fq.w, __ATOMIC_RELAXED) == __atomic_load_n(&fq.r, __ATOMIC_RELAXED);
+}
+
+//locked : the entries whose fence d says has retired
+static void fq_pop(u32 d)
+{
+	st(&fq.seen, d);
+	while (fq.r != fq.w)
+	{
+		const fq_ent* e = &fq.e[fq.r % FQ_N];
+		if ((s32)(d - e->v) < 0)
+			break;
+		//(no finish latency : pe.h)
+		if (e->act == GXF_FINISH)
+			pe_raise_finish();
+		else if (e->act == GXF_TOKEN)
+			pe_set_token(e->tok);
+		else if (e->act == GXF_TOKEN_INT)
+			pe_raise_token();
+		if (e->act != GXF_NONE)
+			st(&fq.acts, fq.acts + 1);
+		st(&fq.nirq, fq.nirq - e->irq);
+		if (fq.r + 1 != fq.w)
+		{
+			const fq_ent* n = &fq.e[(fq.r + 1) % FQ_N];
+			st(&fq.first, n->v);
+			st(&fq.first_irq, n->irq);
+		}
+		st(&fq.r, fq.r + 1);
+	}
+}
+
+//gx thread , or the cpu's w/ the gx idle
+static void fq_push(u32 act, u32 tok, u32 v, bool irq)
+{
+	//full : the oldest one's wait , and its action , here
+	while (ld(&fq.w) - ld(&fq.r) >= FQ_N)
+	{
+		gx_be->fence_wait(ld(&fq.first));
+		plat_mutex_lock(fq_mx);
+		fq_pop(gx_be->fence_done());
+		plat_mutex_unlock(fq_mx);
+	}
+	plat_mutex_lock(fq_mx);
+	fq.e[fq.w % FQ_N] = { v, (u16)tok, (u8)act, irq };
+	if (fq.r == fq.w)
+	{
+		st(&fq.first, v);
+		st(&fq.first_irq, irq);
+	}
+	st(&fq.nirq, fq.nirq + irq);
+	st(&fq.w, fq.w + 1);
+	plat_mutex_unlock(fq_mx);
+	gx_fst.n++;
+	gx_fst.nirq += irq;
+}
+
+bool gx_fence(u32 act, u32 tok)
+{
+	if (!gx_async())
+		return false;
+	//the fence may retire (its interrupt come) before it's in the queue : FENCE_DONE is read or fq.seen has it then
+	bool irq = act != GXF_TOKEN && ld(&fq.nirq) < FQ_IRQS;
+	u32 v = gx_be->fence(irq);
+	fq_push(act, tok, v, irq);
+	return true;
+}
+
+//cpu thread : what has retired goes to the pe . cheap w/ nothing in the queue or nothing new , never waits for the gx thread
+//or the fpga . the order (fpga_irq.h) : the flag down , FENCE_DONE read , then act
+static void fq_take(bool look)
+{
+	if (fq_empty())
+		return;
+	if (!look && !fpga_irq_pending(FPGA_IRQ_GX) && (s32)(ld(&fq.seen) - ld(&fq.first)) < 0 && sched_now() - fq_at < (ld(&fq.first_irq) ? FQ_SAFE : FQ_LOOK))
+		return;
+	fq_at = sched_now();
+	bool irq = fpga_irq_take(FPGA_IRQ_GX);
+	plat_mutex_lock(fq_mx);
+	u32 d = gx_be->fence_done(), o = fq.seen, r = fq.r;
+	//(the gx thread may have looked later)
+	if ((s32)(d - o) < 0)
+		d = o;
+	fq_pop(d);
+	bool none = irq && d == o && r == fq.r;
+	plat_mutex_unlock(fq_mx);
+	//an interrupt for nothing : an error's ?
+	if (none)
+		gx_be->fence_watch();
+}
+
+//everything queued (the gx side idle)
+static void fq_flush()
+{
+	while (!fq_empty())
+	{
+		gx_be->fence_wait(ld(&fq.first));
+		fq_take(true);
+	}
 }
 
 //pi cp line , breakpoint / watermarks & their cr enables , re checked like the pe one
@@ -184,6 +335,12 @@ static bool can_run()
 	if (!in_ring(x) || !in_ring(w) || x == w)
 		return false;
 	return !(s & GXS_STALL) || ld(&sh.rptr) != w;
+}
+
+//the consumer has work or is in a drain
+static bool gx_active()
+{
+	return ld_sc(&sh.busy) || (!ld(&sh.park) && can_run());
 }
 
 static void wake_cpu()
@@ -594,7 +751,6 @@ void gx_fifo_reserve()
 }
 
 static void idle_wait();
-static bool gx_active();
 
 //relaxed : a producer at the hi watermark goes on once there are HI_ROOM bytes below it (or half of it) , not when the
 //consumer has caught up : it has work left , the two run side by side
@@ -717,8 +873,11 @@ void gx_fifo_written_n(u32 n)
 
 //rd idle : rptr == wptr (not dist == 0 , measured , dist is a plain register) ; cmd idle : not inside a command (a draw
 //waiting for vertices , a command fetched but not all there) , read enabled or not
+//async : nor while the consumer is at it or a fence is on its way (nothing waited for either , as the reads do else)
 u16 gx_cp_sr()
 {
+	//(before the status : the consumer's last changes are there when it's idle)
+	bool on = gx_async() && (gx_active() || !fq_empty());
 	u32 s = ld(&sh.status);
 	u16 sr = 0;
 	if (s & GXS_OVF)
@@ -729,7 +888,7 @@ u16 gx_cp_sr()
 		sr |= CP_SR_BP;
 	if (ld(&sh.rptr) == ld(&sh.wptr))
 		sr |= CP_SR_RD_IDLE;
-	if (!(s & (GXS_DRAW | GXS_STALL)))
+	if (!on && !(s & (GXS_DRAW | GXS_STALL)))
 		sr |= CP_SR_CMD_IDLE;
 	return sr;
 }
@@ -745,12 +904,6 @@ u32 gx_cp_wptr()
 u32 gx_cp_dist()
 {
 	return dist_rd();
-}
-
-//the consumer has work or is in a drain
-static bool gx_active()
-{
-	return ld_sc(&sh.busy) || (!ld(&sh.park) && can_run());
 }
 
 //threaded : waits until the consumer did all it can , the state the cpu then sees is the one inline mode
@@ -867,9 +1020,14 @@ void gx_cp_clear(u16 bits)
 //fast path : nothing to run (checked first) and not in a drain (checked after : a drain that
 //was on when the first test passed is still marked busy , or done w/ all its effects)
 //the draw dones done by then go to the pe (its finish latency starts here)
-void gx_poll()
+void gx_poll(bool look)
 {
 	gp_settle();
+	if (gx_async())
+	{
+		fq_take(look);
+		return;
+	}
 	if (!quiet)
 	{
 		if (gx_inline)
@@ -890,10 +1048,67 @@ void gx_poll_irq()
 	{
 		//what was sent so far starts now at the latest
 		gp_settle();
+		fq_take(false);
 		pe_sync();
 	}
 	else
 		gx_poll();
+}
+
+//the time stands still in here : the guest would go to the next event while the fpga draws , and lose fields . the gx
+//thread's own waits (its watchdog) end by themselves , a fence's is watched here
+bool gx_idle_wait()
+{
+	if (!gx_async())
+		return false;
+	gp_settle();
+	//the dsp's interrupt ends it too , when the guest can take one
+	const bool ee = (gc_ctx()->msr & MSR_EE) != 0;
+	const u32 lines = 1u << FPGA_IRQ_GX | (ee ? 1u << FPGA_IRQ_DSP : 0);
+	u64 t0 = 0;
+	bool r = true, look = false;
+	for (u32 i = 1;; i++)
+	{
+		fq_take(look);
+		look = false;
+		//(or since the guest last looked)
+		u32 a = ld(&fq.acts);
+		if (a != fq_idle)
+		{
+			fq_idle = a;
+			break;
+		}
+		if ((ee && (pi_irq_active() || fpga_irq_pending(FPGA_IRQ_DSP))) || !*cpu->cpu_running)
+			break;
+		bool act = gx_active();
+		u32 v;
+		if (!act && gx_be->fence_rest(&v))
+			fq_push(GXF_NONE, 0, v, true);
+		else if (!act && fq_empty())
+		{
+			r = false;
+			break;
+		}
+		if (!t0)
+			t0 = plat_time_us();
+		if (act)
+		{
+			plat_cpu_relax();
+			if (!spin_us || !(i & 255))
+				plat_thread_yield();
+		}
+		else if (!fpga_irq_wait(lines, ld(&fq.first_irq) ? 1000000 : 50000))
+		{
+			look = true;
+			gx_be->fence_watch();
+		}
+	}
+	if (t0)
+	{
+		gx_fst.waits++;
+		gx_fst.us += plat_time_us() - t0;
+	}
+	return r;
 }
 
 //+ the queued triangles to the backend : the efb has everything sent so far
@@ -910,6 +1125,7 @@ void gx_sync()
 	idle_wait();
 	gx_tri_flush();
 	plat_mutex_unlock(gx_mtx);
+	fq_take(false);
 	pe_sync();
 }
 
@@ -917,6 +1133,7 @@ void gx_fifo_abort()
 {
 	quiet = false;
 	gx_park();
+	fq_flush();
 	gx_cp_abort();
 	draw_flag = false;
 	//what was fetched of a command is dropped , rptr / dist stay
@@ -966,7 +1183,8 @@ bool gx_init()
 	gx_mtx = plat_mutex_create();
 	gx_cv = plat_cond_create();
 	cpu_cv = plat_cond_create();
-	if (!gx_mtx || !gx_cv || !cpu_cv)
+	fq_mx = plat_mutex_create();
+	if (!gx_mtx || !gx_cv || !cpu_cv || !fq_mx)
 		return false;
 	const char* b = gc_cfg.gx_backend;
 	if (!b || strcmp(b, "sw") == 0)
@@ -1020,6 +1238,13 @@ void gx_reset()
 	gx_inline = gc_cfg.gx_inline;
 	gx_cp_reset();
 	gx_be->reset();
+	//(the fences go on counting)
+	memset(&fq, 0, sizeof(fq));
+	fq_at = 0;
+	fq_idle = 0;
+	gx_fst = {};
+	if (gx_async())
+		fq.seen = gx_be->fence_done();
 }
 
 void gx_term()
@@ -1035,6 +1260,9 @@ void gx_term()
 		plat_cond_destroy(gx_cv);
 	if (gx_mtx)
 		plat_mutex_destroy(gx_mtx);
+	if (fq_mx)
+		plat_mutex_destroy(fq_mx);
+	fq_mx = 0;
 	cpu_cv = gx_cv = 0;
 	gx_mtx = 0;
 }

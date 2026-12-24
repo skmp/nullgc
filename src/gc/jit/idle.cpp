@@ -3,6 +3,7 @@
 #include "region.h"
 #include "gc/mem/gmem.h"
 #include "gc/sched.h"
+#include "gc/gx/gx.h"
 #include "gc/gekko/gekko_int.h"
 
 u32 jit_idle_skip = IDLE_NORMAL;
@@ -35,6 +36,9 @@ void idle_exit(gc_context* c)
 	idle_st.exits++;
 	//an interp'd back edge (ctx.npc) may be the fall through too
 	u32 n = rgn_idle_len(c->pc);
+	//gx work on its way (--fpga-irq async) : waited for w/ the time stopped , then the guest looks again
+	if (n && c->scyc < c->snext && c->pc == last_pc && mem_io_timed == last_io && gx_idle_wait())
+		sched_break();
 	if (n && c->scyc < c->snext)
 	{
 		//one cycle an insn (the interpreter's CPU_CPI)

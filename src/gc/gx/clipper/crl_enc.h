@@ -80,7 +80,12 @@ void crl_enc_tmem(const gx_snap* st, u32 reg);
 //BP_TEX_INVAL (hoisted)
 void crl_enc_tex_inval(const gx_snap* st);
 //close , FENCE (the counter) , its value
-u32 crl_enc_fence();
+u32 crl_enc_fence(bool irq = false);
+//w/o the close : the open segment stays (nothing of it is in the ring) , not between a ZDEAD SEGMENT and its COPY
+u32 crl_enc_fence_raw(bool irq);
+//the last one's value ; the next ones count from v (FENCE_DONE outlives a process)
+u32 crl_enc_fence_last();
+void crl_enc_fence_from(u32 v);
 //MARK EOF w/ v (after an xfb copy)
 void crl_enc_mark_eof(u32 v);
 //EFB_RESET , the open segment dropped

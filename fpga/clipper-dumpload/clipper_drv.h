@@ -135,6 +135,8 @@ u32 clipper_ctrl(const clipper_drv* d);
 void clipper_start(clipper_drv* d);
 //STATUS.IDLE or ERROR , polled ; returns STATUS . 200 M clocks w/o : a hang (stop)
 u32 clipper_wait_idle(clipper_drv* d);
+//FENCE_DONE at v or past it (the difference signed) ; false : ERROR , or it stood still for 200 M clocks (stop)
+bool clipper_wait_fence(clipper_drv* d, u32 v);
 //SOFT_RESET , then IDLE ; false if it never finishes
 bool clipper_soft_reset(clipper_drv* d);
 //one command into the ring (a JUMP / NOP at its end , room from RPTR) , the doorbell

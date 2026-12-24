@@ -86,7 +86,7 @@ static void usage()
 	printf("  --gx-sync m         threaded gx : relaxed (interrupt checks don't wait for the gx thread ; the default on 32 bit\n");
 	printf("                      arm , not w/ --frame-crc) or strict (deterministic , the default elsewhere)\n");
 	printf("  --gx-spin US        threaded gx : spin up to US us (<= 10000) before sleeping on a handoff (default : auto ; A32 never sleeps)\n");
-	printf("  --pe-finish-delay N cycles from a draw done the cpu syncs w/ to the pe finish (default %u , 0 none)\n", PE_FINISH_DELAY);
+	printf("  --pe-finish-delay N cycles from a draw done the cpu syncs w/ to the pe finish (default %u , 0 none ; not w/ --fpga-irq async)\n", PE_FINISH_DELAY);
 	printf("  --gx-backend name   gx backend : sw (default) , null , nodraw (null , vertices skipped) , clipper , webgpu , sw+webgpu (compare , webgpu builds)\n");
 	printf("  --gx-compare m      sw+webgpu : compare the efbs after every draw/op/sync (every) or sync (sync , default)\n");
 	printf("  --gx-compare-dump p sw+webgpu : dump both efbs as p_sw.ppm , p_webgpu.ppm (+ _z) on the first mismatch\n");

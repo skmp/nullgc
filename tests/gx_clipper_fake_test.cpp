@@ -27,6 +27,13 @@
 #include "../fpga/clipper-dumpload/clipper_drv.h"
 #include <math.h>
 #include <stdio.h>
+#include "gc/cp/cp.h"
+#include "gc/pe/pe.h"
+#include "gc/pi/pi.h"
+#include "gc/gekko/bits.h"
+#include "platform/plat.h"
+#include <mutex>
+#include <thread>
 #include <vector>
 
 static int fails;
@@ -46,6 +53,10 @@ struct fk_io : clipper_io
 	double mhz = 0;
 	u32 wlo = 0, whi = 0, nwatch = 0;//ddr3 writes into [wlo , whi)
 	u64 c = 0;
+	u32 burst = 1000000;//commands a look at it runs
+	virtual void fence(u32, bool)
+	{
+	}
 	fk_io() : m(CLIPPER_DDR_SPAN)
 	{
 	}
@@ -70,7 +81,7 @@ struct fk_io : clipper_io
 		if (err || hang || !queued())
 			return;
 		nbusy++;
-		for (u32 k = 0; rptr != wptr && k < 1000000; k++)
+		for (u32 k = 0; rptr != wptr && k < burst; k++)
 		{
 			u32 h = w32(rptr), op = h >> 24, nw = h & 0xFFFF;
 			if (rptr + 4 * (1 + nw) > CLIPPER_RING_SZ)
@@ -105,7 +116,9 @@ struct fk_io : clipper_io
 			}
 			else if (op == GV_OP_COPY)
 				ncopy++;
-			else if (op != GV_OP_FENCE && op != GV_OP_MARK && op != GV_OP_PRELOAD && op != GV_OP_TLUT_LOAD && op != GV_OP_TEX_INVAL && op != GV_OP_EFB_RESET)
+			else if (op == GV_OP_FENCE)
+				fence(w32(rptr + 4), h >> 16 & 1);
+			else if (op != GV_OP_MARK && op != GV_OP_PRELOAD && op != GV_OP_TLUT_LOAD && op != GV_OP_TEX_INVAL && op != GV_OP_EFB_RESET)
 				fault("an unknown op");
 			rptr = (rptr + 4 * (1 + nw)) & (CLIPPER_RING_SZ - 1);
 		}
@@ -614,6 +627,481 @@ static int t_fake()
 	return fails;
 }
 UNIT_TEST(gx_clipper_fake, t_fake);
+
+//---------------------------------------------------------------- async (--fpga-irq async) : the gx thread , the backend and
+//the interrupt on a core that runs its commands when it's told to (held) or one a look (slow) . window mode . the test's
+//thread is the cpu's
+struct as_io : fk_io
+{
+	std::recursive_mutex mx;
+	clipper_irq_sw iq;
+	u8* lo = 0;
+	std::vector<u8> uc, pr;
+	u32 ist = 0, done = 0x7FFFFFF0;//(the fences go on from there and wrap to negative)
+	bool held = false, noirq = false;
+	u32 nfence = 0, nfirq = 0, nover = 0;
+	typedef std::lock_guard<std::recursive_mutex> lk;
+	void fence(u32 v, bool irq) override
+	{
+		done = v;
+		nfence++;
+		nfirq += irq;
+		ist |= irq;
+	}
+	//n commands
+	void go(u32 n)
+	{
+		lk g(mx);
+		u32 b = burst;
+		burst = n;
+		run();
+		burst = b;
+		iq.run(this);
+	}
+	//up to the next fence (it too)
+	void next()
+	{
+		lk g(mx);
+		for (u32 f = nfence; f == nfence && queued();)
+			go(1);
+	}
+	//the SEGMENTs that wait , w/ word i of theirs in [a , a + n)
+	u32 segs(u32 i, u32 a, u32 n)
+	{
+		u32 k = 0;
+		for (u32 p = rptr; p != wptr;)
+		{
+			u32 h = w32(p), op = h >> 24;
+			if (op == GV_OP_SEGMENT)
+				k += w32(p + 4 * i) - a < n;
+			p = op == GV_OP_JUMP ? 0 : (p + 4 * (1 + (h & 0xFFFF))) & (CLIPPER_RING_SZ - 1);
+		}
+		return k;
+	}
+	u32 irq_up() override
+	{
+		return ist ? 1u << CLIPPER_IRQ_GX : 0;
+	}
+	u32 rd(u32 r) override
+	{
+		lk g(mx);
+		u32 v;
+		if (r == CLIPPER_IRQ_STATUS)
+			return ist;
+		if (held && (r == CLIPPER_STATUS || r == CLIPPER_RING_RPTR))
+			v = r == CLIPPER_RING_RPTR ? rptr : err        ? CLIPPER_ST_ERROR
+			                                    : queued() ? CLIPPER_ST_BUSY
+			                                               : CLIPPER_ST_IDLE;
+		else
+			v = fk_io::rd(r);
+		if (r == CLIPPER_FENCE_DONE)
+			v = done;
+		iq.run(this);
+		return v;
+	}
+	void wr(u32 r, u32 v) override
+	{
+		lk g(mx);
+		if (r == CLIPPER_IRQ_STATUS)
+			ist &= ~v;
+		fk_io::wr(r, v);
+		if (err)
+			ist |= 2;
+		iq.run(this);
+	}
+	void mwr(u32 pa, const void* s, u32 n) override
+	{
+		lk g(mx);
+		if (pa >= GV_STATE_BASE(0) && pa < GV_PRIM_BASE(0) + 2 * GV_PRIM_SIZE)
+		{
+			//an arena a queued segment still reads
+			if (segs(3, pa, n) || segs(5, pa, n) || segs(1, pa, n))
+				fault("an arena write under a queued segment");
+			nover += queued();
+			memcpy(&m[pa - CLIPPER_DDR_BASE], s, n);
+			return;
+		}
+		bool h = pa >= CLIPPER_RING && pa < CLIPPER_RING + CLIPPER_RING_SZ;
+		if (h)
+			fk_io::mwr(pa, s, n);
+	}
+	//(the prims go there from now on)
+	void* map(u32 pa, u32 n) override
+	{
+		lk g(mx);
+		if (segs(1, pa, n))
+			fault("the prim arena of a queued segment opened");
+		pr.resize(2 * GV_PRIM_SIZE + 32);
+		//(line aligned , as the board's mapping)
+		return (u8*)(((uintptr_t)pr.data() + 31) & ~(uintptr_t)31) + (pa - GV_PRIM_BASE(0));
+	}
+	u8* gram(u8* l, u32, u32 n, char*, u32) override
+	{
+		lo = l;
+		uc.assign(l, l + n);
+		return uc.data();
+	}
+	bool cm(const mem_wc_range* r, u32 n) override
+	{
+		lk g(mx);
+		for (u32 i = 0; i < n; i++)
+		{
+			u64 a = r[i].va - (uintptr_t)lo;
+			if (r[i].op == MEM_WC_INV)
+				memcpy(lo + a, &uc[a], r[i].len);
+			else
+				memcpy(&uc[a], lo + a, r[i].len);
+		}
+		return true;
+	}
+	u64 clk() override
+	{
+		lk g(mx);
+		return c += hang ? 1000000 : 1;
+	}
+	void wait(u32 n) override
+	{
+		lk g(mx);
+		c += n;
+	}
+	bool irq_on(u32 n, int sig, char* why, u32 nwhy) override
+	{
+		lk g(mx);
+		snprintf(why, nwhy, "no module");
+		return !noirq && iq.on(n, sig);
+	}
+	void irq_off(u32 n) override
+	{
+		lk g(mx);
+		iq.off(n);
+	}
+	bool irq_arm(u32 n) override
+	{
+		lk g(mx);
+		return iq.arm(n);
+	}
+	bool irq_stat(u32 n, mem_wc_irq_stat* s) override
+	{
+		lk g(mx);
+		return iq.stat(n, s);
+	}
+};
+
+#define PI_SR() ReadMem32(0xCC003000)
+#define PE_TOK() ReadMem16(0xCC00100E)
+#define PE_IS(v) WriteMem16(0xCC00100A, v)
+#define FIN PI_INT_PE_FINISH
+#define TKI PI_INT_PE_TOKEN
+
+//the core goes on in ms
+struct as_later
+{
+	std::thread t;
+	as_later(as_io* io, u32 ms) : t([=] {
+		                              plat_sleep_ms(ms);
+		                              as_io::lk g(io->mx);
+		                              io->held = false;
+		                              io->go(1000000);
+	                              })
+	{
+	}
+	~as_later()
+	{
+		t.join();
+	}
+};
+
+static bool as_open(as_io* io)
+{
+	F = io;
+	gc_cfg.fpga_irq = gc_cfg.gx_relaxed = true;
+	gx_stop();
+	gx_be = &gx_be_clipper;
+	if (!open_fake())
+		return false;
+	gxt_mode(false);
+	PE_IS(PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN);
+	return true;
+}
+
+static void as_close()
+{
+	gx_stop();
+	gx_be_clipper.term();
+	CHECK_EQ(F->nfault, 0);
+	F = 0;
+}
+
+static void as_order()
+{
+	as_io io;
+	CHECK(as_open(&io) && gx_async());
+	CHECK(!gx_idle_wait());
+	//held : no read waits for it , or says what isn't through
+	io.held = true;
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_TOKEN, 0x11);
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_TOKEN, 0x22);
+	gxt_bp(BP_TOKEN_INT, 0x22);
+	gxt_flush();
+	CHECK_EQ(PE_TOK(), 0);
+	CHECK(!(PI_SR() & (FIN | TKI)));
+	CHECK_EQ(gxt_cp_sr() & (CP_SR_CMD_IDLE | CP_SR_RD_IDLE), CP_SR_RD_IDLE);
+	//a fence at a time , in order
+	io.next();
+	CHECK_EQ(PE_TOK(), 0x11);
+	CHECK(!(PI_SR() & (FIN | TKI)));
+	io.next();
+	CHECK_EQ(PI_SR() & (FIN | TKI), FIN);
+	CHECK_EQ(PE_TOK(), 0x11);
+	CHECK(!(gxt_cp_sr() & CP_SR_CMD_IDLE));
+	io.next();
+	//(the token's fence and the interrupt's)
+	io.next();
+	CHECK_EQ(PI_SR() & (FIN | TKI), FIN | TKI);
+	CHECK_EQ(PE_TOK(), 0x22);
+	CHECK(gxt_cp_sr() & CP_SR_CMD_IDLE);
+	PE_IS(PE_ISR_TOKEN | PE_ISR_FINISH | 3);
+	CHECK(!(PI_SR() & (FIN | TKI)));
+
+	//a finish that retires between the handler's look and its ack isn't acked w/ the first
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	io.next();
+	CHECK(PI_SR() & FIN);
+	io.next();
+	PE_IS(PE_ISR_FINISH | 3);
+	CHECK(PI_SR() & FIN);
+	PE_IS(PE_ISR_FINISH | 3);
+	CHECK(!(PI_SR() & FIN));
+
+	//nothing in between : the same fence , one that has retired too
+	u32 n = io.nfence;
+	for (u32 i = 0; i < 10; i++)
+		gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	CHECK_EQ(io.nfence, n);
+	CHECK(PI_SR() & FIN);
+	PE_IS(PE_ISR_FINISH | 3);
+	as_close();
+}
+
+static void as_idle()
+{
+	as_io io;
+	gx_fence_stat s0;
+	CHECK(as_open(&io));
+	gc_ctx()->msr |= MSR_EE;
+	//the guest idles : the time stands still until the finish is there , then it may go on
+	io.held = true;
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	u64 t = sched_now();
+	s0 = gx_fst;
+	{
+		as_later l(&io, 20);
+		CHECK(gx_idle_wait());
+	}
+	CHECK_EQ(sched_now(), t);
+	CHECK(gx_fst.waits == s0.waits + 1 && gx_fst.us - s0.us > 10000);
+	CHECK(gc_ctx()->pi.intsr & FIN);
+	PE_IS(PE_ISR_FINISH | 3);
+	CHECK(!gx_idle_wait());
+
+	//work w/o a fence behind it (a copy , no draw done) : one goes in , the wait is for all of it
+	io.held = true;
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_flush();
+	{
+		as_later l(&io, 20);
+		CHECK(!gx_idle_wait());
+		CHECK_EQ(io.rptr, io.wptr);
+	}
+	//a token the guest gets no interrupt for : it looks again
+	io.held = true;
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_TOKEN, 0x77);
+	gxt_flush();
+	{
+		as_later l(&io, 5);
+		CHECK(gx_idle_wait());
+	}
+	CHECK_EQ(gc_ctx()->pe.token, 0x77);
+	CHECK(!gx_idle_wait());
+
+	//an interrupt that got lost (the line masked) : the wait ends , and a busy guest sees it 1 ms later at the latest
+	io.iq.l[0].armed = false;
+	io.held = true;
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	{
+		as_later l(&io, 5);
+		CHECK(gx_idle_wait());
+	}
+	PE_IS(PE_ISR_FINISH | 3);
+	io.iq.l[0].armed = false;
+	io.held = true;
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	io.next();
+	CHECK(!(PI_SR() & FIN));
+	sched_cyc += 486000;
+	CHECK(PI_SR() & FIN);
+	as_close();
+}
+
+static void as_many()
+{
+	as_io io;
+	CHECK(as_open(&io));
+	//more than the queue holds , the cpu only sends : the gx thread waits by itself ; few of them interrupt
+	io.held = true;
+	u32 n0 = io.nfirq;
+	{
+		as_later l(&io, 20);
+		for (u32 i = 1; i <= 300; i++)
+		{
+			gxt_bp(BP_TEX_INVAL, 0);
+			gxt_bp(BP_TOKEN, i);
+			gxt_bp(BP_DRAW_DONE, 2);
+		}
+		gxt_flush();
+	}
+	io.go(1000000);
+	while (gx_idle_wait())
+		;
+	CHECK_EQ(PE_TOK(), 300);
+	CHECK(PI_SR() & FIN);
+	CHECK(io.nfirq > n0 && io.nfirq - n0 < 300);
+	//held all the time : FQ_IRQS (4)
+	gc_reset(0x80003100);
+	gxt_mode(false);
+	io.held = true;
+	n0 = gx_fst.nirq;
+	for (u32 i = 0; i < 20; i++)
+	{
+		gxt_bp(BP_TEX_INVAL, 0);
+		gxt_bp(BP_DRAW_DONE, 2);
+	}
+	gxt_flush();
+	CHECK_EQ(gx_fst.nirq - n0, 4);
+	//the pi's fifo reset : all of it waited for , none comes later
+	{
+		as_later l(&io, 10);
+		WriteMem32(0xCC003018, 1);
+	}
+	CHECK_EQ(io.rptr, io.wptr);
+	PE_IS(3);
+	sched_cyc += 1000000;
+	//(once : the dropped ones came since the guest last idled)
+	gx_idle_wait();
+	CHECK(!gx_idle_wait() && !(PI_SR() & (FIN | TKI)));
+	as_close();
+}
+
+//the core stops : the idle guest's wait ends , all the draw dones come , and it goes on
+static void as_stop()
+{
+	bool fl0 = gx_be_failed;
+	as_io io;
+	CHECK(as_open(&io));
+	for (u32 k = 0; k < 2; k++)
+	{
+		u32 s0 = io.nsoft;
+		gx_be_failed = false;
+		PE_IS(PE_ISR_FINISH | 3);
+		{
+			as_io::lk g(io.mx);
+			io.hang = k != 0;
+			io.arm = k ? 0 : 1;
+		}
+		gxt_bp(BP_TEX_INVAL, 0);
+		gxt_bp(BP_DRAW_DONE, 2);
+		gxt_flush();
+		CHECK(gx_idle_wait());
+		CHECK(PI_SR() & FIN);
+		CHECK_EQ(io.nsoft, s0 + 1);
+		CHECK(gx_be_failed && !io.err && !io.hang);
+		while (gx_idle_wait())
+			;
+	}
+	PE_IS(PE_ISR_FINISH | 3);
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	CHECK(gx_idle_wait() && (PI_SR() & FIN));
+	as_close();
+	gx_be_failed = fl0;
+}
+
+//the arenas : a core that is behind never has the one it reads written over , and the arm works ahead of it
+static void as_arena(u32 ver)
+{
+	as_io io;
+	io.ver = ver;
+	CHECK(as_open(&io));
+	io.burst = 1;
+	st_default();
+	for (u32 i = 0; i < 4000; i++)
+	{
+		rect(10 + (i & 63), 10, 200, 150, 0.5f * 0xFFFFFF);
+		xfb_clear(16);
+		if (i % 7 == 0)
+			tex_copy(CPY);
+		if (i % 50 == 49)
+			gx_be_clipper.fence(i & 1);
+	}
+	gx_be_clipper.fence_wait(gx_be_clipper.fence(true));
+	CHECK_EQ(gx_be_clipper.fence_done(), io.done);
+	CHECK(io.nseg >= 4000 && io.nzd >= 4000 && io.nover > 1000);
+	CHECK(!gx_be_failed);
+	as_close();
+}
+
+static int t_async()
+{
+	fails = 0;
+	gc_config c0 = gc_cfg;
+	gx_backend* be = gx_be;
+	u32 m0 = gc_ctx()->msr;
+	gc_cfg.clipper_mem = "window";
+	as_order();
+	as_idle();
+	as_many();
+	as_stop();
+	as_arena(GV_VERSION_RECORDS);
+	as_arena(GV_VERSION_COMPACT);
+	//no interrupts , or the mirror : as sync , the same commands
+	for (u32 k = 0; k < 2; k++)
+	{
+		as_io io;
+		io.noirq = k == 0;
+		gc_cfg.clipper_mem = k ? "mirror" : "window";
+		CHECK(as_open(&io) && !gx_async() && !gx_idle_wait());
+		gc_cfg.pe_finish_delay = 0;
+		gxt_bp(BP_TOKEN, 0x33);
+		gxt_bp(BP_DRAW_DONE, 2);
+		gxt_flush();
+		CHECK(PE_TOK() == 0x33 && (PI_SR() & FIN));
+		as_close();
+	}
+	gc_cfg = c0;
+	gx_clipper_sim_open = 0;
+	gx_be = be;
+	gc_reset(0x80003100);
+	gc_ctx()->msr = m0;
+	return fails;
+}
+UNIT_TEST(gx_clipper_async, t_async);
 
 //480i from two xfbs past 16 MB , flipped every frame , TFBL as addr>>5 w/ poff , BFBL w/o it : every field's VI_XFB and
 //the window's bytes there are the field's lines of its xfb , top and bottom

@@ -52,7 +52,8 @@ static void cp_w16(u32 off, u16 v)
 	if (off >= CP_FIFO && off < CP_FIFO_END)
 	{
 		u32 i = (off - CP_FIFO) >> 2;
-		//the live pointers as the base of the merge
+		//the live pointers as the base of the merge (parked : they don't move)
+		gx_park();
 		u32 cur = cp.fifo[i];
 		if (i == CP_F_WPTR)
 			cur = gx_cp_wptr();
@@ -65,7 +66,6 @@ static void cp_w16(u32 off, u16 v)
 			cur = (cur & 0xFFFF) | ((u32)(v & CP_F_HI_MASK) << 16);
 		else
 			cur = (cur & 0xFFFF0000) | (v & CP_F_LO_MASK);
-		gx_park();
 		cp.fifo[i] = cur;
 		gx_cfg_changed((i == CP_F_WPTR || i == CP_F_RPTR || i == CP_F_DIST) ? i : ~0u);
 		gx_unpark();
