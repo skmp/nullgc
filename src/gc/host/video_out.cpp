@@ -173,6 +173,8 @@ static struct
 	bool on;
 	u32 miss;//fields in a row w/ the other address elsewhere
 	u32 back;//> 0 : went off , fields to go
+	u32 hold;//back's start the next time it goes off , 0 : VO_WEAVE_BACK
+	u32 good;//fields on since then
 	s32 dir[2];//from field n's xfb to the frame's first line
 	u32 stride, width, height;
 } wv;
@@ -204,11 +206,21 @@ static bool vo_weave(const vo_field* f, u32* base)
 		if (wv.back)
 			wv.back--;
 		wv.on = !wv.back;
+		//steady for long : what went before doesn't count
+		if (wv.on && ++wv.good >= VO_WEAVE_BACK_MAX)
+			wv.hold = 0;
 	}
 	else if (++wv.miss > 1)
 	{
+		if (wv.on)
+		{
+			//off again : twice as long as the last time
+			wv.hold = !wv.hold ? VO_WEAVE_BACK : wv.hold < VO_WEAVE_BACK_MAX ? wv.hold * 2
+			                                                                 : VO_WEAVE_BACK_MAX;
+			wv.good = 0;
+		}
 		if (wv.on || wv.back)
-			wv.back = VO_WEAVE_BACK;
+			wv.back = wv.hold;
 		wv.on = false;
 	}
 	*base = f->xfb + wv.dir[n];

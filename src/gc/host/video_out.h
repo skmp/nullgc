@@ -34,8 +34,10 @@ struct vo_scan
 #define VO_LIT_LOW 3//the odd ones (crl_board's VI_XFB bits 0-1)
 //more frame lines than this : their middle (1080p shows 540 lines 2x)
 #define VO_SCAN_H 540
-//a frame's lines on again after it went off : this many fields in one frame buffer first
+//a frame's lines on again after it went off : this many fields in one frame buffer first , twice as many each time it
+//goes off again , up to _MAX (8.5 s) , from the start after _MAX fields on : an uneven flip rate can't keep it switching
 #define VO_WEAVE_BACK 8
+#define VO_WEAVE_BACK_MAX 512
 //f's scan out , once per field (it keeps state from field to field , vo_reset clears it) . fields : alternating fields
 //(the scan out can) , weave : 480i to 480p : two fields one line apart in one frame buffer are shown as the frame
 void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave);

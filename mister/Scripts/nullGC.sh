@@ -2394,9 +2394,10 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if fpga:
         cmd += ["--clipper-io", "hw",
                 "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]
-        cmd += ["--scanlines", SCAN_OPT.current(view)]
-        if WEAVE_OPT.enabled(view):
-            cmd += ["--deinterlace", WEAVE_OPT.current(view)]
+        # --deinterlace w/ scanlines too: a bitstream without them falls back
+        # to it
+        cmd += ["--scanlines", SCAN_OPT.current(view),
+                "--deinterlace", WEAVE_OPT.current(view)]
         if STATS_OPT.current(view) == "on":
             cmd.append("--stats-band")
         cmd += ["--gx-verts", VERTS_OPT.current(view)]

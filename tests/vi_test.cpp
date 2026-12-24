@@ -335,7 +335,47 @@ static void t_scan()
 	for (u32 i = 1; i < VO_WEAVE_BACK; i++)
 		CHECK(is_field(vf(i & 1, A + (i & 1) * L, A + (i & 1 ? 0 : L))));
 	CHECK(is_frame(vf(0, A, A + L), A));
+	//twice as many each time it goes off again , up to VO_WEAVE_BACK_MAX ; VO_WEAVE_BACK again after that many on
+	vo_reset();
+	CHECK(is_frame(vf(0, A, A + L), A));
+	for (u32 k = 0; k < 9; k++)
+	{
+		static const u32 back[9] = { 8, 16, 32, 64, 128, 256, 512, 512, 8 };
+		u32 w = back[k];
+		for (u32 i = 1; k == 8 && i < VO_WEAVE_BACK_MAX; i++)
+			CHECK(is_frame(vf(0, A, A + L), A));
+		CHECK(is_frame(vf(1, B, A), B - L) && is_field(vf(0, A, B)));
+		for (u32 i = 1; i < w; i++)
+			CHECK(is_field(vf(0, A, A + L)));
+		CHECK(is_frame(vf(0, A, A + L), A));
+	}
+	//one address written a field , flipped every 2 fields but for two flips a field apart every 40 ; 20 fields each of a
+	//flip every 2 and every field : it settles , was a switch every few fields for good
+	for (u32 m = 0; m < 2; m++)
+	{
+		u32 b = 0, n_sw = 0, late = 0;
+		bool was = true;
+		vo_reset();
+		r[0] = A;
+		r[1] = A + L;
+		for (u32 i = 0; i < 1200; i++)
+		{
+			u32 n = i & 1;
+			if (!n || (m ? i % 40 >= 20 : i % 40 == 19 || i % 40 == 21))
+				b ^= 1;
+			r[n] = (b ? B : A) + n * L;
+			vo_field f = vf(n, r[n], r[n ^ 1]);
+			vo_scan_out(&s, &f, false, true);
+			n_sw += s.frame != was;
+			late += i >= 300 && s.frame != was;
+			was = s.frame;
+		}
+		CHECK(n_sw && n_sw <= 8);
+		CHECK(late == 0);
+	}
 	//another mode or a blank starts over
+	vo_reset();
+	CHECK(is_frame(vf(0, A, A + L), A));
 	CHECK(is_frame(vf(1, B, A), B - L) && is_field(vf(0, A, B)));
 	vo_scan_out(&s, &blank, false, true);
 	CHECK(!s.height && !s.frame);

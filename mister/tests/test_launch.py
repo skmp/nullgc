@@ -82,11 +82,11 @@ class CommandLineTests(Sandbox):
         cmd = of(WEAVE_OPT="off")
         self.assertEqual(cmd[cmd.index("--scanlines") + 1], "off")
         self.assertEqual(cmd[cmd.index("--deinterlace") + 1], "off")
-        # w/ scanlines the conversion isn't used, whatever its setting
+        # w/ scanlines too: an older bitstream falls back to it
         for weave in ("auto", "off"):
             cmd = of(SCAN_OPT="fields", WEAVE_OPT=weave)
             self.assertEqual(cmd[cmd.index("--scanlines") + 1], "fields")
-            self.assertNotIn("--deinterlace", cmd)
+            self.assertEqual(cmd[cmd.index("--deinterlace") + 1], weave)
         # an unknown value in the store is the default
         cmd = of(SCAN_OPT="crt")
         self.assertEqual(cmd[cmd.index("--scanlines") + 1], "off")

@@ -1005,7 +1005,7 @@ static bool cb_init()
 	vo_post_hook = cb_vi;
 	vi_fields = gc_cfg.scan_fields && io->board() && io->vi_lit();
 	if (gc_cfg.scan_fields && io->board() && !vi_fields)
-		printf("gx: clipper : --scanlines fields : not in this bitstream , off\n");
+		printf("gx: clipper : --scanlines fields : not in this bitstream , off (--deinterlace %s)\n", gc_cfg.no_weave ? "off" : "auto");
 #ifdef NGC_CLIPPER_DRV
 	if (io->board())
 		cb_audio_open((clipper_io*)io->drv());

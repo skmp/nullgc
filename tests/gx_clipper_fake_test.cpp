@@ -622,17 +622,17 @@ UNIT_TEST(gx_clipper_fake, t_fake);
 //480i from two xfbs past 16 MB , flipped every frame , TFBL as addr>>5 w/ poff , BFBL w/o it : every field's VI_XFB and
 //the window's bytes there are the field's lines of its xfb , top and bottom . m 0 : --deinterlace off ; 1 : auto , each
 //time the whole frame ; 2 : --scanlines fields , the field w/ its place in VI_XFB's low bits ; 3 : asked from an older
-//bitstream , as 1
+//bitstream , as 1 ; 4 : as 3 w/ --deinterlace off , as 0
 static void t_vi_m(u32 m)
 {
 	gc_config c0 = gc_cfg;
 	gc_cfg.scan_fields = m >= 2;
-	gc_cfg.no_weave = m == 0;
+	gc_cfg.no_weave = m == 0 || m == 4;
 	fk_io* io = new fk_io;
 	F = io;
 	io->board = true;
 	io->rev = 3;
-	io->caps = m == 3 ? CLIPPER_CAPS_DSP : CLIPPER_CAPS_FIELDS;
+	io->caps = m >= 3 ? CLIPPER_CAPS_DSP : CLIPPER_CAPS_FIELDS;
 	bool ok = open_fake();
 	CHECK(ok);
 	if (ok)
@@ -690,7 +690,7 @@ static void t_vi_m(u32 m)
 static int t_vi()
 {
 	fails = 0;
-	for (u32 m = 0; m < 4; m++)
+	for (u32 m = 0; m < 5; m++)
 		t_vi_m(m);
 	return fails;
 }

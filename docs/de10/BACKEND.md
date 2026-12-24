@@ -27,7 +27,7 @@ says what was built, where it differs from the design, and how it is tested.
 | `--clipper-io tape:file` | No core: the command stream as a golden vector file (8 word header, a zero INIT, MEM / SEGINFO / DDR / CMD, END), readable by `gold_read`, runnable by `core_sim` |
 | `--clipper-mhz f` | The core's clock, for the board io's timeouts and the stats (default: the board's CLK_KHZ of the clock running, BOARD_REV 2; else 75): an override |
 | `--clipper-clock base\|oc` | The core clock the board runs (CLK, `docs/fpga/BOARD.md` 9.4; default base). oc: the PLL's overclock, not timing closed. The switch resets crl_core, so it is done at open, before the start registers. A bitstream w/o the switch (BOARD_REV 1): a line, the clock as it is |
-| `--scanlines off\|fields` | Interlaced modes only. fields: each line of a field at its own place in the frame, the other field's black (VI_XFB bits 0-1, RTL.md 6.14): 2 output lines lit and 2 black at 4x, 1 and 1 at 2x (a 288 line PAL field). Which field is the lower one comes from VTO / VTE. A bitstream w/o it (CAPS bit 1): a line, off |
+| `--scanlines off\|fields` | Interlaced modes only. fields: each line of a field at its own place in the frame, the other field's black (VI_XFB bits 0-1, RTL.md 6.14): 2 output lines lit and 2 black at 4x, 1 and 1 at 2x (a 288 line PAL field). Which field is the lower one comes from VTO / VTE. A bitstream w/o it (CAPS bit 1): a line, off, and `--deinterlace` as given |
 | `--deinterlace auto\|off` | Default auto, used when `--scanlines` is off: 480i shown as 480p when both fields are in one frame buffer (below) |
 | `--stats-band` | The VI's stats band (VI_BAND, 640 x 30 over the output's top 60 lines): speed % of the field rate, VI fields / s, XFB copies / s, core busy % (PERF 0 against the clock), the ARM's longest wait on the core (idle, ring room) and the most core busy time in a field (ms), the clock, the cpu core, and what the threads do (sampled, `gx_act.h`: the cpu thread waiting for the gx thread, the gx thread idle, at the core); drawn by the ARM (`cb_stats.cpp`, nullGC's own 5x7 font) once a second, uploaded to 0x30080000 |
 | `--dsp fpga` | The audio DSP of the bitstream (CAPS, `docs/fpga/DSP.md` 9 and 10) instead of HLE. Needs the window mode, `--dsp-rom` and `--dsp-coef`; else a line that says what is missing, and HLE |
@@ -80,7 +80,9 @@ separate buffers, the same field twice, a line that doesn't fit half the stride,
 
 - Software that writes only the next field's address each time leaves the other one a frame behind at every flip. One such
   field in a row still shows the frame, that of its own address. The second in a row goes back to fields, and then it
-  takes 8 fields in one frame buffer (`VO_WEAVE_BACK`) to show the frame again. A new mode or a blank starts over.
+  takes 8 fields in one frame buffer (`VO_WEAVE_BACK`) to show the frame again, twice as many each time it goes off
+  again, up to 512 (`VO_WEAVE_BACK_MAX`, 8.5 s), and 8 again after 512 fields shown as the frame. So software that flips
+  at an uneven rate settles on fields after a few switches; more come only after 512 steady fields. A new mode or a blank starts over.
 - 1080p shows 540 lines 2x: of a frame w/ more (PAL's 574 / 576) the middle 540 are shown, 18 lines cut at the top and at
   the bottom (a TV's overscan), instead of 36 at the bottom.
 - A game that draws the two fields of one buffer at different times shows combing on what moves: `--deinterlace off`.
