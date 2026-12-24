@@ -2,9 +2,9 @@
 //lle , the same guest side for both : a ucode of ours booted through a loader of ours (boot.s) or as init code , then random
 //work : mails , interrupts both ways , dma , aram dma , samples of each format , samples written , halts , resets in the middle .
 //every mail and every byte the guest sees is the same
-//--irq : w/ its interrupts (--fpga-irq async) , a guest slower and faster than real time that also only waits for the interrupt ,
-//as an idle skip does ; --irq-lost : no signal ever comes
-//  ff_emu_sim boot.s [--iters n] [--seed s] [--dsp-lat a:b] [--irq | --irq-lost] | ff_emu_sim --roms boot.s prefix (writes prefix.rom prefix.coef)
+//--pace : a guest slower and faster than real time that also only waits for the interrupt , as an idle skip does ; --irq : that
+//w/ its interrupts (--fpga-irq async) ; --irq-lost : no signal ever comes , it goes on polled
+//  ff_emu_sim boot.s [--iters n] [--seed s] [--dsp-lat a:b] [--pace | --irq | --irq-lost] | ff_emu_sim --roms boot.s prefix (writes prefix.rom prefix.coef)
 #include "ff_io.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
@@ -204,7 +204,7 @@ static bool roms(const char* src, const std::string& pre)
 	return file(pre + ".rom", &w[0x8000], DSP_IROM_N) && file(pre + ".coef", c.data(), DSP_COEF_N);
 }
 
-static bool irq_opt, irq, lost;
+static bool pace_opt, irq_opt, paced, irq, lost;
 static tb_rng pace(1);
 static u32 n_skip;//interrupts waited for w/o a look
 static s64 late_max;//ns the guest was ahead of the dsp at one of these
@@ -213,7 +213,7 @@ static void run(u64 n)
 {
 	u64 t = sched_now() + n;
 	//a guest that is slower than real time
-	if (irq && pace.pct(3))
+	if (paced && pace.pct(3))
 		ff_io()->wait(pace.u32n(pace.pct(5) ? 200000 : 2000));
 	while (sched_next <= t)
 	{
@@ -255,7 +255,7 @@ static u32 mail_from()
 static void int_wait(u16 csr)
 {
 	u32 n = 0;
-	if (irq && pace.pct(60))
+	if (paced && pace.pct(60))
 	{
 		//nothing but the interrupt ends it : from event to event
 		for (; !(gc_ctx()->dsp.csr & DSP_CSR_DSPINT) && n < 20000; n++)
@@ -394,8 +394,8 @@ static void guest(u32 seed, u32 iters)
 		u32 k = r.u32n(100), x = r.u32n(0x10000);
 		if (k < 20)
 		{
-			u64 g = sched_now(), t = irq ? ff_io()->ns() : 0;
-			if (irq && pace.pct(50))
+			u64 g = sched_now(), t = paced ? ff_io()->ns() : 0;
+			if (paced && pace.pct(50))
 			{
 				//the mail w/o a look at the mailbox , the interrupt only
 				WriteMem32(DSPR(DSP_CMB_HI), 1u << 16 | x);
@@ -514,10 +514,12 @@ int main(int argc, char** argv)
 			seed = (u32)atoi(argv[++i]);
 		else if (i + 1 < argc && !strcmp(argv[i], "--dsp-lat") && sscanf(argv[i + 1], "%u:%u", &cfg.d_min, &cfg.d_max) == 2)
 			i++;
+		else if (!strcmp(argv[i], "--pace"))
+			pace_opt = true;
 		else if (!strcmp(argv[i], "--irq"))
-			irq_opt = true;
+			pace_opt = irq_opt = true;
 		else if (!strcmp(argv[i], "--irq-lost"))
-			irq_opt = lost = true;
+			pace_opt = irq_opt = lost = true;
 		else
 			src = argv[i];
 	}
@@ -543,6 +545,7 @@ int main(int argc, char** argv)
 		gc_cfg.dsp_lle = !k;
 		gc_cfg.dsp_fpga = k;
 		irq = irq_opt && k;
+		paced = pace_opt && k;
 		gc_cfg.fpga_irq = irq;
 		dsp_fpga_sim_open = open_sim;
 		dsp_init();
@@ -554,6 +557,8 @@ int main(int argc, char** argv)
 			ff_io()->irq_off(CLIPPER_IRQ_DSP);
 		gc_reset(0x80003100);
 		guest(seed, iters);
+		if (fpga_irq_on(FPGA_IRQ_DSP) != (irq && !lost))
+			FAIL("%s", lost ? "no signal comes and it isn't polled" : "its interrupts went off");
 		fpga_irq_stat st;
 		fpga_irq_get(FPGA_IRQ_DSP, &st);
 		if (irq && !lost != (st.n != 0))
@@ -574,11 +579,12 @@ int main(int argc, char** argv)
 		FAIL("what the guest sees differs at %zu of %zu : %08X w/ lle , %08X w/ fpga", i, ref.size(), i < ref.size() ? ref[i] : 0,
 		     i < lg.size() ? lg[i] : 0);
 	gc_term();
-	//50 us and what an idle dsp is found late by
-	if (irq_opt)
+	//50 us and what an idle dsp is found late by . polled , what it had more than the guest goes on into the next work : no limit
+	//here
+	if (pace_opt)
 	{
 		printf("ff_emu_sim: %u interrupts waited for w/o a look , the guest %.1f us ahead of the dsp at most\n", n_skip, late_max / 1000.0);
-		if (!n_skip || late_max > 110000)
+		if (!n_skip || (irq_opt && !lost && late_max > 110000))
 			FAIL("the guest got ahead");
 	}
 	if (ff_d->errs)

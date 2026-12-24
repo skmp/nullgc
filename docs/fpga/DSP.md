@@ -283,8 +283,8 @@ stays. The ROM images are the user's files, loaded at every start; no bitstream 
   when the guest enables interrupts, when it reads PI's INTSR, before an idle skip, and at the guest's mailbox and CSR accesses.
   Translated code isn't left early, so the longest wait is a timeslice, 16,384 guest cycles (34 us), and the block it ends in. A
   skip that began just before the signal goes on to the next event, never past the point below.
-  - A look that finds STAT bit 3 up without the flag waits up to 20 us for the signal. If none comes it takes the interrupt as
-    polling does; the log counts these ("w/o a signal", 0 when all is well).
+  - A look that finds STAT bit 3 up without the flag waits for the signal, normally a few us. If none comes within about 1 ms
+    it says so once in the log, takes the interrupt itself and polls for the rest of the run.
   - A mail without an interrupt sets no flag. The guest's own look finds it, and a guest that polls has the event within 50 us,
     so an idle skip of its loop is short. A HALT without one is seen at the guest's look or the next event.
 - **Polled** (`--fpga-irq sync`, `--test`, an old module): an event reads STAT every 50 us of guest time while the DSP is busy
@@ -302,8 +302,9 @@ stays. The ROM images are the user's files, loaded at every start; no bitstream 
   command waits, busy time, and the stretches past the deadline (the length of the guest's AI DMA buffer).
 
 It is checked without a board: `ff_emu_sim` runs this file against the RTL behind the same registers and compares it with the
-LLE core, also with the interrupts as signals, a guest that is slower and faster than real time and one that only waits for
-the interrupt (`--irq`), and with no signal ever coming (`--irq-lost`). `nullGC_dspsim` and `nullGC_ffsim` are the emulator linked to the RTL.
+LLE core, also with a guest that is slower and faster than real time and at times only waits for the interrupt, polled
+(`--pace`), with the interrupts as signals (`--irq`) and with no signal ever coming (`--irq-lost`). `nullGC_dspsim` and
+`nullGC_ffsim` are the emulator linked to the RTL.
 
 ## 11. Open
 
