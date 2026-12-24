@@ -49,6 +49,7 @@ struct bench
 		v->h_v = 0;
 		v->mem_wait = 1;
 		v->mem_rv = 0;
+		v->eval();//(wires of registers w/ random contents settle)
 		ph = 4 + r.u32n(160) / 10.0;
 		pc = 4 + r.u32n(160) / 10.0;
 	}
