@@ -82,9 +82,12 @@ module crl_copy_rf (
     end
   end
 
-  for (genvar k = 0; k < 3; k++) begin : g_m
-    crl_copy_ar #(.W(48), .D(64)) u_m (.clk(clk), .we(w_e), .wa(w_a), .wd(w_d), .ra(ra[k]), .rd(rd[k]));
+  genvar gv_k;
+  generate
+  for (gv_k = 0; gv_k < 3; gv_k++) begin : g_m
+    crl_copy_ar #(.W(48), .D(64)) u_m (.clk(clk), .we(w_e), .wa(w_a), .wd(w_d), .ra(ra[gv_k]), .rd(rd[gv_k]));
   end
+  endgenerate
 
 `ifndef SYNTHESIS
   logic trc;

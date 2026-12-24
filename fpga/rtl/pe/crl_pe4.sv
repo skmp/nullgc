@@ -97,9 +97,15 @@ module crl_pe4
   output logic              idle      // RTL.md 4.16: no quad in F .. D , no clear
 );
   // LANES is the quad: the pe input is a quad a word (RTL.md 4.8); other widths are not built
+  generate
   if (LANES != 4) begin : g_lanes
+    
+`ifndef SYNTHESIS
     $error("crl_pe4: LANES 4 only (a quad a clock)");
+`endif
+
   end
+  endgenerate
 
   // ------------------------------------------------------------------------------------------------ state slots
   // a field a memory of 4 words (MLAB or registers), written by the state port, read as a quad is taken
@@ -291,6 +297,7 @@ module crl_pe4
   always_comb
     for (int k = 0; k < 4; k++) pc_ra[k] = {a_k[7:4], 1'(k >> 1) ^ a_k[0], a_k[3:1]};
 
+  logic [6:0]           x_za;
   crl_pe4_buf u_buf (
     .clk(clk), .rb(rb),
     .pc_re(a_adv), .pc_ra(pc_ra), .pc_rd(pc_rd), .pc_we(pc_we), .pc_wa(pc_wa), .pc_wd(pc_wd),
@@ -349,7 +356,6 @@ module crl_pe4
   logic [3:0][31:0]     x_s, x_d;
   logic [3:0][23:0]     x_dw;
   st_t                  x_st;
-  logic [6:0]           x_za;
   logic                 x_rt;
   logic [3:0][3:0][8:0] x_sfa, x_dfa;
   always_ff @(posedge clk) begin

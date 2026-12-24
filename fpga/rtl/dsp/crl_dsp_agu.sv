@@ -57,9 +57,12 @@ module crl_dsp_agu
   // of each register by itself: this is late
   logic [3:0] fr;
   logic       fab;
-  for (genvar i = 0; i < 4; i++) begin : g_f
-    assign fr[i] = ar[i][15:8] == 8'hFF;
+  genvar gv_i;
+  generate
+  for (gv_i = 0; gv_i < 4; gv_i++) begin : g_f
+    assign fr[gv_i] = ar[gv_i][15:8] == 8'hFF;
   end
+  endgenerate
   assign io0 = a.ear ? fr[a.a0] : fab;
   assign io3 = fr[3];
 

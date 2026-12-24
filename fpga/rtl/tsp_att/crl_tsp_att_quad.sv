@@ -16,10 +16,10 @@ module crl_tsp_att_quad #(
   parameter  int CTX  = 8,
   parameter  int LG_E = 3,
   parameter  int TYW  = 5,
-  localparam int CW   = $clog2(CTX),
-  localparam int CHD  = 2 / NCOL,
-  localparam int CA   = CW + (CHD == 2 ? 1 : 0),
-  localparam int EW   = 5 + 1 + 1 + 4 + 4 + 4 + 4 + 4 + 3 + 6 + 2 + 5 + TYW + 2
+  parameter int CW   = $clog2(CTX),
+  parameter int CHD  = 2 / NCOL,
+  parameter int CA   = CW + (CHD == 2 ? 1 : 0),
+  parameter int EW   = 5 + 1 + 1 + 4 + 4 + 4 + 4 + 4 + 3 + 6 + 2 + 5 + TYW + 2
 ) (
   input  logic          clk,
   input  logic          rst,
@@ -146,21 +146,24 @@ module crl_tsp_att_quad #(
       zx <= zo_m[b_e.ctx[CW-1:0]];
     end
   end
-  for (genvar l = 0; l < NL; l++) begin : g_cs
+  genvar gv_l;
+  generate
+  for (gv_l = 0; gv_l < NL; gv_l++) begin : g_cs
     (* ramstyle = "M10K" *) logic [26:0] cv_m [CTX * CHD];
     (* ramstyle = "M10K" *) logic [80:0] ce_m [CTX * CHD];
     (* ramstyle = "M10K" *) logic [63:0] co_m [CTX * CHD];
     always_ff @(posedge clk) begin
-      if (vw_v && vw_p != 4'd0 && 32'(wlv) == l) cv_m[wav] <= vw_d[26:0];
-      if (ew_v && ew_p != 4'd0 && 32'(wle) == l) ce_m[wae] <= {ew_d[112:86], ew_d[69:43], ew_d[26:0]};
-      if (ow_v && ow_p != 4'd0 && 32'(wlo) == l) co_m[wao] <= {ow_d[111:96], ow_d[79:64], ow_d[47:32], ow_d[15:0]};
+      if (vw_v && vw_p != 4'd0 && 32'(wlv) == gv_l) cv_m[wav] <= vw_d[26:0];
+      if (ew_v && ew_p != 4'd0 && 32'(wle) == gv_l) ce_m[wae] <= {ew_d[112:86], ew_d[69:43], ew_d[26:0]};
+      if (ow_v && ow_p != 4'd0 && 32'(wlo) == gv_l) co_m[wao] <= {ow_d[111:96], ow_d[79:64], ow_d[47:32], ow_d[15:0]};
       if (adv) begin
-        cv[l] <= cv_m[ra];
-        ce[l] <= ce_m[ra];
-        cx[l] <= co_m[rx];
+        cv[gv_l] <= cv_m[ra];
+        ce[gv_l] <= ce_m[ra];
+        cx[gv_l] <= co_m[rx];
       end
     end
   end
+  endgenerate
 
   // ------------------------------------------------------------------------------------------------ v + qx dx + r dy
   function automatic logic [42:0] sel(input logic x, input logic y, input logic [42:0] dx, input logic [42:0] dy,

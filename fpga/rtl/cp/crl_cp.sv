@@ -137,9 +137,15 @@ module crl_cp
   output logic [7:0]    dbg_ev_op,
   output logic          dbg_ev_end
 );
+  generate
   if (TS_LAT != 2) begin : g_lat
+    
+`ifndef SYNTHESIS
     $error("crl_cp: TS_LAT 2");
+`endif
+
   end
+  endgenerate
   // ============================================================ registers
   logic        run, sr_w, sr_clr, irq_en;
   logic [31:0] ring_base, fence_addr, aper, dbg;

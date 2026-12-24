@@ -1,6 +1,6 @@
 #!/bin/bash
 #a quartus fit (docs/fpga/RTL.md 9.4) of the whole core , or board + core : the deciding numbers for area and clock
-#that yosys / nextpnr-mistral only estimate . sv2v -> dut.v , a project on the 5CSEBA6U23I7 , every port but clk a
+#that yosys / nextpnr-mistral only estimate . the rtl as it is , a project on the 5CSEBA6U23I7 , every port but clk a
 #virtual pin , clk 10 ns , quartus_sh --flow compile ; the fit summary , the slow models' setup slack (fmax =
 #1000 / (10 - slack)) and the alms the virtual pins take (the real top has none of them : the board's ports are
 #pins and the hps' atoms)
@@ -62,8 +62,6 @@ if [ $dsp = 1 ]; then
 fi
 qsh=${QUARTUS_SH:-$(command -v quartus_sh || ls -d "$HOME"/altera_lite/*/quartus/bin/quartus_sh "$HOME"/intelFPGA_lite/*/quartus/bin/quartus_sh 2> /dev/null | tail -1)}
 [ -x "$qsh" ] || { echo "quartus.sh: no quartus_sh (QUARTUS_SH)" >&2; exit 2; }
-sv2v=${SV2V:-$(command -v sv2v || ls "$root"/../sv2v/sv2v-Linux/sv2v "$root"/../nullgc-build/sv2v/sv2v-Linux/sv2v 2> /dev/null | head -1)}
-[ -x "$sv2v" ] || { echo "quartus.sh: no sv2v (SV2V)" >&2; exit 2; }
 [ -n "$out" ] || out=${NGC_SYNTH_OUT:-/tmp/ngc-synth-$USER}/$key
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -82,12 +80,12 @@ done
 cd "$out"
 [ $report = 1 ] || {
 rm -rf db incremental_db q.*
-nice -n 10 "$sv2v" -DSYNTHESIS $abs > dut.v
 {
 	echo "set_global_assignment -name FAMILY \"Cyclone V\""
 	echo "set_global_assignment -name DEVICE 5CSEBA6U23I7"
 	echo "set_global_assignment -name TOP_LEVEL_ENTITY $top"
-	echo "set_global_assignment -name VERILOG_FILE dut.v"
+	for f in $abs; do echo "set_global_assignment -name SYSTEMVERILOG_FILE \"$f\""; done
+	echo "set_global_assignment -name VERILOG_MACRO \"SYNTHESIS=1\""
 	echo "set_global_assignment -name SDC_FILE q.sdc"
 	echo "set_global_assignment -name NUM_PARALLEL_PROCESSORS $((4 - su - dsp))"
 	echo "set_global_assignment -name SEED $seed"
@@ -144,7 +142,7 @@ fmax=$(awk -v s="$slack" -v p="$period" 'BEGIN { printf "%.1f", 1000 / (p - s) }
 	echo "top: $top$([ $board = 1 ] && echo ' (SYNTH_1CLK=1 CORE_STUB=0)')"
 	echo "files: $files" | tr '\n' ' '
 	echo
-	echo "tools: Quartus $(sed -n 's/^Quartus Prime Version : //p' $fs | head -1) , $("$sv2v" --version)"
+	echo "tools: Quartus $(sed -n 's/^Quartus Prime Version : //p' $fs | head -1)"
 	[ $su = 1 ] || [ $dsp = 1 ] && echo "seed: $seed"
 	echo "alm: $alm${vp:+ (virtual pins in $vp)}"
 	echo "registers: $(v 'Total registers')"

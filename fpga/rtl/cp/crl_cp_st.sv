@@ -60,12 +60,12 @@ module crl_cp_st
   logic [1:0]       pc;       // L_PLAN's / L_END's group
   logic [23:0]      ssu;      // STATE_SIZE / 32 , at most 2^23
   logic [7:0]       lru;      // slot order , [1:0] least recently used
+  logic [3:0] hit, fre, fre_r;
   always_ff @(posedge clk) begin
     ssu   <= state_size[31:28] != 0 ? 24'h800000 : {1'b0, state_size[27:5]};
     fre_r <= fre;
   end
   // resolve
-  logic [3:0] hit, fre, fre_r;
   logic [1:0] hs, fs;
   logic       anyh, anyf;
   logic [31:0] sq;        // the ref's header offset , registered

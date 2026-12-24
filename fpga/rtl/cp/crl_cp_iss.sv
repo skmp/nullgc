@@ -11,7 +11,7 @@
 module crl_cp_iss #(
   parameter int SETUP_SLOTS = 64,
   parameter int TYW         = 5,
-  localparam int LS         = $clog2(SETUP_SLOTS)
+  parameter int LS         = $clog2(SETUP_SLOTS)
 ) (
   input  logic        clk,
   input  logic        rst,

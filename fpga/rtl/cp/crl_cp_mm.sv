@@ -10,7 +10,7 @@
 // stream in).
 module crl_cp_mm #(
   parameter  int NR = 6,
-  localparam int CW = $clog2(NR)
+  parameter int CW = $clog2(NR)
 ) (
   input  logic               clk,
   input  logic               rst,

@@ -5,7 +5,7 @@
 // inval: forget every vertex (a new segment), only while idle.
 module crl_su_vc #(
   parameter  int VS = 16,
-  localparam int VL = $clog2(VS)
+  parameter int VL = $clog2(VS)
 ) (
   input  logic          clk,
   input  logic          rst,

@@ -80,9 +80,16 @@ module crl_tev #(
   output logic          idle
 );
   localparam int QD = 1 << QLG, TD = 1 << TLG, H = 4 / LANES;
+  genvar gv_p, gv_c, gv_l;
+  generate
   if (LANES != 4 && LANES != 2) begin : g_lanes
+    
+`ifndef SYNTHESIS
     $error("crl_tev: LANES 4 (a quad a stage a clock) or 2 (half a quad)");
+`endif
+
   end
+  endgenerate
 
   logic en /*verilator public_flat_rd*/;
 
@@ -215,6 +222,7 @@ module crl_tev #(
   logic         q_push, q_ph, q_we, q_hw;
   logic [QA-1:0] q_wa;
   assign q_push = q_v && q_rdy;
+  generate
   if (H == 1) begin : g_qw1
     assign q_we = q_push;
     assign q_hw = 1'b0;
@@ -224,6 +232,7 @@ module crl_tev #(
     assign q_hw = q_ph;
     assign q_wa = {q_wp[QLG-1:0], q_ph};
   end
+  endgenerate
   logic [CW-1:0]    q_cw;
   logic [LANES*24-1:0] q_zw;
   always_comb begin
@@ -285,9 +294,11 @@ module crl_tev #(
   logic         t_push;
   assign t_push = tx_v && tx_rdy;
   logic [95:0] tx_i;
-  for (genvar p = 0; p < 4; p++) begin : g_ti
-    assign tx_i[p*24 +: 24] = tx_d[p*32+8 +: 24];
+  generate
+  for (gv_p = 0; gv_p < 4; gv_p++) begin : g_ti
+    assign tx_i[gv_p*24 +: 24] = tx_d[gv_p*32+8 +: 24];
   end
+  endgenerate
   logic           x_re;
   logic [TLG-1:0] x_ra, i_ra;
   logic [127:0]   x_rd;
@@ -410,11 +421,13 @@ module crl_tev #(
   assign rs_a  = {s1_slot, s1_si};
   assign rs_p  = {s1_slot, s1_si[3:1]};
   assign f_re1 = en;
+  generate
   if (H == 1) begin : g_ra1
     assign f_ra1 = s1_fi;
   end else begin : g_ra2
     assign f_ra1 = {s1_fi, s1_h};
   end
+  endgenerate
   assign x_re  = en;
   assign x_ra  = s1_ta;
   logic [3:0] s1_or;
@@ -491,6 +504,9 @@ module crl_tev #(
     ka_c = !s2_ka[4] && !s2_ka[3] ? kfix(s2_ka[2:0]) : !s2_ka[4] ? 8'd0 : kav[s2_ka[3:2]];
   end
 
+  logic                   s5_v, s5_last, s5_h, s6_v, s6_last, s6_h;
+  logic                   s6_w;   // s6_v && !s6_last: a register write
+  logic [1:0]             s5_ctx, s5_slot, s5_dc, s5_da, s6_ctx, s6_dc, s6_da;
   // the written bits of the context as t3 has them: with the write of the stage in t6 (nothing clears them meanwhile: a
   // quad enters a context only after its last stage left). Selected here: in t3 they were in front of the register file
   logic [7:0] wr2;
@@ -609,14 +625,16 @@ module crl_tev #(
   // colour components: ports 0-2 low (a b c) , 3 low + high (d)
   logic [2:0][3:0][LW-1:0] rc_lo, rm_lo;
   logic [2:0][HW-1:0]      rc_hi, rm_hi;
-  for (genvar c = 0; c < 3; c++) begin : g_rc
+  generate
+  for (gv_c = 0; gv_c < 3; gv_c++) begin : g_rc
     crl_tev_lram #(.W(LW), .D(32), .NR(4)) u_lo (
-      .clk(clk), .we(w_we[c]), .wa(w_wa[c]), .wd(w_lo[c]), .ra(rf_ra_c), .rd(rm_lo[c])
+      .clk(clk), .we(w_we[gv_c]), .wa(w_wa[gv_c]), .wd(w_lo[gv_c]), .ra(rf_ra_c), .rd(rm_lo[gv_c])
     );
     crl_tev_lram #(.W(HW), .D(32)) u_hi (
-      .clk(clk), .we(w_we[c]), .wa(w_wa[c]), .wd(w_hi[c]), .ra(rf_ra_c[3]), .rd(rm_hi[c])
+      .clk(clk), .we(w_we[gv_c]), .wa(w_wa[gv_c]), .wd(w_hi[gv_c]), .ra(rf_ra_c[3]), .rd(rm_hi[gv_c])
     );
   end
+  endgenerate
   // alpha: ports 0-3 for the colour operands , 4-7 for the alpha operands
   logic [7:0][LW-1:0] alo, am_lo;
   logic [HW-1:0]      ra_hi_c, ra_hi_a, am_hi_c, am_hi_a;
@@ -701,22 +719,23 @@ module crl_tev #(
 
   // ------------------------------------------------------------------------------------------------ t4-t6: alu
   logic [LANES-1:0][3:0][10:0] res;
-  for (genvar l = 0; l < LANES; l++) begin : g_alu
+  generate
+  for (gv_l = 0; gv_l < LANES; gv_l++) begin : g_alu
     crl_tev_alu u_alu (
-      .clk(clk), .en(en), .a(s4_a[l]), .b(s4_b[l]), .c(s4_c[l]), .d(s4_d[l]), .op3c(s3_opc),
-      .op3a(s3_opa), .res(res[l])
+      .clk(clk), .en(en), .a(s4_a[gv_l]), .b(s4_b[gv_l]), .c(s4_c[gv_l]), .d(s4_d[gv_l]), .op3c(s3_opc),
+      .op3a(s3_opa), .res(res[gv_l])
     );
   end
+  endgenerate
   assign f_re4 = en;
+  generate
   if (H == 1) begin : g_ra41
     assign f_ra4 = s4_fi;
   end else begin : g_ra42
     assign f_ra4 = {s4_fi, s4_h};
   end
+  endgenerate
 
-  logic                   s5_v, s5_last, s5_h, s6_v, s6_last, s6_h;
-  logic                   s6_w;   // s6_v && !s6_last: a register write
-  logic [1:0]             s5_ctx, s5_slot, s5_dc, s5_da, s6_ctx, s6_dc, s6_da;
   logic [4:0]             s5_pl, s6_pl;
   logic [LANES-1:0][23:0] s5_zt;
   // t5: the z texture's sums (24 bits , they wrap) w/ the quad's z ; zq: the fog's , the covered (sm) pixels only (bit
@@ -868,6 +887,7 @@ module crl_tev #(
   logic [3:0]   okq;
   logic [127:0] cq;
   logic [95:0]  zq;
+  generate
   if (H == 1) begin : g_h1
     assign okq = ok;
     assign cq  = cc;
@@ -877,6 +897,7 @@ module crl_tev #(
     assign cq  = {cc, h_c};
     assign zq  = {zz, h_z};
   end
+  endgenerate
   always_ff @(posedge clk) begin
     if (en && s7_v && !s7_h) begin
       h_okm <= ok;

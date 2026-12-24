@@ -169,20 +169,23 @@ module crl_su_op (
     else tag = {2'd2, tw};
   end
   logic [9:0] tag_u [3];
-  for (genvar i = 0; i < 3; i++) begin : g_b
+  genvar gv_i;
+  generate
+  for (gv_i = 0; gv_i < 3; gv_i++) begin : g_b
     logic        qw, we;
     logic [4:0]  wa;
     logic [26:0] wd;
-    assign qw = m4 && !z4 && !t4 && v4 == 2'((i + 2) % 3);
-    assign we = k1 || e4 || qw || (m4 && v4 == 2'(i));
+    assign qw = m4 && !z4 && !t4 && v4 == 2'((gv_i + 2) % 3);
+    assign we = k1 || e4 || qw || (m4 && v4 == 2'(gv_i));
     assign wa = wp[4:0] + (qw ? 5'd2 : m4 && !z4 && t4 ? 5'd1 : 5'd0);
-    assign wd = k1 ? {3'd0, cr[i][8*j1+:8], 16'd0} : e4 ? ed[27*i+:27] : qw ? 27'($signed(w[i][25:1])) : o4;
-    if (i == 0) begin : g_t
+    assign wd = k1 ? {3'd0, cr[gv_i][8*j1+:8], 16'd0} : e4 ? ed[27*gv_i+:27] : qw ? 27'($signed(w[gv_i][25:1])) : o4;
+    if (gv_i == 0) begin : g_t
       crl_mlab #(.W(37)) u_r (.clk, .we, .wa, .wd({tag, wd}), .ra(rp[4:0]), .rd({tag_u[0], e_d[26:0]}));
     end else begin : g_n
-      crl_mlab #(.W(27)) u_r (.clk, .we, .wa, .wd, .ra(rp[4:0]), .rd(e_d[27*i+:27]));
-      assign tag_u[i] = '0;
+      crl_mlab #(.W(27)) u_r (.clk, .we, .wa, .wd, .ra(rp[4:0]), .rd(e_d[27*gv_i+:27]));
+      assign tag_u[gv_i] = '0;
     end
   end
+  endgenerate
   assign e_tag = tag_u[0];
 endmodule

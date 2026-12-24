@@ -56,11 +56,14 @@ module crl_isp_hsr_tbuf (
     if (c_re) c_t <= t[c_b][{c_r, 3'd0} +: 8];
   end
 
-  for (genvar w = 0; w < 16; w++) begin : g_x
+  genvar gv_w;
+  generate
+  for (gv_w = 0; gv_w < 16; gv_w++) begin : g_x
     crl_isp_hsr_ram #(.W(40), .D(32)) u_x (
-      .clk(clk), .we(w_e && w_bx == 3'(w & 7)), .wa({w_b, w_r}), .wd(w_d[40 * (w >> 3) +: 40]),
-      .re(c_re), .ra({c_b, c_r}), .rd(c_rd[40 * w +: 40]));
+      .clk(clk), .we(w_e && w_bx == 3'(gv_w & 7)), .wa({w_b, w_r}), .wd(w_d[40 * (gv_w >> 3) +: 40]),
+      .re(c_re), .ra({c_b, c_r}), .rd(c_rd[40 * gv_w +: 40]));
   end
+  endgenerate
 
   crl_isp_hsr_ram #(.W(80), .D(256)) u_y (
     .clk(clk), .we(w_e), .wa({w_b, w_r, w_bx}), .wd(w_d), .re(f_re), .ra({f_b, f_r, f_bx}), .rd(f_rd));

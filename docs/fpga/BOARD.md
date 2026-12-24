@@ -306,7 +306,7 @@ DE10-Nano with the MiSTer SD card's Linux. Since 2026-12-21 the bitstream closes
 |---|---|
 | `fpga/board/de10nano/clipper.qpf`, `clipper.qsf` | the project: device, settings, pins (polly2's `quartus/polly2` pins and IO standards; the unused ones parked) |
 | `fpga/board/de10nano/clipper.sdc` | the clocks and the crossings (9.4) |
-| `fpga/board/de10nano/build.sh` | sv2v -> `crl.v`, the compile, the compressed rbf, the timing summary of every corner |
+| `fpga/board/de10nano/build.sh` | the compile of the RTL as it is, `--check` (only: does Quartus take it), the compressed rbf, the timing summary of every corner |
 | `fpga/board/de10nano/clipper-load.c` | the ARM program that loads the rbf (9.3) |
 | `fpga/rtl/board/crl_de10.sv` | the top: pins, HPS atoms, PLLs (`altera_pll`, parameters after polly2's `plls/`), resets, crl_board |
 | `fpga/rtl/board/crl_de10_term.sv` | between crl_board's F2SDRAM master and the port: a reset never cuts a burst (written for this board: it replaces polly2's use of a third-party terminator, which nullGC does not carry) |
@@ -319,10 +319,10 @@ DE10-Nano with the MiSTer SD card's Linux. Since 2026-12-21 the bitstream closes
 
 ### 9.2 Build
 
-Needs Quartus Prime Lite 25.1std (or any Quartus with the Cyclone V; Lite is enough) and sv2v (as
-`fpga/synth/quartus.sh`: Quartus Lite rejects some of the RTL's SystemVerilog, so it compiles sv2v's output).
+Needs Quartus Prime Lite 25.1std (or any Quartus with the Cyclone V; Lite is enough). It
+reads the RTL's SystemVerilog as it is (RTL.md 3.3 has what it wants).
 
-    fpga/board/de10nano/build.sh [--clk "100.0 MHz"] [--oc "140.0 MHz"] [--seed n] [-o dir]
+    fpga/board/de10nano/build.sh [--clk "100.0 MHz"] [--oc "140.0 MHz"] [--seed n] [--check] [-o dir]
 
 The default dir is `/tmp/ngc-board-$USER`; the results are `result.txt` (area, slack, fmax), `timing.txt` (each
 corner: worst setup / hold slack and TNS per clock, fmax), `paths_*.txt`, `ucp.txt` (unconstrained paths) and
@@ -442,7 +442,7 @@ The core clock is two outputs of `u_pll` (one VCO): output 0 the base (`CLK_FREQ
 overclock (`CLK_OC`, about 1.4x, never timing closed). Both go into the hard clock control block of one global clock:
 `cyclonev_clkselect` (inclk 2 / 3: a clock select block takes PLL outputs there only, 0 / 1 are clock pins) then
 `cyclonev_clkena` (`ena_register_mode` "falling edge"), instantiated as atoms in `crl_de10` (as polly2 r7's
-`plls/switch` altclkctrl IP does; sv2v passes them through). The clkselect alone is not glitch free between two
+`plls/switch` altclkctrl IP does). The clkselect alone is not glitch free between two
 running clocks (polly2 r7 kept its soft mux for that); the clkena's enable register, clocked on the falling edge of
 the mux's output, is what makes the switch clean: the gate shuts while the clock is low, the select moves behind it,
 and the gate opens on a falling edge of the new clock. `crl_de10_csw` sequences it on FPGA_CLK2_50 (fixed), after

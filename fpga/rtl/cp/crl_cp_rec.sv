@@ -17,7 +17,7 @@ module crl_cp_rec #(
   parameter  int PRIM_LG     = 8,   // prims read ahead , 2^n (an M10K's depth)
   parameter  int PRIM_OUT    = 8,   // phase 1 reads in flight (<= 8 : a header's read queues behind them)
   parameter  int PR_LAT      = 2,
-  localparam int BD          = SETUP_SLOTS * 48
+  parameter int BD          = SETUP_SLOTS * 48
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -79,9 +79,16 @@ module crl_cp_rec #(
   input  logic [5:0]  pb_q,
   output logic [127:0] pb_d
 );
+  genvar gv_h;
+  generate
   if (PR_LAT != 2) begin : g_lat
+    
+`ifndef SYNTHESIS
     $error("crl_cp_rec: PR_LAT 2 (the M10K read and an output register)");
+`endif
+
   end
+  endgenerate
   // ============================================================ phase 1 : the prims , read ahead
   logic [27:0] ra;
   logic [PRIM_LG:0] pres; // refs taken , not dispatched yet
@@ -118,6 +125,8 @@ module crl_cp_rec #(
   logic         tk, tk_x, txl;  // the header's state makes texture requests (tk_x) , known (tk) : its state was loaded once
   logic [28:0]  hdw;
   logic [14:0]  dst;
+  logic [28:0] w;
+  logic [1:0]  dss;
   assign dst  = rs_q[54:40];
   assign hdw  = {rv_d[67:64], rv_d[69:68], rv_d[72], rv_d[106:96], rv_d[122:112]};
   assign hc_we = swp || hrv || txl;
@@ -132,12 +141,10 @@ module crl_cp_rec #(
   logic [6:0]  ap;
   logic        full_s, j_rdy, d_bad, c_bad, hit, psh, s_none;
   logic [33:0] rend;
-  logic [28:0] w;
   logic [21:0] pz;        // PRIM_SIZE in 8 byte units , at most 2^22 - 1 (a vertex ends before 2^21 + 15)
   logic [22:0] vlim;      // the last place a vertex can start , signed
   logic        j_tz;
   logic [3:0]  np;        // its pairs of words
-  logic [1:0]  dss;
   assign full_s = 7'(ap - fr_p) >= 7'(SETUP_SLOTS);
   assign rend   = {4'd0, d_ref, 2'd0} + 34'd16;
   assign sd_req = ds == D_SLOT && full_s && !d_bad;
@@ -300,10 +307,12 @@ module crl_cp_rec #(
   end
   assign pba = 12'({pb_slot, 5'd0}) + 12'({pb_slot, 4'd0}) + 12'(pb_q);
   assign paa = {pa_slot, pa_q[2:0]};
-  for (genvar h = 0; h < 2; h++) begin : g_h
-    crl_cp_ram #(.W(64), .D(BD), .LAT(2)) u_b (.clk, .we(bw[h]), .wa($clog2(BD)'(wb)), .wd(wd[64*h+:64]), .re(pb_re),
-      .ra($clog2(BD)'(pba)), .rd(pb_d[64*h+:64]));
-    crl_cp_ram #(.W(64), .D(SETUP_SLOTS * 8), .LAT(2)) u_a (.clk, .we(aw[h]), .wa($clog2(SETUP_SLOTS * 8)'(waa)),
-      .wd(wd[64*h+:64]), .re(pa_re), .ra($clog2(SETUP_SLOTS * 8)'(paa)), .rd(pa_d[64*h+:64]));
+  generate
+  for (gv_h = 0; gv_h < 2; gv_h++) begin : g_h
+    crl_cp_ram #(.W(64), .D(BD), .LAT(2)) u_b (.clk, .we(bw[gv_h]), .wa($clog2(BD)'(wb)), .wd(wd[64*gv_h+:64]), .re(pb_re),
+      .ra($clog2(BD)'(pba)), .rd(pb_d[64*gv_h+:64]));
+    crl_cp_ram #(.W(64), .D(SETUP_SLOTS * 8), .LAT(2)) u_a (.clk, .we(aw[gv_h]), .wa($clog2(SETUP_SLOTS * 8)'(waa)),
+      .wd(wd[64*gv_h+:64]), .re(pa_re), .ra($clog2(SETUP_SLOTS * 8)'(paa)), .rd(pa_d[64*gv_h+:64]));
   end
+  endgenerate
 endmodule

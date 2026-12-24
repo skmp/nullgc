@@ -36,13 +36,16 @@ module crl_tev_alu (
   // registers here it changes yosys' mapping , so not yet)
   logic [3:0][5:0]  t4_o, t5_o;
   logic [3:0][10:0] t6_k;
-  for (genvar k = 0; k < 4; k++) begin : g_o
+  genvar gv_k;
+  generate
+  for (gv_k = 0; gv_k < 4; gv_k++) begin : g_o
     (* keep *) always_ff @(posedge clk) if (en) begin
-      t4_o[k] <= k < 3 ? op3c : op3a;
-      t5_o[k] <= t4_o[k];
-      t6_k[k] <= k6(t5_o[k]);
+      t4_o[gv_k] <= gv_k < 3 ? op3c : op3a;
+      t5_o[gv_k] <= t4_o[gv_k];
+      t6_k[gv_k] <= k6(t5_o[gv_k]);
     end
   end
+  endgenerate
 
   // ------------------------------------------------------------------------------------------------ t4
   logic [3:0][8:0]  t5_ba, t5_cp;

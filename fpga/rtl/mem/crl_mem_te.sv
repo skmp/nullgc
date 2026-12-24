@@ -12,7 +12,7 @@
 // port (the arbiter's stage holds none of master 1's). The master port is master 1 of crl_mem_arb (4.11).
 module crl_mem_te #(
   parameter  int SF = 256,
-  localparam int SW = $clog2(SF)
+  parameter int SW = $clog2(SF)
 ) (
   input  logic          clk,
   input  logic          rst,

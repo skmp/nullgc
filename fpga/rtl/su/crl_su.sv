@@ -4,7 +4,7 @@
 // 0-1 , 2-3) are written, the other may hold another plane's words.
 module crl_su #(
   parameter  int VS = 16,
-  localparam int VL = $clog2(VS)
+  parameter int VL = $clog2(VS)
 ) (
   input  logic         clk,
   input  logic         rst,
