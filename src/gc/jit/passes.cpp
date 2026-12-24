@@ -756,7 +756,7 @@ static void join_run(nfn& f, const jit_profile& p)
 	static u32 oofs[NIR_MAXB];
 	static u16 onp[NIR_MAXB], into[NIR_MAXB], osuc[NIR_MAXB][2];
 	cfg_build(f);
-	if (f.oflow || f.npred > NIR_MAXB * NIR_MAXPRED)
+	if (f.oflow || (u32)f.npred > NIR_MAXB * NIR_MAXPRED)
 		return;
 	u32 nb = f.nb, n = 0;
 	for (u32 b = 0; b < nb; b++)
