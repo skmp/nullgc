@@ -14,8 +14,9 @@ has only run on a PC and in simulation so far; each part has its own option to t
   run. If a game hangs, or its sound or picture breaks, set it to Polling, for all games or for that one. The zip has a new
   `mem_wc.ko` for it, which the launcher loads.
 - **Time Reconciliation** (new option, Prefer Video): what gives way when a game is too slow. Prefer Video is as before: every
-  frame, in slow motion. Prefer Audio follows the real clock: sound and speed stay right and the game skips frames. A game
-  far below full speed still has broken sound. Use it with FPGA Completion on Interrupts.
+  frame, in slow motion. Prefer Audio follows the real clock, so that sound and speed stay closer to right and the game
+  skips frames. It can't help when the renderer is what is slow, or a game is far below full speed: the sound still breaks
+  up then. Use it with FPGA Completion on Interrupts.
 - **FPS Target** (new option, Auto; for Prefer Video): 60, 50, 30 or 25 tells the game that its frames take that long. A
   slow game that can skip steps then draws fewer frames and plays closer to its real speed. No effect in games that don't
   wait for the renderer this way, Crash Bandicoot for one.
