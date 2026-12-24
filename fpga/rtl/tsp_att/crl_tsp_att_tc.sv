@@ -15,12 +15,12 @@ module crl_tsp_att_tc #(
   parameter  int DIV = 2,
   parameter  int NTC = 8,
   parameter  int CTX = 8,
-  localparam int CW  = $clog2(CTX),
-  localparam int TW  = $clog2(NTC),
-  localparam int NG  = 4 / DIV,
-  localparam int NF  = (3 + NG - 1) / NG,
-  localparam int P   = (3 + NF - 1) / NF,
-  localparam int OW  = 200 + 3 + 1 + 6 + 2 + 4
+  parameter int CW  = $clog2(CTX),
+  parameter int TW  = $clog2(NTC),
+  parameter int NG  = 4 / DIV,
+  parameter int NF  = (3 + NG - 1) / NG,
+  parameter int P   = (3 + NF - 1) / NF,
+  parameter int OW  = 200 + 3 + 1 + 6 + 2 + 4
 ) (
   input  logic          clk,
   input  logic          rst,
@@ -96,10 +96,12 @@ module crl_tsp_att_tc #(
   logic           u_f [NF];
   logic [CW-1:0]  u_c [NF];
 
-  for (genvar f = 0; f < NF; f++) begin : g_f
+  genvar gv_f, gv_l;
+  generate
+  for (gv_f = 0; gv_f < NF; gv_f++) begin : g_f
     // front f's planes j = f + NF k, at the task's clock k (0: the issue's inputs, later: the task's registers); c0 a
     // clock later from the task's register (it changes w/ the next task, PER >= P clocks on)
-    localparam int NK = (3 - f + NF - 1) / NF;
+    localparam int NK = (3 - gv_f + NF - 1) / NF;
     logic          rv, ru;
     logic [1:0]    rj;
     logic [CW-1:0] rc;
@@ -109,12 +111,12 @@ module crl_tsp_att_tc #(
     logic [3:0]    rs, rtt;
     always_comb begin
       rv = t_v;
-      rj = 2'(f);
+      rj = 2'(gv_f);
       if (!t_v)
         for (int k = 1; k < NK; k++)
           if (tk_v && 32'(kq) == k) begin
             rv = 1'b1;
-            rj = 2'(f + NF * k);
+            rj = 2'(gv_f + NF * k);
           end
       {rc, rt, rqx, rr, rm, rs, rtt} = t_v ? {t_ctx, t_t, t_qx, t_r, t_mode, t_tks, t_tkt} :
                                              {tk_ctx, tk_t, tk_qx, tk_r, tk_mode, tk_s, tk_tt};
@@ -124,12 +126,12 @@ module crl_tsp_att_tc #(
     logic [TGW-1:0] ot;
     crl_tsp_att_tf #(.AW(CW + TW + 2), .TGW(TGW)) tf (
       .clk, .rst,
-      .tw_v(tw_v && 32'(tw_a[1:0]) % NF == f), .tw_a, .tw_d,
-      .tv_v(tv_v && 32'(tv_a[1:0]) % NF == f), .tv_a, .tv_d,
+      .tw_v(tw_v && 32'(tw_a[1:0]) % NF == gv_f), .tw_a, .tw_d,
+      .tv_v(tv_v && 32'(tv_a[1:0]) % NF == gv_f), .tv_a, .tv_d,
       .r_v(rv), .r_a({rc, TW'(rt), rj}), .r_qx(rqx), .r_r(rr), .a_c0(tk_c0), .r_tag({rj, ru, rc, rm, rs, rtt}),
-      .o_v(f_v[f]), .o_tag(ot), .o_px(f_px[f])
+      .o_v(f_v[gv_f]), .o_tag(ot), .o_px(f_px[gv_f])
     );
-    assign ft[f] = ot;
+    assign ft[gv_f] = ot;
     // the offsets' read (a plane's last) is 2 clocks after its first
     logic          u1, u2;
     logic [CW-1:0] c1, c2;
@@ -138,9 +140,10 @@ module crl_tsp_att_tc #(
       else {u1, u2} <= {rv && ru, u1};
       {c1, c2} <= {rc, c1};
     end
-    assign u_f[f] = u2;
-    assign u_c[f] = c2;
+    assign u_f[gv_f] = u2;
+    assign u_c[gv_f] = c2;
   end
+  endgenerate
 
   // plane j is in front j % NF
   localparam int FS = 0, FT = 1 % NF, FQ = 2 % NF;
@@ -210,12 +213,14 @@ module crl_tsp_att_tc #(
   logic        o_v [DIV];
   logic [1:0]  o_k [DIV];
   logic [24:0] o_s [DIV], o_t [DIV];
-  for (genvar l = 0; l < DIV; l++) begin : g_lane
+  generate
+  for (gv_l = 0; gv_l < DIV; gv_l++) begin : g_lane
     crl_tsp_att_dl dl (
-      .clk, .rst, .i_v(x_v), .i_mode(xt.mode), .i_neg(x_neg[l]), .i_n(x_n[l]), .i_s(x_s[l]), .i_t(x_t[l]),
-      .i_tks(xt.tks), .i_tkt(xt.tkt), .i_k(x_k), .o_v(o_v[l]), .o_k(o_k[l]), .o_s(o_s[l]), .o_t(o_t[l])
+      .clk, .rst, .i_v(x_v), .i_mode(xt.mode), .i_neg(x_neg[gv_l]), .i_n(x_n[gv_l]), .i_s(x_s[gv_l]), .i_t(x_t[gv_l]),
+      .i_tks(xt.tks), .i_tkt(xt.tkt), .i_k(x_k), .o_v(o_v[gv_l]), .o_k(o_k[gv_l]), .o_s(o_s[gv_l]), .o_t(o_t[gv_l])
     );
   end
+  endgenerate
 
   // ------------------------------------------------------------------------------------------------ words
   logic         if_v, if_full;
@@ -234,6 +239,7 @@ module crl_tsp_att_tc #(
   end
   assign c_push = done;
 
+  generate
   if (NG > 1) begin : g_w
     logic [(NG-1)*DIV*50-1:0] w;
     always_ff @(posedge clk)
@@ -243,4 +249,5 @@ module crl_tsp_att_tc #(
   end else begin : g_nw
     assign c_d = {if_q, go_d};
   end
+  endgenerate
 endmodule

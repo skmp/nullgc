@@ -22,6 +22,7 @@ module crl_tsp_att_mfifo #(
   assign full = (wp[LG] != rp[LG]) && (wp[LG-1:0] == rp[LG-1:0]);
   // refill the head when it is free or taken (never the word written in the clock: wp != rp , and no push when full)
   assign re   = wp != rp && (!v || pop);
+  generate
   if (ML) begin : g_ml
     logic [W-1:0] rd;
     crl_mlab #(.W(W), .D(1 << LG)) u_m (
@@ -36,6 +37,7 @@ module crl_tsp_att_mfifo #(
       if (re) q <= mem[rp[LG-1:0]];
     end
   end
+  endgenerate
   always_ff @(posedge clk) begin
     if (rst) begin
       wp <= '0;

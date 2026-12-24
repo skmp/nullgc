@@ -8,7 +8,7 @@
 module crl_tex_filt_tlut #(
   parameter int COPIES = 4,
   parameter int PORTS  = 1,
-  localparam int R = COPIES * PORTS
+  parameter int R = COPIES * PORTS
 ) (
   input  logic          clk,
   input  logic          we,
@@ -25,7 +25,9 @@ module crl_tex_filt_tlut #(
     i_a <= wa;
     i_d <= wd;
   end
-  for (genvar c = 0; c < COPIES; c++) begin : g_c
+  genvar gv_c;
+  generate
+  for (gv_c = 0; gv_c < COPIES; gv_c++) begin : g_c
     (* dont_merge *) logic        w_e;  // a register set a copy (quartus merged the copies' : -0.4 ns at 100 MHz)
     (* dont_merge *) logic [11:0] w_a;
     (* dont_merge *) logic [15:0] w_d;
@@ -36,19 +38,20 @@ module crl_tex_filt_tlut #(
     end
     if (PORTS == 1) begin : g_sdp
       crl_sdp #(.W(16), .D(4096)) u_m (
-        .clk, .we(w_e), .wa(w_a), .wd(w_d), .re(1'b1), .ra(ra[c*12 +: 12]), .rd(rd[c*16 +: 16])
+        .clk, .we(w_e), .wa(w_a), .wd(w_d), .re(1'b1), .ra(ra[gv_c*12 +: 12]), .rd(rd[gv_c*16 +: 16])
       );
     end else begin : g_tdp
       logic [15:0] mem [4096];
       logic [11:0] aa;
-      assign aa = w_e ? w_a : ra[c*24 +: 12];
+      assign aa = w_e ? w_a : ra[gv_c*24 +: 12];
       always_ff @(posedge clk) begin
         if (w_e) begin
           mem[aa] <= w_d;
-          rd[c*32 +: 16] <= w_d;
-        end else rd[c*32 +: 16] <= mem[aa];
+          rd[gv_c*32 +: 16] <= w_d;
+        end else rd[gv_c*32 +: 16] <= mem[aa];
       end
-      always_ff @(posedge clk) rd[c*32+16 +: 16] <= mem[ra[c*24+12 +: 12]];
+      always_ff @(posedge clk) rd[gv_c*32+16 +: 16] <= mem[ra[gv_c*24+12 +: 12]];
     end
   end
+  endgenerate
 endmodule

@@ -220,6 +220,7 @@ module crl_de10 #(
   logic [7:0]  g_n, g_be;
   logic        g_rd, g_wr, g_rv;
   logic [63:0] g_wd, g_rd_d;
+  logic        cr0, cr1, cr2;
   crl_de10_dsp u_dsp (
     .h_clk(clk), .h_rst(rst), .h_v(d_v), .h_we(d_we), .h_a(d_a), .h_d(d_d), .h_ack(d_ack), .h_q(d_q), .h_irq(d_irq),
     .h_st(d_st), .clk(clk_dsp), .rst(rst_dsp), .m_a(g_a), .m_n(g_n), .m_rd(g_rd), .m_wr(g_wr), .m_wd(g_wd), .m_be(g_be),
@@ -228,7 +229,6 @@ module crl_de10 #(
 
   // the HPS's clocks / resets and FPGA-to-SDRAM configuration (polly2's sysmem: port 0 128 bits, ports 1-2 64 bits,
   // 2 idle; port 0 has the read and write FIFOs 0 and 1, port 1 FIFO 2, port 2 FIFO 3)
-  logic        cr0, cr1, cr2;
   logic [63:0] rd3;
   logic        rv0, rv3;
   cyclonev_hps_interface_clocks_resets clocks_resets (

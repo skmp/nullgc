@@ -36,15 +36,15 @@ module crl_tex_l1 #(
   parameter  int BANKS = 8,
   parameter  int NFILL = 8,
   parameter  int QD    = 32,
-  localparam int NS    = PX * 4,
-  localparam int SL    = $clog2(NS),
-  localparam int LA    = 21,
-  localparam int SB    = $clog2(KB * 1024 / 32 / 2),
-  localparam int NFL   = $clog2(NFILL),
-  localparam int QA    = $clog2(QD),
-  localparam int SF    = SB + 4 + SL,
-  localparam int EW    = NS * SF + 7,
-  localparam int PW    = NS + NS * 6 + 7 + PLW
+  parameter int NS    = PX * 4,
+  parameter int SL    = $clog2(NS),
+  parameter int LA    = 21,
+  parameter int SB    = $clog2(KB * 1024 / 32 / 2),
+  parameter int NFL   = $clog2(NFILL),
+  parameter int QA    = $clog2(QD),
+  parameter int SF    = SB + 4 + SL,
+  parameter int EW    = NS * SF + 7,
+  parameter int PW    = NS + NS * 6 + 7 + PLW
 ) (
   input  logic                    clk,
   input  logic                    rst,
@@ -163,8 +163,10 @@ module crl_tex_l1 #(
 
 `ifndef SYNTHESIS
   // at elaboration (lint too) ; NFILL >= 4: a round can miss 4 lines (its credits , the ring's slot match)
+  generate
   if (WAYS != 2 || BANKS != 8 || SB < 9 || NFILL < 4 || NFILL != (1 << NFL) || QD != (1 << QA)) begin : g_bad
     $fatal(1, "crl_tex_l1: unsupported geometry");
   end
+  endgenerate
 `endif
 endmodule

@@ -3,7 +3,7 @@
 module crl_isp_hsr_ram #(
   parameter int W = 40,
   parameter int D = 32,
-  localparam int A = $clog2(D)
+  parameter int A = $clog2(D)
 ) (
   input  logic         clk,
   input  logic         we,

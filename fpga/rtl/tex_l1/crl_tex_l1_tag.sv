@@ -32,16 +32,16 @@ module crl_tex_l1_tag #(
   parameter  int NFL = 2,
   parameter  int QA  = 5,
   parameter  int QD  = 32,
-  localparam int NS  = PX * 4,
-  localparam int NF  = 1 << NFL,
-  localparam int SL  = $clog2(NS),
-  localparam int LA  = 21,
-  localparam int TW  = 1 + LA - SB,
-  localparam int BI  = SB - 2,
-  localparam int WW  = TW + 3,
-  localparam int BW  = 2 * WW + 1,
-  localparam int SF  = SB + 4 + SL,
-  localparam int EW  = NS * SF + 7
+  parameter int NS  = PX * 4,
+  parameter int NF  = 1 << NFL,
+  parameter int SL  = $clog2(NS),
+  parameter int LA  = 21,
+  parameter int TW  = 1 + LA - SB,
+  parameter int BI  = SB - 2,
+  parameter int WW  = TW + 3,
+  parameter int BW  = 2 * WW + 1,
+  parameter int SF  = SB + 4 + SL,
+  parameter int EW  = NS * SF + 7
 ) (
   input  logic                     clk,
   input  logic                     rst,
@@ -329,11 +329,14 @@ module crl_tex_l1_tag #(
     end
   end
 
-  for (genvar b = 0; b < 4; b++) begin : g_bank
+  genvar gv_b;
+  generate
+  for (gv_b = 0; gv_b < 4; gv_b++) begin : g_bank
     crl_sdp #(.W(BW), .D(1 << BI)) u_ram (
-      .clk(clk), .we(r_we[b]), .wa(r_wa[b]), .wd(r_wd[b]), .re(1'b1), .ra(r_ra[b]), .rd(r_rd[b])
+      .clk(clk), .we(r_we[gv_b]), .wa(r_wa[gv_b]), .wd(r_wd[gv_b]), .re(1'b1), .ra(r_ra[gv_b]), .rd(r_rd[gv_b])
     );
   end
+  endgenerate
 
   // T1: the compares (on the RAM word , or the word the op ahead writes now (f2 , nd) , or the one written the clock
   // before (fz , wz_d): the RAM's read was issued then and gives the old word) , the victim , registered for T2
@@ -347,6 +350,7 @@ module crl_tex_l1_tag #(
   logic [NS-1:0][SB-1:0] t2_sset;
   logic [NS-1:0][1:0]    t2_pg, t2_tb;
   logic [NS-1:0][SL-1:0] t2_gl;
+  logic [3:0] hit, way;
   logic [3:0]            h0, h1, v1;
   logic [3:0][BW-1:0]    e;
   always_comb begin
@@ -375,7 +379,6 @@ module crl_tex_l1_tag #(
   end
 
   // T2: the way , the new bank word (written now) , the misses (-> the fill ring) and the round's entry (-> the queue)
-  logic [3:0] hit, way;
   always_comb begin
     for (int b = 0; b < 4; b++) begin
       logic [WW-1:0] w0, w1, nw;

@@ -114,7 +114,7 @@ module crl_tex_addr_px
   logic [15:0] c_bk [4], bk [4];
   logic [20:0] la [4], la2 [4];
   always_comb begin
-    pr1   = z ? 17'd0 : eq ? pr : pr + (up ? 17'(d_p) : ~17'(d_p)) + 17'(!up);
+    pr1   = z ? 17'd0 : eq ? pr : pr + (up ? 17'(d_p) : ~(17'(d_p))) + 17'(!up);
     c_bk[0] = 16'(pr + 17'(x0b));
     c_bk[1] = 16'(pr + 17'(x1b));
     c_bk[2] = 16'(pr1 + 17'(x0b));

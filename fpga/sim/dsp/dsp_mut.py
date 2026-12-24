@@ -40,7 +40,7 @@ muts = [
 	("crl_dsp_port.sv", "(mem_wait || (d_wr && !d_last))", "1'b0", P + R),
 	("crl_dsp_port.sv", "if (fl) fc <= !fc;", "if (fl && od && oc) fc <= !fc;", P + R),
 	("crl_dsp_cache.sv", "tw == 2'b00 && ", "", P + R),
-	("crl_dsp_cache.sv", "(s == F_IVC && h[i]) || ", "", C + R),
+	("crl_dsp_cache.sv", "(s == F_IVC && h[gv_i]) || ", "", C + R),
 	("crl_dsp_cache.sv", "((s == F_OUT || last) && way", "(last && way", P + R),
 	("crl_dsp_io.sv", "bs == B_WAIT || bs == B_CLR}", "1'b0}", P),
 	("crl_dsp_io.sv", "bc == 8'hFF && !m_busy", "bc == 8'hFF", P),

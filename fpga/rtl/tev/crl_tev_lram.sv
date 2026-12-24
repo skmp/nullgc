@@ -5,7 +5,7 @@ module crl_tev_lram #(
   parameter int W  = 8,
   parameter int D  = 32,
   parameter int NR = 1,
-  localparam int A = $clog2(D)
+  parameter int A = $clog2(D)
 ) (
   input  logic          clk,
   input  logic          we,
@@ -14,9 +14,12 @@ module crl_tev_lram #(
   input  logic [NR*A-1:0] ra,
   output logic [NR*W-1:0] rd
 );
-  for (genvar i = 0; i < NR; i++) begin : g_p
+  genvar gv_i;
+  generate
+  for (gv_i = 0; gv_i < NR; gv_i++) begin : g_p
     crl_mlab #(.W(W), .D(D)) u_m (
-      .clk(clk), .we(we), .wa(wa), .wd(wd), .ra(ra[i*A +: A]), .rd(rd[i*W +: W])
+      .clk(clk), .we(we), .wa(wa), .wd(wd), .ra(ra[gv_i*A +: A]), .rd(rd[gv_i*W +: W])
     );
   end
+  endgenerate
 endmodule

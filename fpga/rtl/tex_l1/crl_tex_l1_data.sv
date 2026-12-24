@@ -17,11 +17,11 @@
 module crl_tex_l1_data #(
   parameter  int PX = 2,
   parameter  int SB = 9,
-  localparam int NS = PX * 4,
-  localparam int SL = $clog2(NS),
-  localparam int LA = 21,
-  localparam int SF = SB + 4 + SL,
-  localparam int EW = NS * SF + 7
+  parameter int NS = PX * 4,
+  parameter int SL = $clog2(NS),
+  parameter int LA = 21,
+  parameter int SF = SB + 4 + SL,
+  parameter int EW = NS * SF + 7
 ) (
   input  logic                 clk,
   input  logic                 rst,
@@ -141,11 +141,14 @@ module crl_tex_l1_data #(
     hpop = rd_go && done;
   end
 
-  for (genvar b = 0; b < 8; b++) begin : g_bank
+  genvar gv_b;
+  generate
+  for (gv_b = 0; gv_b < 8; gv_b++) begin : g_bank
     crl_sdp #(.W(64), .D(1 << SB)) u_ram (
-      .clk(clk), .we(we[b]), .wa(wa[b]), .wd(wd[b]), .re(re[b]), .ra(ra[b]), .rd(rd[b])
+      .clk(clk), .we(we[gv_b]), .wa(wa[gv_b]), .wd(wd[gv_b]), .re(re[gv_b]), .ra(ra[gv_b]), .rd(rd[gv_b])
     );
   end
+  endgenerate
 
   always_ff @(posedge clk) begin
     if (rd_go) begin
