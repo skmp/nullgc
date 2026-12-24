@@ -34,6 +34,7 @@
 #include "platform/plat.h"
 #ifdef NGC_CLIPPER_DRV
 #include "clipper_drv.h"
+#include "cb_audio.h"
 #endif
 
 void* (*gx_clipper_sim_open)();
@@ -988,6 +989,10 @@ static bool cb_init()
 	sb = {};
 	bb_warn = false;
 	vo_post_hook = cb_vi;
+#ifdef NGC_CLIPPER_DRV
+	if (io->board())
+		cb_audio_open((clipper_io*)io->drv());
+#endif
 	return true;
 }
 
@@ -1010,6 +1015,9 @@ static void cb_reset()
 static void cb_term()
 {
 	vo_post_hook = 0;
+#ifdef NGC_CLIPPER_DRV
+	cb_audio_close();
+#endif
 	if (io)
 	{
 		plat_mutex_lock(mx);
