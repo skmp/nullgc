@@ -404,3 +404,102 @@ bool ap_vldr(cbuf& c, apool& p, u32 dd, u64 v, u32 cc = AC_AL);
 bool ap_due(const cbuf& c, const apool& p, u32 next);
 //writes the pending words here (jump : behind a b over them) and patches the uses ; a use out of reach : oflow
 void ap_flush(cbuf& c, apool& p, bool jump);
+
+//---- fp ----
+//vfp .f64 : dd = dn op dm , dd = op dm , compares (vcmpz : against 0 ; the flags reach the apsr through a_vmrs(c , 15))
+void a_vadd(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
+void a_vsub(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
+void a_vmul(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
+void a_vdiv(cbuf& c, u32 dd, u32 dn, u32 dm, u32 cc = AC_AL);
+void a_vabs(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
+void a_vneg(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
+void a_vsqrt(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
+void a_vcmp(cbuf& c, u32 dd, u32 dm, u32 cc = AC_AL);
+void a_vcmpz(cbuf& c, u32 dd, u32 cc = AC_AL);
+//conversions : sd = f32(dm) , dd = f64(sm) (exact) , dd = f64(int sm) , sd = int(dm) (sgn : s32 , rz : toward zero ,
+//else fpscr's mode) , saturating
+void a_vcvt_sd(cbuf& c, u32 sd, u32 dm, u32 cc = AC_AL);
+void a_vcvt_ds(cbuf& c, u32 dd, u32 sm, u32 cc = AC_AL);
+void a_vcvt_di(cbuf& c, u32 dd, u32 sm, bool sgn, u32 cc = AC_AL);
+void a_vcvt_id(cbuf& c, u32 sd, u32 dm, bool sgn, bool rz, u32 cc = AC_AL);
+//rt = dn[x] , dd[x] = rt (x 0 the low word)
+void a_vmov_rd(cbuf& c, u32 rt, u32 dn, u32 x, u32 cc = AC_AL);
+void a_vmov_dr(cbuf& c, u32 dd, u32 x, u32 rt, u32 cc = AC_AL);
+//rt = fpscr (rt 15 : the apsr's nzcv) , fpscr = rt ; rd = apsr , apsr_nzcvq = rn
+void a_vmrs(cbuf& c, u32 rt, u32 cc = AC_AL);
+void a_vmsr(cbuf& c, u32 rt, u32 cc = AC_AL);
+void a_mrs(cbuf& c, u32 rd, u32 cc = AC_AL);
+void a_msr(cbuf& c, u32 rn, u32 cc = AC_AL);
+//rd = rn saturated to n bits , signed (n 1..32) / unsigned (n 0..31)
+bool a_ssat(cbuf& c, u32 rd, u32 n, u32 rn, u32 cc = AC_AL);
+bool a_usat(cbuf& c, u32 rd, u32 n, u32 rn, u32 cc = AC_AL);
+
+//---- fast fp ----
+//vfp .f32 , sd = sn op sm ; mla sd += n * m , mls sd -= n * m , nmla sd = -sd - n * m , nmls sd = n * m - sd
+enum : u32
+{
+	VS_ADD,
+	VS_SUB,
+	VS_MUL,
+	VS_DIV,
+	VS_MLA,
+	VS_MLS,
+	VS_NMLA,
+	VS_NMLS
+};
+void a_vs3(cbuf& c, u32 op, u32 sd, u32 sn, u32 sm, u32 cc = AC_AL);
+enum : u32
+{
+	VS_ABS,
+	VS_NEG,
+	VS_SQRT,
+	VS_CMP
+};
+void a_vs2(cbuf& c, u32 op, u32 sd, u32 sm, u32 cc = AC_AL);
+void a_vcmpz_s(cbuf& c, u32 sd, u32 cc = AC_AL);
+//sd = the vfp immediate imm8 (0x70 : 1.0)
+void a_vmov_si(cbuf& c, u32 sd, u32 imm8, u32 cc = AC_AL);
+//sd = f32(s32 sm) , sd = s32(sm) (rz toward zero , else fpscr's mode) ; in place w/ fbits (1..32) fraction bits (to int :
+//toward zero) . saturating , a nan 0
+void a_vcvt_si(cbuf& c, u32 sd, u32 sm, u32 cc = AC_AL);
+void a_vcvt_is(cbuf& c, u32 sd, u32 sm, bool rz, u32 cc = AC_AL);
+bool a_vcvt_fx(cbuf& c, u32 sd, bool to_int, u32 fbits, u32 cc = AC_AL);
+//neon , f32 pairs in d registers . a_vn3x : by the scalar in s register sm (mul mla mls)
+enum : u32
+{
+	VN_ADD,
+	VN_SUB,
+	VN_MUL,
+	VN_MLA,
+	VN_MLS,
+	VN_BSL//dd ? dn : dm , by bits
+};
+void a_vn3(cbuf& c, u32 op, u32 dd, u32 dn, u32 dm);
+void a_vn3x(cbuf& c, u32 op, u32 dd, u32 dn, u32 sm);
+enum : u32
+{
+	VN_NEG,
+	VN_ABS,
+	VN_GE0,//a mask
+	VN_REV//the halves swapped
+};
+void a_vn2(cbuf& c, u32 op, u32 dd, u32 dm);
+void a_vdup(cbuf& c, u32 dd, u32 sm);
+void a_vdup_r(cbuf& c, u32 dd, u32 rt);
+//halves (lo , hi) : dd = (dn.hi , dm.lo) ; dd = (dd.lo , dm.lo) ; dd = (dm.hi , dd.hi) ; (1.0 , 1.0)
+void a_vext1(cbuf& c, u32 dd, u32 dn, u32 dm);
+void a_vsli32(cbuf& c, u32 dd, u32 dm);
+void a_vones(cbuf& c, u32 dd);
+void a_vsri32(cbuf& c, u32 dd, u32 dm);
+void a_vone(cbuf& c, u32 dd);
+//s32 pair <-> f32 pair , fbits 0..32 (to int : toward zero)
+bool a_vncvt(cbuf& c, u32 dd, u32 dm, bool to_int, u32 fbits);
+//q = widened d (bits 8 / 16 : the source's) , d = q narrowed to bits (8 / 16) w/ saturation , uns : to unsigned
+void a_vmovl(cbuf& c, u32 qd, u32 dm, bool uns, u32 bits);
+void a_vqmovn(cbuf& c, u32 dd, u32 qm, bool uns, u32 bits);
+//{dd} / {sd} <-> [rn] , any address
+void a_vld1(cbuf& c, u32 dd, u32 rn);
+void a_vst1(cbuf& c, u32 dd, u32 rn);
+void a_vst1x(cbuf& c, u32 sd, u32 rn);
+//sd = f32 bits v from the literal pool
+bool ap_vldr_s(cbuf& c, apool& p, u32 sd, u32 v);

@@ -52,11 +52,11 @@ inline constexpr hdesc kX64 = {
 	2,
 	{ { "gpr", 16, X64_GALLOC, X64_GCALLEE }, { "xmm", 16, 0x7FFF, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 	{ { "g", 0, 1, 16, x64_gname }, { "x", 1, 1, 16, x64_xname }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } },
-	//none i1 i8 i16 i32 i64 f32 f64 v2f64 cr4 ptr any unk
-	{ HC_NONE, X64C_G, X64C_G, X64C_G, X64C_G, X64C_G, X64C_X, X64C_X, X64C_X, X64C_G, X64C_G, HC_NONE, HC_NONE },
+	//none i1 i8 i16 i32 i64 f32 f64 v2f64 v2f32 cr4 ptr any unk
+	{ HC_NONE, X64C_G, X64C_G, X64C_G, X64C_G, X64C_G, X64C_X, X64C_X, X64C_X, X64C_X, X64C_G, X64C_G, HC_NONE, HC_NONE },
 	(X64C_G << 5) | X_R15,
 	(X64C_G << 5) | X_RSP,
 	{ HR_NONE, (X64C_X << 5) | 15, HR_NONE, HR_NONE },
 	64
 };
-static_assert(T_COUNT == 13, "kX64.ty_cls has a class per type");
+static_assert(T_COUNT == 14, "kX64.ty_cls has a class per type");

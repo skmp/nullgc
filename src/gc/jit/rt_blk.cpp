@@ -18,6 +18,9 @@
 #include "rt.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #if NGC_JIT_HOST
 
@@ -26,6 +29,13 @@ static u32 rd32(const u8* p)
 	u32 v;
 	memcpy(&v, p, 4);
 	return v;
+}
+
+alignas(16) rt_dcache rt_dc;
+void rt_dc_clear()
+{
+	for (u32 i = 0; i < RT_NDC; i++)
+		rt_dc.e[i].pc = 1;
 }
 
 jblock* rt_lookup(u32 pc, u32 mtag)
@@ -105,6 +115,8 @@ void rt_retire(u32 bi)
 		return;
 	b.dead = 1;
 	rt_st.retired++;
+	if (rt_dc.e[(b.gpc >> 2) & (RT_NDC - 1)].blk == bi)
+		rt_dc.e[(b.gpc >> 2) & (RT_NDC - 1)].pc = 1;
 	for (u32* p = &rt.tab[b.pa >> 2]; *p; p = &rt.blk[*p - 1].next)
 		if (*p == bi + 1)
 		{
@@ -137,6 +149,9 @@ void rt_inval(u32 pa, u32 len)
 	if (!rt.ready || !rt.nblk || pa >= RAM_SIZE)
 		return;
 	u32 e = pa + len > RAM_SIZE ? RAM_SIZE : pa + len;
+	//every word a block was compiled from marked its page
+	if (!len || !gmem_code_in(pa, e - pa))
+		return;
 	u32 s = pa & ~3u;
 	s = s >= 4 * rt.maxng ? s - 4 * (rt.maxng - 1) : 0;
 	for (u32 a = s; a < e; a += 4)
@@ -148,12 +163,35 @@ void rt_inval(u32 pa, u32 len)
 				rt_retire(i - 1);
 			i = nx;
 		}
+	//regions : their other blocks may be anywhere
+	u32 any = 0;
+	for (u32 p = pa >> GMEM_PAGE_SHIFT; p <= (e - 1) >> GMEM_PAGE_SHIFT; p++)
+		any |= rt.rgnpg[p >> 5] & (1u << (p & 31));
+	for (u32 i = 0; i < rt.nrgn && any; i++)
+	{
+		jblock& b = rt.blk[rt.rgn[i]];
+		if (!b.dead && b.lo < e && b.hi > pa && !rt_words_same(b, 0, b.ng))
+			rt_retire(rt.rgn[i]);
+	}
 }
 
 void rt_icfi()
 {
-	//the entry checks keep blocks right , nothing to drop (libogc flash invalidates many times a frame)
 	rt_st.icfi++;
+	//full : the entry checks keep blocks right , nothing to drop (libogc flash invalidates many times a frame)
+	if (!rt.ready || jit_smc != SMC_FLUSH)
+		return;
+	//looking at every block costs ms (their words are cold) and games come here many times a frame . code the cpu wrote
+	//has to be written back first (dcbst , dcbf : rt_inval then , lift_brls.cpp) , dma marks its pages . all of them
+	//every 64th time , for code that got there by luck
+	if (rt_icfi_lazy() && (rt_st.icfi & 63))
+	{
+		gmem_dirty_drain(rt_inval);
+		return;
+	}
+	for (u32 i = 0; i < rt.nblk; i++)
+		if (!rt.blk[i].dead && !rt_words_same(rt.blk[i], 0, rt.blk[i].ng))
+			rt_retire(i);
 }
 
 //---- the stubs' C side ----
@@ -167,7 +205,7 @@ static uintptr_t out(u32 reason, u32 ek)
 //leave the block for ctx.pc : the next block's code , or C
 static uintptr_t go(u32 ek)
 {
-	if (ek == EK_STOPB || ek == EK_PRECOND)
+	if (ek == EK_STOPB || ek == EK_PRECOND || ek == EK_IDLE)
 		return out(RT_EXIT, ek);
 	if (rt.step)
 		return out(RT_DONE, ek);
@@ -178,6 +216,7 @@ static uintptr_t go(u32 ek)
 		rt_st.misses++;
 		return out(RT_MISS, ek);
 	}
+	rt_dc.e[(c->pc >> 2) & (RT_NDC - 1)] = { c->pc, c->mtag, (u32)(uintptr_t)t->code, (u32)(t - rt.blk) };
 	return (uintptr_t)t->code;
 }
 
@@ -190,7 +229,7 @@ uintptr_t rt_c_link(const u8* rec)
 	//test mode stops before a 'b .' ; one a store in the block wrote over isn't one any more
 	if (ek == EK_STOPB && g_fetch32(gpc) != 0x48000000)
 		ek = EK_FIXED;
-	if (ek == EK_STOPB || ek == EK_PRECOND || rt.step)
+	if (ek == EK_STOPB || ek == EK_PRECOND || ek == EK_IDLE || rt.step)
 		return go(ek);
 	jblock* t = rt_lookup(gpc, c->mtag);
 	if (!t)
@@ -221,6 +260,8 @@ uintptr_t rt_c_time(const u8* rec, u8* frame)
 	gc_context* c = gc_ctx();
 	u32 gpc = rd32(rec), sm = rd32(rec + 4);
 	rt_st.timeouts++;
+	rt.tm_rgn = gpc & 1;
+	gpc &= ~3u;
 	//the dirty guest slots the smap lists (P2 : none , the context is canonical at block heads)
 	if (sm != 0xFFFFFFFF)
 	{
@@ -235,6 +276,24 @@ uintptr_t rt_c_time(const u8* rec, u8* frame)
 			case SMK_REG:
 				slot_st(sm_slot(e[i]), rt_host_saved(frame, loc));
 				break;
+			case SMK_WORD: {
+				u32 w = (u32)rt_host_saved(frame, loc);
+				memcpy((u8*)mem_base + slot_inf(sm_slot(e[i])).ofs, &w, 4);
+				break;
+			}
+			case SMK_F32: {
+				//(not written on the way here : the context has it)
+				u32 fl = 1;
+				if (loc >> 8)
+					memcpy(&fl, frame + RT_PFLG_OFS + 4 * ((loc >> 8) - 1), 4);
+				if (!fl)
+					break;
+				//(the bits , as an lfs : no fpu , it quiets nans)
+				u64 w = (u32)rt_host_saved(frame, loc & 0xFF);
+				ev_fflds(&v, &w, 0);
+				slot_st(sm_slot(e[i]), v);
+				break;
+			}
 			case SMK_SPILL:
 				memcpy(&v, frame + RT_SPILL_OFS + 8 * loc, 8);
 				slot_st(sm_slot(e[i]), v);
@@ -265,6 +324,7 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 	b.ntail = 0;
 	b.nexit = 0;
 	b.bad = 1;
+	b.rgn = 0;
 	b.blk = 0xFFFFFFFF;
 	if (!rt.ready || !f.ng)
 		return false;
@@ -277,7 +337,7 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 		rt_flush();
 		rt.rfl = rfl;
 	}
-	if (RT_TCB_SIZE - rt.used < RT_MINROOM || rt.nblk + 1 >= RT_MAXBLK || rt.nrec + f.nn >= RT_MAXREC || rt.nwd + f.ng >= RT_MAXWD || rt.nsite + f.nn >= RT_MAXSITE || rt.nsm + f.npool + 1 >= RT_MAXSM)
+	if (RT_TCB_SIZE - rt.used < RT_MINROOM || rt.nblk + 1 >= RT_MAXBLK || rt.nrec + f.nn >= RT_MAXREC || rt.nwd + f.ng >= RT_MAXWD || rt.nsite + f.nn >= RT_MAXSITE || rt.nsm + f.npool + 1 >= RT_MAXSM || rt.nfm + f.nn >= RT_MAXFM)
 		rt_flush();
 	if (rt.flush_pend)
 		return false;
@@ -287,6 +347,7 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 	b.wd0 = rt.nwd;
 	b.site0 = rt.nsite;
 	b.sm0 = rt.nsm;
+	b.fm0 = rt.nfm;
 	u8* p = rt.tcb + rt.used;
 	cb_init(b.cb, p, RT_TCB_SIZE - rt.used, (u64)(uintptr_t)p);
 	//the words it was compiled from , the stale record and the entry check of them (b.pre : the entry)
@@ -297,6 +358,29 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 	return true;
 }
 
+//NGC_JIT_PERFMAP=1 : /tmp/perf-<pid>.map , a line a block (perf report names translated code by its guest pc)
+static void perfmap(const jblock& j)
+{
+	static FILE* pm;
+	static int on = -1;
+	if (on < 0)
+	{
+		const char* e = getenv("NGC_JIT_PERFMAP");
+		on = e && *e && *e != '0';
+		if (on)
+		{
+			char n[64];
+			snprintf(n, sizeof(n), "/tmp/perf-%d.map", (int)getpid());
+			pm = fopen(n, "w");
+			on = pm != 0;
+		}
+	}
+	if (!on)
+		return;
+	fprintf(pm, "%llx %x %c_%08X_%u\n", (unsigned long long)(uintptr_t)j.code, j.len, j.rgn ? 'r' : 'g', j.gpc, j.ng);
+	fflush(pm);
+}
+
 jblock* rt_end(rt_bld& b)
 {
 	if (b.bad || b.cb.oflow || !rt.ready)
@@ -305,7 +389,15 @@ jblock* rt_end(rt_bld& b)
 		return 0;
 	}
 	rt_host_tails(b);
-	if (b.cb.oflow)
+	if (b.rgn && rt.nrgn == RT_MAXRGN)
+	{
+		u32 k = 0;
+		for (u32 i = 0; i < rt.nrgn; i++)
+			if (!rt.blk[rt.rgn[i]].dead)
+				rt.rgn[k++] = rt.rgn[i];
+		rt.nrgn = k;
+	}
+	if (b.cb.oflow || (b.rgn && rt.nrgn == RT_MAXRGN))
 	{
 		rt_abort(b);
 		return 0;
@@ -325,7 +417,28 @@ jblock* rt_end(rt_bld& b)
 	j.pa = mem_ram_pa(j.gpc, 4);
 	j.w0 = b.wd0;
 	j.s0 = b.site0;
+	j.fm0 = b.fm0;
+	j.nfm = rt.nfm - b.fm0;
+	j.rgn = b.rgn;
+	j.lo = 0xFFFFFFFF;
+	for (u32 i = 0; i < f.ng; i++)
+	{
+		u32 a = (u32)(rt.wd[j.w0 + i] >> 32);
+		j.lo = a < j.lo ? a : j.lo;
+		j.hi = a + 4 > j.hi ? a + 4 : j.hi;
+	}
+	if (j.rgn)
+	{
+		rt.rgn[rt.nrgn++] = b.blk;
+		for (u32 i = 0; i < f.ng; i++)
+		{
+			u32 p = (u32)(rt.wd[j.w0 + i] >> (32 + GMEM_PAGE_SHIFT));
+			rt.rgnpg[p >> 5] |= 1u << (p & 31);
+		}
+		rt_st.regions++;
+	}
 	rt.nblk = b.blk + 1;
+	perfmap(j);
 	//the alignment pad traps too (past the mmap's filled steps it would be zero)
 	u32 lo = (u32)(b.cb.p - rt.tcb);
 	rt.used += (b.cb.len + 15) & ~15u;
@@ -339,7 +452,7 @@ jblock* rt_end(rt_bld& b)
 		rt_retire((u32)(old - rt.blk));
 	j.next = rt.tab[j.pa >> 2];
 	rt.tab[j.pa >> 2] = b.blk + 1;
-	if (f.ng > rt.maxng)
+	if (!j.rgn && f.ng > rt.maxng)
 		rt.maxng = f.ng;
 	for (u32 i = 0; i < f.ng; i++)
 		gmem_code_mark((u32)(rt.wd[j.w0 + i] >> 32), 4);
@@ -357,6 +470,7 @@ void rt_abort(rt_bld& b)
 	rt.nwd = b.wd0;
 	rt.nsite = b.site0;
 	rt.nsm = b.sm0;
+	rt.nfm = b.fm0;
 	//what it wrote back to the trap (the next block may be shorter)
 	if (b.cb.p)
 	{
@@ -366,6 +480,12 @@ void rt_abort(rt_bld& b)
 		rt_tcb_trap(lo, lo + n);
 	}
 	b.bad = 1;
+}
+
+bool rt_ran(u32 pc, u32 mtag)
+{
+	jblock* b = rt_lookup(pc, mtag);
+	return b && rt_words_same(*b, 0, b->ng);
 }
 
 #else
@@ -388,6 +508,11 @@ jblock* rt_lookup(u32 pc, u32 mtag)
 jblock* rt_find_host(const void* p)
 {
 	return 0;
+}
+
+bool rt_ran(u32 pc, u32 mtag)
+{
+	return false;
 }
 
 bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)

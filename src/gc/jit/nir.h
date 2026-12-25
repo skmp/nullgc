@@ -24,6 +24,7 @@ enum ir_ty : u8
 	T_F32,//f32 bits
 	T_F64,//f64 bits
 	T_V2F64,//host level pairs only
+	T_V2F32,//a pair of f32 , ps0 the high word , ps1 the low one (guest memory's order)
 	T_CR4,//cr field nibble , lt 8 gt 4 eq 2 so 1 (cr_pack order)
 	T_PTR,//host pointer
 	T_ANY,//op rows only : the node's ty decides
@@ -139,7 +140,10 @@ enum : u8
 	NF_NORC = 1 << 4,//G : the Rc cr update is dead (g dead flag elim)
 	NF_NOCA = 1 << 5,//G : the ca write is dead
 	NF_NOOV = 1 << 6,//G : the ov/so writes are dead
-	NF_FUSED = 1 << 7
+	NF_FUSED = 1 << 7,
+	//H : result 0 / 1 was given its register before ra (a pin's , pins.h ; ra keeps it) . the G only bits again
+	NF_PIN0 = NF_NOCA,
+	NF_PIN1 = NF_NOOV
 };
 
 //---- op rows ----
@@ -303,6 +307,7 @@ enum : u32
 	EK_PRECOND,//guard failed at entry
 	EK_STOPB,//test mode : the region stops before a 'b .' , the dispatcher stops the cpu (gc_set_test_mode)
 	EK_EVENT,//irint : a block head inside the region found time up , pc = that block
+	EK_IDLE,//an idle loop's back edge (RF_IDLE , region.h) : pc = its head , idle_exit may skip to the next event
 	EK_COUNT
 };
 
@@ -324,7 +329,11 @@ struct ginsn
 	u32 gpc, word;
 	u16 gop;//gisa id
 	u8 ofs;//index in its guest block (time : the insn runs at block start + ofs)
-	u8 gfl;
+	u8 gfl;//GF_*
+};
+enum : u8
+{
+	GF_RAN = 1 << 0//its block has run on its own : what hit mmio there is hinted (jit_hint.h) , regions only
 };
 //block flags
 enum : u8
@@ -333,7 +342,9 @@ enum : u8
 	BF_LOOP = 1 << 1,//loop header
 	BF_EXIT = 1 << 2,//exit block (side exit)
 	BF_CAP = 1 << 3,//G : the guest block ended at the insn cap , not a block ending op
-	BF_STOPB = 1 << 4//G : ended before a 'b .' (test mode)
+	BF_STOPB = 1 << 4,//G : ended before a 'b .' (test mode)
+	BF_OUT = 1 << 6,//G : leaves the region too , to where only the run knows (a conditional blr whose fall through is in it)
+	BF_IDLE = 1 << 5//G : an idle loop (rgn_idle_len) , its back edge is an EK_IDLE exit
 };
 struct irb
 {
@@ -361,6 +372,21 @@ enum : u32
 };
 
 struct nir_arena;
+//a pinned slot (pins.h) : it lives in host register hr for the whole region , the context is stale while it is dirty
+#define NIR_MAXPIN 48
+enum : u8
+{
+	PF_WORD,//gprs , lr , ctr , flags , names : the value ; cr fields : the context's word (a byte per bit)
+	PF_F64,//an fpr lane as f64
+	PF_F32//an fpr lane as f32 (every write is one) , or both lanes (tw) : the loads and stores convert
+};
+struct nir_pin
+{
+	u16 slot;
+	u8 hr, form;
+	u8 ty;//of its h_ldctx / h_stctx (a cr field : i32 , the word) , PF_F32 : f32 (the context's is f64)
+	u8 tw;//PF_F32 : ps1 is the same value , it has no pin of its own
+};
 struct nfn
 {
 	u32 props;
@@ -393,6 +419,8 @@ struct nfn
 	u16* smap;
 	const struct hdesc* hd;
 	u16 nspill;
+	nir_pin pin[NIR_MAXPIN];
+	u16 npin;
 	//cfg (P_CFG) : reverse post order from block 0 , idom (NIR_NOBLK unreachable / entry) , rpo index per block
 	u16* rpo;
 	u16* idom;

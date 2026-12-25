@@ -1,0 +1,50 @@
+//A32 memory rows (ops_a32.def's format) , sel module : a32_sel_mem.cpp , a32_emit_mem.cpp
+//fastmem (design sec. 15.1 - 15.3 , docs/dynarec/A32.md A.17 , rt.h fastmem) : ram through the 1 gb window , aux = the
+//M node's aux . a0 the ea (a store's value a1) . ip = ea w/ bits 30-31 clear (bic) , then one access below r11 :
+//fld32 / fst32 ldr / str [r11 , -ip] ; the 16 / 8 bit ones sub ip , r11 , ip ; ldrh / ldrsh / ldrb / strh / strb
+//[ip , #(4-N)] . the access is the row's last word (a fault there resumes at the next one , the result written by
+//the slow path ; aux bits 24-31 , a32_mem : gather pipe bytes batched before it , < 256) , the operands keep their registers up to it (HF_SCR : neither is ip) , flag neutral
+HA(fld8,    "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR | HF_MEM, 12)
+HA(fld16,   "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR | HF_MEM, 12)
+HA(fld16s,  "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR | HF_MEM, 12)
+HA(fld32,   "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR | HF_MEM, 8)
+HA(fst8,    "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR | HF_MEM, 12)
+HA(fst16,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR | HF_MEM, 12)
+HA(fst32,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR | HF_MEM, 8)
+//the gather pipe inline (gpipe.h gp_append) : gst* a store whose site hit the pipe before (HINT_GP) : ea == 0xCC008000
+//(else a tail : s_evall w/ time , the store's eval on the saved registers) , gpw* the gp_w* ops (the ea is known) .
+//the bytes at gp_buf (fill < GP_BURST before , they fit) , gp_fill += n , a full burst : the other tail (s_gpb ,
+//rt_c_gpburst , only what C may clobber is saved)
+HA(gst8,    "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_WF | HF_ECLOB | HF_MEM, 80)
+HA(gst16,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_WF | HF_ECLOB | HF_MEM, 80)
+HA(gst32,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_WF | HF_ECLOB | HF_MEM, 80)
+HA(gpw8,    "unk >",            OF_SIDE,                    "r > ! r12",                HF_WF | HF_ECLOB | HF_MEM, 56)
+HA(gpw16,   "unk >",            OF_SIDE,                    "r > ! r12",                HF_WF | HF_ECLOB | HF_MEM, 56)
+HA(gpw32,   "unk >",            OF_SIDE,                    "r > ! r12",                HF_WF | HF_ECLOB | HF_MEM, 56)
+//---- a32_mem ---- (a32_opt_mem.cpp)
+//accesses off one base share a host pointer : hptr = r11 - (a & window) , h* the access at hptr + (4-N) - d , one insn .
+//aux of h* : pool { d << 32 | go << 48 | the M node's aux } (HMA_*) , a site as fld* , the ea comes back from the pointer
+HA(hptr,    "unk > *",          OF_PURE,                    "r > r",                    0,      8)
+HA(hld8,    "unk > *",          OF_SIDE,                    "r > r",                    HF_MEM,      4)
+HA(hld16,   "unk > *",          OF_SIDE,                    "r > r",                    HF_MEM,      4)
+HA(hld16s,  "unk > *",          OF_SIDE,                    "r > r",                    HF_MEM,      4)
+HA(hld32,   "unk > *",          OF_SIDE,                    "r > r ! r12",              HF_SCR | HF_MEM, 8)
+HA(hst8,    "unk unk >",        OF_SIDE,                    "r r >",                    HF_MEM,      4)
+HA(hst16,   "unk unk >",        OF_SIDE,                    "r r >",                    HF_MEM,      4)
+HA(hst32,   "unk unk >",        OF_SIDE,                    "r r >",                    HF_MEM,      4)
+//8 bytes (a double or a pair) , the ea the second word's (fmld2 / fmst2) . word aligned eas only (vldr / vstr) , another
+//one faults and is hinted (HINT_UNAL : the row that takes any)
+HA(hld64,   "unk > *",          OF_SIDE,                    "r > r",                    HF_MEM,      4)
+HA(hst64,   "unk unk >",        OF_SIDE,                    "r r >",                    HF_MEM,      4)
+//a run of gather pipe writes : gptst ea == 0xCC008000 (once , a gst* run ; else the tail makes every write of the run
+//take the slow way , rt_c_gpmiss) , gpopen p = where gp_fill points in gp_buf , gpp* the bytes at offset o (aux : pool as
+//h* , d the ea's distance from the tested one , go = o ; HMA_K : a gpw* , the ea known) , gpclose gp_fill += aux and one
+//burst check . gppf32 : an f32 (s register) . al4g : al4 inside a run (it leaves : the run's bytes so far count first)
+HA(gptst,   "unk >",            OF_SIDE,                    "r > ! r12",                HF_WF | HF_ECLOB | HF_MEM, 12)
+HA(gpopen,  "> *",              0,                          "> r",                      0,      8)
+HA(gpp8,    "unk unk >",        OF_SIDE,                    "r r >",                    HF_MEM,      4)
+HA(gpp16,   "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR | HF_MEM, 8)
+HA(gpp32,   "unk unk >",        OF_SIDE,                    "r r >",                    HF_MEM,      4)
+HA(gppf32,  "unk unk >",        OF_SIDE,                    "r r > ! r12",              HF_SCR | HF_MEM, 8)
+HA(gpclose, ">",                OF_SIDE,                    "> ! r12",                  HF_WF | HF_MEM,  20)
+HA(al4g,    "unk >",            OF_SIDE,                    "r >",                      HF_WF,  8)

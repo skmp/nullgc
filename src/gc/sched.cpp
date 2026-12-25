@@ -11,17 +11,7 @@ struct sched_ev
 
 static sched_ev sched_evs[SCHED_MAX];
 static u64 sched_gen;
-
-static void sched_recalc()
-{
-	u64 n = ~(u64)0;
-	for (u32 i = 0; i < SCHED_MAX; i++)
-	{
-		if (sched_evs[i].id && sched_evs[i].when < n)
-			n = sched_evs[i].when;
-	}
-	sched_next = n;
-}
+static u32 sched_top;//slots ever used , the scans stop there
 
 //id = gen<<8 | slot+1 , gen counts adds (56 bits , no wrap) , so a stale id never matches a reused slot
 //and ids grow in add order (same cycle ties run fifo)
@@ -32,6 +22,8 @@ u64 sched_add(u64 when, sched_cb* cb, u32 param)
 		sched_ev* e = &sched_evs[i];
 		if (e->id)
 			continue;
+		if (i >= sched_top)
+			sched_top = i + 1;
 		sched_gen++;
 		e->id = (sched_gen << 8) | (i + 1);
 		e->when = when;
@@ -68,19 +60,41 @@ bool sched_pending(u64 id)
 	return sched_find(id) != 0;
 }
 
+u64 sched_first_except(u64 id)
+{
+	u64 n = ~(u64)0;
+	for (u32 i = 0; i < sched_top; i++)
+	{
+		if (sched_evs[i].id && sched_evs[i].id != id && sched_evs[i].when < n)
+			n = sched_evs[i].when;
+	}
+	return n;
+}
+
 void sched_run_due()
 {
 	for (;;)
 	{
 		sched_ev* f = 0;
-		for (u32 i = 0; i < SCHED_MAX; i++)
+		u64 now = sched_cyc, n = ~(u64)0;
+		for (u32 i = 0; i < sched_top; i++)
 		{
 			sched_ev* e = &sched_evs[i];
-			if (e->id && e->when <= sched_cyc && (!f || e->when < f->when || (e->when == f->when && e->id < f->id)))
+			if (!e->id)
+				continue;
+			if (e->when > now)
+			{
+				if (e->when < n)
+					n = e->when;
+			}
+			else if (!f || e->when < f->when || (e->when == f->when && e->id < f->id))
 				f = e;
 		}
 		if (!f)
-			break;
+		{
+			sched_next = n;
+			return;
+		}
 		//free the slot first , the callback may re add itself
 		sched_cb* cb = f->cb;
 		u32 param = f->param;
@@ -88,12 +102,12 @@ void sched_run_due()
 		f->id = 0;
 		cb(param, late);
 	}
-	sched_recalc();
 }
 
 void sched_reset()
 {
 	memset(sched_evs, 0, sizeof(sched_evs));
+	sched_top = 0;
 	sched_cyc = 0;
 	sched_next = ~(u64)0;
 }

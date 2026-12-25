@@ -154,6 +154,7 @@ ContentPath =
 Cpu = jit
 GuestRam = window
 GxThread = threaded
+IdleSkip = normal
 Overclock = off
 ClipperClock = base
 Stats = off
@@ -200,8 +201,29 @@ CPU_OPT = Option("CPU Core", "Cpu",
                  [("jit", "JIT"), ("interp", "Interpreter"),
                   ("irint", "IR Interpreter")],
                  "jit")
+# the ir cores' (jit , irint) idle loop skip : aggressive is faster , not
+# interpreter exact (nullGC --idle-skip)
+IDLE_OPT = Option("Idle Skip", "IdleSkip",
+                  [("normal", "Normal"), ("aggressive", "Aggressive"),
+                   ("off", "Off")], "normal")
+# when the jit looks for changed guest code (nullGC --smc)
+SMC_OPT = Option("Code Checks", "Smc",
+                 [("flush", "On Flush"), ("full", "Full"), ("none", "None")],
+                 "flush")
+# the cpu's floating point (nullGC --fp)
+FP_OPT = Option("CPU Float", "Fp", [("fast", "Fast"), ("exact", "Exact")],
+                "fast")
+# times the real drive's speed (nullGC --disc-speed)
+DISC_OPT = Option("Disc Speed", "DiscSpeed",
+                  [("16", "Fast"), ("1", "Real")], "16")
+# hot code as regions of several blocks (nullGC --jit-regions)
+RGN_OPT = Option("JIT Regions", "JitRegions",
+                 [("on", "On"), ("off", "Off")], "on")
 GX_OPT = Option("GX Thread", "GxThread",
                 [("threaded", "Threaded"), ("inline", "Inline")], "threaded")
+# threaded : the interrupt checks wait for the gx thread or not (nullGC --gx-sync)
+GXS_OPT = Option("GX Sync", "GxSync",
+                 [("relaxed", "Relaxed"), ("strict", "Strict")], "relaxed")
 PADS_OPT = Option("Controllers", "Pads",
                   [("auto", "Auto (mapped ports)"), ("1", "1"), ("2", "2"),
                    ("3", "3"), ("4", "4")], "auto")
@@ -214,8 +236,10 @@ CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
                            [("base", "Normal"), ("oc", "Overclock")], "base")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
-ALL_OPTIONS = [CPU_OPT, GX_OPT, PADS_OPT, OVERCLOCK_OPT, CLIPPER_CLOCK_OPT,
-               STATS_OPT, GRAM_OPT]
+ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, DISC_OPT, GX_OPT,
+               GXS_OPT, PADS_OPT,
+               OVERCLOCK_OPT, GRAM_OPT,
+               CLIPPER_CLOCK_OPT, STATS_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1852,7 +1876,9 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     game_scope = cfg._game is not None
     rows = [("launch",)] if launch else []
     rows += [("back",), ("header", "nullGC"), ("opt", CPU_OPT),
-             ("opt", GX_OPT), ("header", "Controllers"), ("opt", PADS_OPT)]
+             ("opt", IDLE_OPT), ("opt", FP_OPT), ("opt", SMC_OPT),
+             ("opt", RGN_OPT), ("opt", DISC_OPT), ("opt", GX_OPT), ("opt", GXS_OPT),
+             ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
@@ -2263,11 +2289,21 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd.append("--gx-inline")
     # interp is nullGC's default, no --cpu for it
     if CPU_OPT.current(view) != "interp":
-        cmd += ["--cpu", CPU_OPT.current(view)]
+        cmd += ["--cpu", CPU_OPT.current(view),
+                "--idle-skip", IDLE_OPT.current(view),
+                "--fp", FP_OPT.current(view)]
+    if CPU_OPT.current(view) == "jit":
+        cmd += ["--smc", SMC_OPT.current(view)]
+        cmd += ["--jit-regions", RGN_OPT.current(view)]
+    cmd += ["--disc-speed", DISC_OPT.current(view)]
+    if GX_OPT.current(view) == "threaded":
+        cmd += ["--gx-sync", GXS_OPT.current(view)]
     # window is nullGC's default on the board when mem_wc.ko can (else it
     # says why and mirrors)
     if GRAM_OPT.current(view) == "mirror":
         cmd += ["--clipper-mem", "mirror"]
+    # a speed line every 5 s in the log (Last Run)
+    cmd += ["--speed-log", "5"]
     return cmd + ["--disc", game]
 
 

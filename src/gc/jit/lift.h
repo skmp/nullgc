@@ -21,6 +21,11 @@ struct lctx
 	u16 gsucc[NIR_MAXB][2];//the G blocks' succ (taken , fall through) , saved before lifting
 	void* ss;//ssa module state (in nir_scratch)
 	u32 ssa_props;//the ssa module sets P_SSA if its values cross blocks
+	//---- fp ---- the fast fp lifters' last pure nodes in block fpb (lift_fp.cpp fe : one conversion per value)
+	//(the last 16 : f64 > f32 , values from the context are few and used all over the block)
+	u16 fpc[48];
+	u16 fpb = NIR_NOBLK;
+	u8 fpn[2] = { 0, 0 };
 	lctx(nfn& f_, const jit_profile& p_) : f(f_), p(p_)
 	{
 	}
@@ -36,6 +41,8 @@ struct lift_tab
 //the module tables , each sets its own ops' entries (lift_int.cpp , lift_brls.cpp)
 void lift_int_reg(lift_tab& t);
 void lift_brls_reg(lift_tab& t);
+//---- fp ----
+void lift_fp_reg(lift_tab& t);
 //fills the table once (thread safe enough : the cpu thread / tests)
 void lift_init();
 extern lift_tab lift_table;
@@ -56,6 +63,9 @@ void l_wr(lctx& L, u32 s, opnd v);
 //guest state canonical in the context before a helper (OF_SYNC op) / cached values dropped after one that may write it
 void l_sync(lctx& L);
 void l_forget(lctx& L);
+//---- fp ----
+//slot s into the context if this block wrote it since its last store (ssa_flush_slot)
+void l_flush(lctx& L, u32 s);
 //blocks : a new M block (BF_EXIT w/ exit) , emit into b from now on , the current one , ended already
 u16 l_newblk(lctx& L, u8 fl);
 void l_at(lctx& L, u16 b);

@@ -1,0 +1,90 @@
+//A32 fp rows (a32_sel_fp.cpp selects them , a32_emit_fp.cpp emits them) , included from ops_a32.def
+//native rows : the fast path inline , anything else (an operand that isn't a single , a result at the edges , a
+//failed commit) a cold tail after the body : str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec ; b back (the M op's
+//eval on the saved registers , its results into theirs) . HF_ECLOB : no operand in a scratch unit , the tail reads
+//them . aux of the rows w/ a tail : pool index of { op << 32 | the M node's aux }
+//a lane of a single op (fl_add sub mul div : a b / a c , fl_madd msub : a c b , fl_rsp : b) , v , st
+HA(fla,     "unk unk > * i32",       OF_PURE,                "r r > r r ! r12 d6 d7",    HF_WF | HF_ECLOB, 176)
+HA(fla3,    "unk unk unk > * i32",   OF_PURE,                "r r r > r r ! r12 d6 d7",  HF_WF | HF_ECLOB, 216)
+HA(fla1,    "unk > * i32",           OF_PURE,                "r > r r ! r12 d6 d7",      HF_WF | HF_ECLOB, 112)
+//commits : fpx2 fpx2r fpx2s fpx2n (st v0 [v1] > d0 d1) , fpx1 fpx1n (st v > d) : FAIL -> the tail , else fpscr + moves
+HA(fpx,     "unk unk unk? > * *",    OF_SIDE,                "r r r > r r ! r12 lr",     HF_WF | HF_ECLOB, 96)
+HA(fpx1,    "unk unk > *",           OF_SIDE,                "r r > r ! r12 lr",         HF_WF | HF_ECLOB, 88)
+//fpxc : st cc > cc , fpcc <- cc
+HA(fpxc,    "unk unk > *",           OF_SIDE,                "r r > r ! r12",            HF_WF | HF_ECLOB, 40)
+//fl_plain (aux 1) / fl_den (aux 0) : FAIL or 0 , no tail
+HA(flchk,   "unk > *",               OF_PURE,                "r > r ! r12",              HF_WF,  52)
+//fneg_b (aux 0) fabs_b (1) fnabs_b (2) , fcut , f64lo (aux 0) / f64hi (1)
+HA(fsign,   "unk > *",               OF_PURE,                "r > r",                    0,      8)
+HA(fcut,    "unk > *",               OF_PURE,                "r > r ! r12",              0,      16)
+HA(fword,   "unk > *",               OF_PURE,                "r > r",                    0,      4)
+//st_s : the slice , ld_s : vcvt of a normal / zero single , ld_d : a normal / zero double (else the tail)
+HA(fsts,    "unk > *",               OF_PURE,                "r > r ! r12",              HF_WF | HF_ECLOB, 80)
+HA(flds,    "unk > *",               OF_SIDE,                "r > r ! r12 d7",           HF_WF | HF_ECLOB, 48)
+HA(fldd,    "unk unk > *",           OF_SIDE,                "r r > r ! r12",            HF_WF | HF_ECLOB, 48)
+//fl_cmp : cc , st (unordered , a ps class bit : the tail)
+HA(fcmp,    "unk unk > * i32",       OF_PURE,                "r r > r r ! r12",          HF_WF | HF_ECLOB, 64)
+//fl_dadd / fl_dsub (twosum for the error) , fl_ctiw (|b| < 2^30) , fpx1i (fi fr , xx fx , the summary bits)
+HA(fld,     "unk unk > * i32",       OF_PURE,                "r r > r r ! r12 d6 d7",    HF_WF | HF_ECLOB, 128)
+HA(fctiw,   "unk > * i32",           OF_PURE,                "r > r r ! r12 lr d6 d7",   HF_WF | HF_ECLOB, 136)
+HA(fpx1i,   "unk unk > *",           OF_SIDE,                "r r > r ! r12 lr",         HF_WF | HF_ECLOB, 88)
+//al4 (lfs .. stfd , lmw stmw) : tst ea , #3 ; bne tail . the tail : mov r0 , ea ; the evcall site of OP_al4 (it raises
+//the alignment exception and leaves , the state was synced before)
+HA(al4,     "unk >",                 OF_SIDE,                "r >",                      HF_WF,  8)
+//fpev* : any fp M op as a call of its eval on the saved registers (str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec ,
+//rt_c_evall , rt.h) : operands and results in any registers , nothing clobbered (save_all / restore_all keep the
+//flags and the host fpscr too) . aux = pool index of { op << 32 | the M node's aux } . the fallback of the native rows
+HA(fpev2,   "unk? unk? unk? > * i32", OF_SIDE,              "r r r > r r",              0,      12)
+HA(fpevp,   "unk? unk? unk? > * *",   OF_SIDE,              "r r r > r r",              0,      12)
+HA(fpev1,   "unk? unk? unk? > *",     OF_SIDE,              "r r r > r",                0,      12)
+//---- --fp fast ---- the ff* M ops one to one , aux as theirs , no tails . singles : vcvt to s14 and back
+HA(ff2,     "unk unk > *",           OF_PURE,                "r r > r ! d7",             0,      12)
+HA(ff3,     "unk unk unk > *",       OF_PURE,                "r r r > r ! d7",           0,      20)
+HA(ff1,     "unk > *",               OF_PURE,                "r > r ! d7",               0,      20)
+HA(ffsel,   "unk unk unk > *",       OF_PURE,                "r r r > r",                HF_WF,  20)
+HA(ffcmp,   "unk unk > *",           OF_PURE,                "r r > r",                  HF_WF,  24)
+HA(ffctiw,  "unk > *",               OF_PURE,                "r > r ! r12 d7",           0,      20)
+HA(fflds,   "unk > *",               OF_PURE,                "r > r ! d7",               0,      8)
+HA(ffsts,   "unk > *",               OF_PURE,                "r > r ! d7",               0,      8)
+HA(ffldd,   "unk unk > *",           OF_PURE,                "r r > r",                  0,      4)
+HA(ffldq,   "unk > *",               OF_PURE,                "r > r ! d7",               0,      16)
+HA(ffstq,   "unk > *",               OF_PURE,                "r > r ! d7",               0,      24)
+//---- --fp fast , f32 ---- values in s registers (class s) or a pair's half (class p , aux bit 8 + k : operand k is its ps1
+//lane , the low half) , doubles in any d . ffcvs : f64 <- f32 , ffcvd : f32 <- f64 . fs1 aux 3 : a move
+HA(ffcvs,   "unk > *",               OF_PURE,                "r > r",                    0,      4)
+HA(ffcvd,   "unk > *",               OF_PURE,                "r > r",                    0,      4)
+//f32 pins (pins.h) : fclean a register nothing is in yet , aux the slot . pflg : the frame's flags in aux's low half cleared ,
+//or set (bit 16) . fpst : the pin into its slot if flag aux is set
+HA(fclean,  "> *",                   OF_PURE,                "> r",                      0,      4)
+HA(pflg,    ">",                     OF_SIDE,                "> ! r12",                  0,      68)
+HA(fpst,    "slot unk >",            OF_SLOTW | OF_SIDE,     "- r > ! r12 d7",           HF_WF,  16)
+HA(fs2,     "unk unk > *",           OF_PURE,                "r r > r",                  0,      4)
+HA(fs3,     "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      4)
+HA(fs1,     "unk > *",               OF_PURE,                "r > r",                    0,      8)
+HA(fsrc,    "unk > *",               OF_PURE,                "r > r ! d7",               HF_SCR, 12)
+HA(fssel,   "unk unk unk > *",       OF_PURE,                "r r r > =2",               HF_WF,  12)
+//a compare's flags alone (f32 or f64) , the cr field's context word from them (lt mi , gt gt , eq eq , so vs)
+HA(fcc,     "unk unk >",             0,                      "r r >",                    HF_WF,  8)
+HA(fcrw,    "> *",                   0,                      "> r",                      HF_RF,  16)
+HA(fsctiw,  "unk > *",               OF_PURE,                "r > r ! r12 d7",           HF_SCR, 20)
+HA(fsbits,  "unk > *",               OF_PURE,                "r > r",                    0,      4)
+HA(fsldq,   "unk > *",               OF_PURE,                "r > r ! r12 d7",           HF_SCR, 20)
+HA(fsstq,   "unk > *",               OF_PURE,                "r > r ! d7",               HF_SCR, 28)
+//pairs , neon . fp2x fp3x : a1 an f32 . fppk : (ps0 , ps1) f32s (ps1 an imm : 1.0) , fppkd : f64s rounded into the halves
+HA(fp2,     "unk unk > *",           OF_PURE,                "r r > r",                  0,      8)
+HA(fp2x,    "unk unk > *",           OF_PURE,                "r r > r",                  0,      4)
+HA(fp3,     "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      8)
+HA(fp3x,    "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      8)
+HA(fp1,     "unk > *",               OF_PURE,                "r > r",                    0,      8)
+HA(fpsel,   "unk unk unk > *",       OF_PURE,                "r r r > r ! d7",           HF_SCR, 12)
+HA(fppk,    "unk unk > *",           OF_PURE,                "r r > r ! d7",             0,      12)
+HA(fppkd,   "unk unk > *",           OF_PURE,                "r r > r",                  0,      8)
+HA(fpldq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",            HF_SCR, 24)
+HA(fpstq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",            HF_SCR, 28)
+//fastmem (ops_a32_mem.def's rules : the access a site , ip scratch) or a constant ram ea (an imm operand : vldr / vstr
+//below r11 , no site) . fmld : bic ; ldr ip , [r11 , -ip] ; vmov . fmst : vst1.32 {d[x]} , fmld2 / fmst2 : vld1 / vst1 of
+//the 8 bytes at the second word (a0 its ea) , a double or a pair
+HA(fmld,    "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR | HF_MEM, 16)
+HA(fmst,    "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR | HF_MEM, 12)
+HA(fmld2,   "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR | HF_MEM, 12)
+HA(fmst2,   "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR | HF_MEM, 12)

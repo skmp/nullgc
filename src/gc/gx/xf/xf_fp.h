@@ -9,6 +9,12 @@
 //the f64 ops below are exact (48 bit products , 27 bit sums) , the cuts are integer ops on the bits : no dependence on
 //the host's rounding mode , fma contraction or x87 precision
 //not measured , our choice : results under 2^-126 are 0 , over the f32 range inf , nans are 0x7FC00000 , rcp(0) = inf
+//--xf-fast : the xf's own files do plain f32 math instead , rounded to nearest , not the hw's bits (a speed option : the
+//rest , setup/ and the tests , always the hw's) . they are compiled twice (XF_FAST_TU 0 , and 1 by xf_fast.cpp) , so
+//the choice costs nothing per operation
+#ifndef XF_FAST_TU
+#define XF_FAST_TU 0
+#endif
 
 static INLINE u64 xf_bits64(f64 v)
 {
@@ -38,6 +44,8 @@ static INLINE f32 xf_f32(u32 b)
 //v cut toward 0 to an f32
 static INLINE f32 xf_cut(f64 v)
 {
+	if (XF_FAST_TU)
+		return (f32)v;
 	u64 b = xf_bits64(v);
 	u32 s = (u32)(b >> 63) << 31, e = (u32)(b >> 52) & 0x7FF;
 	if (e - 897 < 254)
@@ -49,6 +57,8 @@ static INLINE f32 xf_cut(f64 v)
 
 static INLINE f32 xf_mul(f32 a, f32 b)
 {
+	if (XF_FAST_TU)
+		return a * b;
 	return xf_cut((f64)a * (f64)b);
 }
 
@@ -65,16 +75,22 @@ static INLINE f64 xf_align(f64 b, s32 d)
 //a , b : 24 bit mantissas
 static INLINE f32 xf_addd(f64 a, f64 b)
 {
+	if (XF_FAST_TU)
+		return (f32)(a + b);
 	s32 d = (s32)(xf_bits64(a) >> 52 & 0x7FF) - (s32)(xf_bits64(b) >> 52 & 0x7FF);
 	return xf_cut(d >= 0 ? a + xf_align(b, d) : b + xf_align(a, -d));
 }
 static INLINE f32 xf_add(f32 a, f32 b)
 {
+	if (XF_FAST_TU)
+		return a + b;
 	return xf_addd(a, b);
 }
 
 static INLINE f32 xf_rcp(f32 w)
 {
+	if (XF_FAST_TU)
+		return 1.0f / w;
 	u32 b = xf_bits(w), s = b & 0x80000000, e = (b >> 23) & 0xFF, m = b & 0x7FFFFF;
 	if (e == 0)
 		return xf_f32(s | 0x7F800000);

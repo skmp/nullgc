@@ -8,8 +8,9 @@ from the keyboard (console or ssh) or a gamepad.
 `clipper-dumpload`, 0 mismatches (`docs/fpga/BOARD.md` 9); nullGC itself and this launcher have not run on a board
 yet. Before trying a release on a board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9
 nullGC runs the A32 JIT by default in a new nullGC.CFG (one from before keeps CPU Core Interpreter;
-`docs/dynarec/A32.md`: integer code native, memory and FP through helpers; it passed every test under qemu
-cortex-a9, not yet run on a board: when a game misbehaves, try CPU Core Interpreter): games are slow.
+`docs/dynarec/A32.md`: integer code, memory and FP native; it passed every test under qemu
+cortex-a9, not yet run on a board: when a game misbehaves, try the safe choices below, then CPU Core Interpreter):
+games are slow.
 
 ## Setup
 
@@ -27,7 +28,13 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Setting | Values | nullGC |
 |---|---|---|
 | CPU Core | JIT (default) / Interpreter / IR Interpreter | `--cpu jit` / none / `--cpu irint` (a store written before the JIT keeps its `Cpu = interp`) |
+| Idle Skip | Normal (default) / Aggressive / Off | `--idle-skip`: a loop that only waits skips to the next event; Aggressive also jumps ahead in loops that count or poll the video position (faster, not exact). Safe: Normal, or Off when a game hangs or runs at a wrong speed |
+| CPU Float | Fast (default) / Exact | `--fp`: Fast is the A9's own floating point, not the GameCube's to the bit. Safe: Exact (slower), for wrong physics, geometry or cameras |
+| Code Checks | On Flush (default) / Full / None | `--smc`: when the JIT looks whether the game changed its code: when it flushes its icache, at every block, or never. Safe: Full (slower), for crashes after a load |
+| JIT Regions | On (default) / Off | `--jit-regions`: hot loops compiled as a whole. Safe: Off |
+| Disc Speed | Fast (default) / Real | `--disc-speed 16` / `1`: the drive 16 times as fast as the real one. Safe: Real, when loading or streamed sound and video go wrong |
 | GX Thread | Threaded / Inline | `--gx-inline` for the latter |
+| GX Sync | Relaxed (default) / Strict | `--gx-sync` (Threaded only): Relaxed doesn't wait for the GX thread at interrupt checks, two runs of a game can differ. Safe: Strict (deterministic, slower), for hangs or flicker |
 | Controllers | Auto (up to the highest mapped port) / 1-4 | `--pads N` |
 | Pad Mapping Source (games) | Use Global / Per Game | which `[inputN]` sections go to `--pad-map` |
 | Overclock | off / 1 GHz | DreamSTer's cpufreq boost, restored after |
@@ -56,10 +63,12 @@ left), except over ssh.
    the clipper bitstream, or the core does not answer), then
 
        nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc [--stats-band]
-         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline] [--cpu jit|irint]
-         [--clipper-mem mirror] --disc <image>
+         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline]
+         [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off]
+         --disc-speed 16|1 [--gx-sync relaxed|strict] [--clipper-mem mirror] --speed-log 5 --disc <image>
 
-   (`--pad-map` only when a device is mapped) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
+   (`--pad-map` only when a device is mapped; `--smc` and `--jit-regions` with the JIT, `--gx-sync` with the GX thread;
+   `--speed-log 5`: a speed line every 5 s, in the log and Last Run) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
    it and it is not loaded (a `mem_wc` of another build, mister-utils', another core's or an older nullGC's, is
    `rmmod`ed first, a failure said: nullGC's keeps `/dev/mem_wc` as it was; `/dev/mem_wb` gets the window's range). Every child runs in its own session (stdin /dev/null): a dropped ssh reaches the

@@ -66,6 +66,13 @@ jblock* jit_compile(const jit_target& t, u32 pc, u32 rfl, char* err, u32 errcap)
 //the target cpu_jit uses : kJitA32 on A32 hosts , else kJitX64 (also where no translated code runs : the code
 //generator's tests lower w/ it)
 const jit_target& jit_host();
+//tier 2 : regions of several guest blocks w/ loops , for the pcs the timeouts find hot (cpu_jit.cpp) . 0 : the host has
+//none (x64)
+extern const jit_target kJitA32Rgn;
+extern const jit_profile kJitA32RgnProf;
+const jit_target* jit_host_rgn();
+//--jit-regions on|off
+extern bool jit_regions;
 
 //---- time (sec. 17) , for the emitters (irint does the same , irint.cpp) ----
 //every guest block is charged at its head (h_gblk) ; a node of insn k (ofs in its block) sees :

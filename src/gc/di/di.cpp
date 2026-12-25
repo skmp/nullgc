@@ -252,6 +252,8 @@ static void di_start()
 		di.op = op;
 		cyc = di_media_op(op) ? di_op_cycles(op, di_rd_ofs(), op == DI_OP_SEEK ? 0 : di_rd_len()) : di_op_cycles(op, 0, 0);
 	}
+	if (gc_cfg.disc_speed > 1)
+		cyc = cyc / gc_cfg.disc_speed + 1;
 	di.ev = sched_in(cyc, di_done, 0);
 }
 

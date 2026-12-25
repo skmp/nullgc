@@ -475,7 +475,7 @@ static void rebuild(lctx& L)
 	ssa_st& s = st(L);
 	nfn& f = L.f;
 	nb_end(f);
-	bool pre = s.nent != 0;
+	bool pre = s.nent != 0 || L.p.pins;
 	u16 k = 0;
 	static u16 map[NIR_MAXB];
 	for (u32 b = 0; b < NIR_MAXB; b++)
@@ -618,4 +618,19 @@ void ssa_end(lctx& L)
 	}
 	rebuild(L);
 	L.ssa_props |= P_SSA;
+}
+
+//---- fp ----
+void ssa_flush_slot(lctx& L, u32 sl)
+{
+	if (L.p.slotmode || sl >= NS)
+		return;
+	ssa_st& s = st(L);
+	catch_up(L);
+	u32 b = nb_cur(L.f);
+	u64 m = 1ull << (sl & 63);
+	if (!(s.stale[b][sl >> 6] & m))
+		return;
+	s.stale[b][sl >> 6] &= ~m;
+	nb_add(L.f, OP_st_slot, (u8)sty(sl), mk_slot(sl), res(s, cur(s, b)[sl]), 0, 0, L.gi);
 }

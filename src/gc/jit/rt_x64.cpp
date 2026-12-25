@@ -233,7 +233,7 @@ void rt_host_entry(rt_bld& b)
 	while (b.cb.len & 15)
 		x_int3(b.cb);
 	b.pre = b.cb.len;
-	for (u32 i = b.wd0; i < rt.nwd; i++)
+	for (u32 i = b.wd0; i < rt.nwd && jit_smc == SMC_FULL; i++)
 	{
 		x_alu_mi(b.cb, XA_CMP, 32, xm_b(X64_BASE, -(s32)(u32)(rt.wd[i] >> 32)), (s32)(u32)rt.wd[i]);
 		x_jcc(b.cb, XC_NE, stale);

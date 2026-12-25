@@ -1,11 +1,13 @@
 #include "gmem.h"
 #include "gc/gc_context.h"
+#include <errno.h>
 
 u8* mem_base;
 
 static u8* gmem_block;
 static size_t gmem_block_size;
-static bool gmem_window;
+//its size , 0 : none
+static u32 gmem_window;
 
 //context pages , GC_CTX_SIZE rounded to host pages
 static size_t ctx_span()
@@ -14,37 +16,77 @@ static size_t ctx_span()
 	return (GC_CTX_SIZE + ps - 1) & ~(ps - 1);
 }
 
-//le : [window/ram ... ram_top) [context) , base=ram_top-4
+#if NGC_FASTMEM_WINDOW
+//the biggest window that's free , PROT_NONE . on 32 bit hosts first thing in the process (a constructor before the c++
+//ones , main , the heap's and the threads' maps : 2 gb in one piece is most of the address space) , gmem_init takes it
+struct gmem_rsv
+{
+	u8* p;
+	u32 win;
+	//GMEM_WINDOW_SIZE's errno , 0 : it was free
+	int err;
+};
+static gmem_rsv rsv;
+
+static gmem_rsv window_reserve()
+{
+	gmem_rsv v = {};
+	for (u32 win = GMEM_WINDOW_SIZE; win >= GMEM_WINDOW_MIN && !v.p; win >>= 1)
+	{
+		v.p = (u8*)plat_vmem_reserve(GMEM_GUARD + (size_t)win + ctx_span());
+		v.win = v.p ? win : 0;
+		if (!v.p && !v.err)
+			v.err = errno ? errno : ENOMEM;
+	}
+	return v;
+}
+
+#if defined(__arm__) && !defined(__aarch64__)
+__attribute__((constructor(101))) static void window_first()
+{
+	rsv = window_reserve();
+}
+#endif
+#endif
+
+//le : [guard][window/ram ... ram_top) [context) , base=ram_top-4
 //be : [context) [base=ram ... window)
 bool gmem_init()
 {
 	size_t ctx = ctx_span();
-	gmem_window = false;
+	gmem_window = 0;
 
 #if NGC_FASTMEM_WINDOW
-	//whole 512mb physical space , only ram + context are committed , the rest stays PROT_NONE
-	gmem_block_size = GMEM_WINDOW_SIZE + ctx;
-	gmem_block = (u8*)plat_vmem_reserve(gmem_block_size);
-	if (gmem_block)
+	//whole physical space (GMEM_WINDOW_SIZE , down to GMEM_WINDOW_MIN) + a guard below it , only ram + context are
+	//committed , the rest stays PROT_NONE
+	bool first = rsv.p != 0;
+	gmem_rsv v = first ? rsv : window_reserve();
+	rsv = {};
+	if (v.err)
+		printf("gmem : fastmem : can't reserve %u MB (%s)\n", GMEM_WINDOW_SIZE >> 20, strerror(v.err));
+	if (v.p)
 	{
+		gmem_block = v.p;
+		gmem_block_size = GMEM_GUARD + (size_t)v.win + ctx;
 #if HOST_BIG_ENDIAN
 		u8* commit = gmem_block;
 		mem_base = gmem_block + ctx;
 #else
-		u8* ram_top = gmem_block + GMEM_WINDOW_SIZE;
+		u8* ram_top = gmem_block + GMEM_GUARD + v.win;
 		u8* commit = ram_top - RAM_SIZE;
 		mem_base = ram_top - 4;
 #endif
 		if (plat_vmem_commit(commit, RAM_SIZE + ctx))
 		{
-			gmem_window = true;
+			gmem_window = v.win;
+			printf("gmem : fastmem : %u MB reserved at %p%s%s\n", v.win >> 20, gmem_block, first ? " , at startup" : "",
+			       v.win < GMEM_WINDOW_SIZE ? " (the smaller window : no fastmem w/ --clipper-mem window)" : "");
 			return true;
 		}
-		EMUWARN("gmem: commit failed , no fastmem window");
+		printf("gmem : fastmem : can't commit ram in the %u MB window (%s)\n", v.win >> 20, strerror(errno));
 		plat_vmem_release(gmem_block, gmem_block_size);
 	}
-	else
-		EMUWARN("gmem: can't reserve the fastmem window");
+	printf("gmem : fastmem : no window , every access checked\n");
 #endif
 
 	//just ram + context , same base arithmetic
@@ -70,13 +112,23 @@ void gmem_term()
 			plat_page_free(gmem_block, gmem_block_size);
 	}
 	gmem_block = 0;
-	gmem_window = false;
+	gmem_window = 0;
 	mem_base = 0;
 }
 
 bool gmem_has_window()
 {
+	return gmem_window != 0;
+}
+
+u32 gmem_window_size()
+{
 	return gmem_window;
+}
+
+u32 gmem_ea_mask()
+{
+	return gmem_window >= 0x80000000u ? 0x80000000u : 0xC0000000u;
 }
 
 //code pages (cpu thread writes , any thread reads) , dirty code pages (any thread sets , cpu thread drains)
@@ -113,6 +165,14 @@ void gmem_code_mark(u32 pa, u32 len)
 	for (u32 p = pa >> GMEM_PAGE_SHIFT; p <= last >> GMEM_PAGE_SHIFT; p++)
 		__atomic_fetch_or(&gmem_code[p >> 5], 1u << (p & 31), __ATOMIC_RELAXED);
 	__atomic_store_n(&gmem_code_any, 1, __ATOMIC_RELAXED);
+}
+
+bool gmem_code_in(u32 pa, u32 len)
+{
+	for (u32 p = pa >> GMEM_PAGE_SHIFT; p <= (pa + len - 1) >> GMEM_PAGE_SHIFT; p++)
+		if (__atomic_load_n(&gmem_code[p >> 5], __ATOMIC_RELAXED) & (1u << (p & 31)))
+			return true;
+	return false;
 }
 
 void gmem_code_clear()
@@ -163,6 +223,11 @@ void gmem_views(u8* uc_lo)
 	gmem_uc = uc_lo ? uc_lo - gmem_ram_lo() : 0;
 	cm_fast = gmem_uc ? 0x11 : 0x51;
 	__atomic_store_n(&gmem_fast, gmem_cm_n ? 0 : cm_fast, __ATOMIC_RELAXED);
+}
+
+bool gmem_two_views()
+{
+	return cm_fast != 0x51;
 }
 
 void gmem_uc_barrier()

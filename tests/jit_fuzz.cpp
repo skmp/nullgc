@@ -10,6 +10,7 @@
 #include "gc/gekko/mtag.h"
 #include "gc/jit/region.h"
 #include "gc/jit/irint.h"
+#include "gc/jit/jit_hint.h"
 #include "gc/jit/jit.h"
 #include "gc/jit/rt.h"
 #include <cfenv>
@@ -167,6 +168,7 @@ static u64 fval(const u8* p, u32 size)
 	return v;
 }
 
+static bool no_fpscr;//fz_cfg.nofpscr
 //prints the differences , returns their count
 static u32 diff(const snap& a, const snap& b, bool print)
 {
@@ -174,6 +176,8 @@ static u32 diff(const snap& a, const snap& b, bool print)
 	for (u32 i = 0; i < sizeof(cfields) / sizeof(cfields[0]); i++)
 	{
 		const cfield& f = cfields[i];
+		if (no_fpscr && (f.ofs == offsetof(gc_context, fpscr) || f.ofs == offsetof(gc_context, fpden)))
+			continue;
 		for (u32 k = 0; k < f.n; k++)
 		{
 			u32 o = f.ofs + k * f.size;
@@ -249,6 +253,8 @@ static bool run_jit(u32 n, char* err, u32 errcap)
 	t.prof = &p;
 	gc_context* x = gc_ctx();
 	rt_inval(x->pc & 0x1FFFFFFF, n * 4);
+	//all cases share FZ_PC : w/o this the fp rows are off after FPX_MAXFAIL fallbacks
+	hint_clear();
 	if (!jit_compile(t, x->pc, 0, err, errcap))
 		return false;
 	u32 ek = 0;
@@ -429,6 +435,7 @@ static void put_words(const u32* w, u32 n)
 
 u32 fz_op(u32 gop, const fz_cfg& c)
 {
+	no_fpscr = c.nofpscr;
 	rs = c.seed * 2654435761u + gop * 40503u + 1;
 	fz_run r = { 0, 0 };
 	jit_dbg o = jit_debug;
@@ -487,6 +494,7 @@ static u32 seq_word(u32 gop, u32 pool)
 
 u32 fz_seq(const u32* ops, u32 nops, u32 len, const fz_cfg& c)
 {
+	no_fpscr = c.nofpscr;
 	rs = c.seed * 2654435761u + len * 97u + 7;
 	fz_run r = { 0, 0 };
 	jit_dbg o = jit_debug;
@@ -529,6 +537,7 @@ u32 fz_seq(const u32* ops, u32 nops, u32 len, const fz_cfg& c)
 
 u32 fz_fixed(const u32* w, u32 n, void (*set)(u32 it), const fz_cfg& c)
 {
+	no_fpscr = c.nofpscr;
 	rs = c.seed * 2654435761u + n * 131u + 3;
 	fz_run r = { 0, 0 };
 	jit_dbg o = jit_debug;
@@ -543,4 +552,22 @@ u32 fz_fixed(const u32* w, u32 n, void (*set)(u32 it), const fz_cfg& c)
 	}
 	jit_debug = o;
 	return r.bad;
+}
+
+bool fz_exec(const u32* w, u32 n, bool jit)
+{
+	jit_dbg o = jit_debug;
+	jit_debug.validate = true;
+	put_words(w, n);
+	gc_context* x = gc_ctx();
+	x->pc = FZ_PC;
+	x->npc = FZ_PC + 4;
+	x->snext = x->scyc + 1000000;
+	mtag_update();
+	char err[256] = "";
+	bool ok = jit ? run_jit(n, err, sizeof(err)) : run_irint(kIrint, n, err, sizeof(err));
+	if (!ok)
+		printf("  fz_exec : %s\n", err);
+	jit_debug = o;
+	return ok;
 }

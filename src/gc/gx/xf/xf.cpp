@@ -4,17 +4,26 @@
 //math : the hw's two truncating float units , as measured on a wii (docs/hw/GX_RASTER.md) : 24 bits for positions ,
 //projection , viewport , clipper and texgens (xf_fp.h) , 12 bits for normals and lighting (xf_lu.h) . same bits on every
 //host
+#ifndef XF_FAST_TU
+#define XF_FAST_TU 0//xf_fast.cpp includes this file w/ 1
+#endif
 #include "xf.h"
 #include "xf_int.h"
 #include "xf_fp.h"
 #include "xf_lu.h"
+#include "gc/gx/backend.h"
+#include "gc/gx/prof/prf.h"
 #include "gc/gx/gx_cp.h"
 #include <stdlib.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #define XF_MAX_VTX 65536
 
 xf_state xf_st;
 static xf_vert* xbuf;
+static u32 xn;//vertices of the draw in it
 
 //channel ctrl (XF_COLOR_CTRL0/XF_ALPHA_CTRL0 + chan)
 #define CC_MATSRC 0x1//material from the vertex color (else the material reg)
@@ -62,7 +71,14 @@ static struct
 	bool dual;
 	bool lit, emb;//a channel w/ lighting , an emboss texgen
 	xf_light lt[8];
+	u32 post_id;//bit i : texgen i's post matrix is the identity , not normalized
+	bool v4, a4;//the 4 vertex code does the positions , the attributes (xf_neon.h)
+	u32 vclr;//bit c : channel c uses the vertex's color
+	u32 q1;//bit i : q of texgen i is 1 everywhere
+	u32 vcd_hi;
 } d;
+//written since they were decoded (xf_changed) : the light words , anything else decode() reads
+static bool lt_new, xf_new;
 
 static INLINE f32 xmem(u32 a)
 {
@@ -81,6 +97,9 @@ static void rgba(u32 v, u8* o)
 //dual tex post (w/ a q row of 1) don't matter . emboss doesn't
 static u32 tc_rcp1()
 {
+	//rcp(1) is 1 there
+	if (XF_FAST_TU)
+		return 0;
 	u32 tg = d.tg[0];
 	bool plain = gx_xf_reg(XF_NUM_TEXGENS) == 1 && TG_TYPE(tg) == 0 && !(tg & TG_STQ) && !(gx_xf_reg(XF_INVTXSPEC) & 15) && gx_xf_reg(XF_NUM_COLORS) == 0;
 	u32 m = 0, nt = xf_st.ntex, k = 0;
@@ -94,7 +113,22 @@ static u32 tc_rcp1()
 
 static void decode()
 {
+	u32 gm = gx_bp.bp[BP_GENMODE];
+	xf_st.cull = (gm >> 14) & 3;
+	xf_st.line_pt = gx_bp.bp[BP_LINE_PT];
+	//texcoord offsets for lines/points , per coord in the s scale reg (bit 18 lines , 19 points)
+	xf_st.tc_ofs = 0;
+	for (u32 i = 0; i < 8; i++)
+	{
+		u32 s = gx_bp.bp[BP_TC_SCALE + i * 2];
+		xf_st.tc_ofs |= ((s >> 18) & 1) << i | ((s >> 19) & 1) << (8 + i);
+	}
+	//the rest is the xf's and the vcd
+	if (!xf_new && !lt_new && d.vcd_lo == gx_cpr.vcd[0] && d.vcd_hi == gx_cpr.vcd[1])
+		return;
+	xf_new = false;
 	d.vcd_lo = gx_cpr.vcd[0];
+	d.vcd_hi = gx_cpr.vcd[1];
 	d.vin = (u32)(VCD_CLR0(d.vcd_lo) != 0) | (u32)(VCD_NRM(d.vcd_lo) != 0) << 1;
 	for (u32 i = 0; i < 8; i++)
 		d.vin |= (u32)(VCD_TEX(gx_cpr.vcd[1], i) != 0) << (8 + i);
@@ -113,12 +147,15 @@ static void decode()
 	if (xf_st.ntex > 8)
 		xf_st.ntex = 8;
 	d.lit = d.emb = false;
+	d.vclr = 0;
 	for (u32 c = 0; c < 2; c++)
 	{
 		d.cctl[c][0] = gx_xf_reg(XF_COLOR_CTRL0 + c);
 		d.cctl[c][1] = gx_xf_reg(XF_ALPHA_CTRL0 + c);
 		rgba(gx_xf_reg(XF_AMBIENT0 + c), d.amb[c]);
 		rgba(gx_xf_reg(XF_MATERIAL0 + c), d.mat[c]);
+		if (c < xf_st.ncol && (d.cctl[c][0] | d.cctl[c][1]) & (CC_MATSRC | CC_AMBSRC))
+			d.vclr |= 1u << c;
 		d.lit = d.lit || (c < xf_st.ncol && (d.cctl[c][0] | d.cctl[c][1]) & CC_LIGHT);
 	}
 	d.dual = gx_xf_reg(XF_DUALTEX) & 1;
@@ -127,6 +164,9 @@ static void decode()
 		d.tg[i] = gx_xf_reg(XF_TEXGEN + i);
 		d.post[i] = gx_xf_reg(XF_POST + i);
 		d.emb = d.emb || (i < xf_st.ntex && TG_TYPE(d.tg[i]) == 1);
+	}
+	for (u32 i = 0; i < 8 && lt_new; i++)
+	{
 		xf_light* l = &d.lt[i];
 		u32 b = XF_LIGHTS + i * 16;
 		for (u32 k = 0; k < 4; k++)
@@ -139,6 +179,7 @@ static void decode()
 			l->dir[k] = xl_cut(xmem(b + 13 + k));
 		}
 	}
+	lt_new = false;
 	//color 0 : a channel or a texgen source ; the normal : lighting or a texgen source ; texcoords : texgen sources
 	u32 use = (xf_st.ncol ? 1 : 0) | (d.lit ? 2 : 0);
 	for (u32 i = 0; i < xf_st.ntex; i++)
@@ -152,17 +193,23 @@ static void decode()
 			use |= 1u << (r + 3);
 	}
 	d.fill = use & ~d.vin;
-	xf_st.tq = tc_rcp1();
-	u32 gm = gx_bp.bp[BP_GENMODE];
-	xf_st.cull = (gm >> 14) & 3;
-	xf_st.line_pt = gx_bp.bp[BP_LINE_PT];
-	//texcoord offsets for lines/points , per coord in the s scale reg (bit 18 lines , 19 points)
-	xf_st.tc_ofs = 0;
-	for (u32 i = 0; i < 8; i++)
+#ifdef __ARM_NEON
+	if (XF_FAST_TU)
 	{
-		u32 s = gx_bp.bp[BP_TC_SCALE + i * 2];
-		xf_st.tc_ofs |= ((s >> 18) & 1) << i | ((s >> 19) & 1) << (8 + i);
+		d.v4 = !VCD_PNMTXIDX(d.vcd_lo);
+		d.a4 = d.v4 && !d.emb && !(d.vcd_lo & 0x1FF);
+		d.post_id = d.q1 = 0;
+		for (u32 i = 0; i < xf_st.ntex; i++)
+		{
+			static const f32 id[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+			d.a4 = d.a4 && TG_ROW(d.tg[i]) <= 12 && TG_TYPE(d.tg[i]) <= 3;
+			d.post_id |= (u32)(d.dual && !(d.post[i] & PT_NORM) && !memcmp(&gx_xf.mem[XF_POST_MTX + PT_MTX(d.post[i]) * 4], id, sizeof(id))) << i;
+			u32 ty = TG_TYPE(d.tg[i]);
+			d.q1 |= (u32)(!d.emb && (ty == 2 || ty == 3 || (!(d.tg[i] & TG_STQ) && (!d.dual || (d.post_id >> i & 1))))) << i;
+		}
 	}
+#endif
+	xf_st.tq = tc_rcp1();
 }
 
 //row r of a 4 column matrix at xf word a , times (x y z 1) , the hw's order
@@ -247,7 +294,7 @@ static void light(u32 ctl, u32 ch, const u8* vc, xf_eye* e, u32 c0, u32 c1, u8* 
 		return;
 	}
 	s32 s[4];
-	for (u32 c = c0; c < c1; c++)
+	for (u32 c = 0; c < 4; c++)
 		s[c] = amb[c];
 	u32 key = CC_FMODE(ctl) | 16;
 	for (u32 m = CC_LMASK(ctl), i = 0; m; m >>= 1, i++)
@@ -259,6 +306,17 @@ static void light(u32 ctl, u32 ch, const u8* vc, xf_eye* e, u32 c0, u32 c1, u8* 
 			e->fk[i] = key;
 			e->f[i] = lfactor(ctl, &d.lt[i], e);
 		}
+#ifdef __ARM_NEON
+		if (XF_FAST_TU)
+		{
+			//the loop below on 4 lanes : a nan is 0 in vcvt , the cut to +-255 before or after it is the same
+			int32x4_t t = vcvtq_s32_f32(vmulq_n_f32(vld1q_f32(d.lt[i].c), e->f[i]));
+			t = vmaxq_s32(vminq_s32(t, vdupq_n_s32(255)), vdupq_n_s32(-255));
+			int32x4_t r = vaddq_s32(vld1q_s32(s), t);
+			vst1q_s32(s, vmaxq_s32(vminq_s32(r, vdupq_n_s32(255)), vdupq_n_s32(-256)));
+			continue;
+		}
+#endif
 		for (u32 c = c0; c < c1; c++)
 		{
 			f32 t = xl_mul(e->f[i], d.lt[i].c[c]);
@@ -305,10 +363,11 @@ static void norm3(f32* v)
 static void texgen(const gx_vtx* v, const xf_eye* e, const f32* bt, const f32* tt, const u8 clr[2][4], xf_vert* o)
 {
 	f32* oc = &o->a[XV_T];
-	f32 pre[8 * 3] = {};//before the post transforms
+	//before the post transforms , only the embosses read it . oc past ntex isn't read (svtx , cross)
+	f32 pre[8 * 3];
 	u32 nt = xf_st.ntex, emb[8], k = 0;
-	for (u32 i = 0; i < 8 * 3; i++)
-		oc[i] = 0;
+	if (d.emb)
+		memset(pre, 0, sizeof(pre));
 	for (u32 i = 0; i < nt; i++)
 	{
 		u32 tg = d.tg[i];
@@ -430,6 +489,45 @@ static const gx_vtx* stale(const gx_vtx* v, gx_vtx* t)
 	return t;
 }
 
+//stale() of n vertices that have all they need : only what's kept
+static void stale_n(const gx_vtx* v, u32 n)
+{
+	if (d.vin & 1)
+	{
+		for (u32 i = n > 16 ? n - 16 : 0; i < n; i++)
+			memcpy(sv.ring[(sv.wp + i) & 15], v[i].clr[0], 4);
+		sv.wp = (sv.wp + n) & 15;
+	}
+	if (d.vin & 2)
+		memcpy(sv.nrm, v[n - 1].nrm, 12);
+	for (u32 i = 0; i < 8; i++)
+		if (d.vin >> (8 + i) & 1)
+			memcpy(sv.tex[i], v[n - 1].tex[i], 8);
+}
+
+#if XF_FAST_TU && defined(__ARM_NEON)
+//what's missing into the vertices themselves (the cp's buffer , done w/ after the draw) . the same for all of a draw :
+//what it has it doesn't take from here
+static void stale_fill(gx_vtx* v, u32 n)
+{
+	u32 f = d.fill;
+	for (u32 i = 0; i < n; i++)
+	{
+		if (f & 1)
+			memcpy(v[i].clr[0], sv.ring[sv.wp], 4);
+		if (f & 2)
+			memcpy(v[i].nrm, sv.nrm, 12);
+		for (u32 t = f >> 8, k = 0; t; t >>= 1, k++)
+			if (t & 1)
+				memcpy(v[i].tex[k], sv.tex[k], 8);
+	}
+}
+
+#include "gc/gx/setup/setup_neon.h"
+#include "xf_neon.h"
+static bool dir_draw(u32 prim, const gx_vtx* v, u32 n);//xf_dir.h
+#endif
+
 static void xf_vertex(const gx_vtx* v, xf_vert* o)
 {
 	u32 pn = VCD_PNMTXIDX(d.vcd_lo) ? v->pnmtx & 63 : d.midx_a & 63;
@@ -453,12 +551,29 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 		c[3] = -pe[2];
 	}
 	c[2] = xf_add(xf_mul(pj[4], pe[2]), pj[5]);
+	o->src = v;
+	xf_codes(o);
+}
+
+void xf_attr(xf_vert* o)
+{
+#if XF_FAST_TU && defined(__ARM_NEON)
+	if (d.a4)
+	{
+		xf_attr4(o);
+		return;
+	}
+#endif
+	const gx_vtx* v = o->src;
+	o->src = 0;
+	u32 pn = VCD_PNMTXIDX(d.vcd_lo) ? v->pnmtx & 63 : d.midx_a & 63;
 	//normal (+ binormal/tangent) to eye space , normal matrix (pn & 31)
 	u32 nm = XF_NRM_MTX + (pn & 31) * 3;
 	f32 bt[3], tt[3];
 	xf_eye e;
-	for (u32 i = 0; i < 3; i++)
-		e.pos[i] = xl_cut(pe[i]);
+	if (d.lit || d.emb)
+		for (u32 i = 0; i < 3; i++)
+			e.pos[i] = xl_cut(row4(XF_POS_MTX + (pn + i) * 4, v->pos));
 	if (d.lit)
 	{
 		nrm_xf(nm, v->nrm, e.n);
@@ -487,47 +602,80 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 			oc[k] = xf_mul((f32)lc[ch][k], 1.0f / 255.0f) * 256;
 	}
 	texgen(v, &e, bt, tt, lc, o);
-	xf_codes(o);
 }
 
-bool xf_init()
+bool XFN(init)()
 {
 	xbuf = (xf_vert*)malloc(XF_MAX_VTX * sizeof(xf_vert));
 	return xbuf != 0;
 }
 
-void xf_reset()
+void XFN(reset)()
 {
 	memset(&d, 0, sizeof(d));
 	memset(&xf_st, 0, sizeof(xf_st));
 	memset(&sv, 0, sizeof(sv));
+	lt_new = xf_new = true;
 }
 
-void xf_fifo_reset()
+void XFN(fifo_reset)()
 {
 	sv.wp = 0;
 }
 
-void xf_term()
+void XFN(changed)(u32 addr, u32 n)
+{
+	addr &= 0xFFFF;
+	lt_new = lt_new || (addr < XF_LIGHTS + 0x80 && addr + n > XF_LIGHTS);
+	xf_new = xf_new || addr + n > XF_REG_BASE || (addr < XF_POST_MTX + 0x100 && addr + n > XF_POST_MTX);
+}
+
+void XFN(term)()
 {
 	free(xbuf);
 	xbuf = 0;
 }
 
-//the state is decoded at each draw , nothing cached
-void xf_changed(u32 addr, u32 n)
-{
-}
-
-void xf_draw(u32 prim, const gx_vtx* v, u32 n)
+void XFN(draw)(u32 prim, const gx_vtx* v, u32 n)
 {
 	if (n > XF_MAX_VTX)
 		n = XF_MAX_VTX;
 	if (!n)
 		return;
 	decode();
+	xn = n;
+#if XF_FAST_TU && defined(__ARM_NEON)
+	if (dir_draw(prim, v, n))
+		return;
+	if (d.v4)
+	{
+		stale_n(v, n);
+		if (d.fill)
+			stale_fill((gx_vtx*)v, n);
+		if (d.ortho)
+			xf_vertex4<true>(v, n, xbuf);
+		else
+			xf_vertex4<false>(v, n, xbuf);
+		xf_assemble(prim, xbuf, n);
+		return;
+	}
+#endif
 	gx_vtx t;
+	if (!d.fill)
+	{
+		stale_n(v, n);
+		for (u32 i = 0; i < n; i++)
+			xf_vertex(&v[i], &xbuf[i]);
+		xf_assemble(prim, xbuf, n);
+		return;
+	}
 	for (u32 i = 0; i < n; i++)
-		xf_vertex(stale(&v[i], &t), &xbuf[i]);
+	{
+		const gx_vtx* s = stale(&v[i], &t);
+		xf_vertex(s, &xbuf[i]);
+		//its attributes filled in t , gone at the next one
+		if (s == &t)
+			xf_attr(&xbuf[i]);
+	}
 	xf_assemble(prim, xbuf, n);
 }

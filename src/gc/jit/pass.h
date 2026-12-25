@@ -19,10 +19,17 @@ struct jit_profile
 	bool merges;//blocks w/ several preds
 	bool interp_only;//lift every insn through interp (the fallback baseline)
 	bool slotmode;//slot mode lift (PS3 V_LOWER shape) , no ssa values across insns
-	u8 acc;//fp accuracy level (later)
+	u8 acc;//fp accuracy level (design 10.5) : 0 fp / ps through interp , 2 level B (lift_fp , landing 1 : "B exact")
 	const jit_pass* const* pipe;
 	u8 npipe;
+	bool calls;//follow bl to small leaf functions , their blr back
+	bool pins;//registers across blocks (pins.h) : the lifter makes a preheader for their loads
 };
+
+//--fp fast|exact : fast (the default on 32 bit arm) : the fp code is the host's plain ops (ff_* , ops_fp.def) , results
+//may be a bit off , fpscr's result bits (fprf fi fr xx) stay as they were , no denormal marks . exact : the
+//interpreter's results to the bit (acc 2) . set before the core starts
+extern bool jit_fp_fast;
 
 //debug switches , from the environment (jit_debug_env) or set by tests
 //NGC_JIT_VALIDATE=1 : validate after every pass ; NGC_JIT_DUMP=form,lift,.. or all : print the region after those

@@ -1,4 +1,5 @@
 #include "vi.h"
+#include "gc/mem/gmem.h"
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
 #include "gc/sched.h"
@@ -60,6 +61,7 @@ static void vi_irq_update()
 //offset in the current frame (cycles)
 static u64 vi_pos()
 {
+	mem_io_timed++;
 	return (sched_now() - vi.anchor) % vi.frame_cyc;
 }
 

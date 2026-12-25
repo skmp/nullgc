@@ -419,6 +419,137 @@ static void t_stress()
 	CHECK_EQ(gx_xf.mem[0x100 + (last % 7) * 16], last);
 }
 
+//bursts w/ the consumer right behind them , strict and relaxed : dist never goes below 0 (the consumer took a line off
+//before the burst was on it) , that wrap looked like an overflow
+static void t_ovf_race()
+{
+	for (u32 m = 0; m < 2; m++)
+	{
+		gc_cfg.gx_relaxed = m != 0;
+		gxt_mode(false, BASE, 0x10000);
+		WriteMem32(0xCC000028, 0x10000 >> 16);//hi : the whole ring , no burst gets over it
+		WriteMem16(0xCC000004, CP_SR_OVF | CP_SR_UNF);
+		for (u32 k = 0; k < 40; k++)
+		{
+			for (u32 i = 0; i < 5000 * 8; i++)
+				gxt_u32(0);
+			CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, 0);
+		}
+	}
+	//hi 2 bursts , the consumer always about to be done : the pointers were at wptr before dist was down , the wait at hi
+	//was skipped then
+	for (u32 m = 0; m < 2; m++)
+	{
+		gc_cfg.gx_relaxed = m != 0;
+		gxt_mode(false, BASE, 0x10000);
+		WriteMem32(0xCC000028, 64 << 16);
+		WriteMem16(0xCC000004, CP_SR_OVF | CP_SR_UNF);
+		for (u32 k = 0; k < 40; k++)
+		{
+			for (u32 i = 0; i < 5000 * 8; i++)
+				gxt_u32(0);
+			CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, 0);
+		}
+	}
+	gc_cfg.gx_relaxed = false;
+}
+
+//relaxed sync : bursts published in batches (gpipe.h gp_arm / gp_settle) , random observers and pauses in between ,
+//all ring sizes from the smallest that blocks up . every byte arrives once and in order (the xf words) , the pi / cp view is
+//exact at every look , a consumer that slept is woken w/o a sync (nothing but the interrupt check's gx_poll_irq)
+static void t_relaxed(u32 seed)
+{
+	static const u32 sizes[] = { 256, 512, 1024, 4096, 0x10000 };
+	gc_cfg.gx_relaxed = true;
+	u32 r = seed * 7919 + 1;
+	for (u32 k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++)
+	{
+		u32 size = sizes[k], words = 0, cmds = 0, sum = 0;
+		gxt_mode(false, BASE, size);
+		//hi at half the ring on odd seeds (the wait at it) , else out of the way
+		u32 hi = seed & 1 ? size / 2 : size;
+		WriteMem32(0xCC000028, (hi & 0xFFFF) << 16 | hi >> 16);
+		for (u32 i = 0; i < 6000; i++)
+		{
+			r = r * 1664525 + 1013904223;
+			u32 w[16], n = 1 + ((r >> 8) & 15);
+			for (u32 j = 0; j < n; j++)
+				w[j] = sum + j;
+			gxt_xf(0x100, n, w);
+			sum += n;
+			words += n;
+			cmds++;
+			switch ((r >> 16) & 255)
+			{
+			case 0:
+				CHECK_EQ(gxt_cp_wptr(), BASE + (gxt_ofs() & ~31u) % size);
+				break;
+			case 1:
+				CHECK_EQ(ReadMem32(0xCC003014) & PI_FIFO_ADDR, BASE + (gxt_ofs() & ~31u) % size);
+				break;
+			case 2:
+				//caught up as far as whole commands go
+				gx_poll();
+				CHECK_EQ(gxt_cp_dist(), 0);
+				CHECK_EQ(gxt_cp_rptr(), gxt_cp_wptr());
+				break;
+			case 3:
+				gx_park();
+				gx_unpark();
+				break;
+			case 4:
+				gx_sync();
+				CHECK(gx_stats.xf_words + 24 >= words && gx_stats.xf_words <= words);
+				break;
+			case 5:
+			case 6:
+			case 7:
+				gx_poll_irq();
+				break;
+			case 8:
+				if (!((r >> 24) & 7))
+					plat_sleep_ms(1);//the consumer goes to sleep
+				break;
+			}
+		}
+		while (gc_ctx()->gp_fill)
+			gxt_u8(GXC_NOP);
+		gx_poll_irq();
+		//no sync : it gets there on its own
+		u32 t = 0;
+		while (__atomic_load_n(&gc_ctx()->gx.xrd, __ATOMIC_ACQUIRE) != BASE + gxt_ofs() % size && t < 5000)
+		{
+			plat_sleep_ms(1);
+			t++;
+		}
+		CHECK(t < 5000);
+		gx_sync();
+		CHECK_EQ(gx_stats.xf_words, words);
+		CHECK_EQ(gc_ctx()->gp_bursts, gxt_ofs() / 32);
+		CHECK_EQ(gxt_cp_dist(), 0);
+		CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, 0);
+		CHECK_EQ(gx_xf.mem[0x100], sum - (gx_stats.xf_words ? ((r >> 8) & 15) + 1 : 0));
+		(void)cmds;
+	}
+	gc_cfg.gx_relaxed = false;
+}
+
+//the pi fifo w/o a cp link (a display list in ram) , batched : the bytes , the wrap at end , the pointer
+static void t_relaxed_dl()
+{
+	gc_cfg.gx_relaxed = true;
+	gxt_mode(false, BASE, 1024);
+	gxt_cp_cr(1);
+	for (u32 i = 0; i < 1024 + 512; i += 4)
+		gxt_u32(i * 3 + 1);
+	CHECK_EQ(ReadMem32(0xCC003014) & PI_FIFO_ADDR, BASE + 512);
+	CHECK((ReadMem32(0xCC003014) & ~PI_FIFO_ADDR) != 0);
+	for (u32 i = 0; i < 1024; i += 4)
+		CHECK_EQ(g_r32(BASE + i), (i < 512 ? i + 1024 : i) * 3 + 1);
+	CHECK_EQ(gc_ctx()->gp_bursts, 48);
+	gc_cfg.gx_relaxed = false;
+}
+
 static void cp_w32(u32 off, u32 v)
 {
 	WriteMem32(0xCC000000 + off, (v & 0xFFFF) << 16 | v >> 16);
@@ -1082,9 +1213,11 @@ static int gx_fifo_tests()
 	fails = 0;
 	//the vectors are the wii's (29 bit fifo regs)
 	gc_cfg.wii_fifo = true;
-	for (u32 m = 0; m < 2; m++)
+	//inline , threaded , threaded relaxed (what a sync shows is the same)
+	for (u32 m = 0; m < 3; m++)
 	{
 		bool inl = m == 0;
+		gc_cfg.gx_relaxed = m == 2;
 		t_partial(inl);
 		t_wrap(inl);
 		t_breakpoint(inl);
@@ -1099,9 +1232,14 @@ static int gx_fifo_tests()
 		t_prims(inl);
 		t_wm_lag(inl);
 	}
+	gc_cfg.gx_relaxed = false;
+	for (u32 i = 0; i < 4; i++)
+		t_relaxed(i);
+	t_relaxed_dl();
 	t_draw_pending();
 	t_vtx_size();
 	t_stress();
+	t_ovf_race();
 	t_watermarks();
 	t_regs();
 	t_pi_fifo();

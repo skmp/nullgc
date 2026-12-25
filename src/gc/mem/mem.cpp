@@ -2,6 +2,7 @@
 #include "gpipe.h"
 #include "l2cache.h"
 #include "gc/mmio.h"
+#include "gc/gc_config.h"
 #include "gc/cp/cp.h"
 #include "gc/gx/gx.h"
 #include "gc/pe/pe.h"
@@ -13,6 +14,9 @@
 #include "gc/si/si.h"
 #include "gc/exi/exi.h"
 #include "gc/ai/ai.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 //write gather pipe , bursts go to the pi fifo , the cp (gc/gx) reads them when linked
 template<u32 sz>
@@ -26,39 +30,104 @@ void GX_FIFO_Write(u32 addr, u32 data)
 		gp_append<u32>(data);
 }
 
+//32 bytes , inline (gcc calls memcpy for them on arm)
+static INLINE void burst_copy(void* d, const void* s)
+{
+#ifdef __ARM_NEON
+	uint8x16_t a = vld1q_u8((const u8*)s), b = vld1q_u8((const u8*)s + 16);
+	vst1q_u8((u8*)d, a);
+	vst1q_u8((u8*)d + 16, b);
+#else
+	memcpy(d, s, GP_BURST);
+#endif
+}
+
+void gp_settle()
+{
+	gc_context* c = gc_ctx();
+	u32 n = c->gp_armed - c->gp_credit;
+	c->gp_armed = c->gp_credit = 0;
+	if (!n)
+		return;
+	pi_state* p = &c->pi;
+	u32 w = p->fifo_wptr & PI_FIFO_ADDR;
+	//(armed : no burst at end , none past ram)
+	p->fifo_wptr += n * GP_BURST;
+	c->gp_bursts += n;
+	gmem_dirty(w, n * GP_BURST);
+	gx_fifo_written_n(n);
+}
+
+//the credit for the next bursts , after the last ones are published
+static void gp_arm()
+{
+	gc_context* c = gc_ctx();
+	gp_settle();
+	if (!gc_cfg.gx_relaxed)
+		return;
+	const pi_state* p = &c->pi;
+	u32 w = p->fifo_wptr & PI_FIFO_ADDR, n = GP_BATCH;
+	//the burst at end wraps , a wptr past it goes on
+	if (w <= p->fifo_end && (p->fifo_end - w) / GP_BURST < n)
+		n = (p->fifo_end - w) / GP_BURST;
+	u32 room = w < RAM_SIZE ? (RAM_SIZE - w) / GP_BURST : 0;
+	if (room < n)
+		n = room;
+	if (n)
+		n = gx_fifo_credit(n);
+	c->gp_armed = c->gp_credit = n;
+	c->gp_wptr = w;
+}
+
+//one burst , seen by the pi and the cp at once
+static void burst_1(gc_context* c)
+{
+	pi_state* p = &c->pi;
+	u32 wptr = p->fifo_wptr & PI_FIFO_ADDR;
+
+	//room in the cp ring first (back pressure) , then the bytes , then the cp sees them
+	gx_fifo_reserve();
+	//buffer bytes [0,32) -> ram [wptr,wptr+32) , same layout , one copy
+	if (wptr <= RAM_SIZE - GP_BURST)
+	{
+		burst_copy(gptr(wptr, GP_BURST), gp_ptr(c, 0, GP_BURST));
+		//not a cpu store to that address , code invalidation has to hear about it
+		gmem_dirty(wptr, GP_BURST);
+	}
+	else
+		EMUWARN("gather pipe burst to 0x%08X , not ram", wptr);
+
+	//end is the last burst slot (inclusive , as on hw) , wrapping sets the wrap flag . only the burst at end
+	//wraps , a wptr past it goes on (measured , PI_FIFO_ADDR wide)
+	if (wptr == p->fifo_end)
+		p->fifo_wptr = p->fifo_base | PI_FIFO_WRAP;
+	else
+		p->fifo_wptr = (p->fifo_wptr & PI_FIFO_WRAP) | ((wptr + GP_BURST) & PI_FIFO_ADDR);
+	gx_fifo_written();
+	c->gp_bursts++;
+}
+
 void gp_burst()
 {
 	gc_context* c = gc_ctx();
-	pi_state* p = &c->pi;
 	while (c->gp_fill >= GP_BURST)
 	{
-		u32 wptr = p->fifo_wptr & PI_FIFO_ADDR;
-
-		//room in the cp ring first (back pressure) , then the bytes , then the cp sees them
-		gx_fifo_reserve();
-		//buffer bytes [0,32) -> ram [wptr,wptr+32) , same layout , one copy
-		if (wptr <= RAM_SIZE - GP_BURST)
+		if (!c->gp_credit)
+			gp_arm();
+		if (c->gp_credit)
 		{
-			memcpy(gptr(wptr, GP_BURST), gp_ptr(c, 0, GP_BURST), GP_BURST);
-			//not a cpu store to that address , code invalidation has to hear about it
-			gmem_dirty(wptr, GP_BURST);
+			burst_copy(gptr(c->gp_wptr, GP_BURST), gp_ptr(c, 0, GP_BURST));
+			c->gp_wptr += GP_BURST;
+			c->gp_credit--;
 		}
 		else
-			EMUWARN("gather pipe burst to 0x%08X , not ram", wptr);
-
-		//end is the last burst slot (inclusive , as on hw) , wrapping sets the wrap flag . only the burst at end
-		//wraps , a wptr past it goes on (measured , PI_FIFO_ADDR wide)
-		if (wptr == p->fifo_end)
-			p->fifo_wptr = p->fifo_base | PI_FIFO_WRAP;
-		else
-			p->fifo_wptr = (p->fifo_wptr & PI_FIFO_WRAP) | ((wptr + GP_BURST) & PI_FIFO_ADDR);
-		gx_fifo_written();
+			burst_1(c);
 
 		//move the bytes that crossed down
 		u32 left = c->gp_fill - GP_BURST;
-		memmove(gp_ptr(c, 0, left), gp_ptr(c, GP_BURST, left), left);
+		if (left)
+			memmove(gp_ptr(c, 0, left), gp_ptr(c, GP_BURST, left), left);
 		c->gp_fill = left;
-		c->gp_bursts++;
 	}
 }
 
@@ -67,6 +136,7 @@ void gp_reset()
 	gc_context* c = gc_ctx();
 	c->gp_fill = 0;
 	c->gp_bursts = 0;
+	c->gp_credit = c->gp_armed = 0;
 	memset(c->gp_buf, 0, sizeof(c->gp_buf));
 }
 
@@ -250,6 +320,8 @@ static void slow_wbytes(u32 ea, u64 v, u32 n)
 }
 #define slow_straddle(ea) (mem_ram_pa(ea,1)!=0xFFFFFFFF)
 
+u32 mem_io_timed;
+
 //ram w/ two views (gmem.h) : the queued maintenance first (the guest's order) , 0xC the write combining view , a
 //barrier after its stores (the cached view's next access , the core's reads see them)
 static INLINE bool uc_seg(u32 ea)
@@ -269,6 +341,8 @@ static void uc_w(u32 pa, T v)
 {
 	memcpy(gptr_uc(pa, sizeof(T)), &v, sizeof(T));
 	gmem_uc_barrier();
+	//code written here needs no dcbst , the lazy icfi (rt_icfi) hears of it this way
+	gmem_dirty(pa, sizeof(T));
 }
 
 u8 mem_slow_r8(u32 ea)

@@ -27,6 +27,8 @@ struct gx_xf_regs
 extern gx_cp_regs gx_cpr;
 extern gx_xf_regs gx_xf;
 extern gx_snap gx_bp;
+//bp regs whose value changed since the clipper encoder looked , a bit each (gx/clipper/crl_enc.cpp clears them)
+extern u32 gx_bp_chg[8];
 
 static INLINE f32 gx_xf_f32(u32 addr)
 {
@@ -45,7 +47,7 @@ u32 gx_vtx_size(u32 vat);
 
 //triangle sink for the xf : a slot in the current batch , flushed to the backend when full or
 //before any bp write that changes state (the batch was set up w/ the old one)
-gx_tri* gx_tri_new();
+gx_tri* gx_tri_new(u32 ntex);//texcoords 0 .. ntex - 1 are the caller's to fill , the rest are 0 already
 void gx_tri_flush();
 
 //guest ram reads for the modules (arrays , textures , tluts , dls) , pa physical , out of ram reads 0 (warn once)

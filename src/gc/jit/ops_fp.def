@@ -1,2 +1,110 @@
-//fp / ps M ops (reserved , later phases) : fadd fsub fmul fdiv fmadd rnd_s fneg fabs fnabs fsel fctiw fctiwz lfs_cvt
-//stfs_cvt fres frsqrte quant_ld quant_st fpscr_* (design sec. 5) . until then fp/ps insns run through interp
+//fp / ps M ops , owned by the lift_fp module (lift_fp.cpp , ops_fp.cpp has the evals) . see nir_ops.inc , design
+//sec. 5 , 10.5 (level B , landing 1 : "B exact" , the interpreter's host fast paths and nothing else) . f64 values
+//are the lanes' bits . st (i32) : a lane's status , bit 31 FAIL (the interpreter has to do the insn) | the FPSCR bits
+//FI FR XX at their places ; the lanes' st are or'ed and given to one commit node per insn
+//lane ops (pure) : one lane of a single op , the interpreter's fp_lane (cpu_ops_fp.h) w/ rn = 0 . FAIL when an operand
+//isn't a single (FPU_S_LOW bits) or fp_lane gives up . mul a c , div a b , madd / msub a c b (a * c +- b)
+OP(fl_add,   L_M, "f64 f64 > f64 i32",     OF_PURE,                                              ev_fl_add)
+OP(fl_sub,   L_M, "f64 f64 > f64 i32",     OF_PURE,                                              ev_fl_sub)
+OP(fl_mul,   L_M, "f64 f64 > f64 i32",     OF_PURE,                                              ev_fl_mul)
+OP(fl_div,   L_M, "f64 f64 > f64 i32",     OF_PURE,                                              ev_fl_div)
+OP(fl_madd,  L_M, "f64 f64 f64 > f64 i32", OF_PURE,                                              ev_fl_madd)
+OP(fl_msub,  L_M, "f64 f64 f64 > f64 i32", OF_PURE,                                              ev_fl_msub)
+//frsp : any double , rounded to single
+OP(fl_rsp,   L_M, "f64 > f64 i32",         OF_PURE,                                              ev_fl_rsp)
+//double ops (fp_arith_dadd's , fast2sum ; mul : dekker's product ; madd / msub only w/ an exact product) , FAIL on a
+//result that isn't a normal double above the single range or zero (nan , inf , tiny : the marks)
+OP(fl_dadd,  L_M, "f64 f64 > f64 i32",     OF_PURE,                                              ev_fl_dadd)
+OP(fl_dsub,  L_M, "f64 f64 > f64 i32",     OF_PURE,                                              ev_fl_dsub)
+OP(fl_dmul,  L_M, "f64 f64 > f64 i32",     OF_PURE,                                              ev_fl_dmul)
+OP(fl_dmadd, L_M, "f64 f64 f64 > f64 i32", OF_PURE,                                              ev_fl_dmadd)
+OP(fl_dmsub, L_M, "f64 f64 f64 > f64 i32", OF_PURE,                                              ev_fl_dmsub)
+//moves : plain (fpu_plain : ps moves / merges) , den (not fpu_isden : fmr fneg fabs fnabs) , else FAIL
+OP(fl_plain, L_M, "f64 > i32",             OF_PURE,                                              ev_fl_plain)
+OP(fl_den,   L_M, "f64 > i32",             OF_PURE,                                              ev_fl_den)
+//compare -> cr4 , FAIL if unordered ; aux 1 : a ps compare , also FAIL when a lane's class bit is set ((a | b) & 1)
+OP(fl_cmp,   L_M, "f64 f64 > cr4 i32",     OF_PURE,                                              ev_fl_cmp)
+//fctiw (aux 0 , rn) / fctiwz (aux 1) : 0xFFF80000 (| 1 : a zero from a negative) : the s32 , FAIL on nan / out of range
+OP(fl_ctiw,  L_M, "f64 > f64 i32",         OF_PURE,                                              ev_fl_ctiw)
+//sign bit ops , fcut : the low 29 bits cleared (frsp's ps1)
+OP(fneg_b,   L_M, "f64 > f64",             OF_PURE,                                              ev_fneg_b)
+OP(fabs_b,   L_M, "f64 > f64",             OF_PURE,                                              ev_fabs_b)
+OP(fnabs_b,  L_M, "f64 > f64",             OF_PURE,                                              ev_fnabs_b)
+OP(fcut,     L_M, "f64 > f64",             OF_PURE,                                              ev_fcut)
+//the high / low word of the bits (stfd)
+OP(f64hi,    L_M, "f64 > i32",             OF_PURE,                                              ev_f64hi)
+OP(f64lo,    L_M, "f64 > i32",             OF_PURE,                                              ev_f64lo)
+//commits , one per insn , aux = the insn word . st w/ FAIL : the insn by the interpreter (its operands are in the
+//context : the lifter flushed the lanes it reads) , the results are frD's lanes (fpxc : cr[crfD]) ; else the fpscr
+//update and the values as they are . fpx2 / fpx1 : fi fr xx fx + fprf of v0 , fpx2r : fprf of v1 (ps_sum1) , fpx2s :
+//one value for both lanes (scalar singles) , fpx2n / fpx1n : no fpscr (moves) , fpx1i : fi fr xx fx , fprf kept
+//(fctiw) , fpxc : fpcc <- cc
+OP(fpx2,     L_M, "i32 f64 f64 > f64 f64", OF_SIDE,                                              ev_fpx2)
+OP(fpx2r,    L_M, "i32 f64 f64 > f64 f64", OF_SIDE,                                              ev_fpx2r)
+OP(fpx2s,    L_M, "i32 f64 > f64 f64",     OF_SIDE,                                              ev_fpx2s)
+OP(fpx2n,    L_M, "i32 f64 f64 > f64 f64", OF_SIDE,                                              ev_fpx2n)
+OP(fpx1,     L_M, "i32 f64 > f64",         OF_SIDE,                                              ev_fpx1)
+OP(fpx1n,    L_M, "i32 f64 > f64",         OF_SIDE,                                              ev_fpx1n)
+OP(fpx1i,    L_M, "i32 f64 > f64",         OF_SIDE,                                              ev_fpx1i)
+OP(fpxc,     L_M, "i32 cr4 > cr4",         OF_SIDE,                                              ev_fpxc)
+//conversions . ld_s : a loaded f32 (lfs , psq_l float) , the denormal marks of fr (aux & 31) lanes (aux >> 5 : 1 ps0 ,
+//2 ps1) . ld_d : lfd's hi , lo words , fpu_unmark . st_s : stfs's slice . qst : psq_st's quantize (aux : t | s << 3 |
+//S << 9 | lane << 14 , reads the mark) . ld_q : psq_l's int dequantize (aux : t | s << 3)
+OP(ld_s,     L_M, "i32 > f64",             OF_SIDE,                                              ev_ld_s)
+OP(ld_d,     L_M, "i32 i32 > f64",         OF_SIDE,                                              ev_ld_d)
+OP(st_s,     L_M, "f64 > i32",             OF_PURE,                                              ev_st_s)
+OP(qst,      L_M, "f64 > i32",             0,                                                    ev_qst)
+OP(ld_q,     L_M, "i32 > f64",             OF_PURE,                                              ev_ld_q)
+//---- fast (--fp fast , jit_fp_fast) : the host's op , no status , no commit . singles : the double op , rounded once more
+//ff2 : aux 0 a + b , 1 a - b , 2 a * b , 3 a / b , | 4 : double . ff3 : a * b +- c , aux 1 : - c , 2 : negated , 4 : double
+//(two roundings) . ff1 : aux 0 round to single , 1 1 / x (single) , 2 1 / sqrt x (3 : single)
+OP(ff2,      L_M, "f64 f64 > f64",         OF_PURE,                                              ev_ff2)
+OP(ff3,      L_M, "f64 f64 f64 > f64",     OF_PURE,                                              ev_ff3)
+OP(ff1,      L_M, "f64 > f64",             OF_PURE,                                              ev_ff1)
+//a >= 0 ? b : c (a nan : c) ; compare -> cr4 ; to s32 (aux 1 : toward zero) , saturated , nan 0 , 0xFFF80000 above it
+OP(ffsel,    L_M, "f64 f64 f64 > f64",     OF_PURE,                                              ev_ffsel)
+OP(ffcmp,    L_M, "f64 f64 > cr4",         OF_PURE,                                              ev_ffcmp)
+OP(ffctiw,   L_M, "f64 > f64",             OF_PURE,                                              ev_ffctiw)
+//f32 bits <-> value , a double's words , psq ints (aux : gqr type | scale << 3)
+OP(fflds,    L_M, "i32 > f64",             OF_PURE,                                              ev_fflds)
+OP(ffsts,    L_M, "f64 > i32",             OF_PURE,                                              ev_ffsts)
+OP(ffldd,    L_M, "i32 i32 > f64",         OF_PURE,                                              ev_ffldd)
+OP(ffldq,    L_M, "i32 > f64",             OF_PURE,                                              ev_ffldq)
+OP(ffstq,    L_M, "f64 > i32",             OF_PURE,                                              ev_ffstq)
+//---- fast , f32 values ---- a single's lane is an f32 , the guest slots stay f64 : a slot gets fcvt_sd(x) , a use of it
+//takes x back (lift_fp.cpp sg) . denormals may be flushed (pairs : neon) . fs2 : aux 0 a + b , 1 a - b , 2 a * b ,
+//3 a / b . fs3 : a * b +- c , aux 1 : - c , 2 : negated (two roundings) . fs1 : aux 0 -a , 1 |a| , 2 -|a| , 3 1 / a ,
+//4 1 / sqrt a . fssel : a >= 0 ? b : c . fsctiw as ffctiw
+OP(fcvt_sd,  L_M, "f32 > f64",               OF_PURE,                                        ev_fcvt_sd)
+OP(fcvt_ds,  L_M, "f64 > f32",               OF_PURE,                                        ev_fcvt_ds)
+OP(fs2,      L_M, "f32 f32 > f32",           OF_PURE,                                        ev_fs2)
+OP(fs3,      L_M, "f32 f32 f32 > f32",       OF_PURE,                                        ev_fs3)
+OP(fs1,      L_M, "f32 > f32",               OF_PURE,                                        ev_fs1)
+OP(fssel,    L_M, "f32 f32 f32 > f32",       OF_PURE,                                        ev_fssel)
+OP(fscmp,    L_M, "f32 f32 > cr4",           OF_PURE,                                        ev_fscmp)
+OP(fsctiw,   L_M, "f32 > f64",               OF_PURE,                                        ev_fsctiw)
+//the bits , psq ints of one lane (aux : gqr type | scale << 3 , the loaded int zero extended)
+OP(fsbits,   L_M, "f32 > i32",               OF_PURE,                                        ev_fsbits)
+OP(fsldq,    L_M, "i32 > f32",               OF_PURE,                                        ev_fsldq)
+OP(fsstq,    L_M, "f32 > i32",               OF_PURE,                                        ev_fsstq)
+//pairs (T_V2F32) : fp2 fp3 fp1 fpsel both lanes , aux as fs2 fs3 fs1 (0-2) , fp2x fp3x : the second operand one f32
+//(muls , madds) . fppk (ps0 , ps1) , fplane : lane aux (0 ps0 , 1 ps1) . fpldq / fpstq : two psq ints in one word (the
+//first above)
+OP(fp2,      L_M, "v2f32 v2f32 > v2f32",       OF_PURE,                                      ev_fp2)
+OP(fp2x,     L_M, "v2f32 f32 > v2f32",         OF_PURE,                                      ev_fp2x)
+OP(fp3,      L_M, "v2f32 v2f32 v2f32 > v2f32", OF_PURE,                                      ev_fp3)
+OP(fp3x,     L_M, "v2f32 f32 v2f32 > v2f32",   OF_PURE,                                      ev_fp3x)
+OP(fp1,      L_M, "v2f32 > v2f32",             OF_PURE,                                      ev_fp1)
+OP(fpsel,    L_M, "v2f32 v2f32 v2f32 > v2f32", OF_PURE,                                      ev_fpsel)
+OP(fppk,     L_M, "f32 f32 > v2f32",           OF_PURE,                                      ev_fppk)
+OP(fplane,   L_M, "v2f32 > f32",               OF_PURE,                                      ev_fplane)
+OP(fpldq,    L_M, "i32 > v2f32",               OF_PURE,                                      ev_fpldq)
+OP(fpstq,    L_M, "v2f32 > i32",               OF_PURE,                                      ev_fpstq)
+//memory , any alignment : fmld fmst one word , *p a pair , *d a double (the same 8 bytes) , their ea : the second word's
+//(the lower one below mem_base)
+OP(fmld,     L_M, "i32 > f32",               OF_MEMR | OF_TIME,                              ev_fmld)
+OP(fmst,     L_M, "i32 f32 >",               OF_MEMW | OF_TIME | OF_SIDE,                    ev_fmst)
+OP(fmldp,    L_M, "i32 > v2f32",             OF_MEMR | OF_TIME,                              ev_fmldp)
+OP(fmstp,    L_M, "i32 v2f32 >",             OF_MEMW | OF_TIME | OF_SIDE,                    ev_fmstp)
+OP(fmldd,    L_M, "i32 > f64",               OF_MEMR | OF_TIME,                              ev_fmldp)
+OP(fmstd,    L_M, "i32 f64 >",               OF_MEMW | OF_TIME | OF_SIDE,                    ev_fmstp)

@@ -1,7 +1,9 @@
 //--cpu irint (see cpu_irint.h)
 #include "cpu_irint.h"
+#include "jit_hint.h"
 #include "irint.h"
 #include "region.h"
+#include "idle.h"
 #include "gc/gc_context.h"
 #include "gc/sched.h"
 #include "gc/mem/gmem.h"
@@ -250,6 +252,7 @@ static bool irint_init()
 
 static void irint_term()
 {
+	idle_log();
 	irint_cache_term();
 	int_cpu_term();
 }
@@ -257,6 +260,7 @@ static void irint_term()
 static void irint_reset(u32 reset_vector)
 {
 	int_cpu_reset(reset_vector);
+	hint_clear();
 	if (rc_mem)
 		rc_flush();
 }
@@ -304,7 +308,9 @@ static void irint_thread_run()
 				continue;
 			}
 			u32 rfl = (int_stop_on_self_branch ? (u32)RF_STOPB : 0u) | (int_exact_events ? (u32)RF_EXACT : 0u);
-			u32 ek = irint_region(rfl);
+			u32 ek = irint_region(idle_rfl(rfl));
+			if (ek == EK_IDLE)
+				idle_exit(c);
 			if (ek == EK_STOPB)
 			{
 				b_cpu_run = false;

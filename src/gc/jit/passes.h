@@ -19,11 +19,19 @@
 //           slot S (aux SSA_PHI_HOME | S) is S : ld_slot S at the block head (the ssa module keeps the context
 //           canonical at block boundaries) ; other phis get a synthetic name (S_SYN0+) , stored in each pred before
 //           its terminator . every other cross block value gets a synthetic name : st_slot right after its def ,
-//           one ld_slot at the head of each block that uses it . no cross block K_VAL afterwards (the validator
+//           one ld_slot at the head of each block that uses it (not when a guest slot holds that value at that head :
+//           the slot is loaded ; an M const is made again) . no cross block K_VAL afterwards (the validator
 //           checks) . not in the irint profiles (the jit pipelines take it) , tests run it
 #include "pass.h"
 
 extern const jit_pass P_ossa;
+//cse.cpp : block local , pure ops and ram loads (A32)
+extern const jit_pass P_cse;
+struct cse_stats
+{
+	u64 pure, mem;//nodes that went
+};
+extern cse_stats cse_st;
 //D15 off : event heads read every flag
 extern bool gdead_strict;
 //seed const track w/ runtime values (+ entry guards) , NGC_JIT_NOSEED=1 clears it
@@ -38,5 +46,6 @@ struct pass_stats
 	u32 folded, copies, cbr, seeds, guards;//ctrack
 	u32 dce;//nodes dropped
 	u32 names;//ossa synthetic names
+	u32 sunk;//compares moved to the way out that reads them
 };
 extern pass_stats pass_st;

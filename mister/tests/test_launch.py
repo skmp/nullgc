@@ -31,7 +31,33 @@ class CommandLineTests(Sandbox):
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
-            "--cpu", "jit", "--disc", GAME])
+            "--cpu", "jit", "--idle-skip", "normal", "--fp", "fast",
+            "--smc", "flush", "--jit-regions", "on",
+            "--disc-speed", "16", "--gx-sync", "relaxed",
+            "--speed-log", "5",
+            "--disc", GAME])
+
+    def test_idle_skip(self):
+        cmd = L.nullgc_command(self.view(IDLE_OPT="aggressive"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--idle-skip") + 1], "aggressive")
+        cmd = L.nullgc_command(self.view(CPU_OPT="interp"), GAME, "75", 1)
+        self.assertNotIn("--idle-skip", cmd)
+
+    def test_smc_and_disc_speed(self):
+        cmd = L.nullgc_command(self.view(SMC_OPT="none", DISC_OPT="1"), GAME,
+                               "75", 1)
+        self.assertEqual(cmd[cmd.index("--smc") + 1], "none")
+        self.assertEqual(cmd[cmd.index("--fp") + 1], "fast")
+        self.assertEqual(cmd[cmd.index("--disc-speed") + 1], "1")
+        cmd = L.nullgc_command(self.view(GXS_OPT="strict"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--gx-sync") + 1], "strict")
+        cmd = L.nullgc_command(self.view(GX_OPT="inline"), GAME, "75", 1)
+        self.assertNotIn("--gx-sync", cmd)
+        cmd = L.nullgc_command(self.view(CPU_OPT="irint"), GAME, "75", 1)
+        self.assertNotIn("--smc", cmd)
+        self.assertNotIn("--jit-regions", cmd)
+        cmd = L.nullgc_command(self.view(RGN_OPT="off"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--jit-regions") + 1], "off")
 
     def test_inline_and_irint(self):
         cmd = L.nullgc_command(self.view(GX_OPT="inline", CPU_OPT="irint"),
