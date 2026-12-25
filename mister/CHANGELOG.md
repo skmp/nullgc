@@ -2,6 +2,21 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r3
+
+The same emulator, bitstream and kernel module as r3-pre31. The biggest changes since r2:
+
+- **Speed:** an ARM JIT instead of the interpreter, and faster code for vertices and lighting. Settings saved with r1 or r2 stay
+  on Interpreter: set the CPU to JIT.
+- **FPGA:** the renderer runs at 100 MHz instead of 75 and does the triangle setup too. It meets its timing everywhere.
+- **Sound** over HDMI, and the music that games stream from the disc. Most games need Audio DSP: FPGA and the files
+  `dsp_rom.bin` and `dsp_coef.bin` for it, which are not included.
+- **Games:** many fixes; Crash Bandicoot, Crazy Taxi, Burnout 2, Rayman 3, Animal Crossing and Super Mario Sunshine were
+  used for testing.
+- **New in the launcher:** FPGA Completion, Time Reconciliation, FPS Target, 480i to 480p, Scanlines, and more JIT options.
+- **Known limits:** most games are still well below full speed, and there are no memory cards. What r3-pre31 added has not been
+  confirmed on a board in all its parts: if something breaks, set FPGA Completion to Polling first.
+
 ## r3-pre31
 
 Confirmed on a board since pre30: Crash Bandicoot runs, the missing music plays, left and right are right. What is new here
