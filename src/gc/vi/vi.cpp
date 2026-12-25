@@ -177,8 +177,12 @@ static void vi_field_desc(vo_field* f, u32 field)
 	f->rate_mhz = (u32)((u64)GEKKO_CLOCK * 1000 / ((u64)hl * vi.hl_cyc));
 	u32 top = R32(VI_TFBL);
 	u32 base = (f->field ? R32(VI_BFBL) : top) & 0xFFFFFF;
+	u32 other = !f->interlaced ? 0 : (f->field ? top : R32(VI_BFBL)) & 0xFFFFFF;
 	if (top & 0x10000000)
+	{
 		base <<= 5;
+		other <<= 5;
+	}
 	u32 xof = (top >> 24) & 0xF;
 	u16 hsw = R(VI_HSW);
 	u32 wpl = (hsw >> 8) & 0x7F;
@@ -188,6 +192,12 @@ static void vi_field_desc(vo_field* f, u32 field)
 	f->stride = (hsw & 0xFF) * 32;
 	f->width = wpl * 16 - xof;
 	f->height = (R(VI_VTR) >> 4) & 0x3FF;
+	if (!f->interlaced)
+		return;
+	f->xfb2 = other ? other + xof * 2 : 0;
+	//the field w/ more half lines before its picture is the lower one (as many : the bottom field)
+	s32 d = (s32)(R(VI_VTE + 2) & 0x3FF) - (s32)(R(VI_VTO + 2) & 0x3FF);
+	f->low = f->field ? d >= 0 : d < 0;
 }
 
 static void vi_field_event(u32 param, u32 late)

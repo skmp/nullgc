@@ -501,6 +501,8 @@ Whether the silicon runs it is for the board test.
 - **LEDs** (LED[7:0]): 0 a heartbeat on `clk` (a 0.67 s period at 100 MHz: the core clock runs), 1 PLLs not locked, 2 reset,
   3 the ADV7513 setup writing, 4 crl_core's irq, 5 the overclock running,
   6 the audio DSP running.
+- **Alternating fields:** VI_XFB bits 0-1 (CAPS bit 1): a field's lines on their own places of the frame, black between
+  them; the bits go with the address, so the lit lines are always those of the field shown. nullGC's `--scanlines fields`.
 - **Stats band:** VI_BAND (phys, 32-byte aligned) and VI_CTRL bit 2: a 640 x 30 YUYV image shown over the output's
   top 60 lines, 2x each way (x 320-1599), above a 480-line picture (which starts at line 60) and over a taller one;
   fetched like the XFB's lines, through the same line buffers (polly2's FB_TOP band; the band's buffers flipped so its

@@ -32,6 +32,21 @@ add_test(NAME board_vi_band_dbl COMMAND board_sim --vi 320:240:1:1 --band --lat 
 add_test(NAME board_vi_band_odd COMMAND board_sim --vi 640:486:0:0 --band --lat 40:80 --seed 8)
 add_test(NAME board_vi_band_late COMMAND board_sim --vi 640:487:0:0 --band --lat 200:200 --wait 30 --seed 5)
 add_test(NAME board_vi_band_odd_dbl COMMAND board_sim --vi 320:262:1:1 --band --lat 100:200 --wait 30 --seed 11)
+#alternating fields (VI_XFB bits 0-1) : upper and lower , 4x and 2x (288 lines) , cropped , under the band (never gated ; a
+#second frame : in the first the bits come w/ the first request , line 58) , an underrun still seen ; the field and its
+#address can't split (VI_XFB written around the frame's first request)
+foreach(c "up_dbl|640:240:0:1|1" "low_dbl|640:240:1:1|3" "up|640:288:1:0:2560|1" "low|640:288:0:0|3" "low_crop|338:576:0:0:1024|3"
+	"band_up|320:262:1:1|1|--band|--frames|2" "band_low|320:262:0:1|3|--band|--frames|2" "band_low_2x|640:487:0:0|3|--band|--frames|2")
+	string(REPLACE "|" ";" c "${c}")
+	list(POP_FRONT c n vi sc)
+	add_test(NAME board_vi_scan_${n} COMMAND board_sim --vi ${vi} --scan ${sc} ${c} --lat 100:200 --wait 30 --seed 12)
+	set_tests_properties(board_vi_scan_${n} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+		PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
+endforeach()
+add_test(NAME board_vi_scan_urun COMMAND board_sim --vi 640:240:0:1 --scan 3 --urun --lat 6000:6000 --wait 50)
+add_test(NAME board_vi_fields COMMAND board_sim --fields --lat 100:200 --wait 30 --seed 13)
+set_tests_properties(board_vi_scan_urun board_vi_fields PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 set_tests_properties(board_vi_band board_vi_band_crop board_vi_band_dbl board_vi_band_odd board_vi_band_late
 	board_vi_band_odd_dbl PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
 	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")

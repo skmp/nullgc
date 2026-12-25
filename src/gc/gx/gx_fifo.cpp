@@ -96,9 +96,8 @@ static bool warn_ring, warn_ovf, warn_rptr;
 #define FQ_LOOK 16384
 //an interrupt that never came
 #define FQ_SAFE 486000//1 ms
-//a fence was seen retired and its interrupt isn't there that long after (the host's time) : they don't come , said once ,
-//FENCE_DONE is looked at every FQ_LOOK cycles from then on , till the end of the run
-#define FQ_MISS_US 5000
+//a fence was seen retired and its interrupt isn't there FPGA_IRQ_LOST_US after : they don't come , said once , FENCE_DONE is
+//looked at every FQ_LOOK cycles from then on , till the end of the run
 struct fq_ent
 {
 	u32 v;
@@ -257,9 +256,11 @@ static void fq_take(bool look)
 {
 	if (fq_miss)
 	{
+		//the clock , then the flag : it may come while the thread is scheduled out between the two
+		u64 t = plat_time_us() - fq_miss;
 		if (fpga_irq_pending(FPGA_IRQ_GX))
 			fq_miss = 0;
-		else if (plat_time_us() - fq_miss > FQ_MISS_US)
+		else if (t > FPGA_IRQ_LOST_US)
 		{
 			fq_miss = 0;
 			gx_irq_lost = true;

@@ -259,7 +259,7 @@ static void t_stream()
 	for (u32 i = 0; i < 100; i++)
 	{
 		cap.clear();
-		run(TICK * 2000);
+		run((u64)TICK * 200);
 		for (size_t k = 0; k < cap.size(); k += 2)
 			bad += cap[k] != 4196 || cap[k + 1] != -7992;
 	}

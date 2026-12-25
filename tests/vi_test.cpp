@@ -202,10 +202,18 @@ static void t_fields()
 		CHECK(f->f.field == 1 && f->f.interlaced == 1);
 		CHECK(f->f.xfb == 0x00300000 + 1280 + 12 && f->f.stride == 2560);
 		CHECK(f->f.width == 634 && f->f.height == 240 && f->f.rate_mhz == 59940);
+		CHECK(f->f.xfb2 == 0x00300000 + 12 && f->f.low == 1);
 	}
 	run_to(t0 + 2 * 1050 * NTSC_HL);
 	f = vo_take();
 	CHECK(f && f->f.field == 0 && f->f.xfb == 0x00300000 + 12 && f->f.width == 634);
+	CHECK(f && f->f.xfb2 == 0x00300000 + 1280 + 12 && f->f.low == 0);
+	//VTO / VTE the other way round (an odd y) : the top field is the lower one
+	WriteMem32(VI(VI_VTO), 0x00020019);
+	WriteMem32(VI(VI_VTE), 0x00030018);
+	run_to(sched_now() + 1050 * NTSC_HL);
+	f = vo_take();
+	CHECK(f && f->f.interlaced && f->f.low == (f->f.field ^ 1));
 	//progressive : every field is field 0 from TFBL
 	WriteMem32(VI(VI_VTE), 0x00030018);
 	WriteMem16(VI(VI_DCR), VI_DCR_ENB | VI_DCR_NIN);
@@ -213,7 +221,7 @@ static void t_fields()
 	run_to(sched_now() + 525 * NTSC_HL * 3);
 	CHECK(hook_n == 3 && hook_f[1] == 0 && hook_f[2] == 0);
 	f = vo_take();
-	CHECK(f && f->f.interlaced == 0 && f->f.field == 0 && f->f.xfb == 0x00300000 + 12);
+	CHECK(f && f->f.interlaced == 0 && f->f.field == 0 && f->f.xfb == 0x00300000 + 12 && !f->f.xfb2 && !f->f.low);
 	//off : blank fields keep coming at the ntsc rate
 	WriteMem16(VI(VI_DCR), 0);
 	hook_n = 0;
@@ -258,6 +266,141 @@ static void t_xfb()
 		}
 	}
 	vo_enable(false);
+}
+
+//vo_scan_out : 480i to 480p and alternating fields
+static vo_field vf(u32 field, u32 xfb, u32 xfb2)
+{
+	vo_field f = { xfb, 2560, 640, 240, field, 1, 59940, xfb2, field };
+	return f;
+}
+
+static bool is_frame(const vo_field& f, u32 base, bool fields = false, bool weave = true)
+{
+	vo_scan s;
+	vo_scan_out(&s, &f, fields, weave);
+	return s.frame && s.xfb == base && s.stride == f.stride / 2 && s.height == f.height * 2 && s.width == f.width && !s.lit;
+}
+
+//as today : the field
+static bool is_field(const vo_field& f, u32 lit = VO_LIT_ALL, bool fields = false, bool weave = true)
+{
+	vo_scan s;
+	vo_scan_out(&s, &f, fields, weave);
+	return !s.frame && s.xfb == f.xfb && s.stride == f.stride && s.height == f.height && s.width == f.width && s.lit == lit;
+}
+
+static void t_scan()
+{
+	const u32 A = 0x300000, B = 0x400000, L = 1280;
+	const vo_field blank = {};
+	vo_scan s;
+	//one frame buffer , the same frame from either field , two buffers flipped each frame or each field
+	vo_reset();
+	for (u32 i = 0; i < 12; i++)
+	{
+		u32 x = i & 2 ? B : A, n = i & 1;
+		CHECK(is_frame(vf(n, x + n * L, x + (n ^ 1) * L), x));
+	}
+	for (u32 i = 0; i < 12; i++)
+	{
+		u32 n = i & 1, x = n ? B : A;
+		CHECK(is_frame(vf(n, x + n * L, x + (n ^ 1) * L), x));
+	}
+	//the bottom field on top
+	vo_reset();
+	for (u32 i = 0; i < 4; i++)
+		CHECK(is_frame(vf(i & 1, A + (i & 1 ? 0 : L), A + (i & 1 ? L : 0)), A));
+	//only the next field's address written each time , flipped each frame : the other one is the last frame's at every
+	//top field . the frame of the field's own address , no field between
+	vo_reset();
+	u32 r[2] = { A, A + L };
+	CHECK(is_frame(vf(0, r[0], r[1]), A));
+	for (u32 i = 1; i < 40; i++)
+	{
+		u32 n = i & 1, x = i & 2 ? B : A;
+		r[n] = x + n * L;
+		CHECK(is_frame(vf(n, r[n], r[n ^ 1]), x));
+	}
+	//two buffers a field each , the same field twice (240 lines) , one missing : the fields , from the second one on
+	CHECK(is_frame(vf(0, A, B), A));
+	for (u32 i = 1; i < 6; i++)
+		CHECK(is_field(vf(i & 1, i & 1 ? B : A, i & 1 ? A : B)));
+	vo_reset();
+	CHECK(is_field(vf(0, A, A)) && is_field(vf(1, A, A)) && is_field(vf(0, A, 0)) && is_field(vf(1, A, A + 2 * L)));
+	//once it went off , VO_WEAVE_BACK fields in one frame buffer before the frame is back : no flapping
+	vo_reset();
+	CHECK(is_frame(vf(0, A, A + L), A));
+	CHECK(is_frame(vf(1, B, A), B - L) && is_field(vf(0, A, B)));
+	for (u32 i = 1; i < VO_WEAVE_BACK; i++)
+		CHECK(is_field(vf(i & 1, A + (i & 1) * L, A + (i & 1 ? 0 : L))));
+	CHECK(is_frame(vf(0, A, A + L), A));
+	//twice as many each time it goes off again , up to VO_WEAVE_BACK_MAX ; VO_WEAVE_BACK again after that many on
+	vo_reset();
+	CHECK(is_frame(vf(0, A, A + L), A));
+	for (u32 k = 0; k < 9; k++)
+	{
+		static const u32 back[9] = { 8, 16, 32, 64, 128, 256, 512, 512, 8 };
+		u32 w = back[k];
+		for (u32 i = 1; k == 8 && i < VO_WEAVE_BACK_MAX; i++)
+			CHECK(is_frame(vf(0, A, A + L), A));
+		CHECK(is_frame(vf(1, B, A), B - L) && is_field(vf(0, A, B)));
+		for (u32 i = 1; i < w; i++)
+			CHECK(is_field(vf(0, A, A + L)));
+		CHECK(is_frame(vf(0, A, A + L), A));
+	}
+	//one address written a field , flipped every 2 fields but for two flips a field apart every 40 ; 20 fields each of a
+	//flip every 2 and every field : it settles , was a switch every few fields for good
+	for (u32 m = 0; m < 2; m++)
+	{
+		u32 b = 0, n_sw = 0, late = 0;
+		bool was = true;
+		vo_reset();
+		r[0] = A;
+		r[1] = A + L;
+		for (u32 i = 0; i < 1200; i++)
+		{
+			u32 n = i & 1;
+			if (!n || (m ? i % 40 >= 20 : i % 40 == 19 || i % 40 == 21))
+				b ^= 1;
+			r[n] = (b ? B : A) + n * L;
+			vo_field f = vf(n, r[n], r[n ^ 1]);
+			vo_scan_out(&s, &f, false, true);
+			n_sw += s.frame != was;
+			late += i >= 300 && s.frame != was;
+			was = s.frame;
+		}
+		CHECK(n_sw && n_sw <= 8);
+		CHECK(late == 0);
+	}
+	//another mode or a blank starts over
+	vo_reset();
+	CHECK(is_frame(vf(0, A, A + L), A));
+	CHECK(is_frame(vf(1, B, A), B - L) && is_field(vf(0, A, B)));
+	vo_scan_out(&s, &blank, false, true);
+	CHECK(!s.height && !s.frame);
+	CHECK(is_frame(vf(0, A, A + L), A));
+	//strides : a line's bytes don't fit half of it , half of it not 32 byte aligned
+	vo_field f = vf(0, A, A + 640);
+	f.stride = 1280;
+	CHECK(is_field(f));
+	f = vf(0, A, A + 1296);
+	f.stride = 2592;
+	CHECK(is_field(f));
+	//progressive ; the option off ; scanlines
+	f = vf(0, A, 0);
+	f.interlaced = 0;
+	CHECK(is_field(f) && is_field(f, VO_LIT_ALL, true));
+	CHECK(is_field(vf(0, A, A + L), VO_LIT_ALL, false, false));
+	CHECK(is_field(vf(0, A, A + L), VO_LIT_UP, true) && is_field(vf(1, A + L, A), VO_LIT_LOW, true));
+	//pal : 576 lines , 540 fit , the middle ones ; 264 a field all do
+	f = vf(0, A, A + L);
+	f.height = 288;
+	vo_scan_out(&s, &f, false, true);
+	CHECK(s.frame && s.xfb == A + 18 * L && s.height == 540 && s.stride == L);
+	f.height = 264;
+	CHECK(is_frame(f, A));
+	vo_reset();
 }
 
 static u32 px(u8 y, u8 u, u8 v)
@@ -306,6 +449,7 @@ static int vi_tests()
 	t_di();
 	t_fields();
 	t_xfb();
+	t_scan();
 	t_yuv();
 	gc_reset(0x80003100);
 	return fails;

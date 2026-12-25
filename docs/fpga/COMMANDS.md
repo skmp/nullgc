@@ -107,10 +107,12 @@ the audio DSP at 0x130-0x1FC (DSP.md 9), and since BOARD_REV 2:
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
 | 0x100 | VI_CTRL | RW | bit 0 scan out, bit 1 line double, bit 2 the stats band (VI_BAND) |
+| 0x104 | VI_XFB | RW | the XFB's guest address (32-byte aligned); with CAPS bit 1, bit 0 alternating fields (the lines between the XFB's black), bit 1 the XFB is the lower field: sampled together at the frame's first request |
 | 0x118 | CLK | RW | bit 0 the core clock asked: 0 the base (timing closed), 1 the overclock (the same PLL's second output, never timing closed); reads bit 1 switching, bit 4 the clock running. Writing a new value resets crl_core (as SOFT_RESET and more: every register of this section back to its reset value, the ring empty) for a few microseconds while the clock is gated, switched and restarted; the board's registers keep theirs. The ARM polls until switching is 0 and the running bit is the one asked, then writes the start registers again (12.1) |
 | 0x120 | CLK_KHZ0 | RO | the base clock in kHz (100000 in the current build) |
 | 0x124 | CLK_KHZ1 | RO | the overclock in kHz (140000) |
 | 0x128 | VI_BAND | RW | phys of the stats band, 640 x 30 YUYV (1280 bytes a line, 32-byte aligned), shown over the output's top 60 lines |
+| 0x12C | CAPS | RO | bit 0 the audio DSP, bit 1 VI_XFB's bits 0-1 (0 up to BOARD_REV 2) |
 
 ---------------------------------------------------------------------------------------------------------------
 

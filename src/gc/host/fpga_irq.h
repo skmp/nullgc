@@ -11,6 +11,10 @@
 //that there was one . several before a take are one
 //gc_cfg.fpga_irq (--fpga-irq) : asked for and allowed ; a line is on only if the io can (fpga_irq_open says why not)
 
+//what it asks for is there (the fence retired , the dsp's status) and its flag isn't , that long (the host's time) : it won't
+//come . who sees that says so once and polls for the rest of the run
+#define FPGA_IRQ_LOST_US 5000
+
 struct clipper_io;
 
 //the lines , as the io's (CLIPPER_IRQ_*)

@@ -41,9 +41,10 @@ set_tests_properties(${ff_tests} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
 
 #--dsp fpga (src/gc/dsp/dsp_fpga.cpp) w/o a board . ff_emu_sim : against --dsp lle , a ucode and a boot loader of ours
 crl_bench(ff_emu_sim TOP crl_ff RTL ${ff_rtl} SRCS ff_emu_tb.cpp ff_io.cpp ff_io.h VARGS -O3 -GCORE_STUB=1)
-#nullGC on it : the dsp alone ; the renderer too
-crl_bench(nullGC_dspsim TOP crl_ff RTL ${ff_rtl} SRCS ${CMAKE_SOURCE_DIR}/src/nullGC.cpp ff_null.cpp ff_io.cpp ff_io.h VARGS -O3 -GCORE_STUB=1)
-target_compile_definitions(nullGC_dspsim PRIVATE FF_STUB=1)
+#nullGC on it : the dsp alone (--gx-backend clipper is the sw renderer behind late fences , tests/fence : both interrupts , games
+#run) ; the renderer too
+crl_bench(nullGC_dspsim TOP crl_ff RTL ${ff_rtl} SRCS ${CMAKE_SOURCE_DIR}/src/nullGC.cpp ${CMAKE_SOURCE_DIR}/tests/fence/fencesim.cpp ff_null.cpp ff_io.cpp ff_io.h VARGS -O3 -GCORE_STUB=1)
+target_compile_definitions(nullGC_dspsim PRIVATE FF_STUB=1 NGC_CLIPPER_SIM=1)
 crl_bench(nullGC_ffsim TOP crl_ff RTL ${ff_rtl} SRCS ${CMAKE_SOURCE_DIR}/src/nullGC.cpp ff_null.cpp ff_io.cpp ff_io.h VARGS -O3 --threads ${CORE_THREADS})
 target_compile_definitions(nullGC_ffsim PRIVATE NGC_CLIPPER_SIM=1)
 foreach(t ff_emu_sim nullGC_dspsim nullGC_ffsim)
