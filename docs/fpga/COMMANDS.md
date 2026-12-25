@@ -379,7 +379,8 @@ A vertex, pairs of words on an 8-byte boundary. Its size follows from the draw w
   forgets its vertices at every SEGMENT.
 - Checks, error 0x04 with the reference in ERR_DATA (a header past STATE_SIZE: its offset, or the reference when what is there fails one of these): the prim not on 4 words or past PRIM_SIZE, the tile outside its bbox, ncol 3 or
   ntex > 8 in its header, a vertex that ends past PRIM_SIZE.
-- The encoder writes a draw's vertices as they come, then its prims (at most 64 at a time), so that the arena is written in order. When
+- Prims and vertices may come in any order in the arena. The scalar encoder writes a draw's vertices as they come, then its prims (at most 64
+  at a time); the xf's fast path (SETUP.md 9.1) a run of prims, then the vertices they are the first to use. Both write the arena in order. When
   the segment fills up in the middle of a draw, the prims that wait are written, the segment closes with `GV_SI_SPLIT`, and the
   next one starts with no vertices: what the rest of the draw uses is written again.
 

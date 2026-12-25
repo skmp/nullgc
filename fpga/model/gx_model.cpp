@@ -8,6 +8,7 @@
 
 static u32 n_bad, n_chk, n_soft;
 static bool quiet, verbose;
+static u32 near_n;//--near : words of a tile , and bytes in each 256 of a copy , that may differ (prims of other float maths than the recorder's , gold_cmp -mix)
 
 static void bad(const char* what)
 {
@@ -21,7 +22,7 @@ static void usage()
 	printf("usage: gx_model --fuzz n [--seed n] [-v] : setup , planes , tev , fog , the texture unit , pe and copy unit vs the sw renderer\n");
 	printf("usage: gx_model --mults : multipliers of the setup unit , the isp and the tsp\n");
 	printf("usage: gx_model file.ngv [-q] [-v] [--perf] [--cov] [--frames] [--tex-kb n] [--tex-ways n] [--tex-q n] [--tex-out n]\n"
-	       "       [--ddr-lat n] [--sdram-bpc x] [--tev-par n] [--batch-max n] [--spanq n] [--state-slots n] [--mhz x]\n");
+	       "       [--ddr-lat n] [--sdram-bpc x] [--tev-par n] [--batch-max n] [--spanq n] [--state-slots n] [--mhz x] [--near n]\n");
 }
 
 int main(int argc, char** argv)
@@ -73,6 +74,8 @@ int main(int argc, char** argv)
 				cfg.spanq_px = (u32)atoi(v);
 			else if (!strcmp(a, "--state-slots"))
 				cfg.state_slots = (u32)atoi(v);
+			else if (!strcmp(a, "--near"))
+				near_n = (u32)atoi(v);
 			else if (!strcmp(a, "--mhz"))
 				cfg.core_mhz = atof(v);
 			else if (!strcmp(a, "--fuzz"))
@@ -204,7 +207,7 @@ int main(int argc, char** argv)
 				u32 rows = t.t / MDL_TX == 16 ? 16 : 32, nb = 0;
 				for (u32 k = 0; k < rows * 32; k++)
 					nb += (tc[k] != t.c[k]) + (zc && tz[k] != t.z[k]);
-				if (!nb)
+				if (nb <= near_n)
 					continue;
 				char msg[160];
 				snprintf(msg, sizeof(msg), "tile %u (%u , %u) : %u words differ (check kind %u , record %u)%s", t.t,
@@ -233,7 +236,7 @@ int main(int argc, char** argv)
 			n_chk++;
 			for (u32 i = 0; i < n; i++)
 				nb += m->ram[pa + i] != r.b[8 + i];
-			if (nb)
+			if (nb > (u64)n * near_n / 256)
 			{
 				char msg[96];
 				snprintf(msg, sizeof(msg), "copy to 0x%08X (%u bytes) : %u bytes differ", pa, n, nb);

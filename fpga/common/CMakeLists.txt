@@ -22,6 +22,7 @@ set(gv_progs
 	"240p_menu|240p/240pSuite-1.10b.dol|141|60:2|vi: field 139 crc 0xBEDA1B93\n(.*\n)*vi: field 140 crc 0xBEDA1B93\n"
 )
 #_compact : the same w/ compact prims (--gx-prims compact , COMMANDS.md 5.4) , set up by the model's unit
+#(--xf-exact --fp exact : the crc is the exact transform's , arm32 runs the fast one)
 foreach(e ${gv_progs})
 	string(REPLACE "|" ";" e "${e}")
 	list(GET e 0 t)
@@ -38,7 +39,7 @@ foreach(e ${gv_progs})
 			set(prims compact)
 		endif()
 		set(out ${CMAKE_CURRENT_BINARY_DIR}/gold_${t}.ngv)
-		add_test(NAME gold_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames $3 --gx-prims $8 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" && $2 \"$7\" \"$4\" -q" sh
+		add_test(NAME gold_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --xf-exact --fp exact --halt-on-invalid --frame-crc --frames $3 --gx-prims $8 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" && $2 \"$7\" \"$4\" -q" sh
 			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${fr} ${NGC_HB}/${dol} $<TARGET_FILE:gold_replay> ${prims})
 		set_tests_properties(gold_${t} PROPERTIES LABELS "full;fpga" TIMEOUT 600
 			PASS_REGULAR_EXPRESSION "${crc}(.*\n)*gold_replay: .* : 0 mismatches"
@@ -78,6 +79,13 @@ endif()
 #the clipper backend (gx/clipper/ , --gx-backend clipper) w/o a core : its tape (--clipper-io tape:) has the recorder's
 #commands and arenas (CMD , DDR) of the same run , every frame (--gx-golden-frames 0:0) . the vectors are big (the
 #recorder's checks) : removed after
+#(on arm the backend's prims come from the xf's neon code : near)
+set(gv_near "")
+set(gv_same "gold_cmp: [1-9][0-9]* CMD , [0-9]+ DDR records , the same")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm")
+	set(gv_near "-near")
+	set(gv_same "gold_cmp: near : [1-9][0-9]* CMD records , [1-9][0-9]* segments , [1-9][0-9]* prims")
+endif()
 foreach(e ${gv_progs})
 	string(REPLACE "|" ";" e "${e}")
 	list(GET e 0 t)
@@ -90,10 +98,10 @@ foreach(e ${gv_progs})
 			set(n tape_${t}_compact)
 		endif()
 		set(out ${CMAKE_CURRENT_BINARY_DIR}/${n})
-		add_test(NAME gx_clipper_${n} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-prims $7 --gx-golden \"$4.gold.ngv\" --gx-golden-frames 0:0 \"$5\" > /dev/null && $2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-prims $7 --gx-backend clipper --clipper-io \"tape:$4.tape.ngv\" \"$5\" > /dev/null && $2 \"$6\" \"$4.gold.ngv\" \"$4.tape.ngv\"; r=$?; rm -f \"$4.gold.ngv\" \"$4.tape.ngv\"; exit $r" sh
-			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${NGC_HB}/${dol} $<TARGET_FILE:gold_cmp> ${cp})
+		add_test(NAME gx_clipper_${n} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-prims $7 --gx-golden \"$4.gold.ngv\" --gx-golden-frames 0:0 \"$5\" > /dev/null && $2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-prims $7 --gx-backend clipper --clipper-io \"tape:$4.tape.ngv\" \"$5\" > /dev/null && $2 \"$6\" $8 \"$4.gold.ngv\" \"$4.tape.ngv\"; r=$?; rm -f \"$4.gold.ngv\" \"$4.tape.ngv\"; exit $r" sh
+			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${NGC_HB}/${dol} $<TARGET_FILE:gold_cmp> ${cp} ${gv_near})
 		set_tests_properties(gx_clipper_${n} PROPERTIES LABELS "full;fpga" TIMEOUT 600
-			PASS_REGULAR_EXPRESSION "gold_cmp: [1-9][0-9]* CMD , [0-9]+ DDR records , the same" FAIL_REGULAR_EXPRESSION "differs;ends")
+			PASS_REGULAR_EXPRESSION "${gv_same}" FAIL_REGULAR_EXPRESSION "differs;ends")
 	endif()
 	endforeach()
 endforeach()

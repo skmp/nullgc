@@ -44,13 +44,8 @@ static void w_need(e_words* a, u32 n)
 
 //the open segment
 static e_words s_prim, s_state;
-//a tile's references , left : to the end of its last chunk
-struct e_list
-{
-	u32* w;
-	u32 n, cap, left;
-};
-static e_list s_list[GV_TILES];
+//a tile's references
+static gx_tlist s_list[GV_TILES];
 //the prim arena written as the draws come (crl_sink map) , or 0 : s_prim . s_prim.n words are in it , the last line's
 //in s_stage until it's full ; a record is made in s_stage (from where the last one ended in its line on) and goes over in
 //32 byte lines
@@ -58,7 +53,9 @@ static u32* s_map;
 static bool p_rs_ok;//the raster state of p_rs_seq (gx_snap seq) is set up
 static u32 p_rs_seq;
 static bool s_opened;
-alignas(32) static u32 s_stage[8 + 192 + 8];
+alignas(32) static u32 s_stage[8 + GX_CS_ROOM + 8];
+static u32 s_segn;//segments so far (gx_csink seg)
+static u32 s_lw = GV_PRIM_SIZE / 4, s_lc = (GV_LIST_SIZE - GV_TT_SIZE) / 64;//words , chunks a segment takes (crl_enc_limit)
 static u32 s_set, s_id, s_flags, s_nprim, s_ndraw, s_nref, s_nchunk, s_nstate;
 //state dedup in the state arena : the last header (st->seq) and the last group of each kind
 static bool s_hdr_ok;
@@ -151,9 +148,10 @@ static void pr_close()
 static void seg_clear()
 {
 	s_opened = p_rs_ok = false;
+	s_segn++;
 	s_prim.n = s_state.n = 0;
 	for (u32 t = 0; t < GV_TILES; t++)
-		s_list[t].n = s_list[t].left = 0;
+		s_list[t].p = s_list[t].e = s_list[t].w;
 	s_flags = s_nprim = s_ndraw = s_nref = s_nchunk = s_nstate = 0;
 	s_hdr_ok = false;
 	memset(s_grp_ok, 0, sizeof(s_grp_ok));
@@ -190,6 +188,12 @@ void crl_enc_init(const crl_sink* s, bool compact)
 	e_unfenced = false;
 	memset(&e_tot, 0, sizeof(e_tot));
 	seg_clear();
+}
+
+void crl_enc_limit(u32 w, u32 c)
+{
+	s_lw = w ? w : GV_PRIM_SIZE / 4;
+	s_lc = c ? c : (GV_LIST_SIZE - GV_TT_SIZE) / 64;
 }
 
 void crl_enc_term()
@@ -263,20 +267,21 @@ void crl_enc_close(const s32* zr)
 	u32 nt = 0;
 	for (u32 t = 0; t < GV_TILES; t++)
 	{
-		const e_list* l = &s_list[t];
-		if (!l->n)
+		const gx_tlist* l = &s_list[t];
+		u32 n = (u32)(l->p - l->w);
+		if (!n)
 			continue;
 		u32* e = lst.w + nt * 4;
 		e[0] = t;
 		e[1] = lb + lst.n * 4;
-		e[2] = l->n;
-		for (u32 i = 0; i < l->n; i += GV_CHUNK_REFS)
+		e[2] = n;
+		for (u32 i = 0; i < n; i += GV_CHUNK_REFS)
 		{
 			u32* c = lst.w + lst.n;
 			lst.n += 16;
 			for (u32 j = 0; j < GV_CHUNK_REFS; j++)
-				c[j] = i + j < l->n ? l->w[i + j] : 0;
-			c[15] = i + GV_CHUNK_REFS < l->n ? lb + lst.n * 4 : 0;
+				c[j] = i + j < n ? l->w[i + j] : 0;
+			c[15] = i + GV_CHUNK_REFS < n ? lb + lst.n * 4 : 0;
 		}
 		tl[nt] = (u16)t;
 		tf[nt] = 0;
@@ -433,33 +438,37 @@ static INLINE u32 prim_tiles(const gx_prim* p)
 //room for w more prim words , r more references (each may start a chunk) , a state
 static bool fits(u32 w, u32 r)
 {
-	return s_prim.n + w <= GV_PRIM_SIZE / 4 && s_nchunk + r <= (GV_LIST_SIZE - GV_TT_SIZE) / 64 && s_state.n + 8 + GV_PE_WORDS + GV_TEVC_WORDS + GV_TEVK_WORDS + GV_TEX_WORDS <= GV_STATE_SIZE / 4;
+	return s_prim.n + w <= s_lw && s_nchunk + r <= s_lc && s_state.n + 8 + GV_PE_WORDS + GV_TEVC_WORDS + GV_TEVK_WORDS + GV_TEX_WORDS <= GV_STATE_SIZE / 4;
+}
+
+//a new chunk for a list that is at the end of its last one
+static __attribute__((noinline)) void chunk_new(gx_tlist* l)
+{
+	u32 n = (u32)(l->p - l->w);
+	if (n == l->cap)
+	{
+		u32 c = l->cap * 2 + 8 * GV_CHUNK_REFS;
+		u32* m = (u32*)realloc(l->w, c * 4);
+		if (!m)
+		{
+			EMUWARN("gx clipper: out of memory");
+			abort();
+		}
+		l->w = m;
+		l->cap = c;
+		l->p = m + n;
+	}
+	l->e = l->p + GV_CHUNK_REFS;
+	s_nchunk++;
 }
 
 //a reference to the record at word o in tile t's list
 static INLINE void tile_ref(u32 t, u32 o)
 {
-	e_list* l = &s_list[t];
-	if (!l->left)
-	{
-		//a new chunk
-		if (l->n == l->cap)
-		{
-			u32 c = l->cap * 2 + 8 * GV_CHUNK_REFS;
-			u32* m = (u32*)realloc(l->w, c * 4);
-			if (!m)
-			{
-				EMUWARN("gx clipper: out of memory");
-				abort();
-			}
-			l->w = m;
-			l->cap = c;
-		}
-		l->left = GV_CHUNK_REFS;
-		s_nchunk++;
-	}
-	l->w[l->n++] = o;
-	l->left--;
+	gx_tlist* l = &s_list[t];
+	if (l->p == l->e)
+		chunk_new(l);
+	*l->p++ = o;
 }
 
 //the record at word o in the lists of the tiles its box touches
@@ -651,7 +660,7 @@ static void c_draw(const gx_rs* rs, const gx_snap* st, const gx_tri* t, u32 n, u
 	//the whole draw in one segment if it fits one w/o a shared vertex (2 : c_flush's padding)
 	u32 vw = suc_vwords(&d);
 	u64 w = (u64)m * (4 + 3 * vw) + (m / C_PEND + 1) * 2;
-	if (w > GV_PRIM_SIZE / 4 || !fits((u32)w, r))
+	if (w > s_lw || !fits((u32)w, r))
 		crl_enc_close(0);
 	memset(c_v, 0, sizeof(c_v));
 	for (u32 i = 0; i < m; i++)
@@ -780,9 +789,91 @@ gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu)
 	return &p_sink;
 }
 
+//compact prims from the xf (xf/xc.h) , the same way
+static gx_csink q_sink;
+static suc_draw q_d;
+
+static u32* q_place()
+{
+	if (!s_opened)
+		pr_room();
+	return s_stage + (s_prim.n & 7);
+}
+
+static void q_put(gx_csink* q, u32 n, u32 np, u32 nr)
+{
+	u32 o = s_prim.n & 7, l = (o + n) >> 3;
+	if (!s_map)
+	{
+		w_need(&s_prim, n);
+		memcpy(s_prim.w + s_prim.n, q->w, n * 4);
+	}
+	else
+		lines(s_map + (s_prim.n - o), s_stage, l);
+	if (l)
+		lines(s_stage, s_stage + l * 8, 1);
+	s_prim.n += n;
+	q->at = s_prim.n;
+	q->w = s_stage + (s_prim.n & 7);
+	s_nprim += np;
+	s_nref += nr;
+	p_n += np;
+	s_flags |= p_tu;
+}
+
+static void q_room(gx_csink* q, u32 n, u32 r)
+{
+	if (s_prim.n + n <= s_lw && s_nchunk + r <= s_lc)
+		return;
+	if (p_n || q->cont)
+		s_flags |= GV_SI_SPLIT;
+	crl_enc_close(0);
+	q->st = state_hdr(p_st, &q_d) << 8;
+	q->at = 0;
+	q->cl = s_lc;
+	q->seg = s_segn;
+	q->w = q_place();
+}
+
+static void q_chunk(gx_csink* q, gx_tlist* l)
+{
+	chunk_new(l);
+	q->cl = s_lc - s_nchunk;
+}
+
+gx_csink* crl_enc_cbegin(const gx_snap* st, u32 cnt, u32 flags, u32 tu)
+{
+	if (!e_compact)
+		return 0;
+	//(a state w/ its groups must fit too)
+	if (!fits(8, 0))
+		crl_enc_close(0);
+	q_d.ntex = cnt & 15;
+	q_d.ncol = cnt >> 4;
+	q_d.flags = flags;
+	q_d.ofs_x = (s32)(st->bp[BP_SCISSOR_OFS] & 0x3FF) * 2;
+	q_d.ofs_y = (s32)(st->bp[BP_SCISSOR_OFS] >> 10 & 0x3FF) * 2;
+	p_st = st;
+	p_tu = tu;
+	p_n = 0;
+	gx_csink* q = &q_sink;
+	q->st = state_hdr(st, &q_d) << 8;
+	q->at = s_prim.n;
+	q->w = q_place();
+	q->tl = s_list;
+	q->atm = s_lw;
+	q->cl = s_lc - s_nchunk;
+	q->seg = s_segn;
+	q->room = q_room;
+	q->put = q_put;
+	q->chunk = q_chunk;
+	q->cont = false;
+	return q;
+}
+
 void crl_enc_pend()
 {
-	s_ndraw += p_n && !p_sink.cont;
+	s_ndraw += p_n && !(e_compact ? q_sink.cont : p_sink.cont);
 }
 
 bool crl_copy_range(const gx_snap* st, u32* lo, u32* hi, u32* rows, u32* rb, u32* stride)

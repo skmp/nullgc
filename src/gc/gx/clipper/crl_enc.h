@@ -38,9 +38,11 @@ struct crl_tot
 	u32 segments, prims, refs, inexact, copies, fences;
 };
 
-//compact : the segments have compact prims (GV_SEG_COMPACT , setup/compact.h) , no crl_enc_pbegin then ; else records
+//compact : the segments have compact prims (GV_SEG_COMPACT , setup/compact.h) , crl_enc_cbegin then ; else records , crl_enc_pbegin
 void crl_enc_init(const crl_sink* s, bool compact);
 void crl_enc_term();
+//the tests' : a segment ends at w prim words (GX_CS_ROOM at least) , c chunks (2 * GV_TILES) , 0 : the arenas' sizes
+void crl_enc_limit(u32 w, u32 c);
 //drops the open segment (reset) , no command
 void crl_enc_drop();
 //the open segment : prims in it , GV_SI_* flags so far
@@ -57,6 +59,9 @@ bool crl_enc_unfenced();
 void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu);
 //the same as records from the xf (backend.h) , 0 : nothing is drawn w/ st . not w/ compact prims
 gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu);
+struct gx_csink;
+//and as compact ones (only then) , cnt , flags : backend.h's cbegin
+gx_csink* crl_enc_cbegin(const gx_snap* st, u32 cnt, u32 flags, u32 tu);
 void crl_enc_pend();
 //closes the open segment , zr : the ZDEAD rect (x0 y0 x1 y1 , efb clamped) or 0
 void crl_enc_close(const s32* zr);

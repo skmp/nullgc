@@ -41,6 +41,25 @@ foreach(e ${mdl_progs})
 	endforeach()
 endforeach()
 
+#the prims the xf makes on neon (xf/xc.h , src/gc/gx/xf) through the model : the recorder's checks , the clipper backend's
+#commands and arenas (gold_cmp -mix) . near : words a tile that may differ
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm")
+	foreach(e "cube_tex|opengx/cube_tex/cube_tex.dol|8|8" "fbo|opengx/fbo/fbo.dol|8|0" "3D_Light1|grrlib/3D_Light1/3D_Light1.dol|6|0" "240p_menu|240p/240pSuite-1.10b.dol|20|0")
+		string(REPLACE "|" ";" e "${e}")
+		list(GET e 0 t)
+		list(GET e 1 dol)
+		list(GET e 2 nf)
+		list(GET e 3 nr)
+		if(EXISTS ${NGC_HB}/${dol})
+			set(out ${CMAKE_CURRENT_BINARY_DIR}/neon_${t})
+			add_test(NAME model_neon_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $3 --gx-prims compact --gx-golden \"$4.gold\" --gx-golden-frames 0:0 \"$5\" > /dev/null && $2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $3 --gx-prims compact --gx-backend clipper --clipper-io \"tape:$4.tape\" \"$5\" > /dev/null && $2 \"$6\" -mix \"$4.gold\" \"$4.tape\" \"$4.ngv\" && $2 \"$7\" \"$4.ngv\" -q --near $8; r=$?; rm -f \"$4.gold\" \"$4.tape\" \"$4.ngv\"; exit $r" sh
+				$<TARGET_FILE:nullGC_headless> "${mdl_emu}" ${nf} ${out} ${NGC_HB}/${dol} $<TARGET_FILE:gold_cmp> $<TARGET_FILE:gx_model> ${nr})
+			set_tests_properties(model_neon_${t} PROPERTIES LABELS "unit;fpga" TIMEOUT 600
+				PASS_REGULAR_EXPRESSION "gx_model: .* : 0 mismatches" FAIL_REGULAR_EXPRESSION "gx_model: [^\n]* : [1-9][0-9]* mismatches")
+		endif()
+	endforeach()
+endif()
+
 #the golden unit test's vectors (tmem loads , ci / preloaded maps , blending , late z , copy feedback , ZDEAD ,
 #peek/poke , reset) through the model
 add_test(NAME model_unit COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden > /dev/null && $2 \"$4\" \"$3\"" sh
