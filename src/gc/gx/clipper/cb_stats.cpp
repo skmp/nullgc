@@ -68,12 +68,13 @@ u32 cb_stats_glyph(char c, u32 r)
 	return 0;
 }
 
-void cb_stats_lines(const cb_stats* s, char* l0, char* l1, u32 n)
+void cb_stats_lines(const cb_stats* s, char* l0, char* l1, char* l2, u32 n)
 {
 	snprintf(l0, n, "SPEED %3.0f%%  VI %4.1f/S  COPIES %4.1f/S  CORE BUSY %3.0f%%", s->speed, s->fields, s->copies,
 	         s->busy);
 	snprintf(l1, n, "MAX WAIT %5.1f MS  MAX CORE FRAME %5.1f MS  CORE %.3f MHZ %s  CPU %s", s->wait_ms, s->frame_ms,
 	         s->mhz, s->oc ? "OC" : "BASE", s->cpu ? s->cpu : "-");
+	snprintf(l2, n, "CPU WAITS FOR GX %3.0f%%  GX IDLE %3.0f%%  GX AT CORE %3.0f%%", s->cpu_wait, s->gx_idle, s->gx_core);
 }
 
 //the ground and the ink (bt.601 limited : black 16 , white 235 , no colour)
@@ -95,13 +96,14 @@ static void text(u8* b, u32 y0, const char* s)
 		}
 }
 
-void cb_stats_band(const char* l0, const char* l1, u8* yuyv)
+void cb_stats_band(const char* l0, const char* l1, const char* l2, u8* yuyv)
 {
 	for (u32 i = 0; i < CB_BAND_W * CB_BAND_H * 2; i += 4)
 	{
 		yuyv[i] = yuyv[i + 2] = BAND_BG;
 		yuyv[i + 1] = yuyv[i + 3] = 128;
 	}
-	text(yuyv, 5, l0);
-	text(yuyv, 18, l1);
+	text(yuyv, 2, l0);
+	text(yuyv, 11, l1);
+	text(yuyv, 20, l2);
 }

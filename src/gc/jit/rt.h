@@ -175,6 +175,8 @@ void rt_x64_interp(rt_bld& b, u32 gi, u32 rem);
 #define RT_A32_INTERP_MAX 96
 //h_gblk : subs r10 , r10 , #blen ; ble <tail> (the flags) , the tail tests the old dc
 void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm);
+//h_gchg : sub r10 , r10 , #blen . dc may go to 0 and below until the next h_gblk
+void rt_a32_gchg(rt_bld& b, u32 blen);
 //h_exit : [add r10 , r10 , #rem] ; bl s_link ; .word gpc ; .word kind | blk << 8
 void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem);
 //h_exit_npc : ldr ip , [r11 , #npc] ; str ip , [r11 , #pc] ; [add r10] ; mov r0 , #kind ; b s_disp
@@ -195,7 +197,8 @@ void rt_a32_gpburst(rt_bld& b, u32 op, u32 aux, u32 gi, u32 rem);
 void rt_c_gpburst(u32 idx);
 //---- batched pipe writes ---- (a32_mem) the bytes of a run go to gp_buf past gp_fill , gp_fill moves at its end . what
 //needs the pipe's real state in the middle (a slow access at a fastmem site in the run , go = the run's bytes so far) :
-//gp_mid_in makes it (the bytes counted , full bursts sent) , gp_mid_out puts what is left aside (gp_mid.pre) and marks
+//gp_mid_in makes it (the bytes counted , full bursts sent ; after a slow pipe write in a run in the ring (pipe) as many
+//bytes as it wrote stay behind , rt_fault.cpp) , gp_mid_out puts what is left aside (gp_mid.pre) and marks
 //gp_fill GP_STASH : the run writes on where it was , its end comes to rt_c_gpburst (>= GP_BURST) , which joins them .
 //a run whose ea isn't the pipe (gptst's tail , rt_c_gpmiss) : gp_fill GP_MISS , the writes land in the window's
 //unmapped part and fault , each a slow store to its ea in order
@@ -206,12 +209,14 @@ struct gp_midst
 	u32 fill;//the run's first byte (GP_STASH) , the pipe's real fill (GP_MISS)
 	u32 from, npre;//the bytes before from are pre[npre]
 	u32 ea;//GP_MISS : the ea tested
-	u8 pre[32];//< a burst
+	u32 over;//bytes slow pipe writes put in the middle of a run in the ring
+	bool ring;
+	u8 pre[1024];//< a burst , + over
 };
 extern gp_midst gp_mid;
 struct gc_context;
-u32 gp_mid_in(gc_context* c, u32 go);
-void gp_mid_out(gc_context* c, u32 st, u32 go);
+u32 gp_mid_in(gc_context* c, u32 go, bool pipe);
+void gp_mid_out(gc_context* c, u32 st, u32 go, bool pipe);
 //gp_fill >= GP_MISS at the end of a run (the bytes added) : back to the real one
 void gp_mid_end(gc_context* c);
 //str lr , [sp , #SAVE_LR] ; bl s_gpmiss ; .word rec . ea the gpr w/ the ea

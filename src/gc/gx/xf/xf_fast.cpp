@@ -1,5 +1,7 @@
 //--xf-fast : the transform unit in plain f32 (xf_fp.h) , the same source , and the choice between the two (per xf_init)
 #define XF_FAST_TU 1
+#include "xf.h"
+bool xf_no_raw;
 #include "xf.cpp"
 #include "xf_prim.cpp"
 #ifdef __ARM_NEON
@@ -77,11 +79,25 @@ void xf_draw(u32 prim, const gx_vtx* v, u32 n)
 		xf_x_draw(prim, v, n);
 }
 
-bool xf_draw_raw(u32 prim, const vtx_plan* p, const gx_stream* s, u32 n)
+u32 xf_open(u32 prim, const vtx_plan* p)
 {
 #ifdef __ARM_NEON
-	return fast && dir_raw(prim, p, s, n);
-#else
-	return false;
+	if (fast)
+		return dir_begin_draw(prim, p);
+#endif
+	return XF_WHOLE;
+}
+
+void xf_piece(const gx_vtx* v, u32 n, bool last)
+{
+#ifdef __ARM_NEON
+	dir_vtx(v, n, last);
+#endif
+}
+
+void xf_piece_raw(const gx_stream* s, u32 n, bool last)
+{
+#ifdef __ARM_NEON
+	dir_raw(s, n, last);
 #endif
 }

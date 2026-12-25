@@ -87,7 +87,8 @@ OP(fsctiw,   L_M, "f32 > f64",               OF_PURE,                           
 OP(fsbits,   L_M, "f32 > i32",               OF_PURE,                                        ev_fsbits)
 OP(fsldq,    L_M, "i32 > f32",               OF_PURE,                                        ev_fsldq)
 OP(fsstq,    L_M, "f32 > i32",               OF_PURE,                                        ev_fsstq)
-//pairs (T_V2F32) : fp2 fp3 fp1 fpsel both lanes , aux as fs2 fs3 fs1 (0-2) , fp2x fp3x : the second operand one f32
+//pairs (T_V2F32) : fp2 fp3 fp1 fpsel both lanes , aux as fs2 fs3 fs1 (0-2) , fp2 4 : across (a.ps0 + a.ps1 , b.ps0 +
+//b.ps1) , fp2x fp3x : the second operand one f32
 //(muls , madds) . fppk (ps0 , ps1) , fplane : lane aux (0 ps0 , 1 ps1) . fpldq / fpstq : two psq ints in one word (the
 //first above)
 OP(fp2,      L_M, "v2f32 v2f32 > v2f32",       OF_PURE,                                      ev_fp2)

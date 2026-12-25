@@ -123,6 +123,11 @@ static void t_rows()
 	hint_clear();
 	f = low(c, 6, 0);
 	CHECK(f && count_ops(*f, OP_a32_hptr) == 1 && count_ops(*f, OP_a32_hld32) == 1 && count_ops(*f, OP_a32_hld8) == 1 && count_ops(*f, OP_a32_hld16) == 1 && count_ops(*f, OP_a32_hst32) == 1 && count_ops(*f, OP_a32_fld16) == 1);
+	//globals : a pointer for all of them
+	static const u32 g[] = { 0x3CA08016, STW(6, 5, 0x700), STFS(1, 5, 0x704), LWZ(7, 5, 0x710), STFS(2, 5, 0x708), I_B_SELF };
+	hint_clear();
+	f = low(g, 6, 0);
+	CHECK(f && count_ops(*f, OP_a32_hptr) == 1 && count_ops(*f, OP_a32_hst32) == 3 && count_ops(*f, OP_a32_hld32) == 1);
 	a32_mem_hp = 0;
 	hint_clear();
 	f = low(c, 6, 0);
@@ -133,6 +138,15 @@ static void t_rows()
 	hint_clear();
 	f = low(e, 7, 0x38);
 	CHECK(f && count_ops(*f, OP_a32_al4) + count_ops(*f, OP_a32_al4g) <= 2 && count_ops(*f, OP_a32_gptst) == 1);
+	//singles that only go to the pipe : ldr , str . the last one is f1's value after the block , it stays an f32
+	static const u32 h[] = { LFS(1, 5, 0), STFS(1, 4, 0), LFS(1, 5, 4), STFS(1, 4, 0), LFS(1, 5, 8), STFS(1, 4, 0), I_B_SELF };
+	const bool ff = jit_fp_fast;
+	jit_fp_fast = true;
+	hint_clear();
+	u64 c0 = a32_mst.copies;
+	f = low(h, 7, 0x2A);
+	CHECK(f && a32_mst.copies == c0 + 2 && count_ops(*f, OP_a32_fsbits) + count_ops(*f, OP_a32_gppf32) == 1 && count_ops(*f, OP_a32_hld32) == 3 && count_ops(*f, OP_a32_gpp32) + count_ops(*f, OP_a32_gppf32) == 3);
+	jit_fp_fast = ff;
 	hint_clear();
 	rt_fm_on = fm0;
 	a32_mem_hp = hp0;
@@ -193,6 +207,10 @@ static void prog(cpu_if* core, const u32* w, u32 n, const u32* tab, u32 nt, u32 
 		memcpy(s.rest, gp_ptr(c, 0, s.fill), s.fill);
 	g_copy_out(s.data, pa(DATA), sizeof(s.data));
 	g_copy_out(s.fifo, FIFO, sizeof(s.fifo));
+	//(past the wptr : what isn't a full burst yet can be there already , gpipe.h)
+	u32 at = (s.wptr & PI_FIFO_ADDR) - FIFO;
+	for (u32 i = at; i < at + GP_BURST && i < FIFO_SZ; i++)
+		s.fifo[i] = 0;
 	cpu = old;
 	gc_reset(P0);
 }
@@ -272,7 +290,7 @@ static void t_random(u32 seeds)
 			tab[3 * i + 1] = i < 12 || quiet ? DATA + 0x200 : lb[rnd(5)];
 			tab[3 * i + 2] = i < 12 || quiet ? DATA + 0x400 : sb[rnd(5)];
 		}
-		u32 w[96], k = 0;
+		u32 w[160], k = 0;
 		w[k++] = MTMSR(31);
 		w[k++] = ADDI(6, 0, 60);
 		w[k++] = MTCTR(6);
@@ -306,6 +324,9 @@ static void t_random(u32 seeds)
 				break;
 			case 8:
 				w[k++] = rnd(2) ? LFS(rnd(8), 5, (s32)o) : LFS(rnd(8), 3, (s32)o);
+				//(copied , to the pipe or ram too)
+				for (u32 c = jit_fp_fast ? rnd(3) : 0; c--;)
+					w[k] = STFS(w[k - 1] >> 21 & 31, rnd(4) ? 4 : 5, 0), k++;
 				break;
 			case 9:
 				w[k++] = rnd(2) ? LWZ(d, 5, (s32)o - 64) : LHA(d, 5, (s32)o + 2);
@@ -353,6 +374,47 @@ static void t_edges()
 	}
 	CHECK(bad == 0);
 }
+//a store in the middle of a run that hits the pipe for the first time , at every fill : in the ring the run goes on writing
+//where the burst it completes would be . w/ more of them , and w/ a slow load (the pi's wptr) behind them
+static void t_midpipe()
+{
+	u32 bad = 0;
+	const u32 R = DATA + 0x400;
+	static const u32 sb[] = { R, R, R, R, R, R, GP, R, GP, GP };
+	for (u32 v = 0; v < 6; v++)
+		for (u32 fill = 0; fill < 32; fill++)
+			for (u32 pre = 1; pre < 5; pre++)
+			{
+				u32 w[48], k = 0;
+				w[k++] = MTMSR(31);
+				w[k++] = ADDI(6, 0, 10);
+				w[k++] = MTCTR(6);
+				u32 top = k;
+				w[k++] = LWZU(28, 29, 4);
+				for (u32 i = 0; i < pre; i++)
+					w[k++] = STW(7 + i, 4, 0);
+				//1 , 2 , 9 stores , bytes and halves too , or doubles
+				const u32 n = v == 0 ? 1 : v == 1 ? 2
+				                                  : 9;
+				for (u32 i = 0; i < n; i++)
+				{
+					w[k++] = v == 5 ? STFD(1, 28, 0) : v == 3 && i % 3 ? (i % 3 == 1 ? STB(20 - i, 28, 0) : STH(20 - i, 28, 0))
+					                                                   : STW(20 - i, 28, 0);
+					if (v >= 2 && i % 3 == 1)
+						w[k++] = STW(7 + i, 4, 0);
+				}
+				if (v == 4)
+					w[k++] = LWZ(27, 28, 0x20);
+				for (u32 i = 0; i < 4; i++)
+					w[k++] = STW(12 + i, 4, 0);
+				w[k] = BDNZ(-4 * (s32)(k - top));
+				k++;
+				w[k++] = I_B_SELF;
+				bad += !cmp("midpipe", v * 10000 + fill * 100 + pre, w, k, sb, 10, fill);
+			}
+	printf("  a32_mem : midpipe , %u of 768 bad\n", bad);
+	CHECK(bad == 0);
+}
 static void t_run()
 {
 	cpu_if* jt = GetJit();
@@ -373,8 +435,17 @@ static void t_run()
 		gc_cfg.gx_relaxed = m == 0;
 		if (m == 0)
 		{
+			t_midpipe();
 			t_sizes();
 			t_random(n);
+			//singles in s registers , the copied ones in gprs
+			const bool ff = jit_fp_fast;
+			const u64 c0 = a32_mst.copies;
+			jit_fp_fast = true;
+			t_random(n);
+			jit_fp_fast = ff;
+			CHECK(a32_mst.copies > c0);
+			printf("  a32_mem : %llu singles copied in gprs\n", (unsigned long long)(a32_mst.copies - c0));
 		}
 		t_edges();
 	}

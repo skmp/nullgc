@@ -15,6 +15,8 @@ plat_thread* plat_thread_create(plat_thread_fn* fn, void* param);
 u32 plat_thread_join(plat_thread* t);
 //gives the core to another runnable thread , if any
 void plat_thread_yield();
+//the calling thread runs as soon as it wakes , before the normal ones (short work only) . false : not allowed
+bool plat_thread_urgent();
 
 //mutex
 struct plat_mutex;

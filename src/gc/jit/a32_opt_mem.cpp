@@ -9,13 +9,16 @@
 //    pipe's exact state (rt.h gp_mid_in)
 //  host pointers (--fp fast) : loads / stores off one base value -> one hptr and an insn each . the pointer is the lowest
 //    ea's , the others lie above it : a group that runs over the top of a segment ends in the guard below the window (the
-//    slow path wraps it , rt_fault.cpp hp_ea) , never in the context above ram
+//    slow path wraps it , rt_fault.cpp hp_ea) , never in the context above ram . constant ram eas (globals) share one too ,
+//    a multiple of 1 kb : two insns at most , the accesses on both sides of it
+//  copies (--fp fast) : a single loaded only for its bits (the pipe takes words , vstr can't) is loaded into a gpr
 //then the pure rows nobody uses any more (the sums of the eas) go
 #include "a32_sel.h"
 #include "a32_enc.h"
 #include "rt.h"
 #include "jit_hint.h"
 #include "gc/gc_config.h"
+#include "gc/mem/gmem.h"
 
 #define HP_MAX 32//groups / checks followed at once in a block
 #define HP_HREACH 257//ldrh / strh [p , #2 - d]
@@ -35,6 +38,7 @@ struct hgroup
 	opnd hp;
 	s32 base;//the pointer's distance (lo , or the root's)
 	bool open, sum;//sum : the first ea is a sum only it uses
+	bool cst;//constant eas : k0 the pointer's pa
 };
 struct mstate
 {
@@ -301,6 +305,49 @@ static bool hp_join(const nfn& f, mstate& S, u32 gi, u32 id, u32 k)
 	return true;
 }
 
+//an access at a constant ea in ram (not 0xC , that may be another view) : its pa (8 bytes : the second word's)
+static bool k_pa(const nfn& f, const irn& x, u32* pa)
+{
+	u32 n = fm_n(x.op), k;
+	if (okind(x.a[0]) == K_IMM)
+	{
+		*pa = (u32)imm_val(x.a[0]) + (n == 8 ? 4 : 0);
+		return true;
+	}
+	opnd r = root_of(f, x.a[0], &k);
+	if (okind(r) != K_VAL || f.n[val_id(r)].op != OP_h_const || f.n[val_id(r)].a[0])
+		return false;
+	k += f.aux[val_id(r)];
+	*pa = k & 0x1FFFFFFF;
+	return ((k >> 29) & 3) == 0 && mem_ram_pa(n == 8 ? k - 4 : k, n) != 0xFFFFFFFF;
+}
+//insns to get to pa from r11 but for its low 10 bits
+static s32 k_cost(u32 pa)
+{
+	return ((pa & 0x3FC00) != 0) + ((pa & 0x1FC0000) != 0);
+}
+static bool kp_join(const nfn& f, mstate& S, u32 gi, u32 id, u32 pa)
+{
+	hgroup& g = S.g[gi];
+	const irn& x = f.n[id];
+	u32 n = fm_n(x.op);
+	s32 d = (s32)(pa - g.k0);
+	bool s = is_fpm(x.op) || (n == 4 && (x.op == OP_a32_fld32 ? x.ty == T_F32 : sreg(f, x.a[1])));
+	s32 r = s ? HP_SREACH : n == 2 ? HP_HREACH - 8
+	                               : HP_REACH - 8;
+	if (d < -r || d > r || (s && (d & 3)))
+		return false;
+	opnd e = x.a[0];
+	if (okind(e) == K_IMM)
+		g.gain += k_cost(pa);
+	else
+		g.gain += (n == 4 && !s ? 1 : 2) + (S.uses[val_id(e)][0] == 1 ? 2 : 0);
+	g.n++;
+	S.grp[id] = (u16)(gi + 1);
+	S.kd[id] = d;
+	return true;
+}
+
 static void hp_run(nfn& f, mstate& S, u32 b)
 {
 	const u32 gb = S.ng;
@@ -311,7 +358,8 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 		const irn& x = f.n[id];
 		if (S.act[id] & AC_DROP)
 			continue;
-		if (barrier(x.op))
+		//(an event's tail leaves for good , nothing is called at a block head)
+		if (barrier(x.op) && x.op != OP_h_gblk && x.op != OP_h_gchg)
 		{
 			//(a pointer over a call wants a callee saved register) new groups after it
 			for (u32 j = g0; j < S.ng; j++)
@@ -319,7 +367,26 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 			g0 = S.ng;
 			continue;
 		}
-		if (!is_fm(x))
+		if (!is_fm(x) && !(is_fpm(x.op) && okind(x.a[0]) == K_IMM))
+			continue;
+		if (k_pa(f, x, &k))
+		{
+			bool in = false;
+			for (u32 j = S.ng; j-- > g0 && !in;)
+				in = S.g[j].cst && kp_join(f, S, j, id, k);
+			if (in || S.ng >= sizeof(S.g) / sizeof(S.g[0]))
+				continue;
+			hgroup& g = S.g[S.ng];
+			memset(&g, 0, sizeof(g));
+			g.cst = true;
+			g.k0 = (k + 0x200) & ~0x3FFu;
+			g.gain = k_cost(g.k0) ? -k_cost(g.k0) : -1;
+			g.first = (u16)id;
+			if (kp_join(f, S, S.ng, id, k))
+				S.ng++;
+			continue;
+		}
+		if (okind(x.a[0]) != K_VAL)
 			continue;
 		opnd r = root_of(f, x.a[0], &k);
 		if (okind(r) != K_VAL)
@@ -348,7 +415,7 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 	for (u32 j = gb; j < S.ng; j++)
 	{
 		hgroup& g = S.g[j];
-		if (g.hp || !g.n)
+		if (g.hp || !g.n || g.cst)
 			continue;
 		//the root itself when it lies below all of them and they stay in reach (no sum)
 		s32 k = (s32)(g.k0 + (u32)g.lo);
@@ -436,6 +503,66 @@ static void dup_run(nfn& f, mstate& S)
 	}
 }
 
+//a loaded single that only goes to memory , its bits through a gpr somewhere (fsbits , gppf32) : ldr , str
+static void copy_run(nfn& f, mstate& S)
+{
+	enum
+	{
+		CP_NO = 1,
+		CP_BITS = 2
+	};
+	memset(S.act, 0, f.nn * sizeof(S.act[0]));
+	bool any = false;
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		const irn& n = f.n[f.seq[i]];
+		for (u32 k = 0; k < kOps[n.op].na; k++)
+			if (okind(n.a[k]) == K_VAL)
+			{
+				const bool bits = n.op == OP_a32_fsbits || (n.op == OP_a32_gppf32 && k == 1);
+				const bool st = (n.op == OP_a32_hst32 || n.op == OP_a32_fst32) && k == 1;
+				S.act[val_id(n.a[k])] |= bits ? CP_BITS : st ? 0
+				                                             : CP_NO;
+				any |= bits;
+			}
+	}
+	if (!any)
+		return;
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		const u32 id = f.seq[i];
+		irn& n = f.n[id];
+		//(a constant ea's fmld has no gpr row)
+		const bool ld = n.op == OP_a32_hld32 || n.op == OP_a32_fld32 || (n.op == OP_a32_fmld && okind(n.a[0]) == K_VAL);
+		if (!ld || n.ty != T_F32 || S.act[id] != CP_BITS)
+		{
+			S.act[id] = 0;
+			continue;
+		}
+		if (n.op == OP_a32_fmld)
+		{
+			n.op = OP_a32_fld32;
+			f.aux[id] &= ~((1u << FMA_GO_SHIFT) - 1);
+		}
+		n.ty = T_I32;
+		a32_mst.copies++;
+	}
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		irn& n = f.n[f.seq[i]];
+		if (n.op == OP_a32_gppf32 && S.act[val_id(n.a[1])] == CP_BITS)
+			n.op = OP_a32_gpp32;
+		//the word itself , the fsbits goes w/ the unused rows
+		for (u32 k = 0; k < kOps[n.op].na; k++)
+			if (okind(n.a[k]) == K_VAL)
+			{
+				const irn& d = f.n[val_id(n.a[k])];
+				if (d.op == OP_a32_fsbits && okind(d.a[0]) == K_VAL && S.act[val_id(d.a[0])] == CP_BITS)
+					n.a[k] = vo(val_id(d.a[0])) | (n.a[k] & OV_WEAK);
+			}
+	}
+}
+
 static bool gp_on()
 {
 	static s32 off = -1;
@@ -455,7 +582,7 @@ static void mem_run(nfn& f, const jit_profile& p)
 	{
 		u32 op = f.n[f.seq[i]].op;
 		gp |= gp_n(op) != 0;
-		fm |= is_fm(f.n[f.seq[i]]);
+		fm |= is_fm(f.n[f.seq[i]]) || is_fpm(op);
 		al |= op == OP_a32_al4;
 	}
 	gp &= gp_on();
@@ -514,7 +641,9 @@ static void mem_run(nfn& f, const jit_profile& p)
 			{
 				if (!g->hp)
 				{
-					g->hp = nn(f, OP_a32_hptr, T_I32, !g->base ? f.n[g->first].a[0] : sum(f, g->root, g->k0 + (u32)g->base, id), 0, 0, id);
+					g->hp = nn(f, OP_a32_hptr, T_I32, g->cst ? mk_imm((s32)g->k0) : !g->base ? f.n[g->first].a[0]
+					                                                                         : sum(f, g->root, g->k0 + (u32)g->base, id),
+					           0, 0, id);
 					a32_mst.hptr++;
 				}
 				u32 a = f.aux[id], ln = 0;
@@ -547,6 +676,7 @@ static void mem_run(nfn& f, const jit_profile& p)
 	if (f.oflow)
 		return;
 	dup_run(f, S);
+	copy_run(f, S);
 	//pure rows w/o a use , backward (a sum's operand after it)
 	uses_of(f, S);
 	bool any = false;

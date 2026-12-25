@@ -83,6 +83,9 @@ static void tw_fp(u32 gop, u32* word, u32 it)
 //so the interpreter's results , without the fpscr's
 static void tw_vals(u32 gop, u32* word, bool mem)
 {
+	//a dot product's end : a = b , half of the time
+	if ((gop == gisa::GOP_ps_sum0 || gop == gisa::GOP_ps_sum1) && (fz_rnd() & 1))
+		*word = (*word & ~0xF800u) | ((*word >> 5) & 0xF800);
 	gc_context* c = gc_ctx();
 	bool in = gop == gisa::GOP_fctiwx || gop == gisa::GOP_fctiwzx;
 	for (u32 i = 0; i < 64; i++)

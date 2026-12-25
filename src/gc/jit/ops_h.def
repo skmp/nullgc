@@ -17,6 +17,7 @@ HG(h_pinrd,    "slot > *",      0,                                              
 HG(h_pinwr,    "slot * >",      OF_SIDE,                                                "- r >",    0)
 //guest block head , aux = its pc , gi its first insn : downcount test (timeout tail) , then the block's charge
 HG(h_gblk,     ">",             OF_SYNC | OF_TIME | OF_EXIT | OF_SIDE,                  "",         HF_WF)
+HG(h_gchg,     ">",             OF_TIME | OF_SIDE,                                 "",         0)
 //one guest insn by the interpreter , aux = the word , gi = the insn (state flushed before , OF_SYNC)
 HG(h_interp,   ">",             OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_TRAP | OF_MEMR | OF_MEMW | OF_SIDE, "! call", HF_WF)
 //terminators : in region branch , exits (a[0] the kind EK_* , aux = pc / ctx.npc / a value)

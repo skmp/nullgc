@@ -314,6 +314,7 @@ static const ecase ecases[] = {
 	{ "vmla.f32 d3, d4, d5", [](cbuf& c) { a_vn3(c, VN_MLA, 3, 4, 5); }, "15 3d 04 f2" },
 	{ "vmls.f32 d3, d4, d5", [](cbuf& c) { a_vn3(c, VN_MLS, 3, 4, 5); }, "15 3d 24 f2" },
 	{ "vbsl d7, d8, d31", [](cbuf& c) { a_vn3(c, VN_BSL, 7, 8, 31); }, "3f 71 18 f3" },
+	{ "vpadd.f32 d3, d4, d21", [](cbuf& c) { a_vn3(c, VN_PADD, 3, 4, 21); }, "25 3d 04 f3" },
 	{ "vmul.f32 d3, d20, d5[1]", [](cbuf& c) { a_vn3x(c, VN_MUL, 3, 20, 11); }, "e5 39 a4 f2" },
 	{ "vmla.f32 d19, d4, d15[0]", [](cbuf& c) { a_vn3x(c, VN_MLA, 19, 4, 30); }, "4f 31 e4 f2" },
 	{ "vmls.f32 d3, d4, d0[1]", [](cbuf& c) { a_vn3x(c, VN_MLS, 3, 4, 1); }, "60 35 a4 f2" },

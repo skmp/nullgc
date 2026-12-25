@@ -363,6 +363,10 @@ static u32 state_hdr(const gx_snap* st)
 	{
 		for (u32 i = 0; i < GV_TEVK_WORDS; i++)
 			w[i] = raw(gv_tevk_reg(i), i < 16 ? st->tevreg[i >> 3][i & 7] : bp[gv_tevk_reg(i) & 0xFF]);
+		//the core tells a konst write from a color one by bit 23 : a konst reg the game never wrote is 0 , w/o it it would
+		//clear the color reg
+		for (u32 i = 8; i < 16; i++)
+			w[i] |= 0x800000;
 		h[4] = group(2, w, GV_TEVK_WORDS);
 	}
 	if (same & 8)
@@ -596,12 +600,13 @@ gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu)
 	p_sink.put = p_put;
 	p_sink.hdr = state_hdr(st);
 	p_sink.w = pr_room();
+	p_sink.cont = false;
 	return &p_sink;
 }
 
 void crl_enc_pend()
 {
-	s_ndraw += p_n != 0;
+	s_ndraw += p_n && !p_sink.cont;
 }
 
 bool crl_copy_range(const gx_snap* st, u32* lo, u32* hi, u32* rows, u32* rb, u32* stride)

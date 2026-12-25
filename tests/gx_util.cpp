@@ -1,6 +1,7 @@
 //gx unit test helpers , see gx_util.h
 #include "gx_util.h"
 #include "gc/gc.h"
+#include "gc/mem/gpipe.h"
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/mem/mem.h"
@@ -80,7 +81,7 @@ void gxt_draw(u32 prim, u32 vat, u32 n)
 }
 void gxt_flush()
 {
-	while (gc_ctx()->gp_fill)
+	while (gp_part(gc_ctx()))
 		gxt_u8(GXC_NOP);
 	gx_sync();
 }

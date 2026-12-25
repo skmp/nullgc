@@ -4,12 +4,14 @@
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gc.h"
+#include "gc/mem/gpipe.h"
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/mem/mem.h"
 #include "gc/gx/gx.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/gx_fifo.h"
+#include "gc/gx/gx_act.h"
 #include "gc/gx/vtx/vtx.h"
 #include "gc/gx/backend.h"
 #include "gc/cp/cp.h"
@@ -512,7 +514,7 @@ static void t_relaxed(u32 seed)
 				break;
 			}
 		}
-		while (gc_ctx()->gp_fill)
+		while (gp_part(gc_ctx()))
 			gxt_u8(GXC_NOP);
 		gx_poll_irq();
 		//no sync : it gets there on its own
@@ -639,7 +641,7 @@ static void t_wm_lag(bool inl)
 	for (u32 i = 0; i < 64; i++)
 	{
 		gxt_bp(BP_TEX_INVAL, 0);
-		while (gc_ctx()->gp_fill)
+		while (gp_part(gc_ctx()))
 			gxt_u8(GXC_NOP);
 	}
 	gxt_flush();
@@ -1078,13 +1080,13 @@ static void t_peek_flush(bool inl)
 	for (u32 i = 0; i < 9; i++)
 		gxt_f32(v[i]);
 	//to the burst edge , no gx_sync
-	while (gc_ctx()->gp_fill)
+	while (gp_part(gc_ctx()))
 		gxt_u8(GXC_NOP);
 	CHECK_EQ(ReadMem32(0xC8000000 | 10 << 2 | 10 << 12), 1);
 	gxt_draw(GX_PRIM_TRIS, 0, 3);
 	for (u32 i = 0; i < 9; i++)
 		gxt_f32(v[i]);
-	while (gc_ctx()->gp_fill)
+	while (gp_part(gc_ctx()))
 		gxt_u8(GXC_NOP);
 	WriteMem32(0xC8000000, 100);
 	CHECK_EQ(seen_tris, 100);
@@ -1208,6 +1210,29 @@ static void t_finish_delay(bool inl)
 	gc_cfg.pe_finish_delay = PE_FINISH_DELAY;
 }
 
+//the threads' samples (gx_act.h) : an idle gx thread is seen idle , nobody waits
+static void t_act()
+{
+	gc_cfg.speed_log = 1;
+	gxt_mode(false);
+	gx_sync();
+	gx_act_cnt c = {};
+	gx_act_since(&c);
+	plat_sleep_ms(100);
+	gx_act_cnt d = gx_act_since(&c);
+	CHECK(d.n > 2 && d.idle == d.n);
+	CHECK_EQ(d.room + d.sync + d.core, 0);
+	gx_act_set(&gx_act.core, 1);
+	gx_act_set(&gx_act.cpu, ACTC_ROOM);
+	plat_sleep_ms(50);
+	gx_act_set(&gx_act.core, 0);
+	gx_act_set(&gx_act.cpu, 0);
+	d = gx_act_since(&c);
+	CHECK(d.core && d.room && !d.sync);
+	gc_cfg.speed_log = 0;
+	gxt_mode(false);
+}
+
 static int gx_fifo_tests()
 {
 	fails = 0;
@@ -1232,7 +1257,26 @@ static int gx_fifo_tests()
 		t_prims(inl);
 		t_wm_lag(inl);
 	}
+	//--gx-backend nodraw : the same commands , counts , pointers and irqs w/o a look at the vertices
+	gx_backend* be = gx_be;
+	gx_be = &gx_be_nodraw;
+	for (u32 m = 0; m < 3; m++)
+	{
+		bool inl = m == 0;
+		gc_cfg.gx_relaxed = m == 2;
+		t_partial(inl);
+		t_wrap(inl);
+		t_breakpoint(inl);
+		t_reconfig(inl);
+		t_commands(inl);
+		t_finish_delay(inl);
+		t_overflow(inl);
+		t_pi_reset(inl);
+	}
 	gc_cfg.gx_relaxed = false;
+	t_draw_pending();
+	t_act();
+	gx_be = be;
 	for (u32 i = 0; i < 4; i++)
 		t_relaxed(i);
 	t_relaxed_dl();

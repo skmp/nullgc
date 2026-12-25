@@ -20,53 +20,99 @@ u8 rt_fm_on;
 
 //---- batched pipe writes ---- (rt.h)
 gp_midst gp_mid;
-static_assert(sizeof(gp_mid.pre) == GP_BURST, "less than a burst waits");
+static_assert(sizeof(gp_mid.pre) >= 2 * GP_BURST + GP_RUN_MAX + 64, "room for what waits");
 
-//the run's bytes [from , to) after pre : gp_buf as if they had been appended one by one
-static void gp_join(gc_context* c, u32 to)
+//pre's bytes [f , f + n) , laid out as gp_buf
+static u8* mid_ptr(u32 f, u32 n)
 {
-	u8 t[GP_BUF_SIZE];
-	u32 n = to - gp_mid.from, p = gp_mid.npre;
-	verify(n <= GP_RUN_MAX && p < GP_BURST);
-	memcpy(t, gp_ptr(c, gp_mid.from, n), n);
-	memcpy(gp_ptr(c, 0, p), gp_mid.pre, p);
-	memcpy(gp_ptr(c, p, n), t, n);
-	c->gp_fill = p + n;
+	return HOST_BIG_ENDIAN ? gp_mid.pre + f : gp_mid.pre + sizeof(gp_mid.pre) - n - f;
+}
+//the run's bytes [from , to) go behind pre's , all of them but the last hold ones to the pipe (settled , nothing in it)
+static void gp_join(gc_context* c, u32 to, u32 hold)
+{
+	u32 n = to - gp_mid.from;
+	verify(n <= GP_RUN_MAX && gp_mid.npre + n <= sizeof(gp_mid.pre));
+	memcpy(mid_ptr(gp_mid.npre, n), gp_ptr(c, gp_mid.from, n), n);
+	const u32 e = gp_mid.npre + n - hold;
+	c->gp_fill = 0;
+	for (u32 at = 0; at < e;)
+	{
+		u32 k = e - at < GP_RUN_MAX ? e - at : GP_RUN_MAX;
+		memcpy(gp_ptr(c, c->gp_fill, k), mid_ptr(at, k), k);
+		at += k;
+		c->gp_fill += k;
+		if (c->gp_fill >= c->gp_lim)
+			gp_burst();
+	}
+	memmove(mid_ptr(0, hold), mid_ptr(e, hold), hold);
+	gp_mid.npre = hold;
+}
+//the pipe's rest (< GP_BURST , settled) to pre's byte at
+static void gp_aside(gc_context* c, u32 at)
+{
+	memcpy(mid_ptr(at, c->gp_fill), gp_ptr(c, 0, c->gp_fill), c->gp_fill);
+	gp_mid.npre += c->gp_fill;
+	c->gp_fill = 0;
 }
 //(a pipe w/ GP_BURST bytes or more in the middle of a run : the bursts are late , they go now)
-u32 gp_mid_in(gc_context* c, u32 go)
+//in the ring the rest of the run still goes to where it was : as many bytes as slow accesses put in between (over) it's
+//behind the pipe's real place . no burst from there on may be sent before the run's end , the gx thread would read what the
+//run writes over it : the last over bytes wait in pre , and what a slow pipe write adds (pipe) goes behind them
+u32 gp_mid_in(gc_context* c, u32 go, bool pipe)
 {
 	u32 st = c->gp_fill;
 	if (st == GP_MISS)
 		c->gp_fill = gp_mid.fill;
 	else if (st == GP_STASH)
-		gp_join(c, gp_mid.fill + go);
+	{
+		if (gp_mid.over > sizeof(gp_mid.pre) - (GP_BURST + GP_RUN_MAX + 64))
+			gp_mid.over = 0;//(hundreds of them in one run)
+		gp_join(c, gp_mid.fill + go, gp_mid.over);
+	}
 	else
 	{
 		gp_mid.fill = st;
+		gp_mid.ring = gp_in_ring(c);
+		gp_mid.over = gp_mid.npre = 0;
 		c->gp_fill = st + go;
 		st = GP_STASH;
 	}
+	gp_settle();
 	if (c->gp_fill >= GP_BURST)
 		gp_burst();
+	if (st == GP_STASH && gp_mid.ring && pipe)
+	{
+		gp_settle();
+		memmove(mid_ptr(c->gp_fill, gp_mid.npre), mid_ptr(0, gp_mid.npre), gp_mid.npre);
+		gp_aside(c, 0);
+	}
 	return st;
 }
-void gp_mid_out(gc_context* c, u32 st, u32 go)
+void gp_mid_out(gc_context* c, u32 st, u32 go, bool pipe)
 {
+	gp_settle();
 	if (st == GP_MISS)
 		gp_mid.fill = c->gp_fill;
 	else
 	{
-		gp_mid.npre = c->gp_fill;
 		gp_mid.from = gp_mid.fill + go;
-		memcpy(gp_mid.pre, gp_ptr(c, 0, c->gp_fill), c->gp_fill);
+		if (gp_mid.ring && pipe)
+		{
+			gp_mid.over += c->gp_fill;
+			gp_aside(c, gp_mid.npre);
+		}
+		else
+		{
+			memmove(mid_ptr(c->gp_fill, gp_mid.npre), mid_ptr(0, gp_mid.npre), gp_mid.npre);
+			gp_aside(c, 0);
+		}
 	}
 	c->gp_fill = st;
 }
 void gp_mid_end(gc_context* c)
 {
 	if (c->gp_fill >= GP_STASH)
-		gp_join(c, gp_mid.fill + c->gp_fill - GP_STASH);
+		gp_join(c, gp_mid.fill + c->gp_fill - GP_STASH, 0);
 	else
 		c->gp_fill = gp_mid.fill;
 }
@@ -199,10 +245,11 @@ uintptr_t rt_c_fmslow(u8* frame)
 	c->npc = r.gpc + 4;
 	u64 a[3] = { ea & r.am[0], (s.kind & FM_LD) ? 0 : rt_host_saved(frame, s.val) & r.am[1], 0 };
 	u64 v[2] = { 0, 0 };
-	u32 gst = s.go || (s.fl & FMF_GP) ? gp_mid_in(c, s.go) : 0;
+	const bool pipe = !(s.kind & FM_LD) && gp_hit(ea);
+	u32 gst = s.go || (s.fl & FMF_GP) ? gp_mid_in(c, s.go, pipe) : 0;
 	r.ev(v, a, r.aux);
 	if (gst)
-		gp_mid_out(c, gst, s.go);
+		gp_mid_out(c, gst, s.go, pipe);
 	rt_set_end(c->scyc + r.rem);
 	if (s.kind & FM_LD)
 		rt_host_put(frame, s.val, v[0] & r.rm);

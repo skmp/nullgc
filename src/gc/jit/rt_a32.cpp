@@ -4,6 +4,7 @@
 //
 //h_gblk     subs r10,r10,#blen ; ble tail      tail : adds r10,r10,#blen ; subgt r10,r10,#blen ; bgt back ;
 //           str lr,[sp,#SAVE_LR] ; bl s_time ; .word gpc , smap
+//h_gchg     sub r10,r10,#blen
 //h_exit     [add r10,r10,#rem] ; bl s_link ; .word gpc , kind | blk << 8          (linked : b <block>)
 //h_exit_npc ldr ip,[r11,#npc] ; str ip,[r11,#pc] ; [add r10] ; mov r0,#kind ; b s_disp
 //h_exit_ind str r,[r11,#pc] ; [add r10] ; mov r0,#kind ; b s_disp
@@ -20,6 +21,10 @@
 #include "jit_hint.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gpipe.h"
+#include "gc/mem/gmem.h"
+#include "gc/cp/cp.h"
+#include "gc/pi/pi.h"
+#include "gc/gc_config.h"
 
 #if NGC_JIT_HOST && NGC_JIT_A32
 
@@ -81,6 +86,11 @@ void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm)
 	b.tail[b.ntail].a0 = gpc;
 	b.tail[b.ntail].a1 = si;
 	b.ntail++;
+}
+
+void rt_a32_gchg(rt_bld& b, u32 blen)
+{
+	dc_add(b.cb, AD_SUB, blen);
 }
 
 void rt_a32_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem)
@@ -417,66 +427,113 @@ void rt_host_stubs()
 	stub_all(c, (const void*)rt_c_evall);
 	rt.s_gpmiss = here(c);
 	stub_all(c, (const void*)rt_c_gpmiss);
-	//s_gpb , ip = gp_fill : while there is credit (gpipe.h gp_arm) a burst is a copy here : gp_buf's first 32 bytes to ram
-	//[gp_wptr] , the rest down , ip bytes left . r0-r5 and lr on the stack , lr / r5 the two pointers
-	static_assert(GP_BUF_SIZE == 3 * GP_BURST, "the moves below");
-	const s32 bt = CX(gp_buf) + GP_BUF_SIZE;//gp_buf byte 0 is right below it (le)
+	//s_gpb , ip = gp_fill . in the ring (gpipe.h) and past gp_lim : gp_publish , gx_fifo_written_n and gp_arm for the usual
+	//case (linked , no translated code on the pages , room for more) , anything else in C , w/ what is done here done
 	rt.s_gpb = here(c);
-	a_cmp(c, A32_IP, a_imm(GP_BUF_SIZE));
-	u32 slow0 = a_b_fwd(c, AC_CS);
-	a_push(c, 0x3F | 1u << A_LR);
-	u32 top = c.len;
-	a_cmp(c, A32_IP, a_imm(GP_BURST));
-	u32 done0 = a_b_fwd(c, AC_CC);
-	a_ldr(c, A_R4, A32_BASE, CX(gp_credit));
-	a_subs(c, A_R4, A_R4, a_imm(1));
-	u32 slow1 = a_b_fwd(c, AC_CC);
-	a_str(c, A_R4, A32_BASE, CX(gp_credit));
-	a_ldr(c, A_R5, A32_BASE, CX(gp_wptr));
-	a_add(c, A_LR, A32_BASE, a_imm((u32)(bt - 32) & ~0xFFu));
-	a_add(c, A_LR, A_LR, a_imm((u32)(bt - 32) & 0xFFu));
-	a_add(c, A_R4, A_R5, a_imm(GP_BURST));
-	a_str(c, A_R4, A32_BASE, CX(gp_wptr));
-	//gptr(wptr , 32)
-	a_sub(c, A_R5, A32_BASE, a_reg(A_R5));
-	a_sub(c, A_R5, A_R5, a_imm(GP_BURST - 4));
+	a_push(c, 0xFF | 1u << A_LR);
+	a_ldr(c, A_R0, A32_BASE, CX(gp_lim));
+	a_cmp(c, A32_IP, a_reg(A_R0));
+	u32 done = a_b_fwd(c, AC_CC), sl[8], nsl = 0;
+	a_cmp(c, A_R0, a_imm(GP_BURST));
+	sl[nsl++] = a_b_fwd(c, AC_LS);
+	//r1 the first byte not sent , r2 full bursts , bytes , r3 the byte after them , r6 GP_RING , r7 the gx' shared part
+	a_ldr(c, A_R1, A32_BASE, CX(gp_wptr));
+	a_movk(c, A_R6, GP_RING);
+	a_movk(c, A_R7, (u32)CX(gx));
+	a_add(c, A_R7, A_R7, a_reg(A32_BASE));
+	a_sub(c, A_R2, A32_IP, a_reg(A_R6));
+	a_sub(c, A_R2, A_R2, a_reg(A_R1));
+	a_bic(c, A_R2, A_R2, a_imm(GP_BURST - 1));
+	a_add(c, A_R3, A_R1, a_reg(A_R2));
+	a_movk(c, A_R4, (u32)(uintptr_t)gmem_code);
 	for (u32 i = 0; i < 2; i++)
 	{
-		a_ldm(c, A_LR, AM_IA, true, 0x0F);
-		a_stm(c, A_R5, AM_IA, true, 0x0F);
+		//the first byte's page , the last one's
+		if (i)
+			a_sub(c, A_R1, A_R3, a_imm(1));
+		a_shift(c, A_R5, A_R1, AS_LSR, GMEM_PAGE_SHIFT + 5);
+		a_ldr(c, A_R0, A_R4, a_ix(A_R5, AS_LSL, 2));
+		a_ubfx(c, A_R5, A_R1, GMEM_PAGE_SHIFT, 5);
+		a_shiftr(c, A_R0, A_R0, AS_LSR, A_R5);
+		a_tst(c, A_R0, a_imm(1));
+		sl[nsl++] = a_b_fwd(c, AC_NE);
 	}
-	//lr = bt . 16 bytes at a time : [bt - 32 - k , 16) to [bt - k , 16) below
-	a_subs(c, A32_IP, A32_IP, a_imm(GP_BURST));
-	u32 done1 = a_b_fwd(c, AC_EQ);
-	u32 dn[3];
-	for (u32 k = 0; k < 4; k++)
-	{
-		a_sub(c, A_R5, A_LR, a_imm(48 + 16 * k));
-		a_ldm(c, A_R5, AM_IA, false, 0x0F);
-		a_add(c, A_R5, A_R5, a_imm(32));
-		a_stm(c, A_R5, AM_IA, false, 0x0F);
-		if (k == 0 || k == 1)
-		{
-			a_cmp(c, A32_IP, a_imm(16 * (k + 1)));
-			dn[k] = a_b_fwd(c, AC_LS);
-		}
-	}
-	a_b(c, c.at + top);
-	a_bind(c, dn[0]);
-	a_bind(c, dn[1]);
-	a_bind(c, done1);
-	a_cmp(c, A32_IP, a_imm(GP_BURST));
-	a_b(c, c.at + top, AC_CS);
-	a_bind(c, done0);
-	a_str(c, A32_IP, A32_BASE, CX(gp_fill));
-	a_pop(c, 0x3F | 1u << A_LR);
+#define GXO(f) ((s32)offsetof(gx_shared, f))
+	a_ldr(c, A_R0, A_R7, GXO(cr));
+	a_tst(c, A_R0, a_imm(CP_CR_LINK));
+	sl[nsl++] = a_b_fwd(c, AC_EQ);
+	a_str(c, A_R3, A32_BASE, CX(gp_wptr));
+	//(the pi's are past ldr's reach)
+	a_movk(c, A_LR, (u32)CX(pi));
+	a_add(c, A_LR, A_LR, a_reg(A32_BASE));
+	a_ldr(c, A_R0, A_LR, (s32)offsetof(pi_state, fifo_wptr));
+	a_add(c, A_R0, A_R0, a_reg(A_R2));
+	a_str(c, A_R0, A_LR, (s32)offsetof(pi_state, fifo_wptr));
+	a_ldr(c, A_R0, A32_BASE, CX(gp_bursts));
+	a_add(c, A_R0, A_R0, a_reg(A_R2, AS_LSR, 5));
+	a_str(c, A_R0, A32_BASE, CX(gp_bursts));
+	a_mov(c, A_R0, a_imm(0));
+	a_str(c, A_R0, A_R7, GXO(quiet));
+	//dist , then the bytes and dist are seen before wptr . r5 = dist , r0 = the cp's wptr
+	a_add(c, A_R4, A_R7, a_imm(GXO(dist)));
+	u32 again = c.len;
+	cb_u32(c, 0xE1900F9F | A_R4 << 16 | A_R5 << 12);//ldrex r5 , [r4]
+	a_add(c, A_R5, A_R5, a_reg(A_R2));
+	cb_u32(c, 0xE1800F90 | A_R4 << 16 | A_LR << 12 | A_R5);//strex lr , r5 , [r4]
+	a_cmp(c, A_LR, a_imm(0));
+	a_b(c, c.at + again, AC_NE);
+	cb_u32(c, 0xF57FF05B);//dmb ish
+	a_ldr(c, A_R0, A_R7, GXO(wptr));
+	a_add(c, A_R0, A_R0, a_reg(A_R2));
+	a_str(c, A_R0, A_R7, GXO(wptr));
+	//(the unf bit : dist was lower before , it's set already)
+	//gp_arm , gx_fifo_credit : r1 = how far , bytes . the pointers are in the ring as they were when C armed (what can move
+	//them elsewhere settles)
+	a_ubfx(c, A_R5, A_R5, 0, 32 - (u32)__builtin_clz(PI_FIFO_ADDR));
+	a_ldr(c, A_R1, A_R7, GXO(hiwm));
+	a_subs(c, A_R1, A_R1, a_reg(A_R5));
+	sl[nsl++] = a_b_fwd(c, AC_CC);
+	auto lower = [&](u32 v) {
+		a_cmp(c, v, a_reg(A_R1));
+		a_mov(c, A_R1, a_reg(v), AC_CC);
+	};
+	a_ldr(c, A_R4, A_R7, GXO(end));
+	a_subs(c, A_R4, A_R4, a_reg(A_R0));
+	sl[nsl++] = a_b_fwd(c, AC_CC);
+	lower(A_R4);
+	a_movk(c, A_LR, (u32)CX(pi));
+	a_add(c, A_LR, A_LR, a_reg(A32_BASE));
+	a_ldr(c, A_R4, A_LR, (s32)offsetof(pi_state, fifo_end));
+	a_subs(c, A_R4, A_R4, a_reg(A_R3));
+	sl[nsl++] = a_b_fwd(c, AC_CC);
+	lower(A_R4);
+	//(xrd before the first store over what it freed : the branch at the next gp_lim check orders them)
+	a_ldr(c, A_R4, A_R7, GXO(xrd));
+	a_ldr(c, A_LR, A_R7, GXO(size));
+	a_subs(c, A_R4, A_R0, a_reg(A_R4));
+	a_add(c, A_R4, A_R4, a_reg(A_LR), AC_CC);
+	a_sub(c, A_LR, A_LR, a_imm(1));
+	a_sub(c, A_R4, A_LR, a_reg(A_R4));
+	lower(A_R4);
+	a_mov(c, A_R4, a_imm(GP_BATCH * GP_BURST + GP_OVER));
+	lower(A_R4);
+	a_bic(c, A_R1, A_R1, a_imm(GP_BURST - 1));
+	a_cmp(c, A_R1, a_imm(GP_ARM_MIN));
+	sl[nsl++] = a_b_fwd(c, AC_CC);
+#undef GXO
+	a_add(c, A_R6, A_R6, a_reg(A_R3));
+	a_add(c, A_R6, A_R6, a_reg(A_R1));
+	a_sub(c, A_R6, A_R6, a_imm(GP_OVER));
+	a_str(c, A_R6, A32_BASE, CX(gp_lim));
+	a_bind(c, done);
+	a_pop(c, 0xFF | 1u << A_LR);
 	a_add(c, A32_IP, A_LR, a_imm(4));
 	a_ldr(c, A_LR, A_SP, RT_A32_SAVE_LR);
 	a_bx(c, A32_IP);
-	a_bind(c, slow1);
-	a_str(c, A32_IP, A32_BASE, CX(gp_fill));
-	a_pop(c, 0x3F | 1u << A_LR);
-	a_bind(c, slow0);
+	verify(nsl <= 8);
+	for (u32 i = 0; i < nsl; i++)
+		a_bind(c, sl[i]);
+	a_pop(c, 0xFF | 1u << A_LR);
 	//the rest in C : r0-r3 , d0-d7 , d16-d31 (the row writes the flags and ip) , fpscr too when the fp is exact (its flags) ,
 	//rt_c_gpburst , on past the record
 	a_push(c, 0x0F);
@@ -672,6 +729,7 @@ void rt_c_gpmiss(const u8* recp, u8* frame)
 	memcpy(&idx, recp, 4);
 	const rt_rec& r = rt.rec[idx];
 	gc_context* c = gc_ctx();
+	gp_settle();
 	gp_mid.fill = c->gp_fill;
 	gp_mid.ea = (u32)rt_host_saved(frame, r.xa[0]);
 	c->gp_fill = GP_MISS;
@@ -744,6 +802,11 @@ u64 rt_host_saved(const u8* frame, u32 loc)
 #else
 
 void rt_a32_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm)
+{
+	b.bad = 1;
+}
+
+void rt_a32_gchg(rt_bld& b, u32 blen)
 {
 	b.bad = 1;
 }

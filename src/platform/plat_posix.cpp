@@ -58,6 +58,13 @@ void plat_thread_yield()
 	sched_yield();
 }
 
+bool plat_thread_urgent()
+{
+	sched_param sp = {};
+	sp.sched_priority = 1;
+	return pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;
+}
+
 //mutex
 struct plat_mutex
 {

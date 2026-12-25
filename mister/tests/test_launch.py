@@ -33,6 +33,8 @@ class CommandLineTests(Sandbox):
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
             "--cpu", "jit", "--idle-skip", "normal", "--fp", "fast",
             "--smc", "flush", "--jit-regions", "on",
+            "--cycle-checks", "reduced",
+            "--jit-irq-regs", "drop",
             "--disc-speed", "16", "--gx-sync", "relaxed",
             "--speed-log", "5",
             "--disc", GAME])
@@ -58,6 +60,10 @@ class CommandLineTests(Sandbox):
         self.assertNotIn("--jit-regions", cmd)
         cmd = L.nullgc_command(self.view(RGN_OPT="off"), GAME, "75", 1)
         self.assertEqual(cmd[cmd.index("--jit-regions") + 1], "off")
+        cmd = L.nullgc_command(self.view(CYC_OPT="full"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--cycle-checks") + 1], "full")
+        cmd = L.nullgc_command(self.view(IRQ_OPT="keep"), GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--jit-irq-regs") + 1], "keep")
 
     def test_inline_and_irint(self):
         cmd = L.nullgc_command(self.view(GX_OPT="inline", CPU_OPT="irint"),
@@ -75,6 +81,15 @@ class CommandLineTests(Sandbox):
         self.assertIn("--stats-band", cmd)
         cmd = L.nullgc_command(self.view(), GAME, "75", 1)
         self.assertNotIn("--stats-band", cmd)
+
+    def test_null_backend(self):
+        cmd = L.nullgc_command(self.view(GXB_OPT="null", STATS_OPT="on",
+                                         GRAM_OPT="mirror"), GAME, "75", 1)
+        self.assertEqual(cmd[1:3], ["--gx-backend", "nodraw"])
+        for a in ("--clipper-io", "--clipper-clock", "--clipper-mem",
+                  "--stats-band"):
+            self.assertNotIn(a, cmd)
+        self.assertEqual(cmd[cmd.index("--speed-log") + 1], "5")
 
     def test_global_setting_reaches_the_game(self):
         store = L.open_store()
@@ -304,6 +319,23 @@ class MainTests(MainBase):
         self.assertTrue(os.path.isdir(self.paths["SAVES_DIR"]))
         self.assertEqual(read(os.path.join(self.paths["TMP_DIR"], "status")),
                          "3\n")
+
+    def test_launch_null_backend(self):
+        """The core and mem_wc.ko stay out, MiSTer comes back as ever."""
+        self.quiet()
+        self.payload()
+        (self.fat / "nullGC" / "mem_wc.ko").write_bytes(b"\x7fELF\0")
+
+        def pick():
+            store = L.open_store()
+            g = L.global_view(store)
+            L.set_option_value(g, L.GXB_OPT, "null")
+            L.save_cfg(g)
+            return store, GAME
+        f = Fakes(self, ui=pick)
+        self.assertEqual(f.main(), 0)
+        self.assertEqual(f.events, [
+            "kill", "ui", "run nullGC_headless --gx-backend"] + RESTORE)
 
     def mem_wc_launch(self, loaded=None, codes=None):
         """A launch w/ mem_wc.ko (build abc123) in the release; loaded: None,
