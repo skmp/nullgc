@@ -28,9 +28,9 @@ static_assert(sizeof(mem_wc_batch) == 16 && offsetof(mem_wc_batch, n) == 8 && of
 //(powerpc , mips and sparc number the directions another way , the module is the de10's)
 #if defined(__arm__) || defined(__aarch64__) || defined(__i386__) || defined(__x86_64__)
 static_assert(MEM_WC_IOC_ABI == 0x80045740u && MEM_WC_IOC_MAINT == 0xC0105741u, "the ioctl numbers");
+static_assert(MEM_WC_IOC_IRQ_ON == 0x40205742u && MEM_WC_IOC_IRQ_OFF == 0x40045743u && MEM_WC_IOC_IRQ_ARM == 0x40045744u && MEM_WC_IOC_IRQ_STAT == 0xC0285745u, "abi 2's");
 #endif
 static_assert(sizeof(mem_wc_irq) == 32 && sizeof(mem_wc_irq_stat) == 40 && offsetof(mem_wc_irq_stat, n_irq) == 8, "mem_wc_irq");
-static_assert(MEM_WC_IOC_IRQ_ON == 0x40205742u && MEM_WC_IOC_IRQ_OFF == 0x40045743u && MEM_WC_IOC_IRQ_ARM == 0x40045744u && MEM_WC_IOC_IRQ_STAT == 0xC0285745u, "abi 2's");
 static_assert(MEM_WC_ABI == 2 && MEM_WC_CLEAN == GMEM_CM_CLEAN && MEM_WC_INV == GMEM_CM_INV && MEM_WC_FLUSH == GMEM_CM_FLUSH, "ops");
 #endif
 
