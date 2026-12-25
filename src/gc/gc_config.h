@@ -12,7 +12,8 @@ struct gc_config
 	u32 speed_log;//--speed-log S : a speed line every S seconds (video_out) , 0 = off
 	const char* dump_file;
 	bool frame_crc;//--frame-crc : "vi: field N crc 0x........" per presented field
-	bool unthrottled;//--unthrottled : no realtime pacing (headless never paces)
+	bool unthrottled;//--unthrottled : no realtime pacing
+	bool throttle;//--throttle : realtime pacing w/o a window too
 
 	//si / pads (host/pad_in)
 	u32 pads;//--pads N : standard controllers on ports 1..N (0-4) , default 1
@@ -38,6 +39,7 @@ struct gc_config
 	u32 pe_finish_delay;//--pe-finish-delay N : cycles from a draw done taken by the cpu to the pe finish , default PE_FINISH_DELAY
 	const char* gx_golden;//--gx-golden file : fpga golden vectors from the sw renderer (docs/fpga/GOLDEN.md) , 0 = off
 	u32 gx_golden_skip, gx_golden_count;//--gx-golden-frames skip:count : xfb copies before recording , how many it keeps (0 all)
+	bool gx_old_verts;//--gx-verts old : compact prims the scalar way (to compare)
 	bool gx_compact;//--gx-prims records|compact : what --gx-golden and --clipper-io tape: write (docs/fpga/COMMANDS.md 5.4) ; a core says its own (VERSION)
 	const char* clipper_io;//--clipper-io hw|sim|tape:file : the clipper backend's io (gx/clipper/clipper.h) , 0 : hw on arm
 	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts , the stats) , 0 : CLK_KHZ's , else 75

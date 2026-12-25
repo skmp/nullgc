@@ -80,7 +80,7 @@ u32 clipper_wait_idle(clipper_drv* d);
 bool clipper_soft_reset(clipper_drv* d);
 //one command into the ring (a JUMP / NOP at its end , room from RPTR) , the doorbell
 void clipper_ring_cmd(clipper_drv* d, const u32* w, u32 n);
-//the state line : STATUS , RPTR , WPTR , ERR_INFO , ERR_DATA , FENCE_DONE , PERF 0
+//the state line : STATUS , RPTR , WPTR , ERR_INFO , ERR_DATA , FENCE_DONE , PERF 0 , then the other PERF counters
 void clipper_diag(clipper_drv* d);
 //the core clock (crl_board's CLK , BOARD_REV 2 , BOARD.md 9.4) : sel 0 the base , 1 the overclock . khz : the clock's
 //kHz , 0 w/o a switch (an older bitstream , the sim)

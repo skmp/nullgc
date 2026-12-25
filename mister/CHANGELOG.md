@@ -1,0 +1,199 @@
+# Changes
+
+What is new in each test build since the one before it, newest first.
+
+## r3-pre29
+
+- **Vertex code:** the ARM code for triangles is faster, and texture coordinates on lines and points with very large
+  textures are right.
+- **Guest RAM Window:** nullGC now does the cache maintenance around emulated DMA (disc, audio RAM, memory card) itself.
+  Not yet run on a board: watch disc loading and level changes.
+- **Audio DSP:**
+  - The ROM files `dsp_rom.bin` and `dsp_coef.bin` are also looked for in `/media/fat/games/GameCube` and the game
+    folder in use.
+  - If they are missing or have the wrong size, or Guest RAM is Mirror, the launcher shows an error instead of quietly
+    starting without the DSP.
+- **Sound over HDMI:** nullGC now sends its sound to the board. Most games need Audio DSP: FPGA and the two ROM files
+  for it; below full speed it breaks up. Not yet run on a board.
+- **Speed Limit:** games no longer run faster than the console. The new launcher option turns the limit off.
+- **Lockups:** the log says more about where the FPGA stopped (the `PERF` line).
+- **This file** comes with every test build.
+
+## r3-pre28
+
+- **FPGA:** a new bitstream. The audio DSP meets its 90 MHz timing; pre27's missed it slightly.
+- **Discs:** booting a disc with Guest RAM Window clears stale cache contents after each read.
+- **Known problems:**
+  - The picture can occasionally lock up and then resume, as in pre27, also with Audio DSP off. pre26's `clipper.rbf` does
+    not do this.
+  - With Audio DSP on FPGA a game could in rare cases hang (pre27 too). Found by review, not seen on a board.
+- **No sound yet:** nullGC does not send audio to the board, with the audio DSP either.
+
+## r3-pre27
+
+- **FPGA:** the renderer prepares triangles further ahead, and the audio DSP is in the bitstream.
+- **Speed:** new ARM code for the FPGA's triangle setup makes up for pre26's slowdown: about twice pre26's speed in Crash
+  Bandicoot on a Raspberry Pi 4, not measured on a MiSTer.
+- **Launcher:** new options Audio DSP (Off / FPGA) and Vertex Code (Fast / Old; Old is pre26's).
+- **Audio DSP** on FPGA needs your own `dsp_rom.bin` and `dsp_coef.bin` in `/media/fat/nullGC`, and Guest RAM Window. Without
+  them it stays off and only the log says so. There is no sound from the board yet, with it either.
+- **Known problem:** the picture can occasionally lock up and then resume.
+
+## r3-pre26
+
+- **FPGA:** a new bitstream that does the triangle setup itself, still at 100 MHz. Leave Clipper Clock on Normal with it.
+- **Slower for now:** the ARM code for the new triangle format isn't optimised yet, so games limited by the CPU lose speed
+  against pre25.
+
+## r3-pre25
+
+- **Super Mario Sunshine:** the FPGA no longer hangs in the first level. The bug was not specific to this game.
+
+## r3-pre24
+
+- **Super Mario Sunshine** boots and gets into its first level, without sound.
+- **Known problem:** it will probably freeze in that level. Fixed in pre25.
+
+## r3-pre23
+
+- **Burnout 2 and others:** the frame of green junk on every second field is gone.
+
+## r3-pre22
+
+- **Animal Crossing:** the title and K.K.'s menu are no longer black. Other games with black or wrongly coloured objects
+  may be fixed too.
+
+## r3-pre21
+
+- **Show Stats** has a third line: what the CPU and GX threads wait for. The log has the same numbers.
+- **GX Backend Null** skips the vertices completely, so it shows the most the CPU side can reach.
+
+## r3-pre20
+
+- **Launcher:** new option GX Backend (FPGA / Null). Null draws nothing and doesn't load the core, to measure the CPU side.
+
+## r3-pre19
+
+- **Speed:** the CPU and GX threads never sleep while they wait for each other, draws are processed as their vertices
+  arrive, and with GX Sync Relaxed the JIT writes straight into the graphics FIFO.
+
+## r3-pre18
+
+- **JIT Regions:** fixes the misshapen cubes in 3D_Sample5, a bug of pre16 and pre17. The corruption in Crash Bandicoot
+  probably had the same cause, but that is not confirmed: please report it if you still see it.
+- **Speed:** 3D_Sample5 should no longer be slower with JIT Regions on, apart from the first seconds (measured on a
+  Raspberry Pi 4 only).
+- **Launcher:** new option Cycle Checks (Reduced / Full), for JIT Regions.
+
+## r3-pre17
+
+- **JIT Regions:** less code for registers and flags that nothing reads.
+- **Launcher:** new option IRQ Registers (Fast / Exact).
+- **Known problem:** wrong graphics with JIT Regions on, as in pre16. Use pre18, or turn JIT Regions off.
+
+## r3-pre16
+
+- **JIT Regions:** hot code is now compiled as regions of several blocks, with loops. New launcher option (On / Off).
+- **Graphics:** much more of the vertex, lighting and triangle work uses NEON.
+- **Known problems:** wrong graphics with JIT Regions on, seen in 3D_Sample5 and Crash Bandicoot, and 3D_Sample5 is slower
+  with them than without. Use pre18, or turn JIT Regions off.
+
+## r3-pre15
+
+- **Launcher:** new option GX Sync (Relaxed / Strict), for GX Thread Threaded. With Relaxed, the default, the game no longer
+  waits for the GX thread at every interrupt check. Try Strict if a game hangs or flickers.
+- **Graphics:** only triangles that are drawn get lit, and flat ones are cheaper to set up.
+
+## r3-pre14
+
+- **Graphics:** less copying of vertices, NEON for colours and lights, and writes to the graphics FIFO are compiled inline.
+- **GX Thread Inline** handles the FIFO in batches of 2 KB.
+
+## r3-pre13
+
+- **Floating point:** games that set the CPU's NI flag, which is most of them, now run native floating point too. Before,
+  all their floating point went through the interpreter.
+- **Launcher:** new option CPU Float (Fast / Exact). Fast is the default; try Exact if something looks wrong.
+
+## r3-pre12
+
+- **Loading:** much faster. Interrupt switches and clock reads are cheap now, and the disc runs at 16 times the real speed.
+- **Launcher:** new options Code Checks (On Flush / Full / None) and Disc Speed (Fast / Real).
+
+## r3-pre11
+
+- **Fast memory access** now works with Guest RAM Window too, the default. The log says how much address space it got.
+- **JIT:** fixes a slowdown in long sessions, new in pre10.
+
+## r3-pre10
+
+- **JIT:** fast memory access, only with Guest RAM Mirror (the default is Window), and native floating point and paired
+  singles, which most games only get from pre13 on.
+- **Known problem:** it can slow down in long sessions. Fixed in pre11.
+
+## r3-pre9
+
+- **FPGA:** a new bitstream. Show Stats no longer spoils the first lines of the picture under it.
+- **Packaging:** the first zips of pre8 and pre9 had no `Scripts/nullGC.sh`; both were made again with it.
+
+## r3-pre8
+
+- **FPGA:** a new bitstream at 100 MHz (75 before).
+- **Launcher:** new options Clipper Clock (Normal / Overclock, 140 MHz, outside its guaranteed timing) and Show Stats.
+- **Speed:** loading screens are faster, RAM accesses are inline in the JIT, vertices and lights use single precision, and
+  Idle Skip can jump further.
+- **Known problem:** Show Stats can spoil the first lines of the picture under it.
+
+## r3-pre7
+
+- **Launcher:** new option Idle Skip (Normal / Aggressive / Off): skips loops where the game only waits. Aggressive is
+  faster but not exact.
+- **Log:** a speed line every 5 seconds.
+- **Guest RAM Window:** fixes, among them one where the CPU could read old data. An older `mem_wc.ko` is replaced when a
+  game starts.
+
+## r3-pre6
+
+- **Guest RAM Window:** the emulated RAM is now in the FPGA's own memory window, so textures and copies are no longer moved
+  back and forth. New launcher option Guest RAM (Window / Mirror). Window is the default and needs
+  kernel 6.18.38-MiSTer; without it nullGC uses Mirror.
+- **Checksums:** `nullGC/SHA256SUMS`, to check the files after copying.
+- **Known problem:** with Window the CPU can read old data, which can show as glitches. Fixed in pre7.
+- The bitstream is r1's.
+
+## r3-pre5
+
+- Not handed out: a first package of the 100 MHz bitstream, without pre6's Guest RAM Window. The bitstream came with pre9.
+
+## r3-pre4
+
+- **Speed:** `mem_wc.ko` for faster writes to the FPGA's memory. It needs kernel 6.18.38-MiSTer; with another one nothing
+  changes.
+
+## r3-pre3
+
+- **Packaging:** `clipper-load` is the one of the first r3-pre again; nullGC itself stays statically linked.
+- **Known problem:** sometimes an older frame shows for a moment, probably because of GX Thread Threaded (not
+  confirmed).
+
+## r3-pre2
+
+- **Packaging:** nullGC and `clipper-load` are statically linked again. The failed starts of r3-pre and r3-pre2 most likely
+  came from files damaged by FTP: copy by SD card, or in binary mode.
+
+## r3-pre
+
+- **JIT:** the first one for the ARM, and the default in new settings. Settings saved with r1 or r2 stay on Interpreter: set
+  the CPU to JIT. The tester saw 2 to 3 times the speed with it, still 1 to 5 fps (with r3-pre3).
+
+## r2
+
+- **Packaging:** nullGC and `clipper-load` use the MiSTer's own C library, so the zip is smaller. Nothing else changed.
+
+## r1
+
+- The first test build: games run on the MiSTer with the FPGA renderer at 75 MHz, the launcher with settings for all games
+  or one, and gamepads with button mapping.
+- **Limits:** the CPU is interpreted, so it is very slow. No sound and no memory cards.
+- **Known problem, up to r3-pre28:** effects that shift textures with another texture (water, heat haze) can be wrong. The
+  bitstream had an error there that the simulated FPGA did not have.

@@ -3,6 +3,7 @@
 #include "types.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
+#include "gc/host/video_out.h"
 #include "gc/mmio.h"
 #include "gc/mem/mem.h"
 #include "gc/bootrom/boot.h"
@@ -70,6 +71,7 @@ static void usage()
 	printf("  --dump-frame N f    write vi field N (0 based) to f as a ppm\n");
 	printf("  --frame-crc         print a crc32 of every presented vi field\n");
 	printf("  --unthrottled       no realtime pacing in the window\n");
+	printf("  --throttle          realtime pacing without a window too\n");
 	printf("  --pads N            standard controllers on ports 1..N (default 1)\n");
 	printf("  --input file        scripted pad input (see gc/host/pad_in.h)\n");
 	printf("  --pad-map file      evdev pads , the map (see gc/host/pad_evdev.h) , connects ports 1..the highest it maps\n");
@@ -91,6 +93,7 @@ static void usage()
 	printf("  --gx-trace-frames s:n  trace only after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --gx-golden file    sw backend : write fpga golden vectors there (docs/fpga/GOLDEN.md)\n");
 	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
+	printf("  --gx-verts v        compact prims : fast (default , neon) or old (one vertex at a time)\n");
 	printf("  --gx-prims f        the prims of --gx-golden and --clipper-io tape: : records (default) or compact (the core's\n");
 	printf("                      setup unit , COMMANDS.md 5.4) ; w/ a core its VERSION says which\n");
 	printf("  --gx-profile file   gx workload profile + fpga cache models , report there (gx/prof/prf.h , implies --gx-inline)\n");
@@ -301,6 +304,8 @@ int main(int argc, char* argv[])
 			cfg->frame_crc = true;
 		else if (strcmp(a, "--unthrottled") == 0)
 			cfg->unthrottled = true;
+		else if (strcmp(a, "--throttle") == 0)
+			cfg->throttle = true;
 		else if (strcmp(a, "--usbgecko") == 0)
 			cfg->usbgecko = true;
 		else if (strcmp(a, "--ipl-font-off") == 0)
@@ -367,6 +372,8 @@ int main(int argc, char* argv[])
 		else if (strcmp(a, "--clipper-io") == 0 && more && (!strcmp(argv[i + 1], "hw") || !strncmp(argv[i + 1], "tape:", 5)))
 #endif
 			cfg->clipper_io = argv[++i];
+		else if (strcmp(a, "--gx-verts") == 0 && more && (!strcmp(argv[i + 1], "fast") || !strcmp(argv[i + 1], "old")))
+			cfg->gx_old_verts = !strcmp(argv[++i], "old");
 		else if (strcmp(a, "--gx-prims") == 0 && more && (!strcmp(argv[i + 1], "records") || !strcmp(argv[i + 1], "compact")))
 			cfg->gx_compact = !strcmp(argv[++i], "compact");
 		else if (strcmp(a, "--clipper-mhz") == 0 && more && atof(argv[i + 1]) > 0)
@@ -550,7 +557,10 @@ int main(int argc, char* argv[])
 	bool sdl = !headless && sdl_frontend_init();
 #else
 	(void)headless;
+	bool sdl = false;
 #endif
+	if (!sdl && cfg->throttle)
+		vo_set_pacing(true);
 
 	//the cpu is reset (bootrom_boot too) : a signal noted until now stops it before its first slice
 #ifndef __PSL1GHT__

@@ -16,6 +16,8 @@
 #include "gc/gx/backend.h"
 #include "gc/gx/clipper/clipper.h"
 #include "gc/gx/clipper/cb_stats.h"
+#include "gc/gx/clipper/cb_audio.h"
+#include "gc/host/audio_out.h"
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/tex/tex_int.h"
 #include "gc/host/video_out.h"
@@ -758,4 +760,93 @@ static int t_clock()
 	return fails;
 }
 UNIT_TEST(gx_clipper_clock, t_clock);
+
+//the board's sound : the sink's frames in AUDIO_DATA , 48 khz as they are , 32 khz 3 for 2 on the line between them ,
+//the rest dropped when the queue is full , the queue left silent
+struct aud_io : clipper_io
+{
+	std::vector<u32> q;
+	u32 lvl = 0, nover = 0;
+	u32 rd(u32 r) override
+	{
+		return r == CLIPPER_AUDIO_DATA ? lvl : 0;
+	}
+	void wr(u32 r, u32 v) override
+	{
+		if (r != CLIPPER_AUDIO_DATA)
+			return;
+		if (lvl >= 2048)
+			nover++;
+		lvl++;
+		q.push_back(v);
+	}
+	void mwr(u32, const void*, u32) override
+	{
+	}
+	void mrd(u32, void*, u32) override
+	{
+	}
+	void wait(u32) override
+	{
+	}
+	u64 clk() override
+	{
+		return 0;
+	}
+	bool irq_wait(u32) override
+	{
+		return false;
+	}
+};
+
+static int gx_clipper_audio_tests()
+{
+	fails = 0;
+	aud_io a;
+	s16 in[2 * 4096];
+	for (u32 i = 0; i < 4096; i++)
+	{
+		in[i * 2] = (s16)(i * 6);
+		in[i * 2 + 1] = (s16)(-(s32)i * 6);
+	}
+	cb_audio_open(&a);
+	audio_sink_push(in, 512, 48000);
+	CHECK(a.q.size() == 512);
+	for (u32 i = 1; i < a.q.size(); i++)
+		CHECK((s16)a.q[i] == in[(i - 1) * 2] && (s16)(a.q[i] >> 16) == in[(i - 1) * 2 + 1]);
+	//32 khz , in two pushes : no seam
+	cb_audio_open(&a);
+	a.q.clear();
+	a.lvl = 0;
+	audio_sink_push(in, 100, 32000);
+	audio_sink_push(in + 200, 412, 32000);
+	CHECK(a.q.size() >= 767 && a.q.size() <= 769);
+	for (u32 i = 2; i < a.q.size(); i++)
+	{
+		s32 want = (s32)i * 4 - 6;
+		CHECK(abs((s16)a.q[i] - want) <= 1 && abs((s16)(a.q[i] >> 16) + want) <= 1);
+	}
+	//full scale steps don't wrap
+	s16 st[8] = { 32767, -32768, -32768, 32767, 32767, -32768, -32768, 32767 };
+	cb_audio_open(&a);
+	a.q.clear();
+	a.lvl = 0;
+	audio_sink_push(st, 4, 48000);
+	CHECK(a.q.size() == 4 && a.q[1] == 0x80007FFF && a.q[2] == 0x7FFF8000);
+	//no room
+	a.q.clear();
+	a.lvl = 1900;
+	audio_sink_push(in, 4096, 48000);
+	CHECK(a.lvl < 2048 && a.q.size() > 100 && !a.nover);
+	a.q.clear();
+	audio_sink_push(in, 64, 48000);
+	CHECK(a.q.empty());
+	a.lvl = 10;
+	cb_audio_close();
+	CHECK(a.q.size() == 1 && a.q[0] == 0);
+	audio_sink_push(in, 64, 48000);
+	CHECK(a.q.size() == 1);
+	return fails;
+}
+UNIT_TEST(gx_clipper_audio, gx_clipper_audio_tests);
 #endif
