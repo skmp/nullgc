@@ -38,7 +38,7 @@ foreach(e ${gv_progs})
 			set(prims compact)
 		endif()
 		set(out ${CMAKE_CURRENT_BINARY_DIR}/gold_${t}.ngv)
-		add_test(NAME gold_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames $3 --gx-prims $8 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" && $2 \"$7\" \"$4\" -q" sh
+		add_test(NAME gold_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames $3 --gx-prims $8 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" && $2 \"$7\" \"$4\" -q" sh
 			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${fr} ${NGC_HB}/${dol} $<TARGET_FILE:gold_replay> ${prims})
 		set_tests_properties(gold_${t} PROPERTIES LABELS "full;fpga" TIMEOUT 600
 			PASS_REGULAR_EXPRESSION "${crc}(.*\n)*gold_replay: .* : 0 mismatches"
@@ -90,7 +90,7 @@ foreach(e ${gv_progs})
 			set(n tape_${t}_compact)
 		endif()
 		set(out ${CMAKE_CURRENT_BINARY_DIR}/${n})
-		add_test(NAME gx_clipper_${n} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $3 --gx-prims $7 --gx-golden \"$4.gold.ngv\" --gx-golden-frames 0:0 \"$5\" > /dev/null && $2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $3 --gx-prims $7 --gx-backend clipper --clipper-io \"tape:$4.tape.ngv\" \"$5\" > /dev/null && $2 \"$6\" \"$4.gold.ngv\" \"$4.tape.ngv\"; r=$?; rm -f \"$4.gold.ngv\" \"$4.tape.ngv\"; exit $r" sh
+		add_test(NAME gx_clipper_${n} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-prims $7 --gx-golden \"$4.gold.ngv\" --gx-golden-frames 0:0 \"$5\" > /dev/null && $2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-prims $7 --gx-backend clipper --clipper-io \"tape:$4.tape.ngv\" \"$5\" > /dev/null && $2 \"$6\" \"$4.gold.ngv\" \"$4.tape.ngv\"; r=$?; rm -f \"$4.gold.ngv\" \"$4.tape.ngv\"; exit $r" sh
 			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${NGC_HB}/${dol} $<TARGET_FILE:gold_cmp> ${cp})
 		set_tests_properties(gx_clipper_${n} PROPERTIES LABELS "full;fpga" TIMEOUT 600
 			PASS_REGULAR_EXPRESSION "gold_cmp: [1-9][0-9]* CMD , [0-9]+ DDR records , the same" FAIL_REGULAR_EXPRESSION "differs;ends")
