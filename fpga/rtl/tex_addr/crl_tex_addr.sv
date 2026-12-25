@@ -76,6 +76,9 @@ module crl_tex_addr
   logic [7:0]  lv_ae, lv_ao;
   lvl_t        lv_de, lv_do;
 
+  logic                  rq_v /*verilator public_flat_rd*/;
+  logic [2:0]            rq_mi /*verilator public_flat_rd*/;
+  logic [1:0]            rq_slot /*verilator public_flat_rd*/;
   crl_tex_addr_st #(.RAM_SZ(RAM_SZ)) u_st (
     .clk(clk), .rst(rst), .bp_v(bp_v), .bp_h(bp_h), .bp_slot(bp_slot), .bp_d(bp_d), .ps_slot(ps_slot), .ps_n(ps_n),
     .ps_nind(ps_nind), .ps_iref(ps_iref), .ps_isc0(ps_isc0), .ps_isc1(ps_isc1), .ss_a(ss_a), .ss_ord(ss_ord),
@@ -85,11 +88,8 @@ module crl_tex_addr
   );
 
   // the requests (the bench reads them)
-  logic                  rq_v /*verilator public_flat_rd*/;
   logic                  rq_take /*verilator public_flat_rd*/;
   logic                  rq_ind /*verilator public_flat_rd*/;
-  logic [2:0]            rq_mi /*verilator public_flat_rd*/;
-  logic [1:0]            rq_slot /*verilator public_flat_rd*/;
   logic [3:0]            rq_mask /*verilator public_flat_rd*/;
   logic [3:0][1:0][24:0] rq_st /*verilator public_flat_rd*/;
   logic [4:0]            rq_nx;
@@ -534,12 +534,14 @@ module crl_tex_addr
       default: return d[3];
     endcase
   endfunction
-  for (genvar i = 0; i < PIPES; i++) begin : g_px
+  genvar gv_i;
+  generate
+  for (gv_i = 0; gv_i < PIPES; gv_i++) begin : g_px
     logic [1:0]       px, p_px;
     logic [19:0]      p_s, p_t;
     logic             p_pv;
     logic [1:0][24:0] st;
-    assign px = 2'(int'(g) * PIPES + i);
+    assign px = 2'(int'(g) * PIPES + gv_i);
     assign st = sqpx(sq_d, px);
     always_ff @(posedge clk)
       if (pen) begin
@@ -552,7 +554,8 @@ module crl_tex_addr
       .clk(clk), .en(pen), .s(p_s), .t(p_t), .pv(p_pv), .px(p_px), .k(sk[0]),
       .lin(p_lin), .ws(p_ws), .wt(p_wt), .n0w(p_n0w), .n0h(p_n0h),
       .b_wm1(b_wm1), .b_w(b_w), .b_hm1(b_hm1), .b_h(b_h), .b_ws(b_ws), .b_wt(b_wt), .c_wl3(c_wl3), .c_hl3(c_hl3),
-      .c_p(c_p), .d_p(d_p), .e_a(e_a), .e_a2(e_a2), .e_tm(e_tm), .e_two(e_two), .o_wl3(xo.wl3), .o(tp_p[i])
+      .c_p(c_p), .d_p(d_p), .e_a(e_a), .e_a2(e_a2), .e_tm(e_tm), .e_two(e_two), .o_wl3(xo.wl3), .o(tp_p[gv_i])
     );
   end
+  endgenerate
 endmodule

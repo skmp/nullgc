@@ -3,7 +3,7 @@
 // simulation it is garbage.
 module crl_dsp_dp #(
   parameter  int D = 512,
-  localparam int A = $clog2(D)
+  parameter int A = $clog2(D)
 ) (
   input  logic         clk,
   input  logic         we,

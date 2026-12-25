@@ -26,12 +26,12 @@ module crl_tsp_att #(
   parameter  int LG_SQ  = 3,
   parameter  int LG_CF  = 4,
   parameter  int TYW    = 5,
-  localparam int CW     = $clog2(CTX),
-  localparam int TW     = $clog2(NTC),
-  localparam int NG     = 4 / DIV,
-  localparam int NF     = (3 + NG - 1) / NG,
-  localparam int P      = (3 + NF - 1) / NF,
-  localparam int PER    = NG > P + NG - 2 ? (NG > P ? NG : P) : (P + NG - 2 > P ? P + NG - 2 : P)
+  parameter int CW     = $clog2(CTX),
+  parameter int TW     = $clog2(NTC),
+  parameter int NG     = 4 / DIV,
+  parameter int NF     = (3 + NG - 1) / NG,
+  parameter int P      = (3 + NF - 1) / NF,
+  parameter int PER    = NG > P + NG - 2 ? (NG > P ? NG : P) : (P + NG - 2 > P ? P + NG - 2 : P)
 ) (
   input  logic          clk,
   input  logic          rst,
@@ -176,6 +176,8 @@ module crl_tsp_att #(
     end
   end
 
+  sq_t          s;
+  logic         go, q_need, t_need, last_slot, last_q, ld, qe_full;
   always_comb begin
     hit = |(lm & vld);
     hc  = '0;
@@ -273,7 +275,6 @@ module crl_tsp_att #(
   // s: the span issuing (its first quad found as it was queued). A quad's slots: sc of max(entries, ntex x PER) (its
   // entries at 0 and 1 w/ two, its tasks every PER: ph 0 of coordinate tt). The flags are from registers (two: 2
   // entries, ntz: no coordinates, ntm1: the last coordinate, nsl1: the last slot)
-  sq_t          s;
   logic         s_v;
   logic [15:0]  qm;
   logic [3:0]   qx;
@@ -287,7 +288,6 @@ module crl_tsp_att #(
   logic [79:0]  sm;
   logic [7:0]   tc0, tca;
   logic [31:0]  tks, tkt;
-  logic         go, q_need, t_need, last_slot, last_q, ld, qe_full;
   logic [3:0]   m4, fm4, sm4;
   logic [1:0]   c0;
   logic [2:0]   tt;

@@ -181,29 +181,34 @@ module crl_dsp_alu
   logic [1:0] mw, lh, lm, ll;
   logic       ew;
   assign ew = e_v && e.we;
-  for (genvar i = 0; i < 2; i++) begin : g_ac
+  genvar gv_i;
+  generate
+  for (gv_i = 0; gv_i < 2; gv_i++) begin : g_ac
     logic lz;
-    assign mw[i] = e_v && e.acw && e.acd == 1'(i);
-    assign lh[i] = ew && e.dr == 5'(16 + i);
-    assign ll[i] = ew && e.dr == 5'(28 + i);
-    assign lm[i] = ew && e.dr == 5'(30 + i);
-    assign lz    = lm[i] && e_sxm;  // 40 bit mode: a load of m is one of all 40
+    assign mw[gv_i] = e_v && e.acw && e.acd == 1'(gv_i);
+    assign lh[gv_i] = ew && e.dr == 5'(16 + gv_i);
+    assign ll[gv_i] = ew && e.dr == 5'(28 + gv_i);
+    assign lm[gv_i] = ew && e.dr == 5'(30 + gv_i);
+    assign lz    = lm[gv_i] && e_sxm;  // 40 bit mode: a load of m is one of all 40
     always_ff @(posedge clk) begin
-      if (mw[i] || lh[i] || lz)
-        ac[i][39:32] <= mw[i] ? res[39:32] : lh[i] ? w[7:0] : {8{w[15]}};
-      if (mw[i] || lm[i]) ac[i][31:16] <= (res[31:16] & {16{mw[i]}}) | (w & {16{lm[i]}});
-      if (mw[i] || ll[i] || lz) ac[i][15:0] <= ((res[15:0] & {16{mw[i]}}) | (w & {16{ll[i]}})) & {16{!lz}};
-      if (rst) ac[i] <= '0;
+      if (mw[gv_i] || lh[gv_i] || lz)
+        ac[gv_i][39:32] <= mw[gv_i] ? res[39:32] : lh[gv_i] ? w[7:0] : {8{w[15]}};
+      if (mw[gv_i] || lm[gv_i]) ac[gv_i][31:16] <= (res[31:16] & {16{mw[gv_i]}}) | (w & {16{lm[gv_i]}});
+      if (mw[gv_i] || ll[gv_i] || lz) ac[gv_i][15:0] <= ((res[15:0] & {16{mw[gv_i]}}) | (w & {16{ll[gv_i]}})) & {16{!lz}};
+      if (rst) ac[gv_i] <= '0;
     end
   end
-  for (genvar i = 0; i < 4; i++) begin : g_ax
+  endgenerate
+  generate
+  for (gv_i = 0; gv_i < 4; gv_i++) begin : g_ax
     always_ff @(posedge clk) begin
-      if (r_go && r.xw1 && r.xd1 == 2'(i)) ax[i] <= rn;
-      else if (r_go && r.xw2 && r.xd2 == 2'(i)) ax[i] <= m2;
-      else if (ew && e.dr == 5'(24 + i)) ax[i] <= w;
-      if (rst) ax[i] <= '0;
+      if (r_go && r.xw1 && r.xd1 == 2'(gv_i)) ax[gv_i] <= rn;
+      else if (r_go && r.xw2 && r.xd2 == 2'(gv_i)) ax[gv_i] <= m2;
+      else if (ew && e.dr == 5'(24 + gv_i)) ax[gv_i] <= w;
+      if (rst) ax[gv_i] <= '0;
     end
   end
+  endgenerate
   always_ff @(posedge clk) begin
     if (e_v) wq <= w;
     if (e_v && e.mul) begin

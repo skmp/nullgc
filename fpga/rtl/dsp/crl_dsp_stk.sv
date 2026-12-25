@@ -2,7 +2,7 @@
 // pop leaves the old top where it was. A push and a pop never come together. err: one too many, or a pop of none.
 module crl_dsp_stk #(
   parameter  int N = 4,
-  localparam int L = $clog2(N)
+  parameter int L = $clog2(N)
 ) (
   input  logic        clk,
   input  logic        rst,

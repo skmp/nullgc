@@ -77,7 +77,7 @@ module crl_tsp_att_dl (
   (* ramstyle = "M10K" *) logic [91+$bits(ctl_t):0] dmem [16];
 
   assign e0 = lead45(i_n);
-  assign c0 = '{v: i_v, mode: i_mode, neg: i_neg, e: 6'd0, tks: i_tks, tkt: i_tkt, k: i_k};
+  assign c0 = '{i_v, i_mode, i_neg, 6'd0, i_tks, i_tkt, i_k};
 
   // written at 0, read so that c9 / s9 / t9 are the word of 9 clocks before (c9.v from vd, c9.e from ep)
   always_ff @(posedge clk) begin

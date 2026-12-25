@@ -9,7 +9,7 @@ module crl_tex_l1_fifo #(
   parameter  int W   = 32,
   parameter  int D   = 32,
   parameter  bit FWD = 1,
-  localparam int A   = $clog2(D)
+  parameter int A   = $clog2(D)
 ) (
   input  logic         clk,
   input  logic         rst,
@@ -44,6 +44,7 @@ module crl_tex_l1_fifo #(
     end
   end
 
+  generate
   if (FWD) begin : g_fwd
     logic [W-1:0] pw_d;
     logic [A-1:0] pw_a;
@@ -60,4 +61,5 @@ module crl_tex_l1_fifo #(
     assign v = wq != rp;
     assign q = rd;
   end
+  endgenerate
 endmodule

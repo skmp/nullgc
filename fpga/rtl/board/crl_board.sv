@@ -85,11 +85,13 @@ module crl_board #(
   output logic         i2s_d
 );
   logic ch, rh, ca, ra;
+  generate
   if (SYNTH_1CLK != 0) begin : g_1clk
     assign {ch, rh, ca, ra} = {clk, rst, clk, rst};
   end else begin : g_3clk
     assign {ch, rh, ca, ra} = {clk_hdmi, rst_hdmi, clk_aud, rst_aud};
   end
+  endgenerate
 
   // the register window
   logic [7:0]  rg_a;
@@ -124,6 +126,7 @@ module crl_board #(
   logic [127:0] vi_d;
   logic         ev_v, ev_end;
   logic [7:0]   ev_op;
+  generate
   if (CORE_STUB != 0) begin : g_stub
     crl_board_cstub u_core (
       .clk(clk), .rst(rst_core), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait),
@@ -141,6 +144,7 @@ module crl_board #(
       .guest_fwd(guest_fwd), .dbg_ev_v(ev_v), .dbg_ev_op(ev_op), .dbg_ev_end(ev_end)
     );
   end
+  endgenerate
 
   // the VI
   logic         req_t, req_first, req_band, req_buf, done_t, done_band, urun_t, lb_we;

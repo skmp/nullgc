@@ -30,7 +30,7 @@ module crl_isp_hsr
   parameter int ZR_LAT    = 1,
   parameter int ZR_IN     = 1,
   parameter int TYW       = 5,  // tile y bits (RTL.md 4.3: ty 0 - 16, 528 efb lines)
-  localparam int TW       = 5 + TYW
+  parameter int TW       = 5 + TYW
 ) (
   input  logic         clk,
   input  logic         rst,
@@ -86,12 +86,17 @@ module crl_isp_hsr
   localparam int SW = 6 + 2 + TW + 4 + 3 + 8 + 192 + 4 + 18 + 24;  // the skid word
 
   // the batch index is 5 bits (32 places), the count 6
+  genvar gv_l;
+  generate
   if (BATCH_MAX < 1 || BATCH_MAX > 32) begin : g_bad
     crl_isp_hsr_BATCH_MAX_must_be_1_to_32 u_bad ();
   end
+  endgenerate
+  generate
   if (ZR_IN != 0 && ZR_IN != 1) begin : g_bad_zin
     crl_isp_hsr_ZR_IN_must_be_0_or_1 u_bad ();
   end
+  endgenerate
 
   // ------------------------------------------------------------------------------------------------ state slots
   logic [17:0] isp_q [4];
@@ -130,9 +135,11 @@ module crl_isp_hsr
   assign s0_tc   = !ii[I_NOSHADE];
   assign s0_ord  = !ii[I_NOSHADE] && !ii[I_BATCH];
   assign s0_key  = {ii[I_FMT +: 3], s0_wm};
-  for (genvar l = 0; l < 8; l++) begin : g_zz
-    assign s0_zz[24 * l +: 24] = ii[I_Z16] ? {s0_z[24 * l + 8 +: 16], 8'd0} : s0_z[24 * l +: 24];
+  generate
+  for (gv_l = 0; gv_l < 8; gv_l++) begin : g_zz
+    assign s0_zz[24 * gv_l +: 24] = ii[I_Z16] ? {s0_z[24 * gv_l + 8 +: 16], 8'd0} : s0_z[24 * gv_l +: 24];
   end
+  endgenerate
 
   // ------------------------------------------------------------------------------------------------ fill state
   logic            ob_v, ob, fp, ep, c_fr, c_tgt;
@@ -356,6 +363,7 @@ module crl_isp_hsr
   // in front of the compare
   logic [191:0] zo;
   logic [7:0]   pass, rows, f, wm;
+  generate
   if (ZR_IN == 1) begin : g_zin
     always_ff @(posedge clk)
       for (int l = 0; l < 8; l++) begin
@@ -371,19 +379,22 @@ module crl_isp_hsr
           if (mz[k] && h_wm[k][l]) zo[24 * l +: 24] = h_zz[k][24 * l +: 24];
       end
   end
-  for (genvar l = 0; l < 8; l++) begin : g_lane
-    crl_isp_hsr_zl u_zl (.f(p[NS].zf), .z(p_zz[NS][24 * l +: 24]), .b(zo[24 * l +: 24]), .pass(pass[l]));
+  endgenerate
+  generate
+  for (gv_l = 0; gv_l < 8; gv_l++) begin : g_lane
+    crl_isp_hsr_zl u_zl (.f(p[NS].zf), .z(p_zz[NS][24 * gv_l +: 24]), .b(zo[24 * gv_l +: 24]), .pass(pass[gv_l]));
     always_comb
       if (p[NS].ispz) begin
-        rows[l] = p[NS].m[l] && p[NS].on[l >> 2] && pass[l];
-        f[l]    = p[NS].m[l] && (!p[NS].early || pass[l]);
-        wm[l]   = rows[l] && p[NS].zupd;
+        rows[gv_l] = p[NS].m[gv_l] && p[NS].on[gv_l >> 2] && pass[gv_l];
+        f[gv_l]    = p[NS].m[gv_l] && (!p[NS].early || pass[gv_l]);
+        wm[gv_l]   = rows[gv_l] && p[NS].zupd;
       end else begin
-        rows[l] = p[NS].m[l] && p[NS].on[l >> 2];
-        f[l]    = p[NS].m[l];
-        wm[l]   = 1'b0;
+        rows[gv_l] = p[NS].m[gv_l] && p[NS].on[gv_l >> 2];
+        f[gv_l]    = p[NS].m[gv_l];
+        wm[gv_l]   = 1'b0;
       end
   end
+  endgenerate
 
   // ------------------------------------------------------------------------------------------------ sW
   always_ff @(posedge clk) begin
@@ -418,12 +429,14 @@ module crl_isp_hsr
   end
 
   // the winners' tags: {fog bits of the quad, index, valid}; mdl_isp_prim's tfm
-  for (genvar l = 0; l < 8; l++) begin : g_td
-    localparam int j = (l & 3) >> 1;
-    assign w_td[40 * (l >> 2) + 10 * (l & 3) +: 10] = w_rows[l] ?
+  generate
+  for (gv_l = 0; gv_l < 8; gv_l++) begin : g_td
+    localparam int j = (gv_l & 3) >> 1;
+    assign w_td[40 * (gv_l >> 2) + 10 * (gv_l & 3) +: 10] = w_rows[gv_l] ?
         {w_f[5 + 2 * j], w_f[4 + 2 * j], w_f[1 + 2 * j], w_f[2 * j], w.b, 1'b1} :
-        w_tb[40 * (l >> 2) + 10 * (l & 3) +: 10];
+        w_tb[40 * (gv_l >> 2) + 10 * (gv_l & 3) +: 10];
   end
+  endgenerate
   assign w_te = w_v && w.tc && w_rows != '0;
   assign zw_m = w_wm;
   assign zw_a = {w.r, w.bx};

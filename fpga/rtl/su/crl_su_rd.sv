@@ -4,7 +4,7 @@
 // s , t: g in the top 3).
 module crl_su_rd #(
   parameter  int VS = 16,
-  localparam int VL = $clog2(VS)
+  parameter int VL = $clog2(VS)
 ) (
   input  logic            clk,
   input  logic            rst,
@@ -93,7 +93,7 @@ module crl_su_rd #(
   tg_t        a1, a2;
   logic       v1, v2;
   always_ff @(posedge clk) begin
-    a1 <= '{last: last, kd: kd, hi: kd != K_W || ti[0], c1: c1, col: nc != 0, v: v};
+    a1 <= '{last, kd, kd != K_W || ti[0], c1, nc != 0, v};
     a2 <= a1;
     if (rst) {v1, v2} <= '0;
     else {v1, v2} <= {go, v1};

@@ -34,7 +34,7 @@
 module crl_isp_raster #(
   parameter  int PR_LAT = 2,
   parameter  int TYW    = 5,  // tile y bits (RTL.md 4.3: ty 0 .. 16 , 528 efb lines)
-  localparam int TW     = 5 + TYW
+  parameter int TW     = 5 + TYW
 ) (
   input  logic          clk,
   input  logic          rst,
@@ -71,9 +71,15 @@ module crl_isp_raster #(
   localparam int NE = 4;              // records in the ring
   localparam int A  = PR_LAT;         // token of the first quad's data
   localparam int NJ = PR_LAT + 10;    // tokens
+  generate
   if (PR_LAT < 1) begin : g_lat
+    
+`ifndef SYNTHESIS
     $error("crl_isp_raster: PR_LAT >= 1");
+`endif
+
   end
+  endgenerate
 
   // ============================================================================================ fetch , records
   logic [1:0] wp, rp;
@@ -294,8 +300,8 @@ module crl_isp_raster #(
       py <= {zyl[42:27] + zyh, zyl[26:0]};
       r_x1[te[A+7]] <= kw.bb[14:12];
       r_y1[te[A+7]] <= kw.bb[4:1];
-      r_k[te[A+7]] <= kst_t'{bb: kw.bb, dx0: kw.dx0, dx1: kw.dx1, dx2: l0[17:0], dy0: kw.dy0, dy1: kw.dy1,
-                                     dy2: l1[17:0], zdx: zdx, zdy: zdy, o: {os[34:3], od[34:3], os[2:0] == 3'd0,
+      r_k[te[A+7]] <= '{kw.bb, kw.dx0, kw.dx1, l0[17:0], kw.dy0, kw.dy1,
+                                     l1[17:0], zdx, zdy, {os[34:3], od[34:3], os[2:0] == 3'd0,
                                      od[2:0] == 3'd0}};
     end
     if (tv[A+8]) begin

@@ -21,8 +21,8 @@ module crl_tsp_att_start #(
   parameter  int CTX    = 8,
   parameter  int PR_LAT = 2,
   parameter  int TYW    = 5,
-  localparam int CW     = $clog2(CTX),
-  localparam int TW     = $clog2(NTC)
+  parameter int CW     = $clog2(CTX),
+  parameter int TW     = $clog2(NTC)
 ) (
   input  logic          clk,
   input  logic          rst,
@@ -196,7 +196,7 @@ module crl_tsp_att_start #(
         if (hdr_okd) begin
           pr_re = 1'b1;
           pr_q  = pw[7:2] + 6'd1;
-          rt    = '{t: 3'd4, k: pk, a: pa, b: pb, o: pw[1:0], c: ctx};
+          rt    = '{3'd4, pk, pa, pb, pw[1:0], ctx};
           if (rn_end) rt.t = 3'd5;
         end
       default: ;

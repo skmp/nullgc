@@ -149,11 +149,14 @@ module crl_fog #(
   assign pop  = nf != '0 && (!in_v || in_rdy);
   assign idle = !in_v && nq == '0;
   assign pw   = {3'd0, i_prim, i_slot, i_qx, i_r, i_mask, i_pez, i_eot, i_lp, i_c, i_z};
-  for (genvar k = 0; k < 25; k++) begin : g_pq
+  genvar gv_k;
+  generate
+  for (gv_k = 0; gv_k < 25; gv_k++) begin : g_pq
     logic [9:0] pq [D];
-    always_ff @(posedge clk) if (acc) pq[wp] <= pw[10*k +: 10];
-    assign pr[10*k +: 10] = pq[rp];
+    always_ff @(posedge clk) if (acc) pq[wp] <= pw[10*gv_k +: 10];
+    assign pr[10*gv_k +: 10] = pq[rp];
   end
+  endgenerate
   always_ff @(posedge clk) begin
     if (fv) fq[dp] <= f17;
     if (pop) begin

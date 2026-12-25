@@ -180,9 +180,12 @@ module crl_su_geo (
     end
     if (n2 && rx2) bias[wk] <= bb;
   end
-  for (genvar i = 0; i < 2; i++) begin : g_h
-    crl_mlab #(.W(32)) u_h (.clk, .we(we && wa[0] == 1'(i)), .wa({hw[1:0], wa[3:1]}), .wd, .ra(h_a), .rd(h_d[32*i+:32]));
+  genvar gv_i;
+  generate
+  for (gv_i = 0; gv_i < 2; gv_i++) begin : g_h
+    crl_mlab #(.W(32)) u_h (.clk, .we(we && wa[0] == 1'(gv_i)), .wa({hw[1:0], wa[3:1]}), .wd, .ra(h_a), .rd(h_d[32*gv_i+:32]));
   end
+  endgenerate
 
   // ============================================================ 1/area: g the table's guess (15 bits) , m = g 2^10 + d g / 2^16
   function automatic logic [22:0] rom(input logic [5:0] i);

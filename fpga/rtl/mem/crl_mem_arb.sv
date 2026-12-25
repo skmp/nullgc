@@ -15,7 +15,7 @@ module crl_mem_arb #(
   parameter  int           RQ  = 16,
   parameter  logic [NM-1:0] WRM = 5'b11010,
   parameter  logic [NM-1:0] GM  = 5'b10100,
-  localparam int           MW  = $clog2(NM)
+  parameter int           MW  = $clog2(NM)
 ) (
   input  logic                   clk,
   input  logic                   rst,
