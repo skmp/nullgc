@@ -388,10 +388,10 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 					add_test(NAME hw_${t}_${v} COMMAND nullGC_headless --test ${va} ${dol})
 				endif()
 				set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "smoke;jit;${NGC_JIT_LABEL}" FAIL_REGULAR_EXPRESSION "jit-lockstep: diverged;jit : [0-9]+ x ")
-				#lockstep under an emulator (qemu cortex-a9 : vi_timing ~31-36 min , vi_xfb ~11) : full and long , w/ the room
-				#for a slower ci runner
+				#lockstep under an emulator (qemu cortex-a9 , on ci : vi_timing 52-75 min , over 90 on a slow runner , vi_xfb
+				#17-40) : full and long , w/ the room for it , and started first (COST)
 				if(v STREQUAL lockstep AND CMAKE_CROSSCOMPILING_EMULATOR)
-					set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "full;long;jit;${NGC_JIT_LABEL}" TIMEOUT 5400)
+					set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "full;long;jit;${NGC_JIT_LABEL}" TIMEOUT 10800 COST 10000)
 				endif()
 			endforeach()
 		endif()
