@@ -189,6 +189,14 @@ foreach(c "smoke_window|opengx/cube_tex/cube_tex|8||unit;fpga;sim" "smoke_window
 			FAIL_REGULAR_EXPRESSION "clipsim: differ;guest ram : the mirror;--clipper-mem window :")
 	endif()
 endforeach()
+#a disc in the window : the ipl hle's runner invalidates what its reads wrote . the test's own checks 24 - 26 (a buffer
+#stored to , read into by the di , no dcbi) see the cache , as a console's would
+if(EXISTS ${CMAKE_SOURCE_DIR}/hw-tests/bins/boot_disc.gcm)
+	add_test(NAME gx_clipper_sim_disc_window COMMAND nullGC_clipsim --test --gx-inline --gx-backend clipper --clipper-io sim
+		--clipper-mem window --disc ${CMAKE_SOURCE_DIR}/hw-tests/bins/boot_disc.gcm)
+	set_tests_properties(gx_clipper_sim_disc_window PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+		PASS_REGULAR_EXPRESSION "test: total 37 " FAIL_REGULAR_EXPRESSION "fail id ([0-9]|1[0-9]|2[0-37-9]|3[0-9]):;guest ram : the mirror")
+endif()
 #the backend's tape (no core) is a vector core_sim runs : the guest ram it sends , the arenas , the ring , no error
 if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
 	add_test(NAME gx_clipper_tape_core COMMAND sh -c "\"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames 8 --gx-prims compact --gx-backend clipper --clipper-io \"tape:$2\" \"$3\" > /dev/null && \"$4\" \"$2\" -q" sh

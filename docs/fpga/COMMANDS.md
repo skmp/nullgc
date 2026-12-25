@@ -100,8 +100,9 @@ drains (6.4); 14 texture requests; 15 texture line misses; 16 texture lines pref
 skipped (clear); 22 tile z loads skipped; 23 tile colour stores; 24 tile z stores; 25 z stores elided (9.4);
 26 copies; 27 TMEM loads; 28-31 reserved.
 
-The board's registers follow at 0x100-0x13C (crl_board, RTL.md 6.14 has the table; BOARD.md 9.4 / 9.5): the VI
-(VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, VI_STATUS), AUDIO_DATA, BOARD_REV (2), and since BOARD_REV 2:
+The board's registers follow at 0x100-0x1FC (crl_board, RTL.md 6.14 has the table; BOARD.md 9.4 / 9.5): the VI
+(VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, VI_STATUS), AUDIO_DATA, BOARD_REV (3), since BOARD_REV 3 CAPS at 0x12C and
+the audio DSP at 0x130-0x1FC (DSP.md 9), and since BOARD_REV 2:
 
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
@@ -141,7 +142,8 @@ the kernel reserving it are [U]. Default layout inside it [D]:
 | 0x0200000 | 2 x 1 MB | state arenas (double-buffered per segment) | ARM |
 | 0x0400000 | 2 x 4 MB | tile tables + tile-list chunk pools (table at +0, chunks from +8 KB) | ARM |
 | 0x0C00000 | 2 x 16 MB | prim arenas | ARM |
-| 0x2C00000 | 20 MB | free | - |
+| 0x2C00000 | 4 MB | EFB tiles in DDR3 (z at +2 MB, the copy's staging at +0x380000) | FPGA |
+| 0x3000000 | 16 MB | the audio DSP's ARAM (DSP.md 9), free without one (`clipper-dumpload --selftest`: 64 KB of scratch) | FPGA, ARM |
 | 0x4000000 | 32 MB + 32 KB | gmem allocation: guest RAM (24 MB) and the emulator context above it (`gc/mem/gmem.h`) | ARM (CPU emulation), FPGA (EFB copies) |
 
 With this layout GUEST_TOP = 0x35800000 (guest RAM occupies 0x34000000-0x357FFFFF, reversed, see 3.3) and

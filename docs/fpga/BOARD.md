@@ -297,7 +297,8 @@ Status 2026-12-20: the bitstream fits and closes timing on all four corners at 7
 `clipper-dumpload` ran a recorded vector on a DE10-Nano: 1463 checks, 0 mismatches, 2 frames at about 4.5 M core
 clocks a frame (owner, 2026-12-20). Everything here is the standalone top (no MiSTer framework, like polly2), on a
 DE10-Nano with the MiSTer SD card's Linux. Since 2026-12-21 the bitstream closes at 100 MHz (9.4), the overclock
-140 MHz (not signed off); that rbf has not run on a board yet.
+140 MHz (not signed off); that rbf has not run on a board yet. Since 2026-12-23 the project has the audio DSP in it too
+(9.8, DSP.md 9); not run on a board either.
 
 ### 9.1 Files
 
@@ -309,6 +310,7 @@ DE10-Nano with the MiSTer SD card's Linux. Since 2026-12-21 the bitstream closes
 | `fpga/board/de10nano/clipper-load.c` | the ARM program that loads the rbf (9.3) |
 | `fpga/rtl/board/crl_de10.sv` | the top: pins, HPS atoms, PLLs (`altera_pll`, parameters after polly2's `plls/`), resets, crl_board |
 | `fpga/rtl/board/crl_de10_term.sv` | between crl_board's F2SDRAM master and the port: a reset never cuts a burst (written for this board: it replaces polly2's use of a third-party terminator, which nullGC does not carry) |
+| `fpga/rtl/board/crl_de10_dsp.sv` | the audio DSP (DSP.md) and its terminator, on `clk_dsp` |
 | `fpga/rtl/board/crl_de10_adv.sv` | the ADV7513's setup over I2C, by the FPGA (9.6) |
 | `fpga/rtl/board/crl_de10_csw.sv` | the core clock's switch sequencer on the 50 MHz clock (9.4) |
 | `fpga/rtl/board/stub/crl_de10_stub.sv` | the atoms and `altera_pll` as ports only: `de10_lint` (Verilator), never Quartus |
@@ -324,7 +326,8 @@ Needs Quartus Prime Lite 25.1std (or any Quartus with the Cyclone V; Lite is eno
 
 The default dir is `/tmp/ngc-board-$USER`; the results are `result.txt` (area, slack, fmax), `timing.txt` (each
 corner: worst setup / hold slack and TNS per clock, fmax), `paths_*.txt`, `ucp.txt` (unconstrained paths) and
-`output_files/clipper.sof` / `clipper.rbf`. About 20-25 minutes on 4 threads (the fitter is most of it).
+`output_files/clipper.sof` / `clipper.rbf`. About 20-25 minutes on 4 threads (the fitter is most of it), 40 to 65 with the DSP, two or
+three at once on a loaded machine.
 `--clk` sets crl_de10's `CLK_FREQ` (the base); `--oc` the overclock `CLK_OC` (default the base * 1.4, rounded to
 what one VCO makes w/ the base: build.sh searches 50 MHz * m / n in 600-1300 MHz w/ the base an exact divide and
 prints the pair, e.g. 75 -> 105 MHz from 1050 MHz / 14 and / 10, 100 -> 140 MHz from 700 MHz / 7 and / 5), and
@@ -366,6 +369,7 @@ menu core (u-boot then also applies the FPGA-to-SDRAM port configuration, 9.6).
 | `clk` | `u_pll` off FPGA_CLK2_50 | **100 MHz** (`CLK_FREQ`), 140 MHz the overclock (9.4) | crl_core, crl_board's logic, the LW bridge atom, the F2SDRAM port |
 | `clk_hdmi` | `u_pll_hdmi` off FPGA_CLK1_50 (fractional) | 148.5 MHz | the VI raster (1080p60), the HDMI pins |
 | `clk_aud` | `u_pll_aud` off FPGA_CLK3_50 (fractional) | 24.576 MHz | I2S, the ADV7513's MCLK |
+| `clk_dsp` | `u_pll_dsp` off FPGA_CLK3_50 (360 MHz / 4, `DSP_KHZ` 90000) | 90 MHz, the overclock doesn't change it | the audio DSP, F2SDRAM port 1 |
 | FPGA_CLK1_50 | the pin | 50 MHz | the ADV7513's I2C (`crl_de10_adv`) |
 | FPGA_CLK2_50 | the pin | 50 MHz | the loader's reset handshake (gp 31:30) |
 
@@ -418,7 +422,8 @@ Crossings (`clipper.sdc`): every one between `clk` and `clk_hdmi` / `clk_aud` is
 dual clock line buffers and audio FIFO, toggles with stable payloads, Gray pointers, the VI config through a
 synchronizer with a stability filter: RTL.md 6.14), so each pair gets a `set_max_delay` (6 ns to and from
 `clk_hdmi`, 10 ns to and from `clk_aud`: about a destination clock, enough for a Gray code or a payload) and a
-`set_min_delay` of -10 ns (hold across unrelated clocks means nothing), not a blanket clock group. False paths only
+`set_min_delay` of -10 ns (hold across unrelated clocks means nothing), not a blanket clock group. `clk` and `clk_dsp` have 10 ns
+each way (DSP.md 9), and their F2SDRAM ports share nothing in the fabric. False paths only
 into the reset synchronizers' first flops (`crl_board_rsync` `s[0]`, and `gd1` for the HPS gp register), to the
 HDMI pins (their last register in the IO cell, the pixel clock from a DDIO cell: the ADV7513 samples half a
 `clk_hdmi` period after the data leave, fixed by the IO cells, as polly2), and to and from the slow or parked
@@ -477,23 +482,25 @@ Whether the silicon runs it is for the board test.
 ### 9.5 What the ARM sees
 
 - **Registers:** the lightweight HPS-to-FPGA bridge at **0xFF200000**: offsets 0x000-0x0FC crl_core's registers
-  (COMMANDS.md 2), 0x100-0x13C the board's (VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, AUDIO_DATA, VI_STATUS, CLK,
-  BOARD_REV = 2, CLK_KHZ0, CLK_KHZ1, VI_BAND: RTL.md 6.14, COMMANDS.md 2); the rest of the bridge's 2 MB reads 0 and ignores writes. 32-bit accesses (bursts are taken: RTL.md
+  (COMMANDS.md 2), 0x100-0x1FC the board's (VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, AUDIO_DATA, VI_STATUS, CLK,
+  BOARD_REV = 3, CLK_KHZ0, CLK_KHZ1, VI_BAND, CAPS: RTL.md 6.14, COMMANDS.md 2; the audio DSP's: DSP.md 9); the rest of the bridge's 2 MB reads 0 and ignores writes. 32-bit accesses (bursts are taken: RTL.md
   6.14). Map it with `/dev/mem`, `O_SYNC` (uncached).
 - **Memory:** crl_core masters the FPGA-to-SDRAM port 0 (128 bits, 16-byte word address: all of the HPS DDR3 is
   reachable) and addresses DDR3 physically, only through pointers the ARM gave it (COMMANDS.md 3). The layout
   `clipper-dumpload` uses (its `clipper_regs.h`) is inside **0x30000000-0x36000000**: the ring at 0x30000000, the
   fence word at 0x30040000, the TMEM image at 0x30100000, the arenas, the EFB tiles at 0x32C00000 (z at +2 MB),
   guest RAM below GUEST_TOP 0x35800000 (GUEST_FWD 0) or from 0x34000000 (GUEST_FWD 1). The whole 0x30000000-
-  0x3FFFFFFF range is MiSTer's range for cores (6.4).
+  0x3FFFFFFF range is MiSTer's range for cores (6.4). The audio DSP masters port 1 (64 bits): guest RAM the same way, and
+  its ARAM at 0x33000000-0x33FFFFFF.
 - **Interrupts:** FPGA-to-HPS interrupt 0 = the VI's vsync (GIC 72, SPI 40), interrupt 1 = crl_core's `irq` (GIC
   73, SPI 41; a level until IRQ_STATUS is cleared, COMMANDS.md 11.2, not polly2's pulse: a kernel driver must
-  claim it level high). The first test polls (FENCE_DONE / STATUS), no driver needed.
+  claim it level high), interrupt 2 = the audio DSP's (GIC 74, a level too; nullGC polls). The first test polls (FENCE_DONE / STATUS), no driver needed.
 - **Reset handshake:** FPGA manager `gpo` (0xFF706010) bits 31:30: 01 holds crl_core and the board in reset (the
   F2SDRAM terminator ends a burst first), 00 then 10 releases (MiSTer's convention, polly2's). Writing 0 to the
   whole register is harmless (no reset while 31:30 stay 00).
 - **LEDs** (LED[7:0]): 0 a heartbeat on `clk` (a 0.67 s period at 100 MHz: the core clock runs), 1 PLLs not locked, 2 reset,
-  3 the ADV7513 setup writing, 4 crl_core's irq, 5 the overclock running.
+  3 the ADV7513 setup writing, 4 crl_core's irq, 5 the overclock running,
+  6 the audio DSP running.
 - **Stats band:** VI_BAND (phys, 32-byte aligned) and VI_CTRL bit 2: a 640 x 30 YUYV image shown over the output's
   top 60 lines, 2x each way (x 320-1599), above a 480-line picture (which starts at line 60) and over a taller one;
   fetched like the XFB's lines, through the same line buffers (polly2's FB_TOP band; the band's buffers flipped so its
@@ -532,6 +539,44 @@ Whether the silicon runs it is for the board test.
 3. `/proc/iomem` on the MiSTer kernel for the 0x30000000 range [U].
 4. A kernel driver for crl_core's level IRQ (polly2's was edge-triggered for its pulse).
 5. Timing toward 100 MHz: done (9.4, RTL.md 9.5); the 100 / 140 MHz rbf is not run on a board yet.
+
+### 9.8 With the audio DSP
+
+The renderer (TEV with 2 lanes, triangle setup) at 100 MHz and the DSP at 90 MHz, mapped for area
+(`fpga/synth/results/de10_fullfat.txt`). Worst of the four corners, setup / hold in ns. The fits are from before the crossing's
+registers on the DSP's side (`crl_dsp_cdc`: `ar`, `dr`; DSP.md 9): a new one has to be run.
+
+| Seed | ALMs | M10K | `clk` 100 MHz | `clk_dsp` 90 MHz | `clk_hdmi` 148.5 MHz | |
+|---|---|---|---|---|---|---|
+| 1 | 38,385 (92%) | 464 | 0.134 / 0.109 | 0.222 / 0.130 | 0.079 / 0.038 | closes |
+| 2 | 38,341 (91%) | 464 | 0.133 / 0.025 | -0.257 / 0.134 | 0.503 / 0.065 | **misses setup by 0.257** |
+| 3 | 38,364 (92%) | 464 | 0.088 / 0.007 | 0.308 / 0.167 | 0.749 / 0.088 | closes |
+
+- 38 DSP blocks, 4 of the 6 PLLs, no unconstrained path, clock or port, no minimum pulse width violated, no critical warning in
+  the two that close. Each clock's worst paths of both kinds are in the build's `paths_*.txt`.
+- **The DSP adds about 3,600 ALMs** to the renderer's bitstream (which was mapped for speed): 3,330 its own (counters 214), 101
+  its terminator. Alone it takes 2,440 (DSP.md 8). The logic that comes out of synthesis is about the same size; the fitter makes
+  the difference. Of the 81 M10K more, 53 are the DSP's; mapping for area moves small memories of the renderer into the rest.
+- **Mapped for speed**, as before, it is 39,134 ALMs, and seed 1 misses the DSP's clock by 0.733 ns; balanced it is 39,330 and
+  closes on seed 1. Quartus has the choice for the whole chip only: on an instance or a module the assignment is taken and
+  does nothing.
+- **Seed 2** fails in one path, accumulator through the shifter into the accumulator in one clock, one of the DSP's longest when alone too.
+  With 92% of the ALMs used a new seed is needed after most changes.
+- The overclock in the base's place misses by 2.7 ns (for information, as in 9.4).
+
+**What to run** (the ROM images are the tester's own files):
+
+1. `clipper-load` the rbf. LED 0 blinks, LED 1 and 2 are off.
+2. `clipper-dumpload` with a vector, as in 9: the renderer has to be right with the DSP in the chip but not running.
+3. nullGC with `--gx-backend clipper --clipper-io hw --clipper-mem window --dsp fpga --dsp-rom <file> --dsp-coef <file>
+   --dsp-stats`, `mem_wc.ko` loaded. It prints `dsp: fpga :` and the clock, or why it stays with HLE. LED 6 is on while the
+   DSP runs.
+4. A scene with music and a lot to draw, and the counters every 4 s and at exit. **There is no sound on the board yet**: nothing
+   feeds AUDIO_DATA. The counters are the result; `--wav <file>` writes what the AI plays, to listen to elsewhere.
+
+**What to read back**: the average and largest latency and the histogram, with a still picture and with a heavy scene; the
+commands' waits; the stretches past the deadline, which are what one would hear. Then the same with `--clipper-clock oc`, which
+changes the load on the memory but not the DSP's clock. An average above 100 clocks (1.1 us) is trouble for Burnout 2.
 
 ## References
 

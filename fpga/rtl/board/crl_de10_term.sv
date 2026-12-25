@@ -6,38 +6,42 @@
 // read beats still due are counted off. rst is synchronous to clk (crl_board_rsync). quiet: no command kept up, no
 // write beat or read beat due (crl_de10_csw stops the clock only then, w/ rst held; a register, as crl_de10_csw
 // samples it on its own clock).
+// AW, DW: the port's word address and data bits (28 and 128: 16-byte words; the DSP's 29 and 64).
 // After polly2-rtl mister/ (the reason, and the port's 128-bit Avalon side: 28-bit 16-byte word address, 8-bit burst
 // count); written for this board.
-module crl_de10_term (
-  input  logic         clk,
-  input  logic         rst,
+module crl_de10_term #(
+  parameter int AW = 28,
+  parameter int DW = 128
+) (
+  input  logic              clk,
+  input  logic              rst,
   // crl_board's master
-  input  logic [27:0]  s_a,
-  input  logic [7:0]   s_n,
-  input  logic         s_rd,
-  input  logic         s_wr,
-  input  logic [127:0] s_wd,
-  input  logic [15:0]  s_be,
-  output logic         s_wait,
-  output logic         s_rv,
-  output logic [127:0] s_rd_d,
+  input  logic [AW-1:0]     s_a,
+  input  logic [7:0]        s_n,
+  input  logic              s_rd,
+  input  logic              s_wr,
+  input  logic [DW-1:0]     s_wd,
+  input  logic [DW/8-1:0]   s_be,
+  output logic              s_wait,
+  output logic              s_rv,
+  output logic [DW-1:0]     s_rd_d,
   // the port
-  output logic [27:0]  m_a,
-  output logic [7:0]   m_n,
-  output logic         m_rd,
-  output logic         m_wr,
-  output logic [127:0] m_wd,
-  output logic [15:0]  m_be,
-  input  logic         m_wait,
-  input  logic         m_rv,
-  input  logic [127:0] m_rd_d,
-  output logic         quiet
+  output logic [AW-1:0]     m_a,
+  output logic [7:0]        m_n,
+  output logic              m_rd,
+  output logic              m_wr,
+  output logic [DW-1:0]     m_wd,
+  output logic [DW/8-1:0]   m_be,
+  input  logic              m_wait,
+  input  logic              m_rv,
+  input  logic [DW-1:0]     m_rd_d,
+  output logic              quiet
 );
   logic        dr;       // draining (after the clock rst is first seen)
   logic        own;      // the port is ours
   logic        u;        // last clock's command not taken
   logic        pend, pc; // the command kept up while draining
-  logic [27:0] pa;
+  logic [AW-1:0] pa;
   logic [7:0]  pn;
   logic        prd, pwr;
   logic [7:0]  wc;       // write beats left in the burst

@@ -8,6 +8,17 @@
 #include "tb.h"
 #include <deque>
 
+//TERM_64 : the dsp's port (AW 29 , DW 64) , a word is a u64 , not an array
+#ifdef TERM_64
+#define TW 2
+#define TBE 0xFF
+#define WD(x, i) (((u32*)&(x))[i])
+#else
+#define TW 4
+#define TBE 0xFFFF
+#define WD(x, i) ((x)[i])
+#endif
+
 typedef Vcrl_de10_term V;
 
 static u32 tag(u32 a, u32 i)
@@ -81,7 +92,7 @@ int main(int argc, char** argv)
 				ma = r.u32n(1 << 20) * 4;
 				mn = 1 + r.u32n(r.pct(50) ? 4 : 32);
 				mk = 0;
-				mbe = (u16)(1 + r.u32n(0xFFFF));
+				mbe = (u16)(1 + r.u32n(TBE));
 				mst = r.pct(50) ? 1 : 2;
 			}
 			v->s_a = ma;
@@ -92,8 +103,8 @@ int main(int argc, char** argv)
 			{
 				v->s_wr = 1;
 				v->s_be = mbe;
-				for (int w = 0; w < 4; w++)
-					v->s_wd[w] = wdat(ma, mk, w);
+				for (int w = 0; w < TW; w++)
+					WD(v->s_wd, w) = wdat(ma, mk, w);
 			}
 		}
 		//the port's inputs
@@ -102,8 +113,8 @@ int main(int argc, char** argv)
 		if (!rq.empty() && rq.front().at <= c && !r.pct(a.stall))
 		{
 			v->m_rv = 1;
-			for (int w = 0; w < 4; w++)
-				v->m_rd_d[w] = w ? 0 : rq.front().tag;
+			for (int w = 0; w < TW; w++)
+				WD(v->m_rd_d, w) = w ? 0 : rq.front().tag;
 			rq.pop_front();
 		}
 		v->eval();
@@ -118,8 +129,8 @@ int main(int argc, char** argv)
 		if (v->m_wr && v->m_be)
 		{
 			u32 a0 = bl ? ba : v->m_a, k = bl ? bk : 0;
-			for (int w = 0; w < 4; w++)
-				if (v->m_wd[w] != wdat(a0, k, w))
+			for (int w = 0; w < TW; w++)
+				if (WD(v->m_wd, w) != wdat(a0, k, w))
 					fail("write data");
 		}
 		if (v->m_wr && v->m_be == 0 && !v->m_wait)
@@ -159,7 +170,7 @@ int main(int argc, char** argv)
 				fail("a read beat the master did not ask for");
 			else
 			{
-				if (v->s_rd_d[0] != exp.front())
+				if (WD(v->s_rd_d, 0) != exp.front())
 					fail("read beat out of order");
 				exp.pop_front();
 			}
@@ -184,6 +195,9 @@ int main(int argc, char** argv)
 		}
 		t.tick();
 	}
+	//(the port ready : its random wait goes through)
+	v->m_wait = 0;
+	v->eval();
 	if (v->s_wait)
 		fail("still waiting after the drain");
 	if (!exp.empty())

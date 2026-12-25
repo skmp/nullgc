@@ -2,6 +2,10 @@
 #f2sdram port ; the lightweight bridge , the vi (a frame of 1080p each) , audio , irq
 set(BOARD_RTL board/crl_board_aud.sv board/crl_board_yuv.sv board/crl_board_lbuf.sv board/crl_board_vi.sv
 	board/crl_board_vif.sv board/crl_board_lw.sv board/crl_board_cstub.sv board/crl_board.sv)
+#the audio dsp's files (fpga/sim/dsp has the list , its directory comes later)
+file(STRINGS ${CMAKE_SOURCE_DIR}/fpga/sim/dsp/CMakeLists.txt dsp_l)
+string(REGEX MATCHALL "(common/crl_mlab|dsp/crl_dsp[a-z_]*)\\.sv" DSP_RTL "${dsp_l}")
+list(REMOVE_DUPLICATES DSP_RTL)
 crl_bench(board_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1)
 add_test(NAME board_lw COMMAND board_sim --lw --iters 20000 --stall 40)
 add_test(NAME board_lw_nostall COMMAND board_sim --lw --iters 5000 --stall 0 --seed 2)
@@ -43,7 +47,7 @@ set_tests_properties(board_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS
 #crl_de10 (quartus only) against the stub atoms
 add_test(NAME de10_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} -GCORE_STUB=1 --top-module crl_de10
 	board/stub/crl_de10_stub.sv board/crl_board_rsync.sv board/crl_de10_term.sv board/crl_de10_adv.sv
-	board/crl_de10_csw.sv ${BOARD_RTL}
+	board/crl_de10_csw.sv ${BOARD_RTL} ${DSP_RTL} board/crl_de10_dsp.sv
 	board/crl_de10.sv WORKING_DIRECTORY ${CRL_RTL})
 set_tests_properties(de10_lint PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120)
 #the underrun : DDR3 latency 40 us , VI_STATUS bit 16 must be set , and cleared by a read
@@ -76,6 +80,18 @@ foreach(e "cube_tex|opengx/cube_tex/cube_tex.dol|31|20:2" "240p_menu|240p/240pSu
 endforeach()
 #crl_de10's own parts : the f2sdram terminator under random resets , the ADV7513's I2C setup
 crl_bench(term_sim TOP crl_de10_term RTL board/crl_de10_term.sv SRCS term_tb.cpp)
+#the dsp's : 64 bits
+crl_bench(term64_sim TOP crl_de10_term RTL board/crl_de10_term.sv SRCS term_tb.cpp VARGS -GAW=29 -GDW=64)
+target_compile_definitions(term64_sim PRIVATE TERM_64=1)
+add_test(NAME de10_term64 COMMAND term64_sim --iters 300000 --stall 30 --seed 3)
+set_tests_properties(de10_term64 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
+#crl_board w/ the audio dsp's registers : each access crosses once , in order , bursts too
+crl_bench(board_dsp_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1 -GDSP_KHZ=90000)
+target_compile_definitions(board_dsp_sim PRIVATE BOARD_DSP=1)
+add_test(NAME board_dsp_lw COMMAND board_dsp_sim --lw --iters 20000 --stall 30)
+add_test(NAME board_dsp_lw_nostall COMMAND board_dsp_sim --lw --iters 20000 --stall 0 --seed 5)
+set_tests_properties(board_dsp_lw board_dsp_lw_nostall PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 add_test(NAME de10_term COMMAND term_sim --iters 300000 --stall 30)
 set_tests_properties(de10_term PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
 add_test(NAME de10_term_nostall COMMAND term_sim --iters 100000 --stall 0 --seed 7)

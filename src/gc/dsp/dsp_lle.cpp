@@ -787,11 +787,10 @@ static void lle_wake()
 }
 
 //dsp_core
-static void rom_load(const char* name, u16* d, u32 n, bool* have)
+bool dsp_rom_load(const char* name, u16* d, u32 n)
 {
-	*have = false;
 	if (!name)
-		return;
+		return false;
 	FILE* f = fopen(name, "rb");
 	u8 b[0x2000 + 1];//(a longer file isn't one)
 	size_t k = f ? fread(b, 1, sizeof(b), f) : 0;
@@ -800,11 +799,11 @@ static void rom_load(const char* name, u16* d, u32 n, bool* have)
 	if (k != n * 2)
 	{
 		printf("dsp: %s isn't a %u byte rom image , not used\n", name, n * 2);
-		return;
+		return false;
 	}
 	for (u32 i = 0; i < n; i++)
 		d[i] = (u16)(b[i * 2] << 8 | b[i * 2 + 1]);
-	*have = true;
+	return true;
 }
 
 static void lle_reset()
@@ -814,8 +813,8 @@ static void lle_reset()
 	{
 		up = true;
 		dsp_isa_init();
-		rom_load(gc_cfg.dsp_rom, dsp_irom, DSP_IROM_N, &have_irom);
-		rom_load(gc_cfg.dsp_coef, dsp_coef, DSP_COEF_N, &have_coef);
+		have_irom = dsp_rom_load(gc_cfg.dsp_rom, dsp_irom, DSP_IROM_N);
+		have_coef = dsp_rom_load(gc_cfg.dsp_coef, dsp_coef, DSP_COEF_N);
 		if (gc_cfg.dsp_trace)
 			trace = fopen(gc_cfg.dsp_trace, "w");
 		if (gc_cfg.dsp_trace && !trace)
@@ -876,6 +875,9 @@ const dsp_core dsp_core_lle = {
 	lle_wake,//dsp_mail_read
 	lle_nop,//dsp_mail_poll
 	lle_cpu_int,
+	0,
+	0,
+	0,
 };
 
 static u32 count(const u8* p, u32 n, u8 m)

@@ -56,10 +56,38 @@
 #define CLIPPER_CLK 0x118//bit 0 the core clock asked (0 base , 1 overclock) ; reads bit 1 switching , bit 4 the one running
 #define CLIPPER_CLK_SW 0x02u
 #define CLIPPER_CLK_CUR 0x10u
-#define CLIPPER_BOARD_REV 0x11C//2 : CLK , CLK_KHZ0 / 1 , VI_BAND
+#define CLIPPER_BOARD_REV 0x11C//2 : CLK , CLK_KHZ0 / 1 , VI_BAND ; 3 : CAPS , DSP_KHZ , the dsp's registers
 #define CLIPPER_CLK_KHZ0 0x120//the base clock in kHz
 #define CLIPPER_CLK_KHZ1 0x124//the overclock in kHz
 #define CLIPPER_VI_BAND 0x128//the stats band's phys (32 byte aligned) : 640 x 30 yuyv over the output's lines 0-59
+#define CLIPPER_CAPS 0x12C//0 up to BOARD_REV 2
+#define CLIPPER_CAPS_DSP 0x01u//the audio dsp is there
+#define CLIPPER_DSP_KHZ 0x130//its clock in kHz
+
+//the audio dsp (docs/fpga/DSP.md 9) , w/ CAPS_DSP
+#define CLIPPER_DSP_CMBH 0x140//the cpu's mail (bit 15 : not taken yet) , low : sent
+#define CLIPPER_DSP_CMBL 0x144
+#define CLIPPER_DSP_DMBH 0x148//the dsp's (bit 15 : there) , low : a read takes it , a write takes its interrupt back
+#define CLIPPER_DSP_DMBL 0x14C
+#define CLIPPER_DSP_STAT 0x150//CLIPPER_DS_*
+#define CLIPPER_DSP_CSR 0x154//as 0xCC00500A : RES HALT PIINT , DSPINT its mask , bit 11 the boot rom
+#define CLIPPER_DSP_DEADLINE 0x158//the counters' , in 1024 clocks
+#define CLIPPER_DSP_ROM 0x160//a word into its roms : bit 28 the coefficients , 27:16 where , 15:0 the word
+#define CLIPPER_DSP_ARAM 0x164//aram written : 64 byte lines out of its cache : 17:0 the first , 31:24 how many , 0 all
+#define CLIPPER_DSP_PEEKH 0x168//DMBH / L , not taken
+#define CLIPPER_DSP_PEEKL 0x16C
+#define CLIPPER_DSP_CNT(n) (0x180 + 4 * (n))//32 counters , a write clears them all
+#define CLIPPER_DS_CMB 0x01u//a mail to it waits
+#define CLIPPER_DS_DMB 0x02u//one from it
+#define CLIPPER_DS_HALT 0x04u
+#define CLIPPER_DS_INT 0x08u//its interrupt
+#define CLIPPER_DS_RES 0x10u//in reset or booting
+#define CLIPPER_DS_DMA 0x20u
+#define CLIPPER_DS_IDLE 0x40u//waits for a mail , or doesn't run
+#define CLIPPER_DS_RUN 0x80u
+#define CLIPPER_ARAM 0x33000000u//its 16 MB
+#define CLIPPER_ARAM_SPAN 0x01000000u
+
 #define CLIPPER_BAND_W 640
 #define CLIPPER_BAND_H 30
 

@@ -4,13 +4,14 @@
 //   clocks: clk CLK_FREQ or CLK_OC (a PLL off FPGA_CLK2_50, two outputs of one VCO, through the hard clock control
 //   block's clkselect and clkena, switched by crl_de10_csw on FPGA_CLK2_50: crl_core, the bridge, the F2SDRAM port),
 //   clk_hdmi 148.5 MHz off FPGA_CLK1_50 (1080p60), clk_aud 24.576 MHz off FPGA_CLK3_50 (also the ADV7513's MCLK),
-//   FPGA_CLK1_50 itself for the ADV7513's I2C (crl_de10_adv).
+//   FPGA_CLK1_50 itself for the ADV7513's I2C (crl_de10_adv), clk_dsp 90 MHz off FPGA_CLK3_50 (the audio DSP and its F2SDRAM
+//   port: never switched).
 //   resets: the loader's handshake on the HPS gp register (gp_out[31:30]: 01 asserts, 00 -> 10 releases), the HPS
 //   h2f reset, a 2^21-clock power-on hold and the PLLs' lock, through crl_board_rsync into each domain; crl_core's
 //   (rst_core: crl_core, the VI fetch, the F2SDRAM terminator) also while a clock switch runs.
 //   HPS: the lightweight bridge (0xFF200000: crl_board's AXI-3 slave), the FPGA-to-SDRAM port 0 (128 bits:
-//   crl_board's av_*, through crl_de10_term so that a reset never cuts a burst; ports 1 and 2 configured as
-//   polly2's and idle), f2h interrupts 0-1 (GIC 72-73). The ADV7513's I2C is the FPGA's (crl_de10_adv), not the
+//   crl_board's av_*, through crl_de10_term so that a reset never cuts a burst; port 1 (64 bits, on clk_dsp): the audio
+//   DSP's, crl_de10_dsp; port 2 configured as polly2's and idle), f2h interrupts 0-2 (GIC 72-74). The ADV7513's I2C is the FPGA's (crl_de10_adv), not the
 //   HPS's.
 // After polly2-rtl polly2-de10nano/rtl/sys_top.v (the pins, the handshake, the HDMI out, the interrupts),
 // polly2-de10nano/rtl/hps_lw_bridge.sv (the bridge atom), mister/sysmem.sv (the clocks_resets and fpga2sdram atoms
@@ -20,7 +21,9 @@ module crl_de10 #(
   parameter     CLK_FREQ  = "75.0 MHz",   // the base core clock (altera_pll's form); the SDC takes it from the PLL
   parameter     CLK_OC    = "105.0 MHz",  // the overclock (the same VCO; never timing closed)
   parameter logic [31:0] KHZ0 = 32'd75000, // the two in kHz (CLK_KHZ0 / 1: build.sh sets all four)
-  parameter logic [31:0] KHZ1 = 32'd105000
+  parameter logic [31:0] KHZ1 = 32'd105000,
+  parameter     CLK_DSP   = "90.0 MHz",   // the audio DSP's
+  parameter logic [31:0] KHZ_DSP = 32'd90000
 ) (
   input  logic        FPGA_CLK1_50,
   input  logic        FPGA_CLK2_50,
@@ -103,9 +106,9 @@ module crl_de10 #(
   assign {ADC_SCK, ADC_SDI, ADC_CONVST} = '0;
   assign {LED_USER, LED_HDD, LED_POWER} = 3'bz;
 
-  // clocks: three PLLs (polly2's: one per 50 MHz input, fractional for the video and audio rates); the core's two
+  // clocks: four PLLs (polly2's: one per 50 MHz input, fractional for the video and audio rates; the DSP's); the core's two
   // outputs into the clock control block (clkselect then clkena: one global clock), crl_de10_csw sequencing it
-  logic clk, clk_hdmi, clk_aud, lk, lk_hdmi, lk_aud, locked, clk_m, csel, cena, cena_o, crq, cbusy, tq, clk_sel;
+  logic clk, clk_hdmi, clk_aud, clk_dsp, lk, lk_hdmi, lk_aud, lk_dsp, locked, clk_m, csel, cena, cena_o, crq, cbusy, tq, clk_sel;
   logic [1:0] clk_pll;
   altera_pll #(
     .fractional_vco_multiplier("false"), .reference_clock_frequency("50.0 MHz"), .operation_mode("direct"),
@@ -133,12 +136,17 @@ module crl_de10 #(
     .number_of_clocks(1), .output_clock_frequency0("24.576000 MHz"), .phase_shift0("0 ps"), .duty_cycle0(50),
     .pll_type("General"), .pll_subtype("General")
   ) u_pll_aud (.rst(1'b0), .outclk(clk_aud), .locked(lk_aud), .fbclk(1'b0), .refclk(FPGA_CLK3_50));
-  assign locked = lk && lk_hdmi && lk_aud;
+  altera_pll #(
+    .fractional_vco_multiplier("false"), .reference_clock_frequency("50.0 MHz"), .operation_mode("direct"),
+    .number_of_clocks(1), .output_clock_frequency0(CLK_DSP), .phase_shift0("0 ps"), .duty_cycle0(50),
+    .pll_type("General"), .pll_subtype("General")
+  ) u_pll_dsp (.rst(1'b0), .outclk(clk_dsp), .locked(lk_dsp), .fbclk(1'b0), .refclk(FPGA_CLK3_50));
+  assign locked = lk && lk_hdmi && lk_aud && lk_dsp;
 
   // resets: the loader's gp handshake (FPGA_CLK2_50), the HPS reset, the power-on hold, the lock
   logic [31:0] gp_out;
   logic [1:0]  gd1, gd2;
-  logic        rq, h2f_rst_n, ra, rst, rst_core, rst_hdmi, rst_aud;
+  logic        rq, h2f_rst_n, ra, rst, rst_core, rst_hdmi, rst_aud, rst_dsp;
   logic [21:0] por;
   cyclonev_hps_interface_mpu_general_purpose h2f_gp (.gp_in(32'd0), .gp_out(gp_out));
   always_ff @(posedge FPGA_CLK2_50) begin
@@ -154,6 +162,7 @@ module crl_de10 #(
   crl_board_rsync u_rsc (.clk(clk), .a(ra || crq), .r(rst_core));
   crl_board_rsync u_rsh (.clk(clk_hdmi), .a(ra), .r(rst_hdmi));
   crl_board_rsync u_rsa (.clk(clk_aud), .a(ra), .r(rst_aud));
+  crl_board_rsync u_rsd (.clk(clk_dsp), .a(ra), .r(rst_dsp));
 
   // the lightweight bridge
   logic [11:0] awid, wid, bid, arid, rid;
@@ -178,11 +187,15 @@ module crl_de10 #(
   logic         av_rd, av_wr, av_wait, av_rv, f_rd, f_wr, f_wait, f_rv;
   logic [127:0] av_wd, av_rd_d, f_wd, f_rd_d;
   logic [15:0]  av_be, f_be;
-  logic [1:0]   f2h_irq;
+  logic [2:0]   f2h_irq;
+  logic         d_v, d_we, d_ack, d_irq;
+  logic [3:0]   d_a;
+  logic [31:0]  d_d, d_q;
+  logic [7:0]   d_st;
   logic [23:0]  hd;
   logic         hs, vs, de;
   logic         sclk, lrclk, sd;
-  crl_board #(.CORE_STUB(CORE_STUB), .KHZ0(KHZ0), .KHZ1(KHZ1)) u_board (
+  crl_board #(.CORE_STUB(CORE_STUB), .KHZ0(KHZ0), .KHZ1(KHZ1), .DSP_KHZ(KHZ_DSP)) u_board (
     .clk(clk), .rst(rst), .rst_core(rst_core), .clk_sel(clk_sel), .clk_busy(cbusy), .clk_cur(csel), .clk_hdmi(clk_hdmi),
     .rst_hdmi(rst_hdmi), .clk_aud(clk_aud), .rst_aud(rst_aud),
     .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready), .wdata(wdata),
@@ -190,7 +203,8 @@ module crl_de10 #(
     .araddr(araddr), .arlen(arlen), .arvalid(arvalid), .arready(arready), .rid(rid), .rdata(rdata), .rlast(rlast),
     .rvalid(rvalid), .rready(rready), .av_a(av_a),
     .av_n(av_n), .av_rd(av_rd), .av_wr(av_wr), .av_wd(av_wd), .av_be(av_be), .av_wait(av_wait), .av_rv(av_rv),
-    .av_rd_d(av_rd_d), .f2h_irq(f2h_irq), .hdmi_d(hd), .hdmi_hs(hs), .hdmi_vs(vs), .hdmi_de(de), .i2s_sclk(sclk),
+    .av_rd_d(av_rd_d), .f2h_irq(f2h_irq), .dsp_v(d_v), .dsp_we(d_we), .dsp_a(d_a), .dsp_d(d_d), .dsp_ack(d_ack),
+    .dsp_q(d_q), .dsp_irq(d_irq), .dsp_st(d_st), .hdmi_d(hd), .hdmi_hs(hs), .hdmi_vs(vs), .hdmi_de(de), .i2s_sclk(sclk),
     .i2s_lrclk(lrclk), .i2s_d(sd)
   );
 
@@ -201,11 +215,22 @@ module crl_de10 #(
     .m_be(f_be), .m_wait(f_wait), .m_rv(f_rv), .m_rd_d(f_rd_d), .quiet(tq)
   );
 
-  // the HPS's clocks / resets and FPGA-to-SDRAM configuration (polly2's sysmem: port 0 128 bits, ports 1-2 64 bits
-  // idle)
+  // the audio DSP, the F2SDRAM port 1
+  logic [28:0] g_a;
+  logic [7:0]  g_n, g_be;
+  logic        g_rd, g_wr, g_rv;
+  logic [63:0] g_wd, g_rd_d;
+  crl_de10_dsp u_dsp (
+    .h_clk(clk), .h_rst(rst), .h_v(d_v), .h_we(d_we), .h_a(d_a), .h_d(d_d), .h_ack(d_ack), .h_q(d_q), .h_irq(d_irq),
+    .h_st(d_st), .clk(clk_dsp), .rst(rst_dsp), .m_a(g_a), .m_n(g_n), .m_rd(g_rd), .m_wr(g_wr), .m_wd(g_wd), .m_be(g_be),
+    .m_wait(!cr1), .m_rv(g_rv), .m_rd_d(g_rd_d)
+  );
+
+  // the HPS's clocks / resets and FPGA-to-SDRAM configuration (polly2's sysmem: port 0 128 bits, ports 1-2 64 bits,
+  // 2 idle; port 0 has the read and write FIFOs 0 and 1, port 1 FIFO 2, port 2 FIFO 3)
   logic        cr0, cr1, cr2;
-  logic [63:0] rd2, rd3;
-  logic        rv0, rv2, rv3;
+  logic [63:0] rd3;
+  logic        rv0, rv3;
   cyclonev_hps_interface_clocks_resets clocks_resets (
     .f2h_warm_rst_req_n(1'b1), .f2h_pending_rst_ack(1'b1), .f2h_dbg_rst_req_n(1'b1), .h2f_rst_n(h2f_rst_n),
     .f2h_cold_rst_req_n(1'b1)
@@ -222,28 +247,28 @@ module crl_de10 #(
   cyclonev_hps_interface_fpga2sdram f2sdram (
     .cfg_rfifo_cport_map(16'b0010000100000000), .cfg_wfifo_cport_map(16'b0010000100000000),
     .rd_ready_3(1'b1), .rd_ready_2(1'b1), .rd_ready_1(1'b1), .rd_ready_0(1'b1),
-    .cmd_port_clk_2(clk), .cmd_port_clk_1(clk), .cmd_port_clk_0(clk),
+    .cmd_port_clk_2(clk), .cmd_port_clk_1(clk_dsp), .cmd_port_clk_0(clk),
     .wrack_ready_2(1'b1), .wrack_ready_1(1'b1), .wrack_ready_0(1'b1),
     .cmd_ready_2(cr2), .cmd_ready_1(cr1), .cmd_ready_0(cr0),
     .cfg_port_width(12'b000000010110),
-    .rd_valid_3(rv3), .rd_valid_2(rv2), .rd_valid_1(f_rv), .rd_valid_0(rv0),
-    .rd_clk_3(clk), .rd_data_3(rd3), .rd_clk_2(clk), .rd_data_2(rd2), .rd_clk_1(clk), .rd_data_1(f_rd_d[127:64]),
+    .rd_valid_3(rv3), .rd_valid_2(g_rv), .rd_valid_1(f_rv), .rd_valid_0(rv0),
+    .rd_clk_3(clk), .rd_data_3(rd3), .rd_clk_2(clk_dsp), .rd_data_2(g_rd_d), .rd_clk_1(clk), .rd_data_1(f_rd_d[127:64]),
     .rd_clk_0(clk), .rd_data_0(f_rd_d[63:0]),
     .cfg_axi_mm_select(6'b000000),
-    .cmd_valid_2(1'b0), .cmd_valid_1(1'b0), .cmd_valid_0(f_rd || f_wr),
+    .cmd_valid_2(1'b0), .cmd_valid_1(g_rd || g_wr), .cmd_valid_0(f_rd || f_wr),
     .cfg_cport_rfifo_map(18'b000000000011010000),
-    .wr_data_3(90'd0), .wr_data_2(90'd0),
+    .wr_data_3(90'd0), .wr_data_2({2'b00, g_be, 16'd0, g_wd}),
     .wr_data_1({2'b00, f_be[15:8], 16'd0, f_wd[127:64]}),
     .cfg_cport_type(12'b000000111111),
     .wr_data_0({2'b00, f_be[7:0], 16'd0, f_wd[63:0]}),
     .cfg_cport_wfifo_map(18'b000000000011010000),
-    .wr_clk_3(clk), .wr_clk_2(clk), .wr_clk_1(clk), .wr_clk_0(clk),
-    .cmd_data_2(60'd0), .cmd_data_1(60'd0),
+    .wr_clk_3(clk), .wr_clk_2(clk_dsp), .wr_clk_1(clk), .wr_clk_0(clk),
+    .cmd_data_2(60'd0), .cmd_data_1({18'd0, g_n, 3'b000, g_a, g_wr, g_rd}),
     .cmd_data_0({18'd0, f_n, 4'b0000, f_a, f_wr, f_rd})
   );
 
-  // f2h interrupts: 0 vsync, 1 crl_core
-  cyclonev_hps_interface_interrupts interrupts (.irq({62'd0, f2h_irq}));
+  // f2h interrupts: 0 vsync, 1 crl_core, 2 the DSP
+  cyclonev_hps_interface_interrupts interrupts (.irq({61'd0, f2h_irq}));
 
   // the ADV7513's I2C (open drain; the 50 MHz clock's own power-on reset)
   logic [3:0] ar = '0;
@@ -277,8 +302,9 @@ module crl_de10 #(
   assign HDMI_LRCLK = lrclk;
   assign HDMI_I2S = sd;
 
-  // LEDs: a heartbeat, the lock, the reset, the ADV7513 setup running, crl_core's irq, the overclock running
+  // LEDs: a heartbeat, the lock, the reset, the ADV7513 setup running, crl_core's irq, the overclock running,
+  // the DSP running
   logic [25:0] hb;
   always_ff @(posedge clk) hb <= hb + 1'b1;
-  assign LED = {2'd0, csel, f2h_irq[1], adv_busy, rst, !locked, hb[25]};
+  assign LED = {1'b0, d_st[7], csel, f2h_irq[1], adv_busy, rst, !locked, hb[25]};
 endmodule

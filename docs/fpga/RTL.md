@@ -1525,10 +1525,13 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     | 0x110 | AUDIO_DATA | RW | polly2's (0x2018): a write pushes a stereo sample (left bits 0-15, right 16-31), waiting while the 2048-entry FIFO is full; a read gives the fill level |
     | 0x114 | VI_STATUS | RO | bits 0-10 the current output line, bit 16 underrun (sticky, cleared on read) |
     | 0x118 | CLK | RW | bit 0 the core clock asked (0 the base, 1 the overclock: not timing closed); reads bit 1 switching (the sequencer busy, the clocks asked and running differ, or crl_core's reset held), bit 4 the clock running. A switch resets crl_core (its registers, the ring) and the VI fetch, not the board's registers (BOARD.md 9.4) |
-    | 0x11C | BOARD_REV | RO | 2 (1: no CLK, CLK_KHZ, VI_BAND) |
+    | 0x11C | BOARD_REV | RO | 3 (2: no CAPS, no DSP; 1: no CLK, CLK_KHZ, VI_BAND either) |
     | 0x120 | CLK_KHZ0 | RO | the base clock in kHz (`build.sh --clk`) |
     | 0x124 | CLK_KHZ1 | RO | the overclock in kHz (`build.sh --oc`, default the base * 1.4 as the VCO allows) |
     | 0x128 | VI_BAND | RW | the stats band's phys address (32-byte aligned): 640 x 30 YUYV (1280 bytes a line), shown over output lines 0-59, 2x each way at x 320-1599, over the XFB where they meet (polly2's FB_TOP band) |
+    | 0x12C | CAPS | RO | bit 0 the audio DSP is there (`DSP_KHZ` not 0) |
+    | 0x130 | DSP_KHZ | RO | its clock in kHz, 0 without one |
+    | 0x140-0x1FC | DSP | | the audio DSP's registers and counters: DSP.md 9. Read 0 and take writes without one |
 
   - **VI:** polly2's `spg.sv` (1080p59.94 / 60 raster at `clk_hdmi`, 2x nearest in a 1280-wide window centred,
     lines past 540 source lines cropped, black borders), its fetch side changed: master 0 of mem (`vi_*`, through
@@ -1538,7 +1541,7 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     + 128) >> 8), b = clamp((298 c + 516 d + 128) >> 8)` (BT.601, products by constants as shifts and adds; the
     pixel pair shares u v). The same function is the bench's and `core_sim`'s dump (7.5).
   - **Audio:** polly2's `audio_i2s.sv` and its FIFO as they are (48 kHz I2S to the ADV7513).
-  - **IRQ:** crl_core's `irq` level to `f2h_irq[1]` (GIC 73, polly2's line); no stretch (it is a level).
+  - **IRQ:** crl_core's `irq` level to `f2h_irq[1]` (GIC 73, polly2's line); no stretch (it is a level). The audio DSP's level to `f2h_irq[2]` (GIC 74).
   - **Synthesis:** `crl_board` with `-P SYNTH_1CLK=1` (a parameter that ties `clk_hdmi` and `clk_aud` to `clk`, so
     the harness of 8 sees one clock; the area is the same) and crl_core replaced by a port-for-port stub (`-P
     CORE_STUB=1`: its outputs from registers fed by its inputs) so that `results/board.txt` is the board alone.
@@ -1598,7 +1601,8 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     beats); its beats are written as they come, stored in guest order (GUEST_FWD 0: the phys range read upwards,
     beat j into slot 2 nl - 1 - j, its bytes reversed), so the read side does not know the byte order.
   - `f2h_irq[0]` is the raster's vsync (polly2's IRQ0, GIC 72); `[1]` crl_core's irq. Writes with `wstrb` not
-    0xF are taken and ignored, the core's window included (pvr_mmio's rule). 0x118 and 0x120-0x1FC read 0.
+    0xF are taken and ignored, the core's window included (pvr_mmio's rule). 0x118 and 0x120-0x1FC read 0
+    (at the time; see the table).
   - Audio: polly2's FIFO and serializer with synchronous resets per side, the fill level registered (a clock
     late), silence until the first sample (polly2's initial value).
   - crl_de10: clk is outclk_2 of polly2's `pll` (100 MHz of its 75 / 90 / 100 / 112.5, no mux); the
