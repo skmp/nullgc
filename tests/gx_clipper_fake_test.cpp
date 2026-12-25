@@ -993,6 +993,32 @@ static void as_idle()
 	as_close();
 }
 
+//a hang w/o an error and a guest that waits in a loop of its own (no idle skip , the interpreter) : only the looks are left
+static void as_hang()
+{
+	bool fl0 = gx_be_failed;
+	as_io io;
+	CHECK(as_open(&io));
+	gxt_bp(BP_TEX_INVAL, 0);
+	gxt_flush();
+	{
+		as_io::lk g(io.mx);
+		io.hang = true;
+	}
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	for (u32 i = 0; i < 20000 && !(gc_ctx()->pi.intsr & FIN); i++)
+	{
+		sched_cyc += 16384;
+		gx_poll_irq();
+	}
+	CHECK(gc_ctx()->pi.intsr & FIN);
+	CHECK(gx_be_failed && !io.hang);
+	gx_irq_lost = false;
+	as_close();
+	gx_be_failed = fl0;
+}
+
 static void as_many()
 {
 	as_io io;
@@ -1109,6 +1135,7 @@ static int t_async()
 	u32 m0 = gc_ctx()->msr;
 	gc_cfg.clipper_mem = "window";
 	as_order();
+	as_hang();
 	as_idle();
 	as_many();
 	as_stop();
