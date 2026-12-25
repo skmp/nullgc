@@ -2,8 +2,8 @@
 
 The GameCube's audio DSP in SystemVerilog: the whole instruction set, its memories, DMA, the ADPCM accelerator, the
 mailboxes. It is a unit by itself; in the DE10-Nano's bitstream it sits next to the renderer (9). What the DSP does is in `docs/hw/DSP.md`; the
-reference is our C++ core (`src/gc/dsp`), which it is compared with instruction by instruction. Nothing here has run on
-hardware.
+reference is our C++ core (`src/gc/dsp`), which it is compared with instruction by instruction. It runs on a
+DE10-Nano in the r3 test builds: games have sound with it.
 
 - RTL: `fpga/rtl/dsp`, top `crl_dsp_top` (`crl_dsp` without the CPU side's clock crossing)
 - bench: `fpga/sim/dsp`, `ctest -R '^dsp_'`
@@ -308,7 +308,7 @@ LLE core, also with a guest that is slower and faster than real time and at time
 
 ## 11. Open
 
-- Nothing has run on an FPGA. The latency next to a busy renderer has never been measured: the numbers in 9's counters are
+- The latency next to a busy renderer on a board isn't recorded here yet: the numbers in 9's counters are
   what to look at first. Burnout 2's deadline fails somewhere above 100 clocks.
 - The memory models of the benches give 42 to 97 clocks on average with both on it, up to 999. They say that nothing locks up
   and nothing is wrong, not how fast the real DDR3 is.

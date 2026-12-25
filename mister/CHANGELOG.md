@@ -2,17 +2,45 @@
 
 What is new in each test build since the one before it, newest first.
 
-## Next
+## r3
 
-- **480i to 480p** (new option, on): interlaced games that keep both fields in one frame buffer now show the whole 480 line
-  picture, without the up and down shake. Works with every bitstream. Turn it off if moving things show combed edges.
-- **Scanlines** (new option, off): Alternating Fields shows each field's lines at their own places with black between
-  them, in interlaced games. Needs the next bitstream; with an older one the log says so and it stays off.
-  Neither has run on a board yet.
+r3-pre31 and one fix: with FPGA Completion on Interrupts, a renderer that hung could freeze the game for good when the CPU was
+on Interpreter, Idle Skip was off or Prefer Audio was on. It is reset again, as with Polling. The bitstream and the kernel
+module are r3-pre31's. The biggest changes since r2:
+
+- **Speed:** an ARM JIT instead of the interpreter, and faster code for vertices and lighting. Settings saved with r1 or r2 stay
+  on Interpreter: set the CPU to JIT.
+- **FPGA:** the renderer runs at 100 MHz instead of 75 and does the triangle setup too. It meets its timing everywhere.
+- **Sound** over HDMI, and the music that games stream from the disc. Most games need Audio DSP: FPGA and the files
+  `dsp_rom.bin` and `dsp_coef.bin` for it, which are not included.
+- **Games:** many fixes; Crash Bandicoot, Crazy Taxi, Burnout 2, Rayman 3, Animal Crossing and Super Mario Sunshine were
+  used for testing.
+- **New in the launcher:** FPGA Completion, Time Reconciliation, FPS Target, 480i to 480p, Scanlines, and more JIT options.
+- **Known limits:** most games are still well below full speed, and there are no memory cards. What r3-pre31 added has not been
+  confirmed on a board in all its parts: if something breaks, set FPGA Completion to Polling first.
+
+## r3-pre31
+
+Confirmed on a board since pre30: Crash Bandicoot runs, the missing music plays, left and right are right. What is new here
+has only run on a PC and in simulation so far; each part has its own option to turn it back.
+
+- **FPGA:** a new bitstream that meets its timing everywhere. The only change is what Scanlines needs.
 - **FPGA Completion** (new option, Interrupts): the renderer and the audio DSP now say with an interrupt when they are done,
-  so nullGC no longer stops to wait for the FPGA at the end of each frame. Meant to be faster; not yet run on a board. If
-  the interrupts don't arrive, the log says so and nullGC polls for the rest of the run. If a game hangs, or its sound or picture
-  breaks, set it to Polling, for all games or for that one. The zip has a new `mem_wc.ko` for it, which the launcher loads.
+  so nullGC no longer stops to wait for the FPGA at the end of each frame, nor looks at the DSP all the time. Meant to be
+  faster, most of all with Audio DSP on. If the interrupts don't arrive, the log says so and nullGC polls for the rest of the
+  run. If a game hangs, or its sound or picture breaks, set it to Polling, for all games or for that one. The zip has a new
+  `mem_wc.ko` for it, which the launcher loads.
+- **Time Reconciliation** (new option, Prefer Video): what gives way when a game is too slow. Prefer Video is as before: every
+  frame, in slow motion. Prefer Audio follows the real clock, so that sound and speed stay closer to right and the game
+  skips frames. It can't help when the renderer is what is slow, or a game is far below full speed: the sound still breaks
+  up then. Use it with FPGA Completion on Interrupts.
+- **FPS Target** (new option, Auto; for Prefer Video): 60, 50, 30 or 25 tells the game that its frames take that long. A
+  slow game that can skip steps then draws fewer frames and plays closer to its real speed. No effect in games that don't
+  wait for the renderer this way, Crash Bandicoot for one.
+- **480i to 480p** (new option, On): interlaced games that keep both fields in one frame buffer now show the whole 480 line
+  picture, without the up and down shake. Turn it off if moving things show combed edges.
+- **Scanlines** (new option, Off): Alternating Fields shows each field's lines at their own places with black between
+  them, in interlaced games. The picture is darker and flickers, more so below full speed.
 
 ## r3-pre30
 

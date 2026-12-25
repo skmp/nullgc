@@ -262,6 +262,23 @@ VERTS_OPT = Option("Vertex Code", "GxVerts",
 # (DSP_ROMS), next to the binary or in a game dir
 DSP_OPT = Option("Audio DSP", "Dsp",
                  [("hle", "Off (HLE)"), ("fpga", "FPGA (needs ROMs)")], "hle")
+# guest time : the cycles that ran, or the wall clock (nullGC --time-rec ; as
+# DreamSTer's)
+TIMEREC_OPT = Option("Time Reconciliation", "TimeRec",
+                     [("video", "Prefer Video"), ("audio", "Prefer Audio")],
+                     "video")
+
+# prefer video : a frame's first interrupt no earlier than this rate has it
+# (nullGC --fps-target)
+class FpsOption(Option):
+    """Prefer Audio has no use for it: the wall clock says when."""
+    def enabled(self, cfg):
+        return TIMEREC_OPT.current(cfg) == "video"
+
+
+FPS_OPT = FpsOption("FPS Target", "FpsTarget",
+                    [("auto", "Auto"), ("60", "60 FPS"), ("50", "50 FPS"),
+                     ("30", "30 FPS"), ("25", "25 FPS")], "auto")
 # no faster than the console, or as fast as it goes (nullGC --throttle)
 LIMIT_OPT = Option("Speed Limit", "SpeedLimit",
                    [("on", "100%"), ("off", "Off")], "on")
@@ -290,7 +307,7 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, SCAN_OPT, WEAVE_OPT, STATS_OPT, VERTS_OPT,
                DSP_OPT,
-               LIMIT_OPT]
+               TIMEREC_OPT, FPS_OPT, LIMIT_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -1990,7 +2007,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", CLIPPER_CLOCK_OPT), ("opt", SCAN_OPT),
              ("opt", WEAVE_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
-             ("opt", LIMIT_OPT),
+             ("opt", TIMEREC_OPT), ("opt", FPS_OPT), ("opt", LIMIT_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -2430,6 +2447,9 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd += ["--cycle-checks", CYC_OPT.current(view)]
         cmd += ["--jit-irq-regs", IRQ_OPT.current(view)]
     cmd += ["--disc-speed", DISC_OPT.current(view)]
+    cmd += ["--time-rec", TIMEREC_OPT.current(view)]
+    if FPS_OPT.enabled(view):
+        cmd += ["--fps-target", FPS_OPT.current(view)]
     if GX_OPT.current(view) == "threaded":
         cmd += ["--gx-sync", GXS_OPT.current(view)]
         # (strict and inline are polled always)

@@ -7,6 +7,7 @@
 #include "vtx/vtx.h"
 #include "xf/xf.h"
 #include "gc/pe/pe.h"
+#include "gc/pe/pe_gate.h"
 #include "prof/prf.h"
 #include "gx_bbox.h"
 #include <stdint.h>
@@ -297,6 +298,11 @@ static void bp_write(u32 v)
 		gx_bbox_bp(reg, nv);
 		break;
 	case BP_COPY:
+		//to the xfb
+		if (nv & 0x4000)
+			pe_gate_xfb();
+		gx_be->op(&gx_bp, reg);
+		break;
 	case BP_PRELOAD:
 	case BP_TLUT_LOAD:
 	case BP_TEX_INVAL:

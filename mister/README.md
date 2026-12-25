@@ -5,11 +5,11 @@ launcher is `Scripts/nullGC.sh`: Python 3.9 despite the name (as DreamSTer.sh), 
 from the keyboard (console or ssh) or a gamepad.
 
 **Status:** on a DE10-Nano the bitstream loaded with `clipper-load` and ran a recorded vector with
-`clipper-dumpload`, 0 mismatches (`docs/fpga/BOARD.md` 9); nullGC itself and this launcher have not run on a board
-yet. Before trying a release on a board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9
+`clipper-dumpload`, 0 mismatches (`docs/fpga/BOARD.md` 9), and nullGC, this launcher and the JIT run games there (the
+r3 test builds; `CHANGELOG.md` says what is confirmed and what isn't). Before trying a release on a board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9
 nullGC runs the A32 JIT by default in a new nullGC.CFG (one from before keeps CPU Core Interpreter;
 `docs/dynarec/A32.md`: integer code, memory and FP native; it passed every test under qemu
-cortex-a9, not yet run on a board: when a game misbehaves, try the safe choices below, then CPU Core Interpreter):
+cortex-a9: when a game misbehaves, try the safe choices below, then CPU Core Interpreter):
 games are slow.
 
 ## Setup
@@ -48,7 +48,9 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | 480i to 480p | On (default) / Off | `--deinterlace`: interlaced games that keep both fields in one frame buffer are shown as the whole 480 line frame, steady; the others as before. Off if moving things show combed edges. PAL games with 576 lines lose 18 at the top and 18 at the bottom. Greyed out unless Scanlines is Off (its value is still used when the bitstream has no Scanlines) |
 | Vertex Code | Fast / Old | `--gx-verts`: the NEON path for the core's triangles, or the one before it (to compare) |
 | Audio DSP | Off (HLE) / FPGA | `--dsp fpga --dsp-stats`: the core's DSP, with your own ROM images `dsp_rom.bin` (8192 bytes) and `dsp_coef.bin` (4096 bytes), in `/media/fat/nullGC`, `/media/fat/games/GameCube` or the game dir in use (USB, `ContentPath`); needs Guest RAM Window. When one is missing or has another size, or Guest RAM is Mirror, the launch stops with an error that says so |
-| Speed Limit | 100% (default) / Off | `--throttle`: no faster than the console (the sound needs it); Off, or the Null GX Backend: as fast as it goes |
+| Time Reconciliation | Prefer Video (default) / Prefer Audio | `--time-rec video` / `audio`: Prefer Video: the console's clock counts what the CPU ran, a game that is too slow runs in slow motion, its sound with it. Prefer Audio: the console's clock is the real time, the sound keeps its speed and the game drops frames. Safe: Prefer Video |
+| FPS Target | Auto (default) / 60 / 50 / 30 / 25 FPS | `--fps-target`, Prefer Video only: the game hears that a frame is drawn no earlier than this rate allows, so it goes for that vblank instead of an earlier one it often misses (60 / 30 for NTSC, 50 / 25 for PAL). A game tied to its frame rate gets slower. A game that takes no such interrupts (Crash Bandicoot) is not affected. Auto: as soon as the frame is drawn |
+| Speed Limit | 100% (default) / Off | `--throttle`: no faster than the console (the sound needs it; Prefer Audio always does); Off, or the Null GX Backend: as fast as it goes |
 | Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target
@@ -76,10 +78,10 @@ left), except over ssh.
          [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline]
          [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off
          --cycle-checks reduced|full --jit-irq-regs drop|keep]
-         --disc-speed 16|1 [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
+         --disc-speed 16|1 --time-rec video|audio [--fps-target auto|60|50|30|25] [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
          [--dsp fpga --dsp-stats [--dsp-rom <file> --dsp-coef <file>]] --speed-log 5 --disc <image>
 
-   (`--pad-map` only when a device is mapped; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread, `--fpga-irq` with a relaxed one;
+   (`--pad-map` only when a device is mapped; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread, `--fpga-irq` with a relaxed one, `--fps-target` with Prefer Video;
    `--speed-log 5`: a speed line every 5 s, in the log and Last Run) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
    it and it is not loaded (a `mem_wc` of another build, mister-utils', another core's or an older nullGC's, is
@@ -120,15 +122,17 @@ Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`,
 and writes `nullGC-r<release>.zip` to `DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the
 inputs only. `mister/CHANGELOG.md` has to start with the release's own section (`## r<release>`: what changed since the
 last one), else make-dist stops. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
-launcher in the zip says `r<release> <commit>` under its title. Both binaries link glibc dynamically (the MiSTer
-image's: Main_MiSTer is built with the same toolchain and links it dynamically) and the gcc runtime statically;
-make-dist checks the loader (`/lib/ld-linux-armhf.so.3`) and that only glibc's libraries are needed. `SOURCE.txt`
-has nullGC's repository and commit and the toolchain. NOTICE's font licenses ship too.
+launcher in the zip says `r<release> <commit>` under its title. `nullGC_headless` is static: the 2 GB fastmem window is
+mapped before anything else can take the addresses. So the zip has glibc's license (`COPYING.LIB`, the LGPL 2.1, from
+`LGPL_TEXT`, default `/usr/share/common-licenses/LGPL-2.1`) and `SOURCE.txt` says which glibc it is and how to relink.
+`clipper-load` links the MiSTer image's glibc dynamically; make-dist checks its loader (`/lib/ld-linux-armhf.so.3`) and
+that only glibc's libraries are needed. `SOURCE.txt` has nullGC's repository and commit and the toolchain too, and
+`SHA256SUMS` the sums of the other files. NOTICE's font licenses ship too.
 
     Scripts/nullGC.sh
     nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
     nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
-    nullGC/SOURCE.txt  nullGC/CHANGELOG.md  [nullGC/mem_wc.ko]
+    nullGC/COPYING.LIB  nullGC/SOURCE.txt  nullGC/SHA256SUMS  nullGC/CHANGELOG.md  [nullGC/mem_wc.ko]
 
 ## Tests
 

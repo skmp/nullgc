@@ -9,7 +9,7 @@ Specs it builds on: [COMMANDS.md](COMMANDS.md) (commands, segments, ISP/TSP/PE s
 textures 10, copies 7.3), [CACHES.md](CACHES.md) (r0 sizing from Rayman 3), [MODEL.md](MODEL.md) (the C model,
 `fpga/model`), [SIM.md](SIM.md) (the Verilator bench), docs/hw/GX_PIXEL.md and GX_RASTER.md (the hardware rules).
 
-Nothing here has run on a board. Area and timing numbers come from yosys and nextpnr-mistral with the calibration
+The core runs on a DE10-Nano (the r3 test builds). Area and timing numbers come from yosys and nextpnr-mistral with the calibration
 of section 9, but for the Quartus fits of the whole core and of board + core (9.4, `results/quartus_*.txt`).
 
 ## 1. Decisions
