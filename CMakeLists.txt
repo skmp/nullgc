@@ -430,7 +430,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			add_test(NAME hb_${t}_iso COMMAND sh -c "${Python3_EXECUTABLE} -I $1 $2 $3 || exit 1 ; c1=$4 ; c2=$5 ; shift 5 ; \"$@\" > $0.log 2>&1 ; r=$? ; grep -q '^boot: disc N01E00 , apploader' $0.log && grep -A1 \"crc $c1\" $0.log | grep -q \"crc $c2\" && [ $r = 0 ] && echo 'iso: the dol frames' || { tail -5 $0.log ; echo \"iso: fail , exit $r\" ; }"
 				${CMAKE_CURRENT_BINARY_DIR}/hb_${t}_iso ${CMAKE_SOURCE_DIR}/tools/mkgcm/mkgcm.py ${NGC_HB}/${dol}
 				${CMAKE_CURRENT_BINARY_DIR}/hb_${t}.iso ${c1} ${c2} $<TARGET_FILE:nullGC_headless> --gx-inline --gx-sw-threads 2
-				--rtc 0 --halt-on-invalid --xf-exact --frame-crc --frames ${nf} --disc ${CMAKE_CURRENT_BINARY_DIR}/hb_${t}.iso)
+				--rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${nf} --disc ${CMAKE_CURRENT_BINARY_DIR}/hb_${t}.iso)
 			set_tests_properties(hb_${t}_iso PROPERTIES LABELS full TIMEOUT 300
 				PASS_REGULAR_EXPRESSION "iso: the dol frames" FAIL_REGULAR_EXPRESSION "iso: fail")
 		endforeach()
@@ -577,14 +577,14 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				set(a --gx-sw-threads 2)
 			endif()
 			add_test(NAME ${n} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> ${a} ${xa}
-				--halt-on-invalid --xf-exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+				--halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 			set_tests_properties(${n} PROPERTIES LABELS full TIMEOUT ${t_tmo}
 				PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
 			#the same fields on --cpu irint (the dynarec's ir interpreter , fp/ps through interp nodes) , inline , native
 			#only
 			if(m STREQUAL inline AND NOT hb_slow)
 				add_test(NAME ${n}_irint COMMAND $<TARGET_FILE:nullGC_headless> --cpu irint ${a} ${xa}
-					--halt-on-invalid --xf-exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+					--halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 				set_tests_properties(${n}_irint PROPERTIES LABELS "full;jit" TIMEOUT ${t_tmo}
 					PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
 			endif()
@@ -597,12 +597,12 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 					set(l_tmo 3600)
 				endif()
 				add_test(NAME ${n}_jit COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --cpu jit ${a} ${xa}
-					--halt-on-invalid --xf-exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+					--halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 				set_tests_properties(${n}_jit PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT ${t_tmo}
 					PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit : [0-9]+ x ")
 				if(NOT t STREQUAL swiss)
 					add_test(NAME ${n}_lockstep COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --jit-lockstep ${a} ${xa}
-						--halt-on-invalid --xf-exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+						--halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 					set_tests_properties(${n}_lockstep PROPERTIES LABELS "full;jit;${NGC_JIT_LABEL}" TIMEOUT ${l_tmo}
 						PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
 					#qemu cortex-a9 : 2-18 min (Light1_ab , 240p_menu , CubedTileDemo the longest)
@@ -615,7 +615,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			#native only
 			if(m STREQUAL inline AND NOT hb_slow AND t IN_LIST hb_swcmp)
 				add_test(NAME ${n}_swcmp COMMAND sh -c "d=$1; shift; a=$(\"$@\" \"$d\" | grep 'vi: field'); b=$(\"$@\" --gx-sw-generic \"$d\" | grep 'vi: field'); if [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"swcmp: $(echo \"$a\" | wc -l) fields the same\"; else echo 'swcmp: differ'; fi" sh
-					${NGC_HB}/${dol} $<TARGET_FILE:nullGC_headless> ${a} ${xa} --halt-on-invalid --xf-exact --frame-crc --frames ${nf})
+					${NGC_HB}/${dol} $<TARGET_FILE:nullGC_headless> ${a} ${xa} --halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${nf})
 				set_tests_properties(${n}_swcmp PROPERTIES LABELS full TIMEOUT ${t_tmo}
 					PASS_REGULAR_EXPRESSION "swcmp: [0-9]+ fields the same" FAIL_REGULAR_EXPRESSION "swcmp: differ")
 			endif()
@@ -623,7 +623,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			#field's crc the same , 1 thread vs 4 , inline and threaded , native only
 			if(NOT hb_slow AND t IN_LIST hb_swcmp)
 				add_test(NAME ${n}_swthr COMMAND sh -c "d=$1; shift; a=$(\"$@\" --gx-sw-threads 1 \"$d\" | grep 'vi: field'); b=$(\"$@\" --gx-sw-threads 4 \"$d\" | grep 'vi: field'); if [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"swthr: $(echo \"$a\" | wc -l) fields the same\"; else echo 'swthr: differ'; fi" sh
-					${NGC_HB}/${dol} $<TARGET_FILE:nullGC_headless> ${a} ${xa} --halt-on-invalid --xf-exact --frame-crc --frames ${nf})
+					${NGC_HB}/${dol} $<TARGET_FILE:nullGC_headless> ${a} ${xa} --halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${nf})
 				set_tests_properties(${n}_swthr PROPERTIES LABELS full TIMEOUT ${t_tmo}
 					PASS_REGULAR_EXPRESSION "swthr: [0-9]+ fields the same" FAIL_REGULAR_EXPRESSION "swthr: differ")
 			endif()
@@ -637,7 +637,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 					set(pn 90)
 				endif()
 				add_test(NAME ${n}_prof COMMAND sh -c "p=$1; d=$2; shift 2; a=$(\"$@\" \"$d\" | grep 'vi: field'); b=$(\"$@\" --gx-profile \"$p\" ${pw} \"$d\" | grep 'vi: field'); if [ -n \"$a\" ] && [ \"$a\" = \"$b\" ] && grep -Eq ' [1-9][0-9]* frames recorded' \"$p\"; then echo \"prof: $(echo \"$a\" | wc -l) fields the same\"; else echo 'prof: differ'; fi" sh
-					${pf} ${NGC_HB}/${dol} $<TARGET_FILE:nullGC_headless> ${a} ${xa} --halt-on-invalid --xf-exact --frame-crc --frames ${pn})
+					${pf} ${NGC_HB}/${dol} $<TARGET_FILE:nullGC_headless> ${a} ${xa} --halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${pn})
 				set_tests_properties(${n}_prof PROPERTIES LABELS full TIMEOUT ${t_tmo}
 					PASS_REGULAR_EXPRESSION "prof: [0-9]+ fields the same" FAIL_REGULAR_EXPRESSION "prof: differ")
 			endif()
@@ -648,7 +648,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 						set(wa sw+webgpu --gx-compare ${cm})
 					endif()
 					add_test(NAME ${n}_${wb} COMMAND $<TARGET_FILE:nullGC_headless> ${a} ${xa} --gx-backend ${wa}
-						--halt-on-invalid --xf-exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+						--halt-on-invalid --xf-exact --fp exact --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 					set_tests_properties(${n}_${wb} PROPERTIES LABELS webgpu TIMEOUT ${w_tmo}
 						PASS_REGULAR_EXPRESSION "${pass}"
 						FAIL_REGULAR_EXPRESSION "not implemented;gx-compare: first mismatch;gx: webgpu: error;gx: webgpu: device lost" SKIP_REGULAR_EXPRESSION "gx: webgpu: no adapter")
@@ -675,7 +675,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			set(hbx_jit $<TARGET_FILE:nullGC_headless> --cpu jit)
 		endif()
 		foreach(v ${hbx})
-			add_test(NAME hb_gl2gears_threaded_${v} COMMAND ${hbx_${v}} --rtc 0 --halt-on-invalid --xf-exact --frame-crc --frames 31 ${g})
+			add_test(NAME hb_gl2gears_threaded_${v} COMMAND ${hbx_${v}} --rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames 31 ${g})
 			set_tests_properties(hb_gl2gears_threaded_${v} PROPERTIES LABELS full TIMEOUT ${t_tmo}
 				PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
 		endforeach()
