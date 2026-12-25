@@ -5,11 +5,11 @@ launcher is `Scripts/nullGC.sh`: Python 3.9 despite the name (as DreamSTer.sh), 
 from the keyboard (console or ssh) or a gamepad.
 
 **Status:** on a DE10-Nano the bitstream loaded with `clipper-load` and ran a recorded vector with
-`clipper-dumpload`, 0 mismatches (`docs/fpga/BOARD.md` 9); nullGC itself and this launcher have not run on a board
-yet. Before trying a release on a board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9
+`clipper-dumpload`, 0 mismatches (`docs/fpga/BOARD.md` 9), and nullGC, this launcher and the JIT run games there (the
+r3 test builds; `CHANGELOG.md` says what is confirmed and what isn't). Before trying a release on a board, run `clipper-dumpload --selftest` there (BOARD.md 9, RTL.md 14). On the A9
 nullGC runs the A32 JIT by default in a new nullGC.CFG (one from before keeps CPU Core Interpreter;
 `docs/dynarec/A32.md`: integer code, memory and FP native; it passed every test under qemu
-cortex-a9, not yet run on a board: when a game misbehaves, try the safe choices below, then CPU Core Interpreter):
+cortex-a9: when a game misbehaves, try the safe choices below, then CPU Core Interpreter):
 games are slow.
 
 ## Setup
@@ -122,15 +122,17 @@ Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`,
 and writes `nullGC-r<release>.zip` to `DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the
 inputs only. `mister/CHANGELOG.md` has to start with the release's own section (`## r<release>`: what changed since the
 last one), else make-dist stops. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
-launcher in the zip says `r<release> <commit>` under its title. Both binaries link glibc dynamically (the MiSTer
-image's: Main_MiSTer is built with the same toolchain and links it dynamically) and the gcc runtime statically;
-make-dist checks the loader (`/lib/ld-linux-armhf.so.3`) and that only glibc's libraries are needed. `SOURCE.txt`
-has nullGC's repository and commit and the toolchain. NOTICE's font licenses ship too.
+launcher in the zip says `r<release> <commit>` under its title. `nullGC_headless` is static: the 2 GB fastmem window is
+mapped before anything else can take the addresses. So the zip has glibc's license (`COPYING.LIB`, the LGPL 2.1, from
+`LGPL_TEXT`, default `/usr/share/common-licenses/LGPL-2.1`) and `SOURCE.txt` says which glibc it is and how to relink.
+`clipper-load` links the MiSTer image's glibc dynamically; make-dist checks its loader (`/lib/ld-linux-armhf.so.3`) and
+that only glibc's libraries are needed. `SOURCE.txt` has nullGC's repository and commit and the toolchain too, and
+`SHA256SUMS` the sums of the other files. NOTICE's font licenses ship too.
 
     Scripts/nullGC.sh
     nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
     nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
-    nullGC/SOURCE.txt  nullGC/CHANGELOG.md  [nullGC/mem_wc.ko]
+    nullGC/COPYING.LIB  nullGC/SOURCE.txt  nullGC/SHA256SUMS  nullGC/CHANGELOG.md  [nullGC/mem_wc.ko]
 
 ## Tests
 

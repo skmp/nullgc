@@ -4,7 +4,9 @@ What is new in each test build since the one before it, newest first.
 
 ## r3
 
-The same emulator, bitstream and kernel module as r3-pre31. The biggest changes since r2:
+r3-pre31 and one fix: with FPGA Completion on Interrupts, a renderer that hung could freeze the game for good when the CPU was
+on Interpreter, Idle Skip was off or Prefer Audio was on. It is reset again, as with Polling. The bitstream and the kernel
+module are r3-pre31's. The biggest changes since r2:
 
 - **Speed:** an ARM JIT instead of the interpreter, and faster code for vertices and lighting. Settings saved with r1 or r2 stay
   on Interpreter: set the CPU to JIT.
