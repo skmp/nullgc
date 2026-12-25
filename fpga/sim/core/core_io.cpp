@@ -1,5 +1,6 @@
 //the verilated crl_core's io (core_io.h) : out of core_tb.cpp , the same clocks
 #include "core_io.h"
+#include <mutex>
 #include <sys/mman.h>
 #include "../win_sim.h"
 
@@ -99,36 +100,98 @@ void core_clocks(u32 n)
 }
 
 //the ARM's io (clipper_drv.h) : crl_core's register port (crl_board's registers , 0x100 up , are not here : writes
-//dropped , reads 0) , the ddr3 model
+//dropped , reads 0) , the ddr3 model . one thread at a time ; its interrupt as a signal as mem_wc.ko makes it
 struct sim_io : clipper_io
 {
+	std::recursive_mutex mx;
+	clipper_irq_sw iq;
+	//a call in , its interrupts after it
+	struct call
+	{
+		sim_io* s;
+		std::lock_guard<std::recursive_mutex> g;
+		call(sim_io* i) : s(i), g(i->mx)
+		{
+		}
+		~call()
+		{
+			s->iq.run(s);
+		}
+	};
+	void clocks(u32 n)
+	{
+		while (n--)
+		{
+			core_step();
+			if (core_v->irq)
+				iq.run(this);
+		}
+	}
+	u32 irq_up() override
+	{
+		return core_v->irq ? 1u << CLIPPER_IRQ_GX : 0;
+	}
+	bool irq_on(u32 n, int sig, char* why, u32 nwhy) override
+	{
+		call c(this);
+		if (n == CLIPPER_IRQ_GX && iq.on(n, sig))
+			return true;
+		snprintf(why, nwhy, "the core's sim has its own interrupt only");
+		return false;
+	}
+	void irq_off(u32 n) override
+	{
+		call c(this);
+		iq.off(n);
+	}
+	bool irq_arm(u32 n) override
+	{
+		call c(this);
+		return iq.arm(n);
+	}
+	bool irq_stat(u32 n, mem_wc_irq_stat* s) override
+	{
+		call c(this);
+		return iq.stat(n, s);
+	}
+	void irq_spin() override
+	{
+		wait(64);
+	}
 	u32 rd(u32 r) override
 	{
+		call c(this);
 		return r < 0x100 ? core_reg_rd(r >> 2) : 0;
 	}
 	void wr(u32 r, u32 v) override
 	{
+		call c(this);
 		if (r < 0x100)
 			core_reg_wr(r >> 2, v);
 	}
 	void mwr(u32 pa, const void* s, u32 n) override
 	{
+		call c(this);
 		core_d->wr(pa, s, n);
 	}
 	void mrd(u32 pa, void* d, u32 n) override
 	{
+		call c(this);
 		core_d->rd(pa, d, n);
 	}
 	void wait(u32 n) override
 	{
-		core_clocks(n);
+		call c(this);
+		clocks(n);
 	}
 	u64 clk() override
 	{
+		call c(this);
 		return core_t->clk;
 	}
 	bool irq_wait(u32 n) override
 	{
+		call c(this);
 		for (u32 i = 0;; i++)
 		{
 			if (core_v->irq)
@@ -152,6 +215,7 @@ struct sim_io : clipper_io
 			snprintf(why, nwhy, "the sim's window : mmap failed");
 			return 0;
 		}
+		call c(this);
 		memcpy(uc, lo, n);
 		core_d->ext_set((u8*)uc, pa, n);
 		win.set(lo, (u8*)uc, n);
@@ -159,6 +223,7 @@ struct sim_io : clipper_io
 	}
 	bool cm(const mem_wc_range* r, u32 n) override
 	{
+		call c(this);
 		n_cm++;
 		for (u32 i = 0; i < n; i++)
 		{

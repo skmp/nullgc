@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <time.h>
 #include <pthread.h>
+#include <signal.h>
 #include <unistd.h>
 #include <sched.h>
 #include <stdio.h>
@@ -26,6 +27,12 @@ struct plat_thread
 static void* plat_thread_tramp(void* p)
 {
 	plat_thread* t = (plat_thread*)p;
+	//the fpga's interrupts (host/fpga_irq.h) : the thread that wants them unblocks them
+	sigset_t s;
+	sigemptyset(&s);
+	sigaddset(&s, SIGUSR1);
+	sigaddset(&s, SIGUSR2);
+	pthread_sigmask(SIG_BLOCK, &s, 0);
 	t->rv = t->fn(t->param);
 	return 0;
 }

@@ -1,6 +1,7 @@
-"""make-dist.sh's CHANGELOG.md rule: a release needs its own section first.
-In a copy of the script's tree; the checks come before anything is built."""
+"""make-dist.sh's CHANGELOG.md rule: a release needs its own section first; its
+mem_wc.ko rule: built from the tree's sources. In a copy of the script's tree; the checks come before anything is built."""
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -33,11 +34,11 @@ class ChangelogRule(unittest.TestCase):
         gcc.write_text("#!/bin/sh\n")
         gcc.chmod(0o755)
 
-    def out(self, text):
+    def out(self, text, ko=""):
         if text is not None:
             (self.root / "mister" / "CHANGELOG.md").write_text(text)
         env = dict(os.environ, HOME=str(self.root),
-                   RBF=str(self.root / "c.rbf"), MEM_WC_KO="",
+                   RBF=str(self.root / "c.rbf"), MEM_WC_KO=str(ko),
                    GIT_CEILING_DIRECTORIES=str(self.root.parent))
         p = subprocess.run(["bash", str(self.root / "mister" /
                                         "make-dist.sh"),
@@ -58,6 +59,21 @@ class ChangelogRule(unittest.TestCase):
         out = self.out("# Changes\n\n## r9-pre2\n\n- b\n\n## r9-pre1\n\n- a\n")
         self.assertNotIn(RULE, out)
         self.assertIn("not a git checkout", out)
+
+    def test_mem_wc_of_this_tree(self):
+        d = self.root / "mister" / "mem_wc"
+        d.mkdir()
+        (d / "mem_wc.c").write_text("c")
+        (d / "mem_wc_abi.h").write_text("h")
+        want = hashlib.sha256(b"ch").hexdigest()[:16]
+        ko = self.root / "m.ko"
+        log = "## r9-pre2\n\n- b\n"
+        for build, taken in ((want, True), ("0" * 16, False)):
+            ko.write_bytes(b"vermagic=6.18.38-MiSTer SMP \0parm=abi:x\0"
+                           b"build=" + build.encode() + b"\0")
+            out = self.out(log, ko)
+            self.assertEqual("built from other sources" in out, not taken)
+            self.assertEqual("not a git checkout" in out, taken)
 
 
 if __name__ == "__main__":

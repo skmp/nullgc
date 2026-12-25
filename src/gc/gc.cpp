@@ -22,6 +22,7 @@
 #include "gc/host/video_out.h"
 #include "gc/host/audio_out.h"
 #include "gc/host/pad_in.h"
+#include "gc/host/fpga_irq.h"
 #include "gc/sched.h"
 
 gc_config gc_cfg;
@@ -135,6 +136,7 @@ void gc_term()
 u32 THREADCALL thread_gc_run(void* param)
 {
 	cpu->thread_init();
+	fpga_irq_thread();
 
 	cpu->run();
 

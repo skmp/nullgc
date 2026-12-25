@@ -999,13 +999,28 @@ void crl_enc_tex_inval(const gx_snap* st)
 	cmd(w, 2);
 }
 
-u32 crl_enc_fence()
+u32 crl_enc_fence_raw(bool irq)
 {
-	crl_enc_close(0);
-	u32 w[2] = { GV_CMD_HDR(GV_OP_FENCE, 0, 1), ++s_fence };
+	u32 w[2] = { GV_CMD_HDR(GV_OP_FENCE, irq ? 1 : 0, 1), ++s_fence };
 	cmd(w, 2);
 	e_tot.fences++;
 	return s_fence;
+}
+
+u32 crl_enc_fence(bool irq)
+{
+	crl_enc_close(0);
+	return crl_enc_fence_raw(irq);
+}
+
+u32 crl_enc_fence_last()
+{
+	return s_fence;
+}
+
+void crl_enc_fence_from(u32 v)
+{
+	s_fence = v;
 }
 
 void crl_enc_mark_eof(u32 v)

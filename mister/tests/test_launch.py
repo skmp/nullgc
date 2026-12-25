@@ -37,6 +37,7 @@ class CommandLineTests(Sandbox):
             "--cycle-checks", "reduced",
             "--jit-irq-regs", "drop",
             "--disc-speed", "16", "--gx-sync", "relaxed",
+            "--fpga-irq", "async",
             "--speed-log", "5",
             "--disc", GAME])
 
@@ -45,6 +46,26 @@ class CommandLineTests(Sandbox):
         self.assertEqual(cmd[cmd.index("--idle-skip") + 1], "aggressive")
         cmd = L.nullgc_command(self.view(CPU_OPT="interp"), GAME, "75", 1)
         self.assertNotIn("--idle-skip", cmd)
+
+    def test_fpga_irq(self):
+        def cmd(**o):
+            return L.nullgc_command(self.view(**o), GAME, "75", 1)
+        c = cmd(FIQ_OPT="sync")
+        self.assertEqual(c[c.index("--fpga-irq") + 1], "sync")
+        # nothing to choose: polled (nullGC's own default there), no core
+        for o in ({"GXS_OPT": "strict"}, {"GX_OPT": "inline"},
+                  {"GXB_OPT": "null"}):
+            self.assertNotIn("--fpga-irq", cmd(**o))
+
+    def test_fpga_irq_per_game(self):
+        store = L.open_store()
+        g, v = L.global_view(store), L.game_view(store, GAME)
+        self.assertEqual(L.FIQ_OPT.display(v), "Interrupts")
+        L.set_option_value(v, L.FIQ_OPT, "sync")
+        L.save_cfg(v)
+        self.assertEqual(L.FIQ_OPT.display(L.game_view(store, GAME)),
+                         "Polling")
+        self.assertEqual(L.FIQ_OPT.current(g), "async")
 
     def test_smc_and_disc_speed(self):
         cmd = L.nullgc_command(self.view(SMC_OPT="none", DISC_OPT="1"), GAME,
@@ -449,7 +470,7 @@ class MainTests(MainBase):
         sysm = Path(self.paths["MEM_WC_SYS"])
         if loaded:
             (sysm / "parameters").mkdir(parents=True)
-            (sysm / "parameters" / "abi").write_text("1\n")
+            (sysm / "parameters" / "abi").write_text("2\n")
             if loaded != "old":
                 (sysm / "parameters" / "build").write_text(loaded + "\n")
         f = Fakes(self, ui=self.pick, codes=codes)

@@ -192,8 +192,8 @@ static void vi_field_desc(vo_field* f, u32 field)
 
 static void vi_field_event(u32 param, u32 late)
 {
-	//efb -> xfb copies already sent land before the scan out (threaded : waits for the consumer)
-	gx_poll();
+	//efb -> xfb copies already sent land before the scan out (threaded : waits for the consumer ; async : no wait)
+	gx_poll(true);
 	vi.ev_field = 0;
 	vi.field_done = vi.field_at;
 	vo_field f;

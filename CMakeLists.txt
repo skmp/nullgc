@@ -71,8 +71,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	set(ngc_clip_dir ${CMAKE_SOURCE_DIR}/fpga/clipper-dumpload)
 	list(APPEND NGC_CORE_SRC ${ngc_clip_dir}/clipper_drv.cpp ${ngc_clip_dir}/clipper_hw.cpp)
 	file(GLOB ngc_clip_src CONFIGURE_DEPENDS src/gc/gx/clipper/*.cpp)
-	#the dsp's fpga core talks through its io too
-	list(APPEND ngc_clip_src src/gc/dsp/dsp_fpga.cpp)
+	#the dsp's fpga core talks through its io too , the interrupts come from it
+	list(APPEND ngc_clip_src src/gc/dsp/dsp_fpga.cpp src/gc/host/fpga_irq.cpp)
 	set_source_files_properties(${ngc_clip_src} PROPERTIES INCLUDE_DIRECTORIES ${ngc_clip_dir} COMPILE_DEFINITIONS NGC_CLIPPER_DRV=1)
 endif()
 
@@ -689,6 +689,28 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			add_test(NAME hb_gl2gears_threaded_${v} COMMAND ${hbx_${v}} --rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames 31 ${g})
 			set_tests_properties(hb_gl2gears_threaded_${v} PROPERTIES LABELS full TIMEOUT ${t_tmo}
 				PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
+		endforeach()
+	endif()
+	#--fpga-irq async : the sw renderer behind fences that retire late (tests/fence/) , the strict run's pictures ; one w/o
+	#interrupts is the old way : name , dol , fields , cpu , a drawing's us , label
+	if(TARGET nullGC_fencesim AND Python3_Interpreter_FOUND AND NGC_JIT_RT)
+		foreach(c "cube_tex|opengx/cube_tex/cube_tex|60|jit|2000|unit" "cube_tex_interp|opengx/cube_tex/cube_tex|60|interp|2000|full"
+				"cube_tex_irint|opengx/cube_tex/cube_tex|60|irint|100|full" "fbo|opengx/fbo/fbo|60|jit|3000|full"
+				"3D_Light1|grrlib/3D_Light1/3D_Light1|100|jit|20000|full" "3D_sample3|grrlib/3D_sample3/3D_sample3|100|jit|500|full"
+				"gl2gears|opengx/gl2gears/gl2gears|60|jit|50|full" "240p_menu|240p/240pSuite-1.10b|141|jit|2000|full")
+			string(REPLACE "|" ";" c "${c}")
+			list(GET c 0 n)
+			list(GET c 1 dol)
+			list(GET c 2 nf)
+			list(GET c 3 cpu)
+			list(GET c 4 us)
+			list(GET c 5 lb)
+			if(EXISTS ${NGC_HB}/${dol}.dol)
+				add_test(NAME gx_async_${n} COMMAND ${CMAKE_SOURCE_DIR}/tests/fence/async_cmp.sh ${Python3_EXECUTABLE} $<TARGET_FILE:nullGC_headless>
+					$<TARGET_FILE:nullGC_fencesim> ${nf} ${NGC_HB}/${dol}.dol ${CMAKE_CURRENT_BINARY_DIR}/gx_async_${n} --cpu ${cpu})
+				set_tests_properties(gx_async_${n} PROPERTIES LABELS "${lb}" TIMEOUT 600 ENVIRONMENT "NGC_FENCE_US=${us}"
+					PASS_REGULAR_EXPRESSION "crc_seq: ok" FAIL_REGULAR_EXPRESSION "async_cmp: differ;crc_seq: differ")
+			endif()
 		endforeach()
 	endif()
 endif()

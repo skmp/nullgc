@@ -11,6 +11,7 @@
 #include "gc/sched.h"
 #include "gc/gc_config.h"
 #include "gc/mem/mem.h"
+#include "gc/gx/gx.h"
 
 //core cycles per instruction , flat for now
 #define CPU_CPI (1)
@@ -148,7 +149,11 @@ void int_cpu_thread_run()
 					//nothing runs until the next event : skip to it (the same as one op at a time) . mid block scyc
 					//can be past snext already , then it is the one op
 					npc = pc;
-					c->scyc = c->scyc < c->snext ? c->snext : c->scyc + CPU_CPI;
+					//(gx work first , async)
+					if (c->scyc < c->snext && gx_idle_wait())
+						sched_break();
+					else
+						c->scyc = c->scyc < c->snext ? c->snext : c->scyc + CPU_CPI;
 					break;
 				}
 

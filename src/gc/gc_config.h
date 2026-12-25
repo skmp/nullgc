@@ -36,15 +36,16 @@ struct gc_config
 	const char* gx_compare_dump;//--gx-compare-dump prefix : sw+webgpu dumps both efbs on the first mismatch
 	const char* gx_trace;//--gx-trace file : the sw renderer's trace (docs/fpga/TRACE.md) , 0 = off
 	u32 gx_trace_skip, gx_trace_count;//--gx-trace-frames skip:count : xfb copies before the trace starts , how many it keeps (0 all)
-	u32 pe_finish_delay;//--pe-finish-delay N : cycles from a draw done taken by the cpu to the pe finish , default PE_FINISH_DELAY
+	u32 pe_finish_delay;//--pe-finish-delay N : cycles from a draw done taken by the cpu to the pe finish , default PE_FINISH_DELAY (async : unused)
 	const char* gx_golden;//--gx-golden file : fpga golden vectors from the sw renderer (docs/fpga/GOLDEN.md) , 0 = off
 	u32 gx_golden_skip, gx_golden_count;//--gx-golden-frames skip:count : xfb copies before recording , how many it keeps (0 all)
 	bool gx_old_verts;//--gx-verts old : compact prims the scalar way (to compare)
 	bool gx_compact;//--gx-prims records|compact : what --gx-golden and --clipper-io tape: write (docs/fpga/COMMANDS.md 5.4) ; a core says its own (VERSION)
 	const char* clipper_io;//--clipper-io hw|sim|tape:file : the clipper backend's io (gx/clipper/clipper.h) , 0 : hw on arm
 	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts , the stats) , 0 : CLK_KHZ's , else 75
-	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko abi 1) , else mirror
+	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko) , else mirror
 	u32 clipper_clock;//--clipper-clock base|oc : the core clock the board runs (0 base , 1 the overclock)
+	bool fpga_irq;//--fpga-irq async / sync : gx and dsp completion by the fpga's interrupts (host/fpga_irq.h) , off : waited for and polled . on by default on the board (threaded , relaxed ; not w/ --test , the lockstep or --frame-crc)
 	bool stats_band;//--stats-band : the clipper VI's stats band (speed , fields , copies , core busy , waits)
 	const char* cpu_name;//the cpu core's name (the stats) , 0 : interp
 	const char* gx_profile;//--gx-profile file : gx workload profile + cache models (gx/prof/prf.h) , 0 = off , needs gx_inline

@@ -16,6 +16,10 @@
 //here before every doorbell) and writes its copies where the guest reads them after its dcbi ; dma and 0xC go
 //through the write combining view . the tape has no window mode (its MEM records are the uploads)
 //
+//async (--fpga-irq async , window mode only : the mirror's copies are read back at a sync) : a draw done / token is a FENCE
+//w/ an interrupt , nothing waits for it here (gx_fifo.cpp does what comes after) . the arenas : a segment waits for the
+//fence behind the last one in its set (the one before the last) , when it's opened
+//
 //errors (STATUS.ERROR , a ring that never drains , a fence that never comes) : the state line once , SOFT_RESET ,
 //EFB_RESET , owned lines and the shadow forgotten , gx_be_failed , and on ; never a hang . one mutex around the io (the
 //gx thread , peek/poke on the cpu thread , the vi hook on the emulation thread)
@@ -31,6 +35,7 @@
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/host/video_out.h"
+#include "gc/host/fpga_irq.h"
 #include "platform/plat.h"
 #ifdef NGC_CLIPPER_DRV
 #include "clipper_drv.h"
@@ -67,6 +72,27 @@ struct cb_io
 	virtual bool busy() = 0;
 	//every command retired
 	virtual void idle() = 0;
+	//async : the last fence that retired (any thread , no lock) , fence v waited for , an error the core stopped w/
+	virtual u32 fence_done()
+	{
+		return 0;
+	}
+	virtual void fence_wait(u32)
+	{
+	}
+	virtual bool error()
+	{
+		return false;
+	}
+	virtual u64 clk()
+	{
+		return 0;
+	}
+	//the core is given up : nothing retires any more
+	virtual bool off()
+	{
+		return false;
+	}
 	//the efb aperture : APER_ADDR a
 	virtual u32 aper_rd(u32)
 	{
@@ -343,7 +369,7 @@ struct drv_io : cb_io
 			c()->mwr(phys, w, n * 4);
 	}
 	//the prims go into the window as they come : the set they're written to is the one of the segment before the last ,
-	//which has retired (k_ddr waits for idle at every close , before the last one was queued)
+	//which has retired (k_ddr waits for idle at every close , before the last one was queued ; async : k_map waited)
 	u32* map(u32 phys, u32 n) override
 	{
 		return (u32*)c()->map(phys, n);
@@ -375,6 +401,34 @@ struct drv_io : cb_io
 		if (t && clipper_ns() - t > st_wmax)
 			st_wmax = clipper_ns() - t;
 		check();
+	}
+	u32 fence_done() override
+	{
+		return c()->rd(CLIPPER_FENCE_DONE);
+	}
+	void fence_wait(u32 v) override
+	{
+		if (dead)
+			return;
+		u64 t = gc_cfg.stats_band ? clipper_ns() : 0;
+		gx_act_set(&gx_act.core, 1);
+		clipper_wait_fence(&d, v);
+		gx_act_set(&gx_act.core, 0);
+		if (t && clipper_ns() - t > st_wmax)
+			st_wmax = clipper_ns() - t;
+		check();
+	}
+	bool error() override
+	{
+		return (c()->rd(CLIPPER_STATUS) & CLIPPER_ST_ERROR) != 0;
+	}
+	u64 clk() override
+	{
+		return c()->clk();
+	}
+	bool off() override
+	{
+		return dead;
 	}
 	u32 aper_rd(u32 a) override
 	{
@@ -592,6 +646,16 @@ static u32 bb[4];
 static bool bb_warn;
 //window mode : gmem's ram is the window's
 static bool win;
+//async : set up . f_irq : the last fence has an interrupt ; f_lost : the ones that count as retired (the core was reset) ;
+//ar_f : the fence behind the last segment in each arena set , ar_open : it has none yet
+static bool as_ok, f_irq;
+static u32 f_lost;
+static u32 ar_f[2];
+static bool ar_open[2];
+static INLINE bool as_on()
+{
+	return as_ok && fpga_irq_on(FPGA_IRQ_GX);
+}
 static bool cm_warn;
 
 static INLINE u8* shp(u32 pa, u32 n)
@@ -611,11 +675,20 @@ static void new_epoch()
 }
 
 //errors : the window's bytes not what the shadow says any more , owned lines lost
+//the fences so far count as retired , no interrupt says so : the flag as if
+static void fences_lost()
+{
+	u32 l = crl_enc_fence_last();
+	if (__atomic_exchange_n(&f_lost, l, __ATOMIC_ACQ_REL) != l)
+		fpga_irq_raise(FPGA_IRQ_GX);
+}
+
 static void lost()
 {
 	memset(sent, 0, RAM_SIZE / 256);
 	ow_n = 0;
 	new_epoch();
+	fences_lost();
 }
 
 static bool owned(u32 pa)
@@ -740,7 +813,7 @@ static void k_seginfo(u32 id, u32 flags, u32 nprim, u32 ndraw, u32 nref, u32 nst
 
 static void k_ddr(u32 phys, const u32* w, u32 n)
 {
-	if (io->busy())
+	if (!as_on() && io->busy())
 		io->idle();
 	io->ddr(phys, w, n);
 }
@@ -750,7 +823,37 @@ static void k_cmd(const u32* w, u32 n)
 {
 	if (win)
 		gmem_cm_flush();
+	u32 op = w[0] >> 24;
+	if (op == GV_OP_SEGMENT)
+		ar_open[w[1] != GV_PRIM_BASE(0)] = true;
+	else if (op == GV_OP_FENCE)
+	{
+		f_irq = (w[0] >> 16 & 1) != 0;
+		for (u32 i = 0; i < 2; i++)
+			if (ar_open[i])
+			{
+				ar_f[i] = w[1];
+				ar_open[i] = false;
+			}
+	}
 	io->cmd(w, n);
+}
+
+//the last fence that retired , or was lost
+static u32 fences_done()
+{
+	u32 v = io->fence_done(), l = __atomic_load_n(&f_lost, __ATOMIC_ACQUIRE);
+	return (s32)(v - l) > 0 ? v : l;
+}
+
+//async : a segment starts in set s . the other set's , the last one queued , gets its fence now if none came after it
+//(behind its COPY : this is a draw) , for the time that set is next ; this set's last one has had its : waited for
+static void arena_wait(u32 s)
+{
+	if (ar_open[0] || ar_open[1])
+		crl_enc_fence_raw(false);
+	if ((s32)(fences_done() - ar_f[s]) < 0)
+		io->fence_wait(ar_f[s]);
 }
 
 //gmem's queued maintenance (gmem_cm_set) : the cpu's sync , a doorbell (k_cmd) , dma ; an ioctl that fails is said
@@ -766,6 +869,8 @@ static void cb_cm(const gmem_cr* r, u32 n)
 
 static u32* k_map(u32 phys, u32 n)
 {
+	if (as_on())
+		arena_wait(phys != GV_PRIM_BASE(0));
 	return io->map(phys, n);
 }
 
@@ -849,10 +954,15 @@ static void cb_vi(const vo_field* f)
 {
 	if (!io || !io->board())
 		return;
-	//(the gx thread may have it , at the core)
-	gx_act_set(&gx_act.cpu, ACTC_SYNC);
-	plat_mutex_lock(mx);
-	gx_act_set(&gx_act.cpu, 0);
+	//(the gx thread may have it , at the core) . async : not waited for , the VI's registers are this thread's alone and
+	//in window mode there's nothing to upload
+	const bool lk = !as_on();
+	if (lk)
+	{
+		gx_act_set(&gx_act.cpu, ACTC_SYNC);
+		plat_mutex_lock(mx);
+		gx_act_set(&gx_act.cpu, 0);
+	}
 	if (!f->width || !f->height)
 		io->vi(0, 0, 0, 0);
 	else
@@ -864,7 +974,8 @@ static void cb_vi(const vo_field* f)
 	}
 	if (gc_cfg.stats_band)
 		stats_field(f);
-	plat_mutex_unlock(mx);
+	if (lk)
+		plat_mutex_unlock(mx);
 }
 
 //--clipper-mem : window when asked , or by default on the board when the io can (nullGC's mem_wc.ko) ; mirror else ,
@@ -982,6 +1093,21 @@ static bool cb_init()
 	//the core's word for it (a tape's : --gx-prims)
 	bool cp = io->compact();
 	crl_enc_init(&cb_sink, cp);
+	as_ok = f_irq = false;
+	f_lost = 0;
+	ar_open[0] = ar_open[1] = false;
+#ifdef NGC_CLIPPER_DRV
+	if (gc_cfg.fpga_irq && !win)
+		printf("gx: clipper : --fpga-irq async needs guest ram in the window (--clipper-mem) , the gx waits for the core (sync)\n");
+	else if (gc_cfg.fpga_irq)
+		as_ok = fpga_irq_open(FPGA_IRQ_GX, (clipper_io*)io->drv());
+	if (as_ok)
+	{
+		//(SOFT_RESET leaves FENCE_DONE)
+		f_lost = ar_f[0] = ar_f[1] = io->fence_done();
+		crl_enc_fence_from(f_lost);
+	}
+#endif
 	gx_be_clipper.pbegin = cp ? 0 : cb_pbegin;
 	gx_be_clipper.cbegin = cp && !gc_cfg.gx_old_verts ? cb_cbegin : 0;
 	st_ok = false;
@@ -1002,6 +1128,8 @@ static void cb_reset()
 		return;
 	plat_mutex_lock(mx);
 	io->restart();
+	__atomic_store_n(&f_lost, crl_enc_fence_last(), __ATOMIC_RELEASE);
+	ar_open[0] = ar_open[1] = false;
 	crl_enc_efb_reset();
 	memset(sent, 0, RAM_SIZE / 256);
 	ow_n = 0;
@@ -1022,6 +1150,9 @@ static void cb_term()
 	{
 		plat_mutex_lock(mx);
 		crl_enc_close(0);
+		if (as_ok)
+			fpga_irq_close(FPGA_IRQ_GX);
+		as_ok = false;
 		readback();
 		if (win)
 		{
@@ -1178,6 +1309,73 @@ static void cb_sync()
 	plat_mutex_unlock(mx);
 }
 
+//locked : the core is given up , its fences are through
+static void fence_off()
+{
+	if (io->off())
+		fences_lost();
+}
+
+static u32 cb_fence(bool irq)
+{
+	plat_mutex_lock(mx);
+	if (crl_enc_unfenced() || crl_enc_prims() || (irq && !f_irq))
+	{
+		crl_enc_fence(irq);
+		new_epoch();
+	}
+	u32 v = crl_enc_fence_last();
+	fence_off();
+	plat_mutex_unlock(mx);
+	return v;
+}
+
+static bool cb_fence_rest(u32* v)
+{
+	//(the gx side is idle : read w/o the lock)
+	if (!crl_enc_unfenced() && f_irq)
+		return false;
+	plat_mutex_lock(mx);
+	*v = crl_enc_fence_raw(true);
+	fence_off();
+	plat_mutex_unlock(mx);
+	return true;
+}
+
+static u32 cb_fence_done()
+{
+	return fences_done();
+}
+
+static void cb_fence_wait(u32 v)
+{
+	plat_mutex_lock(mx);
+	if ((s32)(fences_done() - v) < 0)
+		io->fence_wait(v);
+	fence_off();
+	plat_mutex_unlock(mx);
+}
+
+//STATUS.ERROR , or nothing moved for W_CLK clocks (no fence retired , none came) : then the wait , w/ its watchdog
+#define W_CLK 50000000
+static void cb_fence_watch()
+{
+	static u32 v0, l0;
+	static u64 c0;
+	u32 v = fences_done(), l = crl_enc_fence_last();
+	u64 c = io->clk();
+	if (v != v0 || l != l0 || c < c0)
+	{
+		v0 = v;
+		l0 = l;
+		c0 = c;
+	}
+	if (!io->error() && c - c0 < W_CLK)
+		return;
+	c0 = c;
+	cb_fence_wait(l);
+}
+
 //peek / poke : the efb idle (a FENCE when the last command wasn't one) , the copies read back
 static void efb_idle()
 {
@@ -1267,4 +1465,10 @@ gx_backend gx_be_clipper = {
 	cb_pbegin,
 	cb_pend,
 	cb_cbegin,
+	false,
+	cb_fence,
+	cb_fence_rest,
+	cb_fence_done,
+	cb_fence_wait,
+	cb_fence_watch,
 };

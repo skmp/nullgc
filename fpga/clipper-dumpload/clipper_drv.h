@@ -8,6 +8,16 @@
 //the ring , the waits , SOFT_RESET . clipper.cpp's vector run (core_sim , clipper-dumpload) and nullGC's clipper backend
 //(src/gc/gx/clipper/) sit on it
 
+//the two interrupts as signals (irq_on) : crl_core's (a FENCE w/ FLAGS bit 0 , an error) , the audio dsp's
+enum
+{
+	CLIPPER_IRQ_GX,
+	CLIPPER_IRQ_DSP,
+	CLIPPER_IRQ_N
+};
+//what mem_wc.ko is asked for (mem_wc_abi.h : line , st , st_mask , ack , ack_val ; sig , tid not set)
+extern const mem_wc_irq clipper_irq_def[CLIPPER_IRQ_N];
+
 //the core's bus : registers (byte offsets , clipper_regs.h) and ddr3 phys . clk counts core clocks (the board : the
 //wall clock at --mhz) , wait lets n of them pass
 struct clipper_io
@@ -31,6 +41,36 @@ struct clipper_io
 	virtual u64 ns();
 	//the core's irq (f2h_irq[1]) up , within n clocks
 	virtual bool irq_wait(u32 n) = 0;
+	//interrupt line (CLIPPER_IRQ_*) as signal sig of the calling thread , from now on (the board : mem_wc.ko , abi 2 ; the
+	//sims : clipper_irq_sw) . each time : the cause taken back (IRQ_STATUS 3 / DSP_DMBL written , nobody else has to) , then
+	//the signal . again while it's on : the caller is the thread now , unmasked (irq_arm) . false : why
+	virtual bool irq_on(u32, int, char* why, u32 nwhy)
+	{
+		snprintf(why, nwhy, "this io has no interrupts");
+		return false;
+	}
+	//no signal is made after it returned (one may be pending still)
+	virtual void irq_off(u32)
+	{
+	}
+	//unmasked again if it was masked (the thread gone , a level that never went down) , a level that is up comes at once
+	virtual bool irq_arm(u32)
+	{
+		return false;
+	}
+	virtual bool irq_stat(u32, mem_wc_irq_stat*)
+	{
+		return false;
+	}
+	//in a loop that waits for a signal : a sim's clocks go on (the board's do by themselves)
+	virtual void irq_spin()
+	{
+	}
+	//a sim's lines , a bit each (clipper_irq_sw)
+	virtual u32 irq_up()
+	{
+		return 0;
+	}
 	//guest ram in the window (nullGC's window mode , docs/de10/DE10.md 3.1) : the n host bytes at lo (page aligned ,
 	//their contents kept) become ddr3 [pa , pa + n) , cached ; returns a write combining view of the same bytes , 0 :
 	//not (why , lo as it was)
@@ -50,6 +90,25 @@ struct clipper_io
 	}
 	bool board = false;//crl_board's registers (0x100-0x1FC) are there
 	u64 n_irq = 0;//interrupts taken
+};
+
+//mem_wc.ko's interrupts for an io w/o a kernel (the sims , the tests) , the same order : the io calls run after whatever
+//may have moved the lines , under its lock (rd , wr and irq_up are called back) ; the signals go out by tgkill
+struct clipper_irq_sw
+{
+	struct
+	{
+		bool on, armed;
+		int sig, tid;
+		u32 run;
+		mem_wc_irq_stat s;
+	} l[CLIPPER_IRQ_N] = {};
+	bool in = false;
+	bool on(u32 line, int sig);
+	void off(u32 line);
+	bool arm(u32 line);
+	bool stat(u32 line, mem_wc_irq_stat* s);
+	void run(clipper_io* io);
 };
 
 //the driver's state (a vector run's first part , clipper_run)
@@ -76,6 +135,8 @@ u32 clipper_ctrl(const clipper_drv* d);
 void clipper_start(clipper_drv* d);
 //STATUS.IDLE or ERROR , polled ; returns STATUS . 200 M clocks w/o : a hang (stop)
 u32 clipper_wait_idle(clipper_drv* d);
+//FENCE_DONE at v or past it (the difference signed) ; false : ERROR , or it stood still for 200 M clocks (stop)
+bool clipper_wait_fence(clipper_drv* d, u32 v);
 //SOFT_RESET , then IDLE ; false if it never finishes
 bool clipper_soft_reset(clipper_drv* d);
 //one command into the ring (a JUMP / NOP at its end , room from RPTR) , the doorbell
@@ -93,8 +154,8 @@ bool clipper_set_clock(clipper_drv* d, u32 sel);
 u64 clipper_ns();
 
 //the board : the lightweight bridge and the ddr3 window through /dev/mem (uncached : O_SYNC) or /dev/mem_wc (mister-utils'
-//mem_wc.ko , write combining) when it's there ; irq 0 , /dev/uioN (uio_pdrv_genirq on GIC 73) or /dev/polly2 (polly2-rtl's
-//driver : SIGUSR1) ; mhz the core's clock . 0 if it can't (a line on stderr , clipper_hw_who's prefix)
+//mem_wc.ko , write combining) when it's there ; irq 0 , /dev/uioN (uio_pdrv_genirq on GIC 73) , /dev/mem_wc (nullGC's mem_wc.ko , abi 2 : SIGUSR1) or /dev/polly2
+//(polly2-rtl's driver : SIGUSR1) , for irq_wait ; mhz the core's clock . 0 if it can't (a line on stderr , clipper_hw_who's prefix)
 clipper_io* clipper_hw_open(const char* irq, double mhz);
 extern const char* clipper_hw_who;
 //the board w/ a clipper bitstream loaded and running , w/o touching the lw bridge : a cyclone v soc , the fpga in user

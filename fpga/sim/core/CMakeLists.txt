@@ -143,6 +143,12 @@ if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
 		PASS_REGULAR_EXPRESSION "${dl_pass}" FAIL_REGULAR_EXPRESSION "${dl_fail}")
 endif()
 
+#core_irq_sim : crl_core's interrupt as the emulator takes it (gc/host/fpga_irq.h) , w/ two threads
+add_executable(core_irq_sim irq_tb.cpp)
+target_link_libraries(core_irq_sim PRIVATE core_vl clipper ngc_core)
+add_test(NAME core_irq COMMAND core_irq_sim)
+set_tests_properties(core_irq PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "core_irq_sim: .* , 0 failures" FAIL_REGULAR_EXPRESSION "FAIL")
+
 #nullGC_clipsim : nullGC w/ the clipper backend on the verilated core (--clipper-io sim , clipsim.cpp) , the only binary
 #that links verilator . the frames it presents (--frame-crc) are the core's copies read back into guest ram : the sw
 #backend's crcs at the same fields
@@ -187,6 +193,22 @@ foreach(c "smoke_window|opengx/cube_tex/cube_tex|8||unit;fpga;sim" "smoke_window
 		set_tests_properties(gx_clipper_sim_${n} PROPERTIES LABELS "${lb}" TIMEOUT 1800
 			PASS_REGULAR_EXPRESSION "guest ram : the window.*clipsim: ${nf} fields the same"
 			FAIL_REGULAR_EXPRESSION "clipsim: differ;guest ram : the mirror;--clipper-mem window :")
+	endif()
+endforeach()
+#--fpga-irq async on the rtl : the core's fences and interrupts , two threads ; the strict run's pictures (tests/fence/)
+foreach(c "smoke_async|opengx/cube_tex/cube_tex|8|irint|unit;fpga;sim" "3D_Light1_async|grrlib/3D_Light1/3D_Light1|31|jit|full;fpga;sim"
+		"cube_tex_async|opengx/cube_tex/cube_tex|31|jit|full;fpga;sim" "fbo_async|opengx/fbo/fbo|31|jit|full;fpga;sim")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 dol)
+	list(GET c 2 nf)
+	list(GET c 3 cpu)
+	list(SUBLIST c 4 -1 lb)
+	if(EXISTS ${NGC_HB}/${dol}.dol AND Python3_Interpreter_FOUND AND (cpu STREQUAL "irint" OR NGC_JIT_RT))
+		add_test(NAME gx_clipper_sim_${n} COMMAND ${CMAKE_SOURCE_DIR}/tests/fence/async_cmp.sh ${Python3_EXECUTABLE} $<TARGET_FILE:nullGC_headless>
+			$<TARGET_FILE:nullGC_clipsim> ${nf} ${NGC_HB}/${dol}.dol ${CMAKE_CURRENT_BINARY_DIR}/${n} --cpu ${cpu})
+		set_tests_properties(gx_clipper_sim_${n} PROPERTIES LABELS "${lb}" TIMEOUT 1800
+			PASS_REGULAR_EXPRESSION "crc_seq: ok" FAIL_REGULAR_EXPRESSION "async_cmp: differ;crc_seq: differ")
 	endif()
 endforeach()
 #a disc in the window : the ipl hle's runner invalidates what its reads wrote . the test's own checks 24 - 26 (a buffer

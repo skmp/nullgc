@@ -53,6 +53,9 @@ if [ -n "$MEM_WC_KO" ]; then
 	grep -aq "vermagic=[0-9.]*-MiSTer " "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : no -MiSTer vermagic"
 	grep -aq "parm=abi:" "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : not nullGC's mem_wc (mister/mem_wc , no abi parameter)"
 	grep -aq "build=[0-9a-f]" "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : an older nullGC mem_wc (no build , rebuild it)"
+	#this tree's (its Makefile's hash) : another abi would mirror guest ram or poll , w/o a word here
+	KO_WANT=$(cat "$ROOT/mister/mem_wc/mem_wc.c" "$ROOT/mister/mem_wc/mem_wc_abi.h" | sha256sum | cut -c1-16)
+	grep -aq "build=$KO_WANT" "$MEM_WC_KO" || die "MEM_WC_KO $MEM_WC_KO : built from other sources than mister/mem_wc's (rebuild it , mister/mem_wc/build.sh)"
 fi
 ARM_TC=
 for d in "$HOME/toolchains" /opt; do

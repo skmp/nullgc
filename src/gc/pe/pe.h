@@ -42,6 +42,9 @@ void pe_draw_done();
 //0 : right there . tokens stay w/o latency (one behind a pending finish goes ahead of it)
 //2048 is an empirical stand-in , not measured : fixed from the cpu sync , not scaled w/ the gp work queued before
 //the draw done
+//--fpga-irq async : none , pe_raise_finish when the draw done's fence has retired in the fpga (gx_fifo.cpp) . that is the time
+//this stands for , and the cpu waits at idle w/ its time stopped : a finish still in its latency would wait there for
+//the next fence , and a token behind it would go ahead
 #define PE_FINISH_DELAY 2048//~4 us
 void pe_sync();
 //finish pending + pi line now (pe_sync / tests)

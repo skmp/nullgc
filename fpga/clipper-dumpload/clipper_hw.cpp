@@ -7,7 +7,8 @@
 //maps its vram the same way) . after polly2-rtl driver/polly2_dumpload.c and driver/polly2_mmio.h (the mappings) ,
 //driver/polly2/README.md (the irq as SIGUSR1) . nullGC's window mode (gram , cm) : nullGC's mem_wc.ko (mister/mem_wc ,
 //abi 1) maps guest ram's part of the window twice , /dev/mem_wb (cached) over the process' guest ram , /dev/mem_wc
-//(write combining) , and cleans / invalidates the cached one's lines (MEM_WC_IOC_MAINT , l1 and the pl310)
+//(write combining) , and cleans / invalidates the cached one's lines (MEM_WC_IOC_MAINT , l1 and the pl310) ; the interrupts as signals
+//(irq_on) are its too , abi 2
 #include "clipper_drv.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -43,7 +44,9 @@ struct clipper_hw : clipper_io
 	int fd = -1;//the irq's
 	int fwb = -1;//window mode : /dev/mem_wb (the ioctls)
 	bool cm_err = false;
-	bool uio = false, armed = false;
+	bool uio = false, mwc = false, armed = false;
+	int fi = -1;//the interrupts' (irq_on) , of its own : a mapping would keep its file , and w/ it the lines , open
+	bool ion[CLIPPER_IRQ_N] = {};
 	sigset_t ss;
 
 	volatile u8* at(u32 pa, u32 n)
@@ -133,7 +136,8 @@ struct clipper_hw : clipper_io
 		if (ns >= 200000)
 		{
 			struct timespec s = { (time_t)(ns / 1000000000), (long)(ns % 1000000000) };
-			nanosleep(&s, 0);
+			while (nanosleep(&s, &s) < 0 && errno == EINTR)
+				;
 			return;
 		}
 		while (clipper_ns() < t)
@@ -177,11 +181,87 @@ struct clipper_hw : clipper_io
 			n_irq++;
 			return true;
 		}
+		//mem_wc.ko w/o an ack (the caller looks at IRQ_STATUS) : the line masked when it fires , as uio
+		if (mwc && !armed)
+		{
+			u32 l = clipper_irq_def[CLIPPER_IRQ_GX].line;
+			if (ioctl(fd, MEM_WC_IOC_IRQ_ARM, &l) < 0)
+				return false;
+			armed = true;
+		}
 		struct timespec s = { (time_t)(ns / 1000000000), (long)(ns % 1000000000) };
 		if (sigtimedwait(&ss, 0, &s) < 0)
 			return false;
+		armed = false;
 		n_irq++;
 		return true;
+	}
+	bool irq_on(u32 n, int sig, char* why, u32 nwhy) override
+	{
+		if (n >= CLIPPER_IRQ_N || fd >= 0)
+		{
+			snprintf(why, nwhy, "no such interrupt , or --irq has it");
+			return false;
+		}
+		if (fi < 0)
+		{
+			fi = open("/dev/mem_wc", O_RDWR | O_CLOEXEC);
+			if (fi < 0)
+			{
+				snprintf(why, nwhy, "/dev/mem_wc : %s (nullGC's mem_wc.ko not loaded ?)", strerror(errno));
+				return false;
+			}
+			u32 abi = 0;
+			if (ioctl(fi, MEM_WC_IOC_ABI, &abi) < 0 || abi < 2)
+			{
+				snprintf(why, nwhy, "the mem_wc.ko that is loaded is too old for interrupts (abi %u , 2 has them)", abi);
+				close(fi);
+				fi = -1;
+				return false;
+			}
+		}
+		mem_wc_irq a = clipper_irq_def[n];
+		a.sig = sig;
+		if (ioctl(fi, MEM_WC_IOC_IRQ_ON, &a) < 0)
+		{
+			snprintf(why, nwhy, "MEM_WC_IOC_IRQ_ON , f2h_irq[%u] : %s", a.line, strerror(errno));
+			irq_close();
+			return false;
+		}
+		ion[n] = true;
+		return true;
+	}
+	void irq_close()
+	{
+		for (bool b : ion)
+			if (b)
+				return;
+		if (fi >= 0)
+			close(fi);
+		fi = -1;
+	}
+	bool irq_ctl(u32 n, unsigned long c, void* p)
+	{
+		return n < CLIPPER_IRQ_N && ion[n] && ioctl(fi, c, p) == 0;
+	}
+	void irq_off(u32 n) override
+	{
+		if (n >= CLIPPER_IRQ_N || !ion[n])
+			return;
+		u32 l = clipper_irq_def[n].line;
+		irq_ctl(n, MEM_WC_IOC_IRQ_OFF, &l);
+		ion[n] = false;
+		irq_close();
+	}
+	bool irq_arm(u32 n) override
+	{
+		u32 l = n < CLIPPER_IRQ_N ? clipper_irq_def[n].line : 0;
+		return irq_ctl(n, MEM_WC_IOC_IRQ_ARM, &l);
+	}
+	bool irq_stat(u32 n, mem_wc_irq_stat* s) override
+	{
+		s->line = n < CLIPPER_IRQ_N ? clipper_irq_def[n].line : 0;
+		return irq_ctl(n, MEM_WC_IOC_IRQ_STAT, s);
 	}
 	bool maint(const mem_wc_range* r, u32 n)
 	{
@@ -218,9 +298,10 @@ struct clipper_hw : clipper_io
 			return 0;
 		}
 		u32 abi = 0;
-		if (ioctl(b, MEM_WC_IOC_ABI, &abi) < 0 || abi != MEM_WC_ABI)
+		//(1 has all this needs)
+		if (ioctl(b, MEM_WC_IOC_ABI, &abi) < 0 || !abi || abi > MEM_WC_ABI)
 		{
-			snprintf(why, nwhy, "mem_wc.ko's abi %u , not %u", abi, MEM_WC_ABI);
+			snprintf(why, nwhy, "mem_wc.ko's abi %u , not 1 to %u", abi, MEM_WC_ABI);
 			close(b);
 			return 0;
 		}
@@ -310,9 +391,11 @@ clipper_io* clipper_hw_open(const char* irq, double mhz)
 	if (irq)
 	{
 		h->uio = strstr(irq, "uio") != 0;
+		h->mwc = strstr(irq, "mem_wc") != 0;
 		if (!h->uio)
 		{
-			//polly2.ko signals every process that holds the node open : SIGUSR1 blocked , taken by sigtimedwait
+			//polly2.ko signals every process that holds the node open , mem_wc.ko the thread that asks : SIGUSR1 blocked ,
+			//taken by sigtimedwait
 			sigemptyset(&h->ss);
 			sigaddset(&h->ss, SIGUSR1);
 			sigprocmask(SIG_BLOCK, &h->ss, 0);
@@ -323,6 +406,21 @@ clipper_io* clipper_hw_open(const char* irq, double mhz)
 			fprintf(stderr, "%s: %s : %s\n", clipper_hw_who, irq, strerror(errno));
 			delete h;
 			return 0;
+		}
+		if (h->mwc)
+		{
+			mem_wc_irq a = clipper_irq_def[CLIPPER_IRQ_GX];
+			a.flags = MEM_WC_IRQ_ST;
+			a.ack = a.ack_val = 0;
+			a.sig = SIGUSR1;
+			if (ioctl(h->fd, MEM_WC_IOC_IRQ_ON, &a) < 0)
+			{
+				fprintf(stderr, "%s: %s : MEM_WC_IOC_IRQ_ON : %s (nullGC's mem_wc.ko , abi 2 ?)\n", clipper_hw_who, irq, strerror(errno));
+				close(h->fd);
+				delete h;
+				return 0;
+			}
+			h->armed = true;
 		}
 	}
 	return h;

@@ -38,6 +38,7 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | GX Backend | FPGA (default) / Null | Null: `--gx-backend nodraw`, nothing is drawn, the vertices are skipped (what the CPU side alone can do) and the core and `mem_wc.ko` aren't loaded (the speed is in the log, Last Run); the Clipper settings and Show Stats do nothing then |
 | GX Thread | Threaded / Inline | `--gx-inline` for the latter |
 | GX Sync | Relaxed (default) / Strict | `--gx-sync` (Threaded only): Relaxed doesn't wait for the GX thread at interrupt checks, two runs of a game can differ. Safe: Strict (deterministic, slower), for hangs or flicker |
+| FPGA Completion | Interrupts (default) / Polling | `--fpga-irq async` / `sync` (Threaded and Relaxed only, else it is always polled): the core and its audio DSP say when they are done with an interrupt (`mem_wc.ko`), or nullGC waits for them and looks. When the module can't, the log says so and it polls. Safe: Polling, for hangs, or sound or pictures that break |
 | Controllers | Auto (up to the highest mapped port) / 1-4 | `--pads N` |
 | Pad Mapping Source (games) | Use Global / Per Game | which `[inputN]` sections go to `--pad-map` |
 | Overclock | off / 1 GHz | DreamSTer's cpufreq boost, restored after |
@@ -72,10 +73,10 @@ left), except over ssh.
          [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline]
          [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off
          --cycle-checks reduced|full --jit-irq-regs drop|keep]
-         --disc-speed 16|1 [--gx-sync relaxed|strict] [--clipper-mem mirror] [--gx-verts fast|old]
+         --disc-speed 16|1 [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
          [--dsp fpga --dsp-stats [--dsp-rom <file> --dsp-coef <file>]] --speed-log 5 --disc <image>
 
-   (`--pad-map` only when a device is mapped; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread;
+   (`--pad-map` only when a device is mapped; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread, `--fpga-irq` with a relaxed one;
    `--speed-log 5`: a speed line every 5 s, in the log and Last Run) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
    it and it is not loaded (a `mem_wc` of another build, mister-utils', another core's or an older nullGC's, is
@@ -108,7 +109,7 @@ lightweight bridge out of reset, the FPGA-to-SDRAM ports out of reset (released 
 `modules_prepare` with `LOCALVERSION=-MiSTer`, the Arm 10.2 toolchain; flex, bison and bc on the host,
 `HOSTTOOLS=<dir>` when they're not installed; `FULL=1` builds the kernel too so modpost checks every symbol). Its
 default output `mister/mem_wc/mem_wc.ko` (ignored by git) is make-dist's default `MEM_WC_KO`; make-dist checks
-the `-MiSTer` vermagic and that it is nullGC's (the `abi` parameter, a `build`). Without it the release mirrors guest RAM.
+the `-MiSTer` vermagic and that it is nullGC's (the `abi` parameter) and built from the tree's own sources (`build`, their hash). Without it the release mirrors guest RAM.
 
 Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`, the MiSTer toolchain from
 ~/toolchains or /opt) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given

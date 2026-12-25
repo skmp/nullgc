@@ -102,6 +102,19 @@ struct gx_backend
 	gx_csink* (*cbegin)(const gx_snap* st, u32 cnt, u32 flags);
 
 	bool nodraw;//draws end at the cp : their vertices are stepped over , no loader , no xf
+
+	//sync's work done later (--fpga-irq async : while fpga_irq_on(FPGA_IRQ_GX) , gx_fifo.cpp) , 0 : only sync()
+	//fence : as sync w/o the wait , the number of the fence behind everything so far (+ 1 each , it wraps ; the last one's
+	//again when nothing came since) , irq : an interrupt when it retires
+	u32 (*fence)(bool irq);
+	//cpu thread , the gx side idle : commands behind the last fence , or that one w/o an interrupt : one more w/ it ; false : none
+	bool (*fence_rest)(u32* v);
+	//the last one that retired , any thread , never waits (nor for the gx thread)
+	u32 (*fence_done)();
+	//any thread : waits for fence v . an error , a hang : recovered , every fence so far counts as retired
+	void (*fence_wait)(u32 v);
+	//the same look w/o the wait , now and then from a loop that waits for an interrupt
+	void (*fence_watch)();
 };
 
 //the backends , gc_cfg.gx_backend picks one (--gx-backend name) , default sw

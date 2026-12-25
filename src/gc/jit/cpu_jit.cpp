@@ -15,6 +15,7 @@
 #include "gc/gc_context.h"
 #include "gc/sched.h"
 #include "gc/mem/gmem.h"
+#include "gc/gx/gx.h"
 
 #define I_B_SELF 0x48000000
 
@@ -449,8 +450,13 @@ static void jit_thread_run()
 					sched_break();
 					break;
 				}
-				//nothing runs until the next event : skip to it (the same as one cycle at a time)
+				//nothing runs until the next event : skip to it (the same as one cycle at a time) ; gx work first (async)
 				c->npc = c->pc;
+				if (gx_idle_wait())
+				{
+					sched_break();
+					break;
+				}
 				c->scyc = c->snext;
 				miss = false;
 				continue;

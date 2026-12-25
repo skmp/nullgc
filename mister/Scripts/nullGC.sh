@@ -239,6 +239,10 @@ GX_OPT = Option("GX Thread", "GxThread",
 # threaded : the interrupt checks wait for the gx thread or not (nullGC --gx-sync)
 GXS_OPT = Option("GX Sync", "GxSync",
                  [("relaxed", "Relaxed"), ("strict", "Strict")], "relaxed")
+# threaded , relaxed : the core and its dsp say when they are done, or nullGC
+# waits and looks (nullGC --fpga-irq ; mem_wc.ko's interrupts)
+FIQ_OPT = Option("FPGA Completion", "FpgaIrq",
+                 [("async", "Interrupts"), ("sync", "Polling")], "async")
 PADS_OPT = Option("Controllers", "Pads",
                   [("auto", "Auto (mapped ports)"), ("1", "1"), ("2", "2"),
                    ("3", "3"), ("4", "4")], "auto")
@@ -264,7 +268,7 @@ STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
 ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                IRQ_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
-               GXS_OPT, PADS_OPT,
+               GXS_OPT, FIQ_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, STATS_OPT, VERTS_OPT, DSP_OPT,
                LIMIT_OPT]
@@ -1957,6 +1961,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", RGN_OPT), ("opt", CYC_OPT), ("opt", IRQ_OPT),
              ("opt", DISC_OPT),
              ("opt", GXB_OPT), ("opt", GX_OPT), ("opt", GXS_OPT),
+             ("opt", FIQ_OPT),
              ("header", "Controllers"), ("opt", PADS_OPT)]
     if game_scope:
         rows += [("inputsrc",)]
@@ -2399,6 +2404,9 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     cmd += ["--disc-speed", DISC_OPT.current(view)]
     if GX_OPT.current(view) == "threaded":
         cmd += ["--gx-sync", GXS_OPT.current(view)]
+        # (strict and inline are polled always)
+        if fpga and GXS_OPT.current(view) == "relaxed":
+            cmd += ["--fpga-irq", FIQ_OPT.current(view)]
     # window is nullGC's default on the board when mem_wc.ko can (else it
     # says why and mirrors)
     if fpga and GRAM_OPT.current(view) == "mirror":
@@ -2513,13 +2521,14 @@ def load_mem_wc():
                      cwd=NULLGC_DIR)
         if status:
             say("mem_wc: the loaded module (build %s) not unloaded (rmmod "
-                "%s, in use?): guest ram mirrored"
+                "%s, in use?): nullGC does what it can with it"
                 % (have or "none", status))
             return
     status = run(["insmod", ko] + MEM_WC_ARGS, timeout=POST_TIMEOUT,
                  cwd=NULLGC_DIR)
     if status:
-        say("mem_wc: insmod %s failed (%s): guest ram mirrored"
+        say("mem_wc: insmod %s failed (%s): guest ram mirrored, no "
+            "interrupts"
             % (ko, status))
 
 
