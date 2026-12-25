@@ -8,6 +8,8 @@
 #include "gc/pi/pi.h"
 #include "gc/ai/ai.h"
 #include "gc/host/audio_out.h"
+#include "gc/gc_config.h"
+#include "dsp_lle.h"
 
 #define dsp (gc_ctx()->dsp)
 
@@ -58,6 +60,27 @@ bool dspif_mail_post(u32 mail)
 	return true;
 }
 
+u32 dspif_cpu_mail_peek()
+{
+	return (dsp.cmb & 0x7FFFFFFF) | (dsp.cmb_valid ? 0x80000000 : 0);
+}
+
+u32 dspif_mail_peek()
+{
+	return (dsp.dmb & 0x7FFFFFFF) | (dsp.dmb_valid ? 0x80000000 : 0);
+}
+
+void dspif_mail_set(u32 mail)
+{
+	dsp.dmb = mail;
+	dsp.dmb_valid = 1;
+}
+
+void dspif_halt()
+{
+	dsp.csr |= DSP_CSR_HALT;
+}
+
 void dspif_raise_int()
 {
 	dsp.csr |= DSP_CSR_DSPINT;
@@ -65,6 +88,11 @@ void dspif_raise_int()
 }
 
 const u8* dspif_aram()
+{
+	return aram;
+}
+
+u8* dspif_aram_rw()
 {
 	return aram;
 }
@@ -159,6 +187,7 @@ static void aid_latch()
 	dsp.aid_addr = dsp.aid_start & 0x03FFFFE0;
 	dsp.aid_left = dsp.aid_ctl & 0x7FFF;
 	dsp.csr |= DSP_CSR_AIDINT;
+	dsp_lle_stats_aid();
 	dsp_update_irq();
 }
 
@@ -423,6 +452,7 @@ void dsp_write(u32 off, u32 v, u32 sz)
 
 bool dsp_init()
 {
+	core = gc_cfg.dsp_lle ? &dsp_core_lle : &dsp_core_hle;
 	aram = (u8*)malloc(ARAM_SIZE);
 	return aram != 0;
 }
@@ -441,6 +471,7 @@ void dsp_reset()
 void dsp_term()
 {
 	dsp_aid_flush();
+	dsp_lle_term();
 	free(aram);
 	aram = 0;
 }

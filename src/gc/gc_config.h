@@ -57,6 +57,14 @@ struct gc_config
 	//di
 	const char* disc_file;//--disc image : gcm image
 
+	//dsp (dsp/dsp_lle.h)
+	bool dsp_lle;//--dsp lle : run the games' audio ucodes , default hle (answers for them , no sound)
+	const char* dsp_rom;//--dsp-rom file : an instruction rom image of the user's (8 KB) , 0 : our own boot loader , its routines just return
+	const char* dsp_coef;//--dsp-coef file : a coefficient rom image of the user's (4 KB) , 0 : reads give 0
+	bool dsp_stats;//--dsp-stats : what the ucodes ran , at the end
+	const char* dsp_trace;//--dsp-trace file : every instruction (large)
+	const char* dsp_dump;//--dsp-dump prefix : the images the ucodes load , <prefix><crc>.bin
+
 	//audio (host/audio_out)
 	const char* wav_file;//--wav file : also write the audio sink stream
 

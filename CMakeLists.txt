@@ -126,6 +126,10 @@ if(NGC_GX_WEBGPU)
 	target_link_libraries(ngc_core PUBLIC ngc_wgpu)
 endif()
 
+#dsp assembler / disassembler
+add_executable(dspasm tools/dspasm/dspasm.cpp)
+target_link_libraries(dspasm ngc_core)
+
 add_executable(nullGC_headless src/nullGC.cpp)
 target_link_libraries(nullGC_headless ngc_core)
 
@@ -234,6 +238,9 @@ endif()
 if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING)
 	add_test(NAME cli_numbers COMMAND sh -c "for o in '--disc-speed abc' '--disc-speed 0' '--disc-speed 1001' '--speed-log abc' '--speed-log 5x' ; do \"$0\" $o /nonexistent.dol | grep -q '^usage' || { echo \"$o : taken\" ; exit 1 ; } ; done ; ! \"$0\" --disc-speed 16 --speed-log 5 /nonexistent.dol | grep -q '^usage'" $<TARGET_FILE:nullGC_headless>)
 	set_tests_properties(cli_numbers PROPERTIES LABELS smoke)
+	#the audio dsp's : a rom image of the wrong size , a trace that can't be written , options that do nothing are said
+	add_test(NAME cli_dsp COMMAND sh -c "f=cli_dsp.rom ; e=\"$0 --dsp lle --dsp-rom $f\" ; dd if=/dev/zero of=$f bs=8193 count=1 2>/dev/null ; $e /nonexistent.dol | grep -q \"^dsp: $f isn't a 8192\" || { echo 'a long rom : taken' ; exit 1 ; } ; dd if=/dev/zero of=$f bs=8192 count=1 2>/dev/null ; ! $e /nonexistent.dol | grep -q \"isn't\" || { echo 'a rom : not taken' ; exit 1 ; } ; $e --dsp-trace /nonexistent/t /nonexistent.dol | grep -q '^dsp: /nonexistent/t can' || { echo 'the trace : not said' ; exit 1 ; } ; \"$0\" --dsp-stats /nonexistent.dol | grep -q 'do nothing w/o --dsp'" $<TARGET_FILE:nullGC_headless>)
+	set_tests_properties(cli_dsp PROPERTIES LABELS smoke)
 endif()
 
 #hw-tests DOLs , built from source or the prebuilt ones in the hw-tests/bins submodule
@@ -255,6 +262,10 @@ if(NGC_HW_TESTS AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
 		add_test(NAME wii_pe_inline COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/hw-tests/wii/pe.py
 			$<TARGET_FILE:nullGC_headless> --gx-inline)
 		set_tests_properties(wii_pe wii_pe_inline PROPERTIES LABELS full)
+		#the dsp probes (docs/hw/DSP.md) on the lle core , against a wii's answers
+		add_test(NAME wii_dsp_prog COMMAND ${CMAKE_COMMAND} -E env NGC_DSPASM=$<TARGET_FILE:dspasm>
+			${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/hw-tests/wii/dsp_prog.py --check $<TARGET_FILE:nullGC_headless>)
+		set_tests_properties(wii_dsp_prog PROPERTIES LABELS full)
 	endif()
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
@@ -276,6 +287,11 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		set(t_wrap)
 		set(t_gcm)
 		set(t_gcm_dol)
+		#the dsp ones on the lle core too
+		if(t MATCHES "^dsp_")
+			add_test(NAME hw_${t}_lle COMMAND nullGC_headless --test --dsp lle ${dol})
+			set_tests_properties(hw_${t}_lle PROPERTIES TIMEOUT 120)
+		endif()
 		if(EXISTS ${t_src})
 			file(STRINGS ${t_src} t_kf REGEX "^[ \t]*//ngc-known-fail:")
 			foreach(l ${t_kf})

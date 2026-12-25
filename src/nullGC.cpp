@@ -112,6 +112,14 @@ static void usage()
 	printf("  --stats-band        the clipper VI's stats band above the picture (speed , fields / s , copies / s ,\n");
 	printf("                      core busy , max wait , max core frame , clock , cpu)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
+	printf("  --dsp core          audio dsp : hle (default , answers for the ucodes , no sound) , lle (runs them , slow)\n");
+	printf("  --dsp-rom file      lle : an instruction rom image of yours (8192 bytes) , else our own boot loader , the\n");
+	printf("                      rom's routines do nothing then (some games are silent)\n");
+	printf("  --dsp-coef file     lle : a coefficient rom image of yours (4096 bytes) , else its reads give 0 (some games\n");
+	printf("                      are silent)\n");
+	printf("  --dsp-stats         lle : what ran , at the end\n");
+	printf("  --dsp-trace file    lle : every instruction w/ the registers (large)\n");
+	printf("  --dsp-dump prefix   lle : writes the images loaded into iram\n");
 	printf("  --wav file          write the audio output there\n");
 }
 
@@ -403,6 +411,18 @@ int main(int argc, char* argv[])
 			cfg->disc_file = argv[++i];
 		else if (strcmp(a, "--wav") == 0 && more)
 			cfg->wav_file = argv[++i];
+		else if (strcmp(a, "--dsp") == 0 && more && (strcmp(argv[i + 1], "hle") == 0 || strcmp(argv[i + 1], "lle") == 0))
+			cfg->dsp_lle = strcmp(argv[++i], "lle") == 0;
+		else if (strcmp(a, "--dsp-rom") == 0 && more)
+			cfg->dsp_rom = argv[++i];
+		else if (strcmp(a, "--dsp-coef") == 0 && more)
+			cfg->dsp_coef = argv[++i];
+		else if (strcmp(a, "--dsp-stats") == 0)
+			cfg->dsp_stats = true;
+		else if (strcmp(a, "--dsp-trace") == 0 && more)
+			cfg->dsp_trace = argv[++i];
+		else if (strcmp(a, "--dsp-dump") == 0 && more)
+			cfg->dsp_dump = argv[++i];
 		else if (strcmp(a, "--known-fail") == 0 && more)
 		{
 			char* p = argv[++i];
@@ -437,6 +457,8 @@ int main(int argc, char* argv[])
 #else
 	jit_fp_fast = fpf > 0;
 #endif
+	if (!cfg->dsp_lle && (cfg->dsp_rom || cfg->dsp_coef || cfg->dsp_stats || cfg->dsp_trace || cfg->dsp_dump))
+		printf("--dsp-rom , -coef , -stats , -trace , -dump do nothing w/o --dsp lle\n");
 	jit_smc = smc >= 0 ? (u32)smc : test ? SMC_FULL
 	                                     : SMC_FLUSH;
 #if defined(__arm__)
