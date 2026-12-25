@@ -286,8 +286,9 @@ static void fq_take(bool look)
 		fq_miss = 0;
 	if (ret && !irq && !gx_irq_lost && !fq_miss)
 		fq_miss = plat_time_us();
-	//an interrupt for nothing : an error's ?
-	if (none)
+	//an interrupt for nothing : an error's ? something still to come : a core that hangs says nothing , and the guest may
+	//wait in a loop of its own that never gets to gx_idle_wait
+	if (none || !fq_empty())
 		gx_be->fence_watch();
 }
 
