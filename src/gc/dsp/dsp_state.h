@@ -4,6 +4,22 @@
 //dsp state , in gc_context (gc_ctx()->dsp)
 //keep it small (no big buffers , they go outside the context) and host endian
 
+//the f355 ucode's hle (dsp_f355.cpp) : its protocol state , the ram pointers are physical
+struct dsp_f355_state
+{
+	u32 rx_want;//words still to come of the command being received , 0 : a count comes next
+	u32 rx_go;//they are the two words of a go
+	u32 q_n;//u32s in q
+	u32 q[32];//commands waiting , each its count , then its words
+	u32 vox, vox_n;//voice blocks , how many
+	u32 mask[2];//voices the go lets play , voice 0 = bit 31 of [0]
+	u32 go;//the cpu let the next subframe start
+	u32 out[2];//l , r , where the next subframe goes
+	u32 sub, sub_n;//subframes done , asked for , of the frame being mixed
+	u32 mixing;//a subframe is being mixed , done when the work ends
+	u32 yield;//said it yields , the cpu's answer comes next
+};
+
 //hle core (dsp_hle.cpp) , see dsp_core.h
 struct dsp_hle_state
 {
@@ -17,8 +33,10 @@ struct dsp_hle_state
 	u32 outq_irq;//bit i : outq[i] comes w/ DSPINT
 	u64 ev;//pending core event
 	u32 ev_what;
+	u64 work;//cycle the ucode's current work is done , 0 = none , see hle_work
 	u32 polled;//generic ucode : the cpu polled the dsp mailbox since the ucode started
 	u32 taken;//generic ucode : mails taken since its last answer
+	dsp_f355_state f355;
 };
 
 struct dsp_state
