@@ -93,7 +93,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 - SI: 4 channels, polling synced to VI lines, COMCSR transfers; standard controllers from the SDL keyboard/game controllers or a script.
 - EXI: 3 channels with immediate and DMA transfers, the registers repeated every 0x40 bytes (libogc2 polls a transfer through that mirror); IPL device with RTC, SRAM and UART, AD16, an optional USB Gecko in slot B; memory card slots are empty. The IPL ROM reads 0 except for the two font regions, which hold our own Windows-1252 and Shift-JIS fonts (Yay0, in the layout the SDK's font loader expects), rendered by `tools/iplfont` from DejaVu Sans and Noto Sans JP.
 - DSP interface: mailboxes, CSR, 16 MB ARAM with its DMA, AI DMA into the audio sink. The DSP itself is HLE: the boot handshake, ucodes identified by a hash of their IRAM image, a generic fallback. The generic ucode serves interrupt-driven drivers (libogc/SDK task model: DSPINT with its mails) and polled ones (the driver spins on the DSP mailbox with no DSP handler yet: the ready mail comes without DSPINT, and each batch of commands gets one answer mail when the driver polls for it).
-- AI: sample counter and AIIT interrupt computed from the scheduler clock. No DVD streaming audio.
+- AI: sample counter and AIIT interrupt computed from the scheduler clock. DVD streaming audio (0xE1 tracks, ADPCM) mixed with the AI DMA.
 - DI: drive commands (inquiry, read, seek, request error, stop motor, audio status) with timing, no disc by default, a GCM image read on demand with `--disc`, which also boots it (HLE apploader run).
 
 ## Notes

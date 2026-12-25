@@ -2,8 +2,24 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r3-pre30
+
+- **FPGA:** a new bitstream that meets its timing everywhere. pre29's missed it slightly, which could have caused wrong
+  pixels or hangs. It has the same fixes as pre29's; the lockup fix is still to be confirmed on a board.
+- **Music:** nullGC now plays the sound that games stream straight from the disc. Crazy Taxi and Crash Bandicoot
+  play their music that way; it was silent in every build so far. It works with Audio DSP on or off. Whether the missing
+  voices are back too is still to be checked.
+- **Left and right** were swapped, and are right now.
+- **Log:** a line every 10 seconds says how much sound was sent, and whether it ran dry or was dropped.
+
 ## r3-pre29
 
+- **FPGA:** a new bitstream, now built straight from the sources that the simulation tests. It fixes:
+  - the occasional lockup of pre27 and pre28: reproduced and fixed in simulation, not yet confirmed on a board;
+  - effects that shift textures with another texture (water, heat haze), wrong in every build so far;
+  - a rare hang that was possible with Audio DSP on FPGA.
+- **Known problem:** this bitstream misses its timing by a little (0.045 ns too slow when hot, and a hold check by 0.091
+  ns). Wrong pixels or a hang can come from that. Leave Clipper Clock on Normal.
 - **Vertex code:** the ARM code for triangles is faster, and texture coordinates on lines and points with very large
   textures are right.
 - **Guest RAM Window:** nullGC now does the cache maintenance around emulated DMA (disc, audio RAM, memory card) itself.

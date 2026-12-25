@@ -11,6 +11,7 @@
 #include "gc/si/si_state.h"
 #include "gc/exi/exi_state.h"
 #include "gc/ai/ai_state.h"
+#include "gc/ai/ai_stream.h"
 #include <stddef.h>
 
 //emulator context , lives in the guest memory allocation at mem_base+GC_CTX_OFS
@@ -164,6 +165,7 @@ struct gc_context
 	si_state si;
 	exi_state exi;
 	ai_state ai;
+	ais_state ais;
 
 	alignas(64) gx_shared gx;
 };

@@ -7,7 +7,7 @@
 #include "gc/cpu_if.h"
 #include "gc/pi/pi.h"
 #include "gc/ai/ai.h"
-#include "gc/host/audio_out.h"
+#include "gc/ai/ai_stream.h"
 #include "gc/gc_config.h"
 #include "dsp_lle.h"
 
@@ -172,13 +172,18 @@ static void ar_start()
 	dsp.ar_ev = sched_in(ARAM_DMA_SETUP + (u64)len * ARAM_DMA_CYC_B, ar_done, 0);
 }
 
-//ai dma : 32 byte blocks of be s16 stereo (l , r) , 8 frames each , at the ai dma rate
+//ai dma : 32 byte blocks of be s16 stereo (r , l : the right one first) , 8 frames each , at the ai dma rate
 //AIDINT when a buffer starts (start/length latched) , so the next one can be programmed while it plays
 void dsp_aid_flush()
 {
 	if (aid_qn)
-		audio_sink_push(aid_q, aid_qn, aid_qrate);
+		ais_dma_push(aid_q, aid_qn, aid_qrate);
 	aid_qn = 0;
+}
+
+bool dsp_aid_runs()
+{
+	return dsp.aid_run != 0;
 }
 
 static u64 aid_block_cyc()
@@ -204,6 +209,7 @@ static void aid_stop()
 	dsp.aid_ev = 0;
 	dsp.aid_run = 0;
 	dsp_aid_flush();
+	ais_dma_stop();
 }
 
 static void aid_tick(u32 param, u32 late)
@@ -219,11 +225,13 @@ static void aid_tick(u32 param, u32 late)
 	{
 		//a dma : the write combining view w/ two (gmem.h)
 		gmem_cm_flush();
-		for (u32 i = 0; i < 16; i++)
+		//(uncached there : by words)
+		for (u32 i = 0; i < 8; i++)
 		{
-			u16 v;
-			memcpy(&v, gptr_dma(a + i * 2, 2), 2);
-			q[i] = (s16)v;
+			u32 v;
+			memcpy(&v, gptr_dma(a + i * 4, 4), 4);
+			q[i * 2] = (s16)v;
+			q[i * 2 + 1] = (s16)(v >> 16);
 		}
 	}
 	else

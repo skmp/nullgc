@@ -102,6 +102,7 @@ void gc_reset(u32 reset_vector)
 	memset(&c->si, 0, sizeof(c->si));
 	memset(&c->exi, 0, sizeof(c->exi));
 	memset(&c->ai, 0, sizeof(c->ai));
+	memset(&c->ais, 0, sizeof(c->ais));
 
 	vo_reset();
 	audio_out_reset();
