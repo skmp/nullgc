@@ -10,10 +10,11 @@
 #  BUILD_DIR     build dir (default a temp dir , removed after)
 #  DIST_DIR      where the zip goes (default mister/dist , gitignored)
 #  JOBS          build jobs (default 6)
+#  LGPL_TEXT     the LGPL 2.1 text (default /usr/share/common-licenses/LGPL-2.1) : nullGC_headless has glibc linked in
 #  DIRTY_OK=1    build from a tree w/ local changes (SOURCE.txt says so) ; else only a clean commit
 #zip: Scripts/nullGC.sh (NULLGC_VERSION stamped r<release> <commit>) , nullGC/{nullGC_headless,clipper.rbf,
-#clipper.mhz,clipper-load,LICENSE,NOTICE,LICENSE.DejaVu,LICENSE.NotoSansJP,SOURCE.txt,
-#CHANGELOG.md[,mem_wc.ko]} ;
+#clipper.mhz,clipper-load,LICENSE,NOTICE,LICENSE.DejaVu,LICENSE.NotoSansJP,COPYING.LIB,SOURCE.txt,
+#SHA256SUMS,CHANGELOG.md[,mem_wc.ko]} ;
 #unzipped at /media/fat . clipper-load loads both rbfs (clipper.rbf , menu.rbf on the way back) : no GPL loader
 set -euo pipefail
 
@@ -30,6 +31,7 @@ fi
 REL=$1
 RBF=${RBF:-/tmp/ngc-board-${USER:-$(id -un)}/output_files/clipper.rbf}
 CLIPPER_MHZ=${CLIPPER_MHZ:-100}
+LGPL_TEXT=${LGPL_TEXT:-/usr/share/common-licenses/LGPL-2.1}
 if [ -z "${MEM_WC_KO+x}" ] && [ -f "$ROOT/mister/mem_wc/mem_wc.ko" ]; then
 	MEM_WC_KO=$ROOT/mister/mem_wc/mem_wc.ko
 fi
@@ -47,6 +49,7 @@ die() {
 [[ $REL =~ ^[A-Za-z0-9._-]+$ ]] || die "release '$REL': letters , digits , . _ - only"
 [ -f "$RBF" ] || die "RBF $RBF missing (fpga/board/de10nano/build.sh makes it)"
 [[ $CLIPPER_MHZ =~ ^[0-9]{1,3}(\.[0-9]+)?$ ]] || die "CLIPPER_MHZ '$CLIPPER_MHZ' is not a clock in MHz"
+[ -f "$LGPL_TEXT" ] || die "LGPL_TEXT $LGPL_TEXT missing (the LGPL 2.1 text: glibc is linked in statically)"
 [ -z "$MEM_WC_KO" ] || [ -f "$MEM_WC_KO" ] || die "MEM_WC_KO $MEM_WC_KO missing"
 #nullGC's (the abi parameter , the build the launcher compares) , for a MiSTer kernel
 if [ -n "$MEM_WC_KO" ]; then
@@ -90,7 +93,7 @@ esac
 ZIP=$DIST_DIR/nullGC-r$REL.zip
 
 echo "make-dist: release r$REL -> $ZIP"
-echo "  nullGC_headless  armhf , glibc dynamic , $ROOT (cmake/toolchains/armhf-mister.cmake , $ARM_TC)"
+echo "  nullGC_headless  armhf , static , $ROOT (cmake/toolchains/armhf-mister.cmake , $ARM_TC)"
 echo "  clipper-load     make -C fpga/board/de10nano"
 echo "  nullGC           $NGC_VER ($NGC_COMMIT)"
 echo "  clipper.rbf      $RBF , $CLIPPER_MHZ MHz"
@@ -119,27 +122,30 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/Scripts" "$STAGE/nullGC"
 OUT=$STAGE/nullGC
 
-#nullGC_headless : armhf , only that target . glibc dynamic : the MiSTer image's (Main_MiSTer is built w/ this toolchain
-#and links it dynamically , so the image has its glibc) ; the gcc runtime (libstdc++ , libgcc) static , the image's
-#libstdc++ may be older
+#nullGC_headless : armhf , only that target . static : the 2 GB fastmem window is mapped first , no library is in its way
 cmake -G Ninja -S "$ROOT" -B "$BUILD_DIR/nullgc" \
 	-DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/armhf-mister.cmake" -DNGC_ARM_TOOLCHAIN="$ARM_TC" \
-	-DCMAKE_BUILD_TYPE=Release "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"
+	-DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static
 nice cmake --build "$BUILD_DIR/nullgc" --target nullGC_headless -j "$JOBS"
 cp "$BUILD_DIR/nullgc/nullGC_headless" "$OUT/"
 
-#clipper-load (MIT , ours)
+#clipper-load (MIT , ours) . glibc dynamic : the MiSTer image's (Main_MiSTer is built w/ this toolchain and links it so)
 make -C "$ROOT/fpga/board/de10nano" CROSS="$ARM_TC/bin/arm-none-linux-gnueabihf-" OUT="$OUT/clipper-load" LDSTATIC=
 
-#dynamic glibc only : the board's loader , only glibc's libraries needed , no glibc symbol newer than the toolchain's
-for b in "$OUT/nullGC_headless" "$OUT/clipper-load"; do
-	RE="$ARM_TC/bin/arm-none-linux-gnueabihf-readelf"
+#nullGC_headless : no loader . clipper-load : the board's loader , only glibc's libraries needed
+RE="$ARM_TC/bin/arm-none-linux-gnueabihf-readelf"
+if "$RE" -l "$OUT/nullGC_headless" | grep -q "interpreter:"; then
+	die "$OUT/nullGC_headless: not static"
+fi
+for b in "$OUT/clipper-load"; do
 	"$RE" -l "$b" | grep -q "interpreter: /lib/ld-linux-armhf.so.3" || die "$b: not linked against /lib/ld-linux-armhf.so.3"
 	BAD=$("$RE" -d "$b" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | grep -vxE 'lib(c|m|pthread|dl|rt)\.so\.[0-9]+|ld-linux-armhf\.so\.3' || true)
 	[ -z "$BAD" ] || die "$b needs $BAD (only glibc's libraries are on every MiSTer image)"
 done
 
 #what the binaries are built from (the gcc runtime , libstdc++ / libgcc , is linked in under its runtime exception)
+GLIBC=$(cd "$ARM_TC/arm-none-linux-gnueabihf/libc/lib" && ls libc-*.so 2> /dev/null | sed -n 's/^libc-\(.*\)\.so$/\1/p' | head -1)
+GLIBC=${GLIBC:-"of the toolchain"}
 NGC_URL=$(git -C "$ROOT" remote get-url origin 2> /dev/null | sed 's#^git@github.com:#https://github.com/#' || true)
 {
 	echo "nullGC $NGC_VER, MIT (LICENSE; the IPL font data under NOTICE's licenses: LICENSE.DejaVu, LICENSE.NotoSansJP)."
@@ -148,8 +154,14 @@ NGC_URL=$(git -C "$ROOT" remote get-url origin 2> /dev/null | sed 's#^git@github
 	if [ -n "$NGC_DIRTY" ]; then
 		echo "  (the tree had local changes when this was built)"
 	fi
-	echo "Built with mister/make-dist.sh: $TC, CMAKE_BUILD_TYPE=Release, stripped;"
-	echo "glibc linked dynamically (the MiSTer image's), libstdc++ and libgcc statically."
+	echo "Built with mister/make-dist.sh: $TC, CMAKE_BUILD_TYPE=Release, stripped."
+	echo "clipper-load links glibc dynamically (the MiSTer image's)."
+	echo
+	echo "nullGC_headless links the GNU C Library $GLIBC statically. glibc is under the GNU Lesser"
+	echo "General Public License 2.1 (COPYING.LIB). Its source is the toolchain's, the Arm GNU"
+	echo "Toolchain 10.2-2020.11 source release (developer.arm.com, GNU Toolchain downloads)."
+	echo "To relink against another glibc (LGPL 2.1 section 6): build from nullGC's source above with"
+	echo "cmake/toolchains/armhf-mister.cmake (mister/make-dist.sh does it); any glibc for arm-linux-gnueabihf."
 } > "$OUT/SOURCE.txt"
 
 "$ARM_TC/bin/arm-none-linux-gnueabihf-strip" "$OUT/nullGC_headless" "$OUT/clipper-load"
@@ -160,11 +172,13 @@ if [ -n "$MEM_WC_KO" ]; then
 fi
 cp "$LOG" "$OUT/"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/tools/iplfont/LICENSE.DejaVu" "$ROOT/tools/iplfont/LICENSE.NotoSansJP" "$OUT/"
+cp "$LGPL_TEXT" "$OUT/COPYING.LIB"
 #the launcher w/ the release in its title
 sed 's/^NULLGC_VERSION = "dev"$/NULLGC_VERSION = "'"$NGC_VER"'"/' "$ROOT/mister/Scripts/nullGC.sh" > "$STAGE/Scripts/nullGC.sh"
 grep -qx "NULLGC_VERSION = \"$NGC_VER\"" "$STAGE/Scripts/nullGC.sh" || die "the launcher's NULLGC_VERSION line not found"
 chmod 755 "$STAGE/Scripts/nullGC.sh" "$OUT/nullGC_headless" "$OUT/clipper-load"
 
+(cd "$STAGE" && find Scripts nullGC -type f | sort | xargs sha256sum > "$BUILD_DIR/sums" && mv "$BUILD_DIR/sums" nullGC/SHA256SUMS)
 rm -f "$ZIP"
 (cd "$STAGE" && zip -r -X "$ZIP" Scripts nullGC)
 echo "make-dist: made $ZIP"

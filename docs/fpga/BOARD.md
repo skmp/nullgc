@@ -297,8 +297,8 @@ Status 2026-12-20: the bitstream fits and closes timing on all four corners at 7
 `clipper-dumpload` ran a recorded vector on a DE10-Nano: 1463 checks, 0 mismatches, 2 frames at about 4.5 M core
 clocks a frame (owner, 2026-12-20). Everything here is the standalone top (no MiSTer framework, like polly2), on a
 DE10-Nano with the MiSTer SD card's Linux. Since 2026-12-21 the bitstream closes at 100 MHz (9.4), the overclock
-140 MHz (not signed off); that rbf has not run on a board yet. Since 2026-12-23 the project has the audio DSP in it too
-(9.8, DSP.md 9); not run on a board either.
+140 MHz (not signed off). Since 2026-12-23 the project has the audio DSP in it too (9.8, DSP.md 9). Both run on a board in
+the r3 test builds: games play at 100 MHz, w/ sound from the audio DSP.
 
 ### 9.1 Files
 
@@ -540,7 +540,7 @@ Whether the silicon runs it is for the board test.
 2. The HDMI output timing is fixed by the IO cells, not checked by TimeQuest (as polly2).
 3. `/proc/iomem` on the MiSTer kernel for the 0x30000000 range [U].
 4. A kernel driver for crl_core's level IRQ (polly2's was edge-triggered for its pulse).
-5. Timing toward 100 MHz: done (9.4, RTL.md 9.5); the 100 / 140 MHz rbf is not run on a board yet.
+5. Timing toward 100 MHz: done (9.4, RTL.md 9.5); it runs on a board at 100 MHz.
 
 ### 9.8 With the audio DSP
 
