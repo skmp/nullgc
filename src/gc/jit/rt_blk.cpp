@@ -371,9 +371,9 @@ bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
 }
 
 //NGC_JIT_PERFMAP=1 : /tmp/perf-<pid>.map , a line a block (perf report names translated code by its guest pc)
-static void perfmap(const jblock& j)
+static FILE* pm;
+bool rt_perfmap_on()
 {
-	static FILE* pm;
 	static int on = -1;
 	if (on < 0)
 	{
@@ -387,7 +387,35 @@ static void perfmap(const jblock& j)
 			on = pm != 0;
 		}
 	}
-	if (!on)
+	return on != 0;
+}
+
+void rt_perfmap_stubs()
+{
+	if (!rt_perfmap_on())
+		return;
+	const struct
+	{
+		const u8* p;
+		const char* n;
+	} s[] = { { rt.s_enter, "enter" }, { rt.s_toc, "toc" }, { rt.s_link, "link" }, { rt.s_disp, "disp" }, { rt.s_dispf, "dispf" }, { rt.s_cont, "cont" }, { rt.s_time, "time" }, { rt.s_stale, "stale" }, { rt.s_fmslow, "fmslow" }, { rt.s_evall, "evall" }, { rt.s_gpb, "gpburst" }, { rt.s_gpmiss, "gpmiss" } };
+	for (const auto& a : s)
+	{
+		//up to the next one (not every host has all of them)
+		const u8* e = rt.tcb + rt.stub_end;
+		if (a.p < rt.tcb || a.p >= e)
+			continue;
+		for (const auto& b : s)
+			if (b.p > a.p && b.p < e)
+				e = b.p;
+		fprintf(pm, "%llx %x stub_%s\n", (unsigned long long)(uintptr_t)a.p, (u32)(e - a.p), a.n);
+	}
+	fflush(pm);
+}
+
+static void perfmap(const jblock& j)
+{
+	if (!rt_perfmap_on())
 		return;
 	fprintf(pm, "%llx %x %c_%08X_%u\n", (unsigned long long)(uintptr_t)j.code, j.len, j.rgn ? 'r' : 'g', j.gpc, j.ng);
 	fflush(pm);

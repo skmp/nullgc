@@ -31,6 +31,9 @@ if(NGC_JIT_RT)
 	#the runtime w/ the tcb in an rwx mmap (the .text remap's fallback)
 	add_test(NAME jit_rt_mmap COMMAND ngc_unit jit_rt)
 	set_tests_properties(jit_rt_mmap PROPERTIES LABELS "unit;jit;${NGC_JIT_LABEL}" ENVIRONMENT NGC_RT_MMAP=1 FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ")
+	#and w/ anonymous pages over it , for perf
+	add_test(NAME jit_rt_perfmap COMMAND ngc_unit jit_rt)
+	set_tests_properties(jit_rt_perfmap PROPERTIES LABELS "unit;jit;${NGC_JIT_LABEL}" ENVIRONMENT NGC_JIT_PERFMAP=1 FAIL_REGULAR_EXPRESSION "jit : [0-9]+ x ;no anonymous memory")
 endif()
 if(NGC_GX_WEBGPU)
 	#the webgpu backend's unit tests alone (skip w/o an adapter) , for the webgpu label
