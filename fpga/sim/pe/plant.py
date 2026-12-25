@@ -9,7 +9,9 @@ R = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'rtl', 
 B = os.path.abspath(sys.argv[1])
 P = B + '/fpga/sim/pe/'
 bugs = [
- ('no hazard wait on S', 'crl_pe4.sv', "a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fc || hz_fs) : a_v ? hz_ab || hz_ac || hz_as : f_v && (hz_fb || hz_fc || hz_fs);", "a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fc) : a_v ? hz_ab || hz_ac : f_v && (hz_fb || hz_fc);"),
+ ('no hazard wait on S', 'crl_pe4.sv', "a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fx || hz_fc || hz_fs) : a_v ? hz_ab || hz_ax || hz_ac || hz_as\n            : f_v && (hz_fb || hz_fx || hz_fc || hz_fs);", "a_hz <= a_adv ? f_v && (hz_fa || hz_fb || hz_fx || hz_fc) : a_v ? hz_ab || hz_ax || hz_ac : f_v && (hz_fb || hz_fx || hz_fc);"),
+ ('no hazard wait on X', 'crl_pe4.sv', "assign hz_fx = x_v && x_k == f_k && |(x_pm & f_m);", "assign hz_fx = 1'b0;"),
+ ('no hazard wait on X for the quad in A', 'crl_pe4.sv', "assign hz_ax = x_v && x_k == a_k && |(x_pm & a_m);", "assign hz_ax = 1'b0;"),
  ('no hazard wait on B', 'crl_pe4.sv', "assign hz_fa = a_k == f_k && |(a_m & f_m);", "assign hz_fa = 1'b0;"),
  ('fog rounding without bit 7', 'crl_pe4.sv', " + 8'(a_fp[k][c][0])", ""),
  ('fog factor 256 as 0', 'crl_pe4.sv', "(f_f[8] ? 17'($signed(f_df[k][c])) << 8 : 17'd0)", "17'd0"),
@@ -27,9 +29,9 @@ bugs = [
  ('z lane bank', 'crl_pe4.sv', "zk       = {1'(k >> 1) ^ b_k[0], b_k[0], 1'(k & 1)};", "zk       = {1'(k >> 1), b_k[0], 1'(k & 1)};"),
  ('state slot of the quad', 'crl_pe4.sv', "assign i_bm  = m_bm[in_slot];", "assign i_bm  = m_bm[0];"),
  ('565 encode drops blue bit 3', 'crl_pe4_pkg.sv', "3'd2: return {8'd0, o[7:3], o[15:10], o[23:19]};", "3'd2: return {8'd0, o[7:3], o[15:10], o[23:20], 1'b0};"),
- ('pez retired a clock early (B)', 'crl_pe4.sv', "if (c_rt) pez_rn <= pez_rn + 1'b1;", "if (b_v && b_lp) pez_rn <= pez_rn + 1'b1;"),
- ('pez retired as taken (the old pez_busy)', 'crl_pe4.sv', "if (c_rt) pez_rn <= pez_rn + 1'b1;", "if (take && in_pez && in_lp) pez_rn <= pez_rn + 1'b1;"),
- ('pez retired w/o lp', 'crl_pe4.sv', "c_rt  <= b_v && b_lp;", "c_rt  <= b_v && b_pez;"),
+ ('pez retired a clock early (B)', 'crl_pe4.sv', "if (x_rt) pez_rn <= pez_rn + 1'b1;", "if (b_v && b_lp) pez_rn <= pez_rn + 1'b1;"),
+ ('pez retired as taken (the old pez_busy)', 'crl_pe4.sv', "if (x_rt) pez_rn <= pez_rn + 1'b1;", "if (take && in_pez && in_lp) pez_rn <= pez_rn + 1'b1;"),
+ ('pez retired w/o lp', 'crl_pe4.sv', "x_rt  <= b_v && b_lp;", "x_rt  <= b_v && b_pez;"),
 ]
 sel = [int(x) for x in sys.argv[2:]] if len(sys.argv) > 2 else range(len(bugs))
 vecs = [t for t in ['unit', 'cube_tex', 'fbo', '3D_Light1', '240p_menu'] if os.path.exists(P + 'pe_sim_%s.ngv' % t)]

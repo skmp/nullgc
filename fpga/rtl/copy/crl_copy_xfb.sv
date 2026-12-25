@@ -40,28 +40,32 @@ module crl_copy_xfb
   typedef enum logic [1:0] {X_IDLE, X_CHK, X_GEN, X_END} xs_t;
   xs_t         xs;
   logic [18:0] pos;
-  logic        ip, sd;
+  logic        par_ok, sd;         // par_ok: the line is of the field (a register: line parity to lan was critical)
   logic [5:0]  g;
   logic [27:0] la, lan;
   logic [2:0]  q;                  // group issued
   logic [1:0]  j;                  // chunk
   logic [10:0] l0, l1;
   logic [7:0]  t;
-  logic [28:0] lim;                // guest_size - 2 gw (signed)
+  // of the copy alone , registered (constant long before a strip): the last place of a line in RAM , guest_size - 2 gw
+  // (signed) ; the last position w/ another written line after it , h8 - the step to it (signed)
+  logic [28:0] lim;
+  logic [20:0] plim;
   logic [18:0] h8;
-  logic [19:0] pn;
-  logic        okl, okn, skip, par_ok;
+  logic        okl, okn, skip;
   always_comb begin
-    lim    = {1'b0, guest_size[27:0]} - {17'd0, cfg.gw, 1'b0};
     h8     = {cfg.hsz, 8'd0};
     l0     = pos[18:8];
     t      = pos[7:0];
-    pn     = 20'(pos) + (cfg.fm != 2'd0 ? {10'd0, cfg.s, 1'b0} : {11'd0, cfg.s});
     okl    = $signed({1'b0, la}) <= $signed(lim);
     okn    = $signed({1'b0, lan}) <= $signed(lim);
-    skip   = {4'd0, g} >= cfg.stride[14:5] && pn <= 20'(h8) && okn;
-    par_ok = cfg.fm == 2'd0 || ip == cfg.fm[0];
+    skip   = {4'd0, g} >= cfg.stride[14:5] && $signed({2'b00, pos}) <= $signed(plim) && okn;
     ls_done = xs == X_IDLE && sd;
+  end
+
+  always_ff @(posedge clk) begin
+    lim  <= {1'b0, guest_size[27:0]} - {17'd0, cfg.gw, 1'b0};
+    plim <= {2'd0, cfg.hsz, 8'd0} - (cfg.fm != 2'd0 ? {11'd0, cfg.s, 1'b0} : {12'd0, cfg.s});
   end
 
   // the line after l0 , registered: pos holds a clock in X_CHK before X_GEN reads it (pos to issue was a critical
@@ -99,7 +103,7 @@ module crl_copy_xfb
             xs  <= cfg.fm == 2'd1 ? X_IDLE : X_CHK;
             sd  <= cfg.fm == 2'd1;
             pos <= '0;
-            ip  <= 1'b0;
+            par_ok <= !(cfg.fm[1] && cfg.fm[0]);  // line 0 is even
             g   <= ls_g;
             la  <= {2'd0, cfg.dst};
             lan <= {2'd0, cfg.dst} + 28'(cfg.stride);
@@ -110,7 +114,7 @@ module crl_copy_xfb
             sd <= 1'b1;
           end else if (!par_ok || skip) begin
             pos <= 19'(pos + 19'(cfg.s));
-            ip  <= !ip;
+            par_ok <= cfg.fm == 2'd0 || !par_ok;
             if (par_ok) begin
               la  <= lan;
               lan <= lan + 28'(cfg.stride);
@@ -133,7 +137,7 @@ module crl_copy_xfb
           if (!r_v && !p_v && !g_v) begin
             xs  <= X_CHK;
             pos <= 19'(pos + 19'(cfg.s));
-            ip  <= !ip;
+            par_ok <= cfg.fm == 2'd0 || !par_ok;
             la  <= lan;
             lan <= lan + 28'(cfg.stride);
           end

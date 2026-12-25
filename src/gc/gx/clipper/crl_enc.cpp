@@ -8,6 +8,7 @@
 //that doesn't fit the arenas closes the segment first
 #include "crl_enc.h"
 #include "gc/gx/gx_cp.h"
+#include "gc/gx/setup/compact.h"
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/tex/tex_int.h"
 #include "gc/mem/gmem.h"
@@ -61,7 +62,7 @@ alignas(32) static u32 s_stage[8 + 192 + 8];
 static u32 s_set, s_id, s_flags, s_nprim, s_ndraw, s_nref, s_nchunk, s_nstate;
 //state dedup in the state arena : the last header (st->seq) and the last group of each kind
 static bool s_hdr_ok;
-static u32 s_hdr_seq, s_hdr_ofs;
+static u32 s_hdr_seq, s_hdr_ofs, s_hdr_qo;
 static u32 s_grp[4][GV_TEVC_WORDS];//the largest group
 static u32 s_grp_ofs[4];
 static bool s_grp_ok[4];
@@ -69,6 +70,15 @@ static bool s_live, isp_ok;//the last header was of gx_bp
 static u32 s_fence;
 static gx_prim* e_tmp;
 static u32 e_ntmp;
+//compact prims : the draw's triangles that aren't culled (which one , its box)
+static bool e_compact;
+struct e_ctri
+{
+	u32 t;
+	suc_prim p;
+};
+static e_ctri* e_ctmp;
+static u32 e_ncap;
 
 static void cmd(const u32* w, u32 n)
 {
@@ -170,9 +180,10 @@ static void g_init()
 		}
 }
 
-void crl_enc_init(const crl_sink* s)
+void crl_enc_init(const crl_sink* s, bool compact)
 {
 	k = s;
+	e_compact = compact;
 	g_init();
 	s_live = false;
 	s_set = s_id = s_fence = 0;
@@ -184,6 +195,9 @@ void crl_enc_init(const crl_sink* s)
 void crl_enc_term()
 {
 	free(e_tmp);
+	free(e_ctmp);
+	e_ctmp = 0;
+	e_ncap = 0;
 	free(s_prim.w);
 	free(s_state.w);
 	for (u32 t = 0; t < GV_TILES; t++)
@@ -279,7 +293,7 @@ void crl_enc_close(const s32* zr)
 	pr_close();
 	k->ddr(GV_STATE_BASE(s_set), s_state.w, s_state.n);
 	k->ddr(lb, lst.w, lst.n);
-	u32 w[9] = { GV_CMD_HDR(GV_OP_SEGMENT, 0, 8), GV_PRIM_BASE(s_set), s_prim.n * 4, GV_STATE_BASE(s_set), s_state.n * 4, lb,
+	u32 w[9] = { GV_CMD_HDR(GV_OP_SEGMENT, e_compact ? GV_SEG_COMPACT : 0, 8), GV_PRIM_BASE(s_set), s_prim.n * 4, GV_STATE_BASE(s_set), s_state.n * 4, lb,
 	             nt | (s_id & 0xFFFF) << 16, 0, 0 };
 	if (zr)
 	{
@@ -320,10 +334,12 @@ static u32 group(u32 g, const u32* w, u32 n)
 	return s_grp_ofs[g];
 }
 
-//the state header of st in the open segment's arena
-static u32 state_hdr(const gx_snap* st)
+//the state header of st in the open segment's arena , d : what a draw's compact prims have in common (words 6 , 7) , 0 :
+//records
+static u32 state_hdr(const gx_snap* st, const suc_draw* d = 0)
 {
-	if (s_hdr_ok && s_hdr_seq == st->seq)
+	u32 qo = d ? d->flags : 0;
+	if (s_hdr_ok && s_hdr_seq == st->seq && s_hdr_qo == qo)
 		return s_hdr_ofs;
 	//the live regs : the groups w/o a write that changed something since the last header are what they were
 	u32 same = 0;
@@ -389,6 +405,8 @@ static u32 state_hdr(const gx_snap* st)
 	h[0] = isp;
 	h[1] = gv_wmask(bp[BP_PE_CTRL], bp[BP_BLEND]);
 	h[6] = h[7] = 0;
+	if (d)
+		suc_hdr(d, h + 6);
 	//a new header only when it differs from the last one
 	u32 lh = s_hdr_ok ? s_hdr_ofs * 8 : 0;
 	if (!s_hdr_ok || memcmp(s_state.w + lh, h, sizeof(h)))
@@ -398,6 +416,7 @@ static u32 state_hdr(const gx_snap* st)
 	}
 	s_hdr_ok = true;
 	s_hdr_seq = st->seq;
+	s_hdr_qo = qo;
 	return s_hdr_ofs;
 }
 
@@ -538,12 +557,140 @@ u32 crl_tex_use(const tev_ctx* tev, const tex_ctx* tex, u32* lo, u32* hi, u32 n,
 	return f;
 }
 
+//---- compact prims . a draw's vertices are written as they come , its prims wait (C_PEND at most) and follow them , on 16
+//bytes : a prim's vertices are in the arena before it , and the arena is still written in order . a vertex is written
+//once in a draw and segment , the triangles share it (C_VH places by its bits' hash , the last one in each)
+#define C_PEND 64
+#define C_VH 64
+struct c_vh
+{
+	const gx_svtx* v;
+	u32 at;//8 byte units from PRIM_BASE
+};
+static c_vh c_v[C_VH];
+static suc_prim c_p[C_PEND];
+static u32 c_n, c_refs;
+
+static INLINE u32 f_bits(f32 v)
+{
+	u32 b;
+	memcpy(&b, &v, 4);
+	return b;
+}
+
+static INLINE bool c_same(const gx_svtx* a, const gx_svtx* b, const suc_draw* d)
+{
+	u32 x = (u32)(a->x ^ b->x) | (u32)(a->y ^ b->y) | (f_bits(a->z) ^ f_bits(b->z)) | (f_bits(a->w) ^ f_bits(b->w));
+	return !x && !memcmp(a->clr, b->clr, d->ncol * sizeof(a->clr[0])) && !memcmp(a->tex, b->tex, d->ntex * sizeof(a->tex[0]));
+}
+
+//the vertex's place in the arena
+static INLINE u32 c_vtx(const gx_rs* rs, const suc_draw* d, const gx_svtx* v)
+{
+	u32 h = ((u32)v->x * 0x9E3779B1u) ^ ((u32)v->y * 0x85EBCA77u) ^ (f_bits(v->z) * 0xC2B2AE3Du);
+	c_vh* e = &c_v[h >> 26];
+	if (e->v && (e->v == v || c_same(e->v, v, d)))
+		return e->at;
+	e->v = v;
+	e->at = s_prim.n / 2;
+	suc_vtx(rs, d, v, pr_room());
+	pr_put(suc_vwords(d));
+	return e->at;
+}
+
+//the prims that wait
+static void c_flush()
+{
+	if (!c_n)
+		return;
+	if (s_prim.n & 3)
+	{
+		//(vertices are pairs of words)
+		u32* w = pr_room();
+		w[0] = w[1] = 0;
+		pr_put(2);
+	}
+	for (u32 i = 0; i < c_n; i++)
+	{
+		const suc_prim* p = &c_p[i];
+		u32 o = s_prim.n;
+		suc_pack(p, pr_room());
+		pr_put(4);
+		bin(o, p->x0, p->y0, p->x1, p->y1);
+	}
+	c_n = c_refs = 0;
+}
+
+static INLINE u32 box_tiles(const suc_prim* p)
+{
+	return (p->x1 / GX_TILE - p->x0 / GX_TILE + 1) * (p->y1 / GX_TILE - p->y0 / GX_TILE + 1);
+}
+
+static void c_draw(const gx_rs* rs, const gx_snap* st, const gx_tri* t, u32 n, u32 tu)
+{
+	if (n > e_ncap)
+	{
+		e_ctri* m = (e_ctri*)realloc(e_ctmp, n * sizeof(e_ctri));
+		if (!m)
+			return;
+		e_ctmp = m;
+		e_ncap = n;
+	}
+	u32 m = 0, r = 0;
+	for (u32 i = 0; i < n; i++)
+		if (suc_box(rs, &t[i], &e_ctmp[m].p))
+		{
+			e_ctmp[m].t = i;
+			r += box_tiles(&e_ctmp[m].p);
+			m++;
+		}
+	if (!m)
+		return;
+	suc_draw d;
+	suc_draw_get(rs, t, n, &d);
+	//the whole draw in one segment if it fits one w/o a shared vertex (2 : c_flush's padding)
+	u32 vw = suc_vwords(&d);
+	u64 w = (u64)m * (4 + 3 * vw) + (m / C_PEND + 1) * 2;
+	if (w > GV_PRIM_SIZE / 4 || !fits((u32)w, r))
+		crl_enc_close(0);
+	memset(c_v, 0, sizeof(c_v));
+	for (u32 i = 0; i < m; i++)
+	{
+		suc_prim* p = &e_ctmp[i].p;
+		u32 nr = box_tiles(p);
+		if (c_n == C_PEND || !fits((c_n + 1) * 4 + 3 * vw + 2, c_refs + nr))
+		{
+			c_flush();
+			if (!fits(4 + 3 * vw + 2, nr))
+			{
+				s_flags |= GV_SI_SPLIT;
+				crl_enc_close(0);
+				//the next segment has none of the vertices
+				memset(c_v, 0, sizeof(c_v));
+			}
+		}
+		p->st = state_hdr(st, &d);
+		for (u32 j = 0; j < 3; j++)
+			p->v[j] = c_vtx(rs, &d, &t[e_ctmp[i].t].v[j]);
+		c_p[c_n++] = *p;
+		c_refs += nr;
+		s_flags |= tu;
+	}
+	c_flush();
+	s_ndraw++;
+}
+
 void crl_enc_draw(const gx_snap* st, const gx_tri* t, u32 n, u32 tu)
 {
 	gx_rs rs;
 	gx_rs_setup(&rs, st);
 	if (gx_rs_empty(&rs))
 		return;
+	if (e_compact)
+	{
+		c_draw(&rs, st, t, n, tu);
+		return;
+	}
 	if (n > e_ntmp)
 	{
 		gx_prim* m = (gx_prim*)realloc(e_tmp, n * sizeof(gx_prim));
@@ -609,6 +756,8 @@ static void p_put(gx_psink* ps, u32 nw, u32 p0, u32 p1)
 
 gx_psink* crl_enc_pbegin(const gx_snap* st, u32 tu)
 {
+	if (e_compact)
+		return 0;
 	if (!p_rs_ok || p_rs_seq != st->seq)
 	{
 		gx_rs_setup(&p_rs, st);

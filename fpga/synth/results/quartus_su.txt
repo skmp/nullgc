@@ -1,0 +1,16 @@
+key: quartus_su
+top: crl_su_fit
+files: fpga/rtl/common/crl_fifo.sv fpga/rtl/cp/crl_cp_ram.sv fpga/rtl/su/crl_su_lram.sv fpga/rtl/su/crl_su_m27.sv fpga/rtl/su/crl_su_m18.sv fpga/rtl/su/crl_su_vc.sv fpga/rtl/su/crl_su_rd.sv fpga/rtl/su/crl_su_op.sv fpga/rtl/su/crl_su_geo.sv fpga/rtl/su/crl_su_pl.sv fpga/rtl/su/crl_su.sv fpga/synth/fit/crl_su_fit.sv 
+tools: Quartus 25.1std.0 Build 1129 10/21/2025 SC Lite Edition , sv2v v0.0.13
+seed: 1
+alm: 2,221 / 41,910 ( 5 % )
+registers: 3410
+m10k: 6 / 553 ( 1 % )
+dsp: 13 / 112 ( 12 % )
+virtual pins: 514
+setup slack (10 ns , worst slow model): 1.734 ns
+fmax: 121.0 MHz
+compile: 00:01:39
+worst slack by unit (ns): u_su 1.739
+worst 100 paths end in: crl_su 100
+alm by unit: crl_su 1935.4 , own (285.7)

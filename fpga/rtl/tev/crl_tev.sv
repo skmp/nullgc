@@ -9,8 +9,8 @@
 // else gx_fog_z(zf, fm)). The mask out is m & sm & the alpha test.
 //
 // How: a barrel of 4 contexts, each issuing one stage every 4 clocks, so one stage a clock for LANES pixels
-// (crl_tev_alu x LANES). LANES 4: a context is a quad, a quad of n stages takes n issue clocks. LANES 2 (the default,
-// the one that fits the budget): a context is half a quad (pixels 0 1, then 2 3, both halves read the quad's texel
+// (crl_tev_alu x LANES). LANES 4: a context is a quad, a quad of n stages takes n issue clocks. LANES 2
+// (the default, about 1,900 ALMs less): a context is half a quad (pixels 0 1, then 2 3, both halves read the quad's texel
 // words), a quad takes 2n, the quad FIFO takes a quad every 2 clocks (a half a row), half 0's results wait for half 1
 // in t7. A stage is t0 issue, t1 stage words, t2 texel / colours / konst / swaps / bump, t3 register file and
 // operands, t4-t6 crl_tev_alu, t7 the register write (from registers: the write data's fanout to the MLAB copies is
@@ -18,9 +18,10 @@
 // its last one did, the clock that one's result is written: t3 takes it from the write registers (the bypass). The
 // colour registers (4 x r g b a x 11 bits, LANES pixels) of every context and the state slots' initial ones are in
 // one register file of MLAB copies (a port an operand), addressed (context or slot, register) by a per context
-// written bit. A quad enters a context in ring order once all its texels are in the FIFO, and only when it ends after
-// the quad before it (n > the stages that one has left), so quads leave in order. The whole pipe holds on en: the
-// output register free and not a colour register write on the state port (it uses the register file's write port).
+// written bit. A quad enters the first free context once all its texels are in the FIFO, and only when it ends after
+// the quad before it (left: the clocks to that one's last issue), so quads leave in order. The whole pipe holds on
+// en: the output register free and not a colour register word of the state port in the clock of a stage's register
+// write (they share the register file's write port).
 //
 // Stall rules: the stream rules of RTL.md 3.2; a state slot's words come at least 3 clocks before a quad of that slot,
 // and not while a quad of that slot is in the TEV (RTL.md 4.2).
@@ -83,26 +84,27 @@ module crl_tev #(
     $error("crl_tev: LANES 4 (a quad a stage a clock) or 2 (half a quad)");
   end
 
-  logic en;
+  logic en /*verilator public_flat_rd*/;
 
   // ------------------------------------------------------------------------------------------------ state port
   logic        bv;
   logic [1:0]  bs;
   logic [7:0]  ba;
   logic [23:0] bd;
+  logic        w_creg;   // a colour register word (registered: it is in en)
   always_ff @(posedge clk) begin
     bv <= rst ? 1'b0 : bp_v;
     bs <= bp_slot;
     ba <= bp_d[31:24];
     bd <= bp_d[23:0];
+    w_creg <= !rst && bp_v && bp_d[31:27] == 5'b11100 && !bp_d[23];
   end
-  logic w_gen, w_ic, w_or, w_cc, w_ac, w_ks, w_creg, w_kreg, w_at, w_zb, w_zf;
+  logic w_gen, w_ic, w_or, w_cc, w_ac, w_ks, w_kreg, w_at, w_zb, w_zf;
   assign w_gen  = bv && ba == 8'h00;
   assign w_ic   = bv && ba[7:4] == 4'h1;
   assign w_or   = bv && ba[7:3] == 5'b00101;
   assign w_cc   = bv && ba[7:5] == 3'b110 && !ba[0];
   assign w_ac   = bv && ba[7:5] == 3'b110 && ba[0];
-  assign w_creg = bv && ba[7:3] == 5'b11100 && !bd[23];
   assign w_kreg = bv && ba[7:3] == 5'b11100 && bd[23];
   assign w_at   = bv && ba == 8'hF3;
   assign w_zb   = bv && ba == 8'hF4;
@@ -114,10 +116,10 @@ module crl_tev #(
   // per slot: stages - 1 (and the stages , for the head's decode), indirect stages (0-4), the stages w/ a texture,
   // the plan length, alpha test, z texture
   logic [3:0]  sl_n1 [4];
-  logic [4:0]  sl_n [4];
+  logic [4:0]  sl_n [4] /*verilator public_flat_rd*/;
   logic [2:0]  sl_ni [4];
   logic [15:0] sl_tm [4];
-  logic [4:0]  sl_pl [4];
+  logic [4:0]  sl_pl [4] /*verilator public_flat_rd*/;
   logic [23:0] sl_at [4], sl_zb [4];
   logic [1:0]  sl_zfmt [4], sl_zop [4];
   logic        pv, pv2;
@@ -209,7 +211,8 @@ module crl_tev #(
   // the quad word under the z: prim slot qx r tile m sm pez eot lp
   localparam int MT = 32 + TYW;
   logic [QLG:0] q_wp, q_ap, q_rp;
-  logic         q_push, q_sp, q_ph, q_we, q_hw;
+  logic         q_sp /*verilator public_flat_rd*/;
+  logic         q_push, q_ph, q_we, q_hw;
   logic [QA-1:0] q_wa;
   assign q_push = q_v && q_rdy;
   if (H == 1) begin : g_qw1
@@ -298,7 +301,7 @@ module crl_tev #(
 
   // ------------------------------------------------------------------------------------------------ t0: issue
   // a context is a quad (LANES 4) or a half (LANES 2: pixels 0 1 , then 2 3 , both halves read the quad's texels)
-  logic [1:0]     cs, na;
+  logic [1:0]     cs;
   logic [4:0]     c_rem [4];
   logic [3:0]     c_si [4];
   logic [1:0]     c_slot [4];
@@ -308,17 +311,22 @@ module crl_tev #(
   logic [4:0]     c_pl [4];
   logic [7:0]     c_wr [4];
   // the head of the FIFO: the next quad (half hh) to enter , read at q_ap (an empty head) and q_ap + 1 (the next one
-  // when the head's last half enters). busy , naeq (na == cs) , prev (the stages the context before has left) and t_av
-  // (texels in the FIFO no context has taken) are registered for the clock they are used in
+  // when the head's last half enters). busy , left and t_av (texels in the FIFO no context has taken) are
+  // registered for the clock they are used in . left: the enabled clocks to the last issue of the quad (half) that
+  // entered before , + 3 (held at 0-3 then); a quad of n stages issues its last in 4 (n - 1) clocks , after that one's
+  // when n > left / 4 (never the same clock: that is the other's context , busy)
   logic [QLG:0]   q_ap1;
-  logic           h_v, hh, hl, take;
+  logic           h_v /*verilator public_flat_rd*/;
+  logic           hh, hl, take;
   logic [1:0]     h_slot;
-  logic [4:0]     h_n, h_pl;
-  logic           busy, naeq, adm, iss;
-  logic [4:0]     prev;
-  logic [TLG:0]   t_av;
+  logic [4:0]     h_pl /*verilator public_flat_rd*/;
+  logic [4:0]     h_n;
+  logic           iss /*verilator public_flat_rd*/;
+  logic           busy, adm;
+  logic [5:0]     left;
+  logic [TLG:0]   t_av /*verilator public_flat_rd*/;
   assign hl   = H == 1 || hh;
-  assign adm  = !busy && naeq && h_v && t_av >= {{(TLG - 4){1'b0}}, h_pl} && h_n > prev;
+  assign adm  = !busy && h_v && t_av >= {{(TLG - 4){1'b0}}, h_pl} && h_n > {1'b0, left[5:2]};
   assign iss  = busy || adm;
   assign take = en && adm && hl;
   assign h_ra = {q_ap1[QLG-1:0], q_ap[QLG-1:0]};
@@ -344,21 +352,19 @@ module crl_tev #(
     t_av                 <= rst ? '0 : take ? t_b - {{(TLG - 4){1'b0}}, h_pl} : t_b;
     if (rst) begin
       cs    <= 2'd0;
-      na    <= 2'd0;
       hh    <= 1'b0;
       q_ap  <= '0;
       q_ap1 <= {{QLG{1'b0}}, 1'b1};
       t_ap  <= '0;
       s1_v  <= 1'b0;
       busy  <= 1'b0;
-      naeq  <= 1'b1;
-      prev  <= 5'd0;
+      left  <= 6'd0;
       for (int i = 0; i < 4; i++) c_rem[i] <= 5'd0;
     end else if (en) begin
       cs     <= cs + 2'd1;
       busy   <= c_rem[cs + 2'd1] != 5'd0;
-      naeq   <= adm || na == cs + 2'd1;
-      prev   <= busy ? c_rem[cs] - 5'd1 : adm ? h_n - 5'd1 : 5'd0;
+      if (adm) left <= {4'(h_n - 5'd1), 2'd2};
+      else if (left[5:2] != 4'd0) left <= left - 6'd1;
       s1_v   <= iss;
       s1_ctx <= cs;
       if (busy) begin
@@ -390,7 +396,6 @@ module crl_tev #(
         c_fi[cs]   <= q_ap[QLG-1:0];
         c_tb[cs]   <= t_ap[TLG-1:0];
         c_pl[cs]   <= h_pl;
-        na         <= na + 2'd1;
         hh         <= !hl;
         if (hl) begin
           q_ap  <= q_ap1;
@@ -486,6 +491,17 @@ module crl_tev #(
     ka_c = !s2_ka[4] && !s2_ka[3] ? kfix(s2_ka[2:0]) : !s2_ka[4] ? 8'd0 : kav[s2_ka[3:2]];
   end
 
+  // the written bits of the context as t3 has them: with the write of the stage in t6 (nothing clears them meanwhile: a
+  // quad enters a context only after its last stage left). Selected here: in t3 they were in front of the register file
+  logic [7:0] wr2;
+  always_comb begin
+    wr2 = c_wr[s2_ctx];
+    if (s6_w && s6_ctx == s2_ctx) begin
+      wr2[{1'b0, s6_dc}] = 1'b1;
+      wr2[{1'b1, s6_da}] = 1'b1;
+    end
+  end
+
   logic [LANES-1:0][3:0][7:0] s3_tex, s3_ras;
   logic [LANES-1:0][23:0]     s3_zt;
   logic [3:0][2:0][7:0]       s3_cst;
@@ -494,6 +510,7 @@ module crl_tev #(
   logic [3:0][3:0]            s3_asel;
   logic [3:0][1:0]            s3_creg, s3_areg;
   logic [3:0]                 s3_hc, s3_hac, s3_haa;
+  logic [3:0]                 s3_wc, s3_wac, s3_waa;  // the context has written the operand's register
   logic                       s3_v, s3_last, s3_h;
   logic [1:0]                 s3_ctx, s3_slot;
   logic [5:0]                 s3_opc, s3_opa;
@@ -547,9 +564,12 @@ module crl_tev #(
         s3_asel[k] <= {qa[2:1] == 2'd3, qa == 3'd5, qa == 3'd4, !qa[2]};
         s3_areg[k] <= qa[1:0];
         // the bypass: the context's stage before is in t6 (4 clocks ahead) , its register in the write registers next
-        s3_hc[k]   <= s6_v && !s6_last && s6_dc == q[2:1];
-        s3_hac[k]  <= s6_v && !s6_last && s6_da == q[2:1];
-        s3_haa[k]  <= s6_v && !s6_last && s6_da == qa[1:0];
+        s3_hc[k]   <= s6_w && s6_dc == q[2:1];
+        s3_hac[k]  <= s6_w && s6_da == q[2:1];
+        s3_haa[k]  <= s6_w && s6_da == qa[1:0];
+        s3_wc[k]   <= wr2[{1'b0, q[2:1]}];
+        s3_wac[k]  <= wr2[{1'b1, q[2:1]}];
+        s3_waa[k]  <= wr2[{1'b1, qa[1:0]}];
       end
     end
   end
@@ -560,8 +580,6 @@ module crl_tev #(
   // long route) , so t3 takes the context's stage before from them (the bypass) ; the state port's colour registers
   // write the init half the same way
   localparam int LW = LANES * 8, HW = LANES * 3;
-  logic [7:0] s3_wr;
-  assign s3_wr = c_wr[s3_ctx];
   function automatic logic [4:0] radr(input logic w, input logic [1:0] ctx, input logic [1:0] slot,
                                       input logic [1:0] r);
     return w ? {1'b0, ctx, r} : {1'b1, slot, r};
@@ -569,9 +587,9 @@ module crl_tev #(
   logic [3:0][4:0] rf_ra_c, rf_ra_ac, rf_ra_aa;
   always_comb begin
     for (int k = 0; k < 4; k++) begin
-      rf_ra_c[k]  = radr(s3_wr[{1'b0, s3_creg[k]}], s3_ctx, s3_slot, s3_creg[k]);
-      rf_ra_ac[k] = radr(s3_wr[{1'b1, s3_creg[k]}], s3_ctx, s3_slot, s3_creg[k]);
-      rf_ra_aa[k] = radr(s3_wr[{1'b1, s3_areg[k]}], s3_ctx, s3_slot, s3_areg[k]);
+      rf_ra_c[k]  = radr(s3_wc[k], s3_ctx, s3_slot, s3_creg[k]);
+      rf_ra_ac[k] = radr(s3_wac[k], s3_ctx, s3_slot, s3_creg[k]);
+      rf_ra_aa[k] = radr(s3_waa[k], s3_ctx, s3_slot, s3_areg[k]);
     end
   end
   logic          rf_we [4], w_we [4];
@@ -580,7 +598,7 @@ module crl_tev #(
   logic [HW-1:0] rf_whi [4], w_hi [4];
   logic w_st;
   always_ff @(posedge clk) begin
-    w_st <= !rst && en && s6_v && !s6_last;
+    w_st <= !rst && en && s6_w;
     for (int c = 0; c < 4; c++) begin
       w_we[c] <= !rst && rf_we[c];
       w_wa[c] <= rf_wa[c];
@@ -697,6 +715,7 @@ module crl_tev #(
   end
 
   logic                   s5_v, s5_last, s5_h, s6_v, s6_last, s6_h;
+  logic                   s6_w;   // s6_v && !s6_last: a register write
   logic [1:0]             s5_ctx, s5_slot, s5_dc, s5_da, s6_ctx, s6_dc, s6_da;
   logic [4:0]             s5_pl, s6_pl;
   logic [LANES-1:0][23:0] s5_zt;
@@ -731,6 +750,7 @@ module crl_tev #(
     if (rst) begin
       s5_v <= 1'b0;
       s6_v <= 1'b0;
+      s6_w <= 1'b0;
     end else if (en) begin
       s5_v    <= s4_v;
       s5_ctx  <= s4_ctx;
@@ -742,6 +762,7 @@ module crl_tev #(
       s5_da   <= s4_da;
       s5_zt   <= s4_zt;
       s6_v    <= s5_v;
+      s6_w    <= s5_v && !s5_last;
       s6_ctx  <= s5_ctx;
       s6_last <= s5_last;
       s6_h    <= s5_h;
@@ -761,7 +782,7 @@ module crl_tev #(
   always_comb begin
     for (int c = 0; c < 4; c++) begin
       logic [10:0] v;
-      rf_we[c] = en && s6_v && !s6_last;
+      rf_we[c] = en && s6_w;
       rf_wa[c] = {1'b0, s6_ctx, c < 3 ? s6_dc : s6_da};
       for (int l = 0; l < LANES; l++) begin
         rf_wlo[c][l*8 +: 8] = res[l][c][7:0];
@@ -779,7 +800,7 @@ module crl_tev #(
   end
   // a context's written bits: set by its stages (t6) , cleared when a quad enters it (t0 , never the context in t6)
   always_ff @(posedge clk) begin
-    if (en && s6_v && !s6_last) begin
+    if (en && s6_w) begin
       c_wr[s6_ctx][{1'b0, s6_dc}] <= 1'b1;
       c_wr[s6_ctx][{1'b1, s6_da}] <= 1'b1;
     end
@@ -927,6 +948,17 @@ module crl_tev #(
 
   assign idle = q_wp == q_rp && t_wp == t_rp && !o_v && cr_n == 5'd0 && cr_p == '0 && !tx_cr;
 
-  // the pipe moves when the out word is free or taken , and not in a colour register write
-  assign en = (!o_v || o_rdy) && !w_creg;
+  // the pipe moves when the out word is free or taken , and not when a colour register word takes the write port from
+  // a stage's result
+  assign en = (!o_v || o_rdy) && !(w_creg && s6_w);
+
+`ifndef SYNTHESIS
+  // the written bits selected in t2 are those of t3
+  always_ff @(posedge clk)
+    if (!rst && en && s3_v)
+      for (int k = 0; k < 4; k++)
+        if (s3_wc[k] != c_wr[s3_ctx][{1'b0, s3_creg[k]}] || s3_wac[k] != c_wr[s3_ctx][{1'b1, s3_creg[k]}] ||
+            s3_waa[k] != c_wr[s3_ctx][{1'b1, s3_areg[k]}])
+          $error("crl_tev: a context's written bits changed between t2 and t3");
+`endif
 endmodule

@@ -23,9 +23,8 @@ of section 9, but for the Quartus fits of the whole core and of board + core (9.
   exact (CACHES.md 1). Known r0 limits: CI14X2 (needs 16K TLUT entries), EFB format 2 as MODEL.md 3.4.
 - **Rate** (CACHES.md 10): 2 px/clk with a sampler a pipe, plus a 4 px/clk flat path (quads without a texture
   stage). The back end (TEV, fog, PE) is quad wide (4 lanes, a quad a clock), the texture front end 2 pixels a
-  clock. Lane counts are parameters; the defaults fit. **Not met as built:** the TEV's default is `LANES` 2 (half
-  a quad a stage a clock: flat quads at 2 px/clk too), since 4 lanes do not fit its budget; an owner decision
-  (6.7, section 12).
+  clock. Lane counts are parameters; the defaults fit. The TEV's `LANES` is 4 (an owner decision, over its
+  budget: 6.7); it was 2 up to the first 100 MHz bitstream.
 - **Products.** 8-bit-ish products (TEV, bilinear, mip, fog, blend, the texel address, indirect matrices) go in
   ALM logic, never in DSP blocks (about 23 ALMs for 8x8 in Quartus, and it routes better). DSP blocks only for
   the texture divide (perspective) and the plane start products. Section 3.6 says how the RTL marks them.
@@ -61,7 +60,7 @@ of section 9, but for the Quartus fits of the whole core and of board + core (9.
       |                                     v                                              |
       |                               [tex_filt] decode, TLUT, bilinear, trilinear          |
       |                                     v texels, in request order                     v
-      |                               [tev] LANES pixels a stage a clock (2 as built, 4 the plan), bump, z texture,
+      |                               [tev] LANES pixels a stage a clock (4), bump, z texture,
       |                                     alpha test
       |                                     (indirect texels also go back to tex_addr, which makes every
       |                                     request: the dependent coordinates are its)
@@ -181,8 +180,8 @@ is in any unit; when every slot is pinned by prims of the open batch it closes t
 `mdl_isp_flush`). Slot rules for the cp (the units do not check them, and the TEV, which keeps per slot tables
 in MLABs, gives wrong pixels when they are broken):
 
-- A slot is not reloaded while any quad or prim of it is in any unit, the quad FIFOs included (the TEV's holds
-  64): the cp has to know when a slot's last prim has left the PE (no unit exports a per slot busy bit).
+- A slot is not reloaded while any quad or prim of it is in any unit before the PE's input, the quad FIFOs included (the TEV's holds
+  64): the PE reads a quad's slot as it takes it. The cp knows it from the prims the PE takes (6.12).
 - A slot's last word comes at least 3 clocks before its first quad reaches the TEV (it computes the slot's fetch
   plan length in the 2 clocks after a word).
 - The TEV takes a colour register word (0xE0-0xE7 without bit 23) on its register file's write port: it holds
@@ -333,7 +332,7 @@ the HPS DDR3, and its own top (6.14). Every other rule of COMMANDS.md holds.
 - **GUEST_SIZE** is 24 MB in r0 (tex_addr's `RAM_SZ` parameter checks levels against it); cp and copy use the
   register, so the ARM writes 24 MB.
 - **PERF:** r0 counts PERF 0 (busy clocks), 1 (segments), 2 (tiles), 3 (prim refs), 26 (copies), 27 (TMEM loads)
-  and its own 28 (setup drains, 6.12), 29 (state slot drains), 30 (drain clocks), 31 (port busy clocks: a beat
+  and its own 28 (flushes for a setup slot, 6.12), 29 (waits for a state slot), 30 (the clocks of both), 31 (port busy clocks: a beat
   moved, mem's `beat`); the others read 0. The full-core bench counts the rest from the streams (7.5).
 - **STATUS.IDLE** = RING_RPTR == RING_WPTR, no command executing, the copy done, every accepted write of the core
   accepted by the port (mem's `wr_idle`).
@@ -442,7 +441,7 @@ count and fits the device in Quartus. Budgets are in the estimate's units, so th
 | tex_addr | 1 | 2,800 | 30 | 0 | fetch plan, indirect chain, lod, level, wrap, texel lines |
 | tex_l1 | 1 | 2,600 | 52 | 0 | 32 KB 2-way, 8 banks, tags, miss queue, line fills |
 | tex_filt | 1 | 3,400 | 34 | 0 | decode, TLUT (4 copies), bilinear, trilinear |
-| tev | 1 | 3,100 | 18 | 0 | `LANES` 2 (the plan's 4 is over, 6.7), a stage a clock, bump, z texture, alpha test |
+| tev | 1 | 3,100 | 18 | 0 | `LANES` 4 (over the budget, 6.7), a stage a clock, bump, z texture, alpha test |
 | pe | 1 | 5,800 | 24 | 0 | 4 lanes, late z, blend, dither, format, the two tile buffers |
 | fog | 2 | 700 | 1 | 0 | the fog factor, a quad a clock |
 | copy | 2 | 2,000 | 4 | 0 | EFB copies, clears |
@@ -626,6 +625,9 @@ Texture requests and addresses: the fetch plan, the quad's LOD, filter and level
   while one drains: 9 clocks a step back to back, 11.3 on average in the bench; a stage whose coordinate is its
   `tc` and an indirect fetch w/o a scale a clock for all 4 pixels. The level builder rebuilds a dirty map in the
   background (11 clocks a map, 14 a level), the map a request waits for first.
+  Tags in flight (`tg_n`) are counted a clock late, from registers: the limit is `TAGS` - 1, compared with < (the
+  late take can step the count over it), and `idle` includes the late take. The plan makes a request every other
+  clock at most and the stages hold 12, so 16 tags are never used up; the bench has a build with `TAGS` 6.
 - **Tests:** random maps from random TEX words (as `mdl_fuzz`'s texture rounds: every format, sizes including
   non-2^n, wraps, filters, mips, LOD bias, min > max, levels outside RAM, TMEM maps) and random quads of
   coordinates over a wide range of LODs; every tap (line address, second line, n, bx, by, weights, level) and the
@@ -731,7 +733,7 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   configuration per slot in MLAB / M10K (3.4); the colour registers per quad in flight; products in logic
   (`(* multstyle = "logic" *)`: the lerp 8 x 8); the bump alpha from the indirect texels (`ind_px`'s `bump`).
   No coordinates: tex_addr makes every request (4.7). Credits: the texel FIFO's free words (at least 20).
-- **Params:** `LANES` 2 as built (the plan's 4: below), `QLG` 6 (a 64 quad FIFO, covers the miss latency), `TLG` 5,
+- **Params:** `LANES` 2 (or 4: below), `QLG` 6 (a 64 quad FIFO, covers the miss latency), `TLG` 5,
   `TYW` 5 (the tile's y bits, 4.6: `q_tile` / `o_tile` are `5 + TYW` bits as tsp_att's).
 - **Budget:** 3,100 ALM, 18 M10K (quad FIFO 64 x about 530 bits, 14; texel FIFO 4), 0 DSP.
 - **Tests:** random TEV states (all registers, 1-16 stages, 0-4 indirect stages, z texture, alpha tests) and
@@ -753,34 +755,52 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   from the write registers (a bypass); the write is registered because the write data's fanout to the copies was
   the critical route (47 MHz before). Each ALU component keeps its own copy of the stage's controls (t4-t6,
   `keep`): one copy's fanout to the sums and their shift picks was the next critical route.
-- **LANES:** a parameter, 2 or 4. **The default is 2, not the plan's 4**, and this is **an owner decision**: a
-  context is half a quad (pixels 0 1, then 2 3, both reading the quad's texel words), a quad of n stages takes
-  2n clocks, flat quads too (the quad FIFO takes one every 2 clocks), half 0's results wait for half 1 in t7.
-  `tev_rate` / `tev_rate4` pin it (2n / n clocks a quad, no stalls). `LANES` 4 is a quad a stage a clock but
-  measures 5,301 estimated ALMs (`results/tev_l4.txt`), 2,201 over the 3,100 budget, and the 85% total
-  is already 450 over (13; AREA.md). So the plan's rate (section 1, CACHES.md 10) and the fit cannot both be had:
-  - `LANES` 2 (as built): fits the budget's units; the flat path is 2 px/clk, and CACHES.md 10 without the
-    flat path is 104-110% of a 60 Hz frame on Rayman 3's mean, 124% worst, before the stage counts (section 12).
-  - `LANES` 4: the rate; 2,201 ALMs from other units or the board reserve, and its fmax
-    (35.4 MHz, nextpnr-mistral) wants the register file and operand fanout pipelined first.
-  - Either way, the profiler's stages per quad on Rayman 3 (section 12) tell how much the rate matters.
-- **Order and credits:** a quad enters a context in ring order once all its texel words (the slot's plan
+- **LANES:** a parameter, 2 (the default, an owner decision: the 4 wide one's ALMs go to the audio DSP) or 4. 4: a context is a quad, a quad of n stages takes
+  n clocks. 2: a context is half a quad (pixels 0 1, then 2 3, both reading the quad's texel words), a quad takes 2n
+  clocks, flat quads too (the quad FIFO takes one every 2 clocks), half 0's results wait for half 1 in t7.
+  `tev_rate` / `tev_rate4` pin it (2n / n clocks a quad, no stalls). 4 costs about 1,780 ALMs and 4 M10K more in
+  Quartus (Area, below).
+- **What it buys** (`LANES` 2 as it was against `LANES` 4 with the two changes below; the
+  clocks of 2 frames; retail: numbers only):
+
+  | Vectors | Stages a quad | `LANES` 2 | `LANES` 4 | Less |
+  |---|---|---|---|---|
+  | cube_tex | 1.00 | 1,830,185 | 1,828,637 | 0.1% |
+  | fbo | 1.00 | 6,389,557 | 6,380,527 | 0.1% |
+  | 3D_Light1 | 1.00 | 1,464,500 | 1,462,952 | 0.1% |
+  | 240p_menu | 1.00 | 1,001,465 | 1,000,949 | 0.1% |
+  | Rayman 3 menu | 1.00 | 4,810,195 | 4,705,447 | 2.2% |
+  | Rayman 3 level 1 a | 1.33 | 10,676,083 | 9,917,821 | 7.1% |
+  | Rayman 3 level 1 c | 1.31 | 7,415,479 | 6,690,499 | 9.8% |
+  | Rayman 3 level 1 f | 1.41 | 8,164,969 | 7,424,767 | 9.1% |
+
+  The TEV is not what limits a frame: at `LANES` 2 it issued in 10-19% of the clocks (homebrew, the menu) and
+  28-34% (level 1), and its quad FIFO was full in under 2%. At `LANES` 4 level 1 a's clocks (9.92 M) go to: no texels 25%, no quad since the isp
+  works 25%, the cp alone (records, states, tiles) 23%, issue 15%, copies 7%, tsp_att 2%, drains 2%; the menu's: no
+  texels 67% (tex_l1 waits on its fills in 59% of all clocks). The homebrew's: copies 40-53%, no texels 25-46%.
+- **Not the next limit:** `TLG` 6 with 64 credits is 0-0.2% (the same clocks on the homebrew and the menu). The fog
+  and the PE hold the TEV in under 0.05% of the clocks. A texture front end of 4 pixels a clock (`PIPES` 4, not a
+  working configuration: `t_pl` is too narrow, its texels are wrong, so its clocks are an estimate) takes 7% off
+  cube_tex, 6% off the menu, 4% off level 1 a. `DIV` 4 (tsp_att's divide): 0.1% or less.
+- **Order and credits:** a quad enters the first free context once all its texel words (the slot's plan
   length, computed in the 2 clocks after the slot's words) are in the texel FIFO and it ends after the quad
-  before it (n > the stages that one has left), so quads leave in order. When a quad leaves, its words go to a
-  counter that gives one back a clock on `tx_cr` (a word a pulse, 4.7: tex_addr's `cr_v`); the FIFO's own
+  before it: `left` counts down to that one's last issue (+ 3), and a quad of n stages may enter when n > left / 4,
+  so quads leave in order. (It was the next context in ring order: a quad that came late waited up to 3 clocks for
+  its turn, 1-14% of the clocks of the vectors above, most of them clocks it would have waited anyway.)
+  When a quad leaves, its words go to a counter that gives one back a clock on `tx_cr` (a word a pulse, 4.7: tex_addr's `cr_v`); the FIFO's own
   free count moves at once. The texel FIFO is 32 words (`TLG`), the quad FIFO 64 quads (`QLG`); the texel FIFO
   bounds textured quads of many stages (section 12).
 - **Latency:** 4n + 4 clocks from a quad's entry to `o_v` (n stages, 1 if `sm` is 0), plus about 3 through the
   quad FIFO and the texel wait; LANES 2 one more for the second half. Credits 2 or more clocks after `o_v`.
 - **Rules** (4.2): a state slot's last word at least 3 clocks before a quad of that slot and no word while one
-  is in the TEV (its quad FIFO included); a colour register word holds the pipe a clock (it uses the register
-  file's write port). No skid: the output is a register, the pipe holds on `!o_v || o_rdy`.
-- **Area** (`fpga/synth/results/tev.txt`, LANES 2, with the 10 bit tile): 3,079 ALM estimated (3,356 with the
-  MLABs as whole LABs, 9.1: 58 LABs, the ledger's number), 2,878 FF, 16 M10K (the quad and texel FIFOs, the
-  stage ops), 606 MLAB cells, 0 DSP, 8.0 levels. Over the 3,100 budget by 256 with whole LABs (the small per
-  slot and per context arrays as registers instead measured no better). LANES 4 (`results/tev_l4.txt`):
-  5,301, 4,330 FF, 20 M10K, 8.0 levels. Quartus (9.5): 3,539 ALMs alone (`results/quartus_crl_tev.txt`), 3,206
-  in the board's fit, once the lrams are MLABs (they were registers and M10Ks: 7,439 alone, 6,622 in the core).
+  is in the TEV (its quad FIFO included); a colour register word holds the pipe a clock only when a
+  stage's result is written in that clock (they share the register file's write port; it held it always: 1% of the
+  level frames' clocks). No skid: the output is a register, the pipe holds on `!o_v || o_rdy`.
+- **Area** in Quartus, alone (9.4, `results/quartus_crl_tev.txt`), `LANES` 4: 5,319 ALMs, 4,287 registers, 17 M10K, 0 DSP,
+  114.7 MHz (the worst paths: the context's written bit through the register file to the operands, and the ALU's
+  product). `LANES` 2: 3,539 ALMs, 3,022 registers, 13 M10K, 117.9 MHz. The flow's estimate
+  (`results/tev.txt`): 5,314 ALMs (5,616 with whole LABs), 20 M10K, 8.0 levels; `LANES` 2 was 3,079 (3,356), 16
+  M10K. Over the 3,100 budget either way.
 - **fmax** (nextpnr-mistral, its approximate model, 9.1): LANES 2 81.4 MHz, the median of the seeds 1-3 (70.1,
   81.4, 83.5; `results/tev.txt`). The same RTL with a 9 bit tile gave 80.3, 42.0, 38.4 (median 42.0) and the
   branch's netlist 42.0, 82.0, 80.6: one bit of FIFO width moves the median by 40 MHz, so the seeds' spread, not
@@ -788,7 +808,7 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   critical paths are 70-90% routing (t6's sum and clamp, t5's product). The deepest logic is 8.0 levels alone,
   8.3 in the fit's merged netlist (10 in the merge's netlist: two combinational MLAB reads in one clock, `u_qm`
   then `sl_n`, 9.1).
-  LANES 4: 35.4 MHz, one seed (2,680 router iterations).
+  LANES 4: 35.4 MHz, one seed (2,680 router iterations); as built no route in 25 minutes. Quartus (above) decides.
 - **Tests:** `tev_fuzz` (LANES 2) and `tev_fuzz4` (LANES 4), 40,000 quads each: random states (every
   register, 1-16 stages, 0-4 indirect stages, konst, swaps, bump, z texture, alpha tests that kill), slots
   reloaded while the others run, texels with random gaps against the credits, random back pressure; edge values
@@ -810,7 +830,9 @@ The TEV: indirect stages, 16 stages, konst and swap, z texture, alpha test, for 
   register word's alpha not written 10290 / 8053; the alpha test's xnor as xor 2148 / 1798; the z texture's 16
   bit bytes swapped 877 / 1360; the z bias' bit 23 dropped 3471 / 4136; every z from pixel 0 13255 / 11670;
   the fog's z coverage by lane, not pixel 2040 / 0 (the same thing at LANES 4); the fog's z pixel of mask 11
-  1257 / 1074; a quad's credits a word short (the credit checks). Two are no bug (0 / 0): == excluding > (they
+  1257 / 1074; a quad's credits a word short (the credit checks). Of the changes for `LANES` 4 (20,000
+  quads, `LANES` 2 / 4): no hold for a colour register word 222 / 121; a quad entering without the order check 10254 /
+  13734; the countdown 2 short 3776 / 10998. Two are no bug (0 / 0): == excluding > (they
   never both hold) and a saturate at scale 3 (a halved sum cannot reach it).
 
 ### 6.8 pe (wave 1)
@@ -825,9 +847,10 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
 - **Out:** the z port to isp_hsr (4.5) and `pez_rn`; the other buffer's load / store port (4.9).
 - **How:** 4 lanes (a quad a clock), split into at least 3 stages (decode / factors, products, sums and encode);
   a read-modify-write of the colour (and z for PEZ) with forwarding over every stage in flight (polly2 r8 P10),
-  so back-to-back quads on one pixel never stall. **r0 deviation (crl_pe4):** no forward. The blend takes 4
-  stages at 100 MHz (crl_pe's one stage is 27 LUT levels), so a forward cannot hide it; a quad with a pixel that
-  a quad in flight writes waits in A, and a hot pixel takes a quad every 5 clocks. Measured back to back (a quad
+  so back-to-back quads on one pixel never stall. **r0 deviation (crl_pe4):** no forward. The blend takes 5
+  stages at 100 MHz (crl_pe's one stage is 27 LUT levels; the colour word read is a stage of its own since the
+  full core's fit, whose worst path was the tile buffer's M10K through the factors' add), so a forward cannot hide it; a quad with a pixel that
+  a quad in flight writes waits in A, and a hot pixel takes a quad every 6 clocks. Measured (with 5) back to back (a quad
   offered every clock, `pe_sim`'s summary): `sim_unit` 0.03% of the clocks wait, 3D_Light1 0.84%, cube_tex, fbo,
   240p_menu 0; the fuzz's hot spots 35%. It binds only for ordered (blended) prims of fewer than 4 quads stacked
   on one quad (batch winners are one a pixel), and such prims cost at least 6 clocks of ISP start each (12).
@@ -836,7 +859,7 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
   word of every bank: (x & 1, y & 1) banks would put a beat in 2 banks and halve the load / store rate. z in 8
   banks by (x & 3, y & 1) (4.5). Clears at bank width. Products in logic; the fog blend as one product a channel
   (`s + ((c - s) f + 128 >> 8)`, the same bits as `crl_pe`'s two).
-- **Params:** `LANES` 4 (the quad of the PE input: no other value is built). **Latency:** 6 stages; a quad a
+- **Params:** `LANES` 4 (the quad of the PE input: no other value is built). **Latency:** 7 stages; a quad a
   clock.
 - **Budget:** 5,800 ALM, 24 M10K, 0 DSP.
 - **Tests:** the existing `crl_sim` flow with this DUT behind the hooks (`tile_begin`, `pe_px`, `tile_end`, and
@@ -926,7 +949,7 @@ budget: 1,319 estimated ALMs against 700** (below).
   symmetric squarer (88 but 9 levels).
 - **What would fit, owner decisions** (6.9: the unit does not merge over its budget):
   - the budget moves to about 1,320 (the ledger then about 620 more over the 85% line);
-  - a quad every 2 clocks (the TEV's own rate at `LANES` 2, 6.7: no loss in the default core) shares a R / m k,
+  - a quad every 2 clocks (the TEV's rate at `LANES` 2, 6.7; a loss at 4) shares a R / m k,
     the two normalizers and the two wide shifters: estimated 200 less, about 1,100 (not built);
   - Rayman 3 (3 level vectors run locally, 2 frames each; only counts): fog on 17-50% of the written pixels, all
     type 2 (linear), no range fog, no ortho. Range fog (377), exp / exp2 (about 150) are the unused parts there, but
@@ -1149,26 +1172,37 @@ tile state, TMEM loads, the registers.
   - **SEGMENT:** reset the state slots' tags (header offsets are per segment); read the tile table (16 bytes an
     entry: t < 340 and not seen in this segment, else 0x06: an 8-bit segment tag a tile in the tile state RAM,
     all tags cleared every 256 segments); per tile, its chunk chain (64-byte chunks, 4 beats, 15 refs and the
-    next pointer; misaligned: 0x04) a tile ahead; per ref, the record: words 0-20 (the 21 fixed words, from a
-    word aligned address: up to 6 beats, realigned), then `12 ncol + 18 ntex` more (bounds against PRIM_SIZE and
-    `ncol <= 2`, `ntex <= 8`: 0x04; the tile inside the bbox's tiles: 0x04), unpacked into the `gx_prim` layout of
-    4.1 (packed 0-1 the bbox halves to words 0-3 zero-extended, 2-10 to 4-12, 11 to flags 15 and bias 13, 12 to
-    46, 13 to 14, 14 to 47, 15 .. 20 + 12 ncol to + 1, the rest to 48 + ...) and written into a free setup slot of
-    both stores (A: quads 0-5; B: quads 0-47; a quad written w/ word enables). `PRIM_OUT` (4) records in flight
-    hide the DDR3 latency.
-  - **State:** a ref's header offset (packed word 13, < STATE_SIZE else 0x04) picks the slot holding it, else a
+    next pointer; misaligned: 0x04) a tile ahead; per ref, its compact prim (COMMANDS.md 5.4.1): one beat, read ahead (up to 256 held in
+    M10K, 8 in flight). In ref order, without a wait for a state slot or a tile: the header's draw words (below), a free setup slot,
+    the checks (0x04: a ref not on 4 words or past PRIM_SIZE, the tile outside the bbox's tiles, `ncol <= 2`, `ntex <= 8`, a
+    vertex past PRIM_SIZE), then the job for the setup unit (`crl_su`, SETUP.md). It reads the vertices (client 3, through its cache of 16,
+    forgotten at every SEGMENT) and writes the prim's quads into both stores (A: quads 0-5; B: quads 0-47; half quads with their own
+    write enable). So the setup runs up to a ring (64 prims) ahead of the pipe, into the next tiles.
+    A ref dispatched goes to the resolver (a FIFO of 64, 1 M10K), which gets each its state slot in ref order (below), raises the
+    errors in that order, and gives it to the issue; it leaves when the prim's last quad is written.
+  - **Draw words:** the header's second beat (the counts, the divide, the scissor offset: SETUP.md) comes from a direct mapped cache of 256 headers (1 M10K, emptied
+    at every SEGMENT in 256 clocks), read through the prims' client on a miss. For ntex 0 the unit has to know whether the state makes texture requests (`crl_cp_st`'s `tx`, from the GENMODE and TEV order words it
+    broadcasts): then the prim's flags say one TC0 coordinate. The first such prim of a header goes to the resolver before its job and waits for the load; the header's entry
+    keeps the answer for the next.
+  - **State:** a ref's header offset (the prim's `st`, < STATE_SIZE else 0x04; ERR_DATA the offset, or the ref when the words there fail a check of the prim's, they are read first) picks the slot holding it, else a
     slot is loaded: the header (2 beats), then each of its 4 groups, from the state store when a slot already
     holds a group at the same pointer (the store keeps every slot's raw group words: 4 x 192 words, 3 M10K), else
     from DDR3 (every word's address byte checked, 0x03). The load is a broadcast on the state port: first a header
     beat (`bp_h`, `st_isp`, `st_wmask`, `bp_d` = 0xFF000000, the pad word no unit keeps), then the groups' words
-    a clock each (PE, TEVC, TEVK, TEX; pad words skipped). Slot choice: a slot whose prims have all left the PE
-    (its last ref's tile retired: below), least recently used first; if none, a **state drain**: `pf_flush`, wait
-    for `pipe_idle`, then the least recently used slot (PERF 29, 30). The rules of 4.2 then hold by construction.
+    a clock each (PE, TEVC, TEVK, TEX; pad words skipped). Slot choice: a slot whose last ref is done with its state
+    (below), least recently used first; if none, a **state drain**: wait until one is (PERF 29, 30). The rules of 4.2 then hold by construction.
   - **Setup slots:** `SETUP_SLOTS` (64), given out in ring order. A slot is busy from its fill until the front of
-    the pipe has finished with it: when the cp sees `front_idle` with no ref in its own output register, every
-    slot it had issued is free. A fill that finds its slot busy makes a **setup drain**: `pf_flush` (it closes an
-    open batch, so the batch's spans can leave), wait for `front_idle` (PERF 28, 30). A flush never changes a
-    bit (COMMANDS.md 6.3: any split of a batch run gives the same EFB).
+    the pipe has finished with it (below); a fill that finds its slot busy waits.
+  - **What is done:** the cutter cuts a batch prim by prim and the batches in order, so spans and quads are in ref order, and a
+    setup slot (the `prim` id they carry) is a ref's place in the ring. When tsp_att reads the setup of slot p (`prb_*`), every slot before p
+    is free. When the PE, the last unit that reads a state slot (as it takes a quad), takes a quad of slot p, every ref before p is done with its
+    state: `dn` counts them (8 bits), `crl_cp_st` keeps each slot's last ref. A tile's eot quad is left out (it may be a marker, no prim).
+    Refs without a pixel are passed over by the next one that has some; the rest are done when `front_idle` / `pipe_idle` is seen with no ref in the
+    cp's output register. 64 such refs in a row leave `dn` a round of the ring short, never ahead; the issue holds at 92 refs not
+    done, so the 8 bit compares cannot wrap.
+  - **Flush:** a `pf_flush` closes the isp's open batch when a slot is waited for and every ref before it is issued, or the issue holds at 92, and the pipe is empty but
+    for that batch (`batch_only`; PERF 28: those for a setup slot). It never changes a bit (COMMANDS.md 6.3: any split of a batch run gives the same EFB) but costs
+    hidden pixels: sent as soon as a slot is waited for, it would split batches and shade pixels a later prim hides.
   - **Refs:** a ref goes to isp_raster once its record is in both stores, its state slot loaded, and its tile
     loaded (below); after the tile's last ref, an eot ref (`pf_eot`, no prim).
   - **Tile sequence** (the PE's buffers, 4.9; one more tile at a segment's end, the drain tile D: an eot only, no
@@ -1210,8 +1244,7 @@ tile state, TMEM loads, the registers.
     invalidated (kind 2). Power-on reset does the same.
   - The per tile state is a RAM of 340 x (74 + 8) bits (5 M10K at 512 x 20).
 - **Params:** `SETUP_SLOTS` 64, `PRIM_OUT` 8 (as built), `PR_LAT` 2, `TS_LAT` 2, `TYW` 5. STATE_SLOTS is 4 (every slot field
-  is 2 bits). **Rate:** a ref a clock out when records are ready; on an idle port a 51-word record every 14
-  clocks (its beats); a state load 50 clocks from DDR3 (2 + 48 beats), 20-190 of broadcast. The bench reports
+  is 2 bits). **Rate:** a ref a clock out when prims are set up; the setup 12 clocks for a prim w/o a texture coordinate, 18 w/ one divided (SETUP.md 7); a state load 50 clocks from DDR3 (2 + 48 beats), 20-190 of broadcast. The bench reports
   clocks a ref and drains a tile.
 - **Budget:** 3,000 ALM, 70 M10K (setup store 56: A 8, B 48; ring prefetch 4; state store 3; tile state 5; 2
   spare), 0 DSP.
@@ -1256,11 +1289,10 @@ tile state, TMEM loads, the registers.
     of 2 (JUMP's range check is `target & ~mask`).
   - **The count registers** that pace requests are updated a clock late where that is safe (the ring's room, the
     list's entry FIFOs, dq's free count, mem's route FIFO room): the ring asks for a burst at most every 2 clocks
-    with room for 4 beats, the list for table entries every 3 clocks. A drain's `dr_ok` / `pipe_idle` are taken
-    a clock late, the units' reset (`ir`) and mem's `hold` are flops.
-  - **`PRIM_OUT` 8:** phase 1 reads the two beats holding words 11-14 (ncol, ntex, the header), 8 refs in flight;
-    the body read waits for a setup slot and room in dq. dq (256 beats) is shared by the state loads, the bodies
-    and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
+    with room for 4 beats, the list for table entries every 3 clocks. The PE's and tsp_att's slots and
+    `batch_only` are taken a clock late, the units' reset (`ir`) and mem's `hold` are flops.
+  - **`PRIM_OUT` 8:** 8 prims (a beat each) in flight, more would hold up a header's read behind them; `PRIM_LG` 8: 256 taken and not dispatched. The setup unit's vertex requests wait for room in dq. dq (256 beats) is
+    shared by the state loads, the vertices and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
   - **Tile state:** 4 RAMs of 512 words, a field each ({ZPEND, CPEND}, CMASK, CVAL, ZVAL) w/ its own write enable
     (a STORE or a flush writes the pending bits, DBG one field, neither reads first), and the list's 512 x 8 tag
     RAM apart; the power-on / SOFT_RESET pass sets every tile pending as EFB_RESET. The copy's reads and the cp's
@@ -1269,20 +1301,22 @@ tile state, TMEM loads, the registers.
   - **COPY** waits for `wr_idle` and `pipe_idle` (no tex_l1 idle input). PERF 31 counts mem's `beat` (every
     beat on the port).
     A PERF read waits 2 clocks (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
-  - **Rate:** a ref every 2-4 clocks from a loaded record (the dispatcher's states); a state slot resolved in 2
-    clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` drain often (`cp_rand_big`: 130,866
-    refs, 29,462 state drains, 14.2 M clocks).
+  - **Prim records** (VERSION 1, up to `821f23d`): `crl_cp_rec` read a record twice and unpacked it, a beat a clock. The core of the
+    bitstreams of VERSION 1; this one takes compact prims only.
+  - **Rate:** the dispatcher takes 8 clocks a ref whose state slot is loaded, less than the setup unit's 12; a state slot resolved in 2
+    clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` wait often.
 - **Tests** (`fpga/sim/cp/cp_tb.cpp`, ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
   refs, 1,518 checks); `cp_rand_s1` / `_long` / `_lat` / `_fwd` / `_big` (random segments: 1-340 random tiles,
-  shared and fresh prims of any alignment, ncol 0-2, ntex 0-8, random refs' upper bits, 1-9 states from shared
+  shared and fresh compact prims, vertices of ncol 0-2, ntex 0-8 w/ and w/o a q, shared by a draw's prims, other ones at the
+  same place in the next segment, the last one ending at PRIM_SIZE, random refs' upper bits, 1-9 states from shared
   groups, random tile states by DBG, ZDEAD rects (the screen exactly too) each followed by a COPY, the expected
   tile ops from `gold_prim`; stalls 30 %, long PE / tile engine delays, DDR3 latency 20-200 with 30 % waits,
   GUEST_FWD 1 w/ a 4 KB ring that wraps, 340-tile segments: 1,340 segments, 23,779 tiles, 264,659 refs together);
   `cp_directed` / `_lat` (every error code: unknown OP, NW of three ops, the address bytes of PRELOAD, TLUT_LOAD,
-  TEX_INVAL, COPY, JUMP misaligned and past the ring, 15 broken segments against `mdl_cmd`'s code (tile >= 340,
-  twice, a chunk misaligned, n 0, a next pointer 0, a record past PRIM_SIZE, ncol 3, ntex 9, the bbox off the
+  TEX_INVAL, COPY, JUMP misaligned and past the ring, 17 broken segments against `mdl_cmd`'s code (tile >= 340,
+  twice, a chunk misaligned, n 0, a next pointer 0, a prim past PRIM_SIZE or not on 4 words, a vertex a word past it, ncol 3, ntex 9, the bbox off the
   tile, a header and a group past STATE_SIZE, a group's address byte, PRIM_BASE misaligned, ntiles 0, SEGMENT
-  flags), ERR_INFO / ERR_DATA, IRQ_STATUS and `irq`, ZDEAD then a NOP or a Z24 COPY (0x05); 400 random FENCE /
+  flags), a SEGMENT of records, ERR_INFO / ERR_DATA, IRQ_STATUS and `irq`, ZDEAD then a NOP or a Z24 COPY (0x05); 400 random FENCE /
   MARK / NOP / JUMP over a 4 KB ring (RPTR, FENCE_DONE, the fence word), FENCE w/ and w/o IRQ_EN, RW1C,
   IRQ_MASK, RING_BASE ignored while RUN; SOFT_RESET in a segment (RPTR / WPTR / PERF / IRQ_STATUS 0, the tile
   states pending, a segment after it); 60 PRELOAD / TLUT_LOAD of every type, count and range (outside RAM, past
@@ -1650,7 +1684,7 @@ Who drives what between the units, in crl_core (6.16). Every port below is named
 
 | Sink port(s) | Driven by | Rule |
 |---|---|---|
-| isp_raster `pf_*` | cp | 6.12; `pf_flush` before every drain; never with `pf_eot` |
+| isp_raster `pf_*` | cp | 6.12; `pf_flush` when only the open batch is left; never with `pf_eot` |
 | isp_raster `pr_*`, tsp_att `pr_*` | cp's setup store ports A, B | 4.1, `PR_LAT` 2 |
 | isp_hsr `rb_*` | isp_raster `rb_*` | port to port |
 | tsp_att `sp_*` | isp_hsr `sp_*` | port to port |
@@ -1677,7 +1711,8 @@ Who drives what between the units, in crl_core (6.16). Every port below is named
 | tex_l1 `inv_*` | cp, or the copy while a COPY runs | a mux on the copy's busy; `inv_rdy` to the owner |
 | tex_l1 `guest_top`, `guest_fwd`, `tmem_base` | cp's registers | static while RUN |
 | mem masters 0-4 | board VI (`vi_*`), tile engine, tex_l1 `m_*`, cp, copy | 4.11, 6.13 |
-| every unit's `rst` | `rst \|\| srst` | the cp's soft reset (6.12): `srst` 16 clocks, only after the gate saw mem's `idle` (`sgate` to mem's `gate` holds tex_l1's and the copy's new bursts back till then); mem, the cp's registers and the board use `rst` only |
+| every unit's `rst` | a register of `rst \|\| srst` of its own (mem's: of `rst`) | the cp's soft reset (6.12): `srst` 16 clocks, only after the gate saw mem's `idle` (`sgate` to mem's `gate` holds tex_l1's and the copy's new bursts back till then); mem, the cp's registers and the board use `rst` only. The registers (`preserve`, `dont_merge`, `dont_retime`: one net for all, retimed into the units, was a fit's critical path, SETUP.md 8.4) make a unit's reset a clock late: it comes out a clock after the cp, which offers nothing in that clock (an assertion in `crl_core`) |
+| cp `pe_v`, `pe_p`, `batch_only` | the PE's `in_v && in_rdy`, not an eot, and its `in_prim`, a clock late; isp_hsr's `idle_b` (idle but for an open batch) and the other units' `idle` | what is done, and when a flush is due (6.12) |
 | `front_idle`, `pipe_idle` | the units' `idle` (4.16) | the glue adds an `idle` output to isp_raster, isp_hsr, tsp_att, tex_addr, tex_filt, tev and pe (tex_l1 has one): a few flops each, in the units' own files, by the core agent |
 
 What the wave 1 units assume and the cp now guarantees: a state slot is loaded only with none of its words in any
@@ -1691,7 +1726,7 @@ the z port (6.12's tile sequence); `pf_flush` only when the cp needs isp_hsr to 
 All units in one clock: what the board instantiates and what `core_sim` (7.5) runs.
 
 - **File:** `fpga/rtl/core/crl_core.sv` (the core agent's, after wave 2), the wiring of 6.15 and nothing else (no
-  logic but the `zb` inverter, the idle ANDs, the inv mux and the reset OR).
+  logic but the `zb` inverter, the idle ANDs, the inv mux and the units' reset registers).
 - **Ports:** `clk`, `rst`; the register port and `irq` (4.15); the F2SDRAM master (`av_*`, 6.13); the VI master
   as a client port (`vi_rd`, `vi_a`, `vi_n`, `vi_wait`, `vi_rv`, `vi_d`: master 0); `guest_top`, `guest_fwd` (to
   the board's VI); `dbg_ev_v`, `dbg_ev_op` 8, `dbg_ev_end` (the cp: a command started / retired, for the bench;
@@ -1807,6 +1842,9 @@ crl_core (6.16) against the golden vectors (GOLDEN.md), the ARM's side in C (COM
   this host (a frame in under 2 minutes), measured on `gold_unit` and recorded in section 13; nothing in the bench
   may cost more per clock than the DDR3 model's tick (checks read the model's memory directly, the register port
   is polled, not watched).
+- **TEV counts:** the clocks it issues, is held, has no quad (and who has it: tex_addr, tsp_att, the isp, a copy, a
+  drain, the cp), no texels, or waits for the order; its quads by stages and covered pixels. `core_sim4` is the bench
+  at the TEV's `LANES` 4 (ctest `core_unit4`).
 - **ctests** (labels as 7.1): `core_lint` (fails on any warning: glue_lint's rule for the whole core),
   `core_board_lint` (crl_board with `CORE_STUB` 0 and the real core); `core_unit` (the `gx_golden` vectors, `unit`), `core_unit_slow`
   (`--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5`), `core_unit_fwd` (`--fwd 1`), `core_xr`, `core_sr_wr`
@@ -2018,6 +2056,7 @@ make and on local retail vectors, 0 mismatches; a few pipeline stages move the c
 | + the clock switch and the stats band (BOARD.md 9.4) , the TLUT copies' write registers dont_merge | 32,981 (79%) | 43,992 | 372 | 20 | 97.5 MHz (f2sdram -> the TLUT's write address) |
 | + cp's TLUT address / data w/o the memory's ready | 32,895 (78%) | 43,843 | 372 | 20 | **101.0 MHz** , closes |
 | + the band's buffer flip , the terminator's quiet registered , the TLUT write registered once before the copies | 33,053 (79%) | 44,092 | 372 | 20 | **101.2 MHz** , closes (`results/de10.txt`) |
+| + crl_tev at `LANES` 4 (6.7) | 34,987 (83%) | 45,472 | 376 | 20 | 98.2 MHz , misses by 0.181 ns (`results/de10_tev4.txt`) |
 
 The 95.9 MHz fit failed 100 MHz by 0.43 ns at one corner (0.09 at the slowest): the TLUT's registered write address,
 which Quartus keeps as one register for the 4 copies (`g_c[3].w_a` feeding copy 0's block; the copies need
@@ -2030,6 +2069,34 @@ fast 0 C; worst paths cp_reg's `ctrl` and copy_fetch's `u_lr` read address; BOAR
 fitter's: the next small board change missed by 0.058 ns (seed 1: cp's `tm_tl` into the copies' write data) and
 0.261 ns (seed 2: the F2SDRAM ready into their enable); a shared register stage ahead of the copies' (TLUT writes
 two clocks late, the cp's barrier as before) closes again: setup 0.117 ns (slow 0 C), hold 0.093 ns (slow 0 C).
+
+The `LANES` 4 fit (one seed) is 1,934 ALMs over the row before it, all of it crl_tev (5,105 against 3,156), and 4
+M10K. The TEV has 0.504 ns left; the miss is one path outside it, tex_l1's round credits to its `t_rdy`
+(`crl_tex_l1_tag`'s `t2_nh`, `crt`, `w_last`) through tex_addr's enable and `rq_take` into its count of tags in flight
+(`tg_n`: bits 3, 1 and 4 fail, by 0.181, 0.115 and 0.007 ns at slow 100 C). tex_filt's TLUT misses by 0.017 and
+copy_fq's count by 0.046 (slow 0 C). Changed since, not fitted yet: `tg_n` counts from registers, a clock late (6.4;
+the next path from tex_l1 into tex_addr had 0.960 ns left in this fit); tex_filt takes `guest_fwd` with the word at
+S0 (it went from the cp's register through the decode to the TLUT's address); the copy's load record has the strip's
+x - 2, one adder less before the read FIFO's pop. The last two change no clock.
+At 140 MHz it is 3.04 ns short at the slowest corner (2.74 before).
+
+The full core (crl_su with 16 vertex slots, `LANES` 4), three seeds each round:
+
+| RTL | ALM | M10K | DSP | Setup, seeds 1 / 2 / 3 (ns) | Hold | fmax |
+|---|---|---|---|---|---|---|
+| each unit's reset its own, merged with the `LANES` 4 changes (a7a4aca) | 36,679 / 36,720 / 36,691 | 380 | 33 | -0.359 / -0.140 / -0.569 | -0.060 / 0.114 / -0.051 | 96.5 / 98.6 / 94.6 MHz |
+| + the paths below (6e33f2e) | 36,709 / 36,683 / 36,702 (88%) | 380 | 33 | **0.394 / 0.117 / 0.300** | 0.078 / 0.086 / 0.077 | **104.1 / 101.2 / 103.1 MHz**, all close (`results/de10_full_tev4.txt`) |
+| the same at `LANES` 2, the default (ca7d211) | 34,778 / 34,704 / 34,752 (83%) | 376 | 33 | 0.095 / **0.481 / 0.654** | -0.005 / 0.068 / 0.071 | 101.0 / 105.1 / **107.0 MHz**, seeds 2 and 3 close |
+| + the slots freed at the last quad (185bb1e) | 34,734 / 34,714 / 34,724 (83%) | 376 | 33 | 0.575 / -0.030 / 0.283 | -0.073 / 0.056 / -0.018 | 106.3 / 99.7 / 102.9 MHz, none closes |
+| + the setup lookahead, 256 prims read ahead (c115dec) | 34,819 / 34,797 / 34,736 (83%) | 383 | 33 | **0.338** / 0.608 / **0.537** | 0.082 / -0.081 / 0.113 | 103.5 / 106.5 / **105.7 MHz**, seeds 1 and 3 close (`results/de10_full.txt`) |
+
+The paths: the PE's tile buffer read into the factor select (a stage of its own now, 6.8), isp_raster's record RAM into
+the end compares, copy_xfb's limits, the TEV's written bits into the operand select; for hold, 0.1 ns more
+uncertainty on the core clock in the fitter only (`clipper.sdc`: the sign-off is as before). At 140 MHz it is 2.46 to 2.74
+ns short (2.20 to 2.76 at `LANES` 2, whose seed 1 misses hold on one path, a setup store word into isp_raster's DSP). Nearest after: cp_mm's credits to cp_list's `lr_ok` (0.117), isp_raster's divide (0.300), tex_addr's level (0.363).
+
+What fails hold from one seed to another at `LANES` 2 is one kind of path: a register placed right by the MLAB whose write address it is (crl_su_pl's `u_sd`,
+the cp's small `crl_fifo`s), 0.02 to 0.08 ns short at the slow corners. The fitter's margin (0.1, then 0.15 ns) does not cure it: a build tries more than one seed.
 
 ## 10. What comes from polly2-rtl
 
@@ -2078,15 +2145,10 @@ CACHES.md 10 counts sample clocks per covered quad row (2 px/clk) and one clock 
 at 99%. These r0 choices cost clocks that it does not count. None changes a bit; each is a parameter or a later
 measurement, and all of them want the profiler (`gx_prf`) run on Rayman 3 before wave 2 is integrated:
 
-- **TEV stages.** The plan's TEV does one stage a clock for 4 pixels (`LANES` 4). As built (6.7) the default is
-  `LANES` 2, one stage a clock for 2 pixels: a quad of n stages takes 2n clocks (`tev_rate`), flat quads too, so
-  the flat path is 2 px/clk, not CACHES.md's 4, and a textured quad of more than one stage falls below 2 px/clk.
-  CACHES.md 10's row without the flat path (2 px/clk, a sampler each) is 104-110% of the frame on the mean, 124%
-  worst, before counting the stages; with `LANES` 2 r0 does not fit Rayman 3 at 100 MHz. `LANES` 4 costs about
-  2,200 more estimated ALMs (5,301 against 3,071), which the 85% total does not have: **an owner decision** (6.7
-  lists the options). The C model's timing assumes 4 stages a clock (`--tev-par 4`, MODEL.md 4); `--tev-par 1`
-  is one stage a quad a clock (`LANES` 4), and `LANES` 2 is half of that. The profiler should count stages per
-  quad (flat and textured) first.
+- **TEV stages.** The TEV does one stage a clock for 4 pixels at `LANES` 4 and for 2 at the default `LANES` 2 (an owner decision), so a
+  flat quad of n stages takes 2n clocks. Measured, it is 0.1% to 9.8% of the clocks
+  of a frame (6.7), since the TEV is not what limits one. The C model's timing assumes 4 stages a clock
+  (`--tev-par 4`, MODEL.md 4); `--tev-par 1` is `LANES` 4.
 - **TEV texel FIFO.** A quad holds its texel words from its entry to its retire, so the 32 word FIFO (`TLG` 5)
   bounds textured quads of many stages: with no texture latency at all, 16 textured stages take 44 clocks a quad
   instead of 32 at `LANES` 2 (43 for 16 at `LANES` 4, 12 for 8). Words in flight in tex_addr, tex_l1 and
@@ -2209,7 +2271,7 @@ shown: nextpnr-mistral cannot place wave 1 alone.
 
 **Open (owner decisions first):**
 
-1. TEV `LANES` 2 against 4: the 4 px/clk flat path and a stage a clock for a quad cost about 2,200 ALMs the
+1. (decided: `LANES` 2, 6.7; 4 is built and tested.) TEV `LANES` 2 against 4: the 4 px/clk flat path and a stage a clock for a quad cost about 2,200 ALMs the
    total does not have (6.7, 12). Without it Rayman 3 is over its frame (CACHES.md 10).
 2. The texture unit is 1,943 over: tex_l1's output crossbar (about 1,000: narrow the output to the texel bits,
    an interface change, 6.5), tex_filt's GUEST_FWD swap (221: do it once at tex_l1's fill), tex_addr's second
@@ -2381,7 +2443,7 @@ cube_tex, fbo, 3D_Light1, 240p_menu; "abort" a `$error` / assertion in a unit):
 2. Clock: Quartus closes board + core at 70.4 MHz, not 100 (9.4); every unit but mem misses 10 ns in the core,
    the cp (-4.09 ns), tex_addr (-3.68) and tex_l1 (-3.02) most. Owner decision: retime toward 100 MHz, or bring
    up at about 70 MHz first (the Rayman 3 rates of item 3 scale down with it).
-3. Rate: Rayman 3's level frames at 19-27 fps at 100 MHz; TEV `LANES` 4 is 13's open item 1.
+3. Rate: Rayman 3's level frames at 19-27 fps at 100 MHz; TEV `LANES` 4 (since: 6.7) takes 7-10% off them.
 4. (closed: SOFT_RESET waits for mem's `idle`, review fixes above.)
 5. `t_tv` on every tap passes every vector (extra fills only): no test sees tex_l1's fill count against the
    model's misses in the core.

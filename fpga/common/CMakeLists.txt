@@ -4,7 +4,8 @@
 add_library(gold_read STATIC gold_read.cpp gold_read.h)
 target_include_directories(gold_read PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 add_executable(gold_replay gold_replay.cpp)
-target_link_libraries(gold_replay gold_read ngc_core)
+#(fpga_model : the setup unit , for vectors w/ compact prims)
+target_link_libraries(gold_replay fpga_model gold_read ngc_core)
 #gold_cmp : two vectors' command streams (CMD , DDR) the same (the clipper backend's tape vs the recorder)
 add_executable(gold_cmp gold_cmp.cpp)
 target_link_libraries(gold_cmp gold_read)
@@ -20,6 +21,7 @@ set(gv_progs
 	"3D_Light1|grrlib/3D_Light1/3D_Light1.dol|31|20:2|vi: field 29 crc 0x3DF4B910\n(.*\n)*vi: field 30 crc 0xCC12E561\n"
 	"240p_menu|240p/240pSuite-1.10b.dol|141|60:2|vi: field 139 crc 0xBEDA1B93\n(.*\n)*vi: field 140 crc 0xBEDA1B93\n"
 )
+#_compact : the same w/ compact prims (--gx-prims compact , COMMANDS.md 5.4) , set up by the model's unit
 foreach(e ${gv_progs})
 	string(REPLACE "|" ";" e "${e}")
 	list(GET e 0 t)
@@ -27,14 +29,23 @@ foreach(e ${gv_progs})
 	list(GET e 2 nf)
 	list(GET e 3 fr)
 	list(GET e 4 crc)
+	foreach(cp "" "_compact")
 	if(EXISTS ${NGC_HB}/${dol})
+		set(t0 ${t})
+		set(t ${t}${cp})
+		set(prims records)
+		if(cp)
+			set(prims compact)
+		endif()
 		set(out ${CMAKE_CURRENT_BINARY_DIR}/gold_${t}.ngv)
-		add_test(NAME gold_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames $3 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" && $2 \"$7\" \"$4\" -q" sh
-			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${fr} ${NGC_HB}/${dol} $<TARGET_FILE:gold_replay>)
+		add_test(NAME gold_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frame-crc --frames $3 --gx-prims $8 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" && $2 \"$7\" \"$4\" -q" sh
+			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${fr} ${NGC_HB}/${dol} $<TARGET_FILE:gold_replay> ${prims})
 		set_tests_properties(gold_${t} PROPERTIES LABELS "full;fpga" TIMEOUT 600
 			PASS_REGULAR_EXPRESSION "${crc}(.*\n)*gold_replay: .* : 0 mismatches"
 			FAIL_REGULAR_EXPRESSION "not implemented;gold_replay: [^\n]* : [1-9][0-9]* mismatches")
+		set(t ${t0})
 	endif()
+	endforeach()
 endforeach()
 
 #the unit test's vectors (tests/gx_golden_test.cpp : tmem loads , conflicts , ci / preloaded maps , blending , copy
@@ -45,8 +56,14 @@ set_tests_properties(gold_unit PROPERTIES LABELS "unit;fpga" TIMEOUT 300
 	PASS_REGULAR_EXPRESSION "== gx_golden : ok(.*\n)*gold_replay: .* : 0 mismatches"
 	FAIL_REGULAR_EXPRESSION "FAIL;gold_replay: [^\n]* : [1-9][0-9]* mismatches")
 
+add_test(NAME gold_unit_compact COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden && $2 \"$4\" \"$3\"" sh
+	$<TARGET_FILE:ngc_unit> "${gv_emu}" ${CMAKE_CURRENT_BINARY_DIR}/gold_unit_compact.ngv $<TARGET_FILE:gold_replay>)
+set_tests_properties(gold_unit_compact PROPERTIES LABELS "unit;fpga" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "== gx_golden : ok(.*\n)*gold_replay: .* : 0 mismatches"
+	FAIL_REGULAR_EXPRESSION "FAIL;gold_replay: [^\n]* : [1-9][0-9]* mismatches")
+
 #the recorder's vectors byte for byte what they were before the encoder left it (gx/clipper/crl_enc , docs/de10/DE10.md 2) :
-#the unit test's vector , its sha256 as of 44eadf8 + bit 23 of the konst words + the draw w/o a texcoord : the same on x86-64 and armhf (gx_golden_test.cpp draws its random
+#the unit test's vector , its sha256 as of 44eadf8 + bit 23 of the konst words (the only difference) + the draws w/o a texcoord (2026-12) : the same on x86-64 and armhf (gx_golden_test.cpp draws its random
 #vertices in a fixed order : V()'s arguments were evaluated right to left on x86-64 , left to right on arm) . only on gcc
 #x86-64 and armhf , where it was checked (not i686 , -m32 : x87) ; elsewhere gold_unit and the gx_clipper tests cover
 #the encoder
@@ -55,7 +72,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND (CMAKE_SYSTEM_PROCESSOR MATCHES "^ar
 	add_test(NAME gold_unit_sha COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden > /dev/null && $4 -E sha256sum \"$3\"" sh
 		$<TARGET_FILE:ngc_unit> "${gv_emu}" ${CMAKE_CURRENT_BINARY_DIR}/gold_unit_sha.ngv ${CMAKE_COMMAND})
 	set_tests_properties(gold_unit_sha PROPERTIES LABELS "unit;fpga" TIMEOUT 300
-		PASS_REGULAR_EXPRESSION "^8ed63c5b00a2eb1b004dc2d567aa30f7905a27aa7cc78d068624d58eebaf1990 ")
+		PASS_REGULAR_EXPRESSION "^e814e77bc4560e0781916fe22f2f5aa86dfb8f01104c4ced137203b96020b42e ")
 endif()
 
 #the clipper backend (gx/clipper/ , --gx-backend clipper) w/o a core : its tape (--clipper-io tape:) has the recorder's
@@ -66,11 +83,17 @@ foreach(e ${gv_progs})
 	list(GET e 0 t)
 	list(GET e 1 dol)
 	list(GET e 2 nf)
+	foreach(cp records compact)
 	if(EXISTS ${NGC_HB}/${dol})
-		set(out ${CMAKE_CURRENT_BINARY_DIR}/tape_${t})
-		add_test(NAME gx_clipper_tape_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-golden \"$4.gold.ngv\" --gx-golden-frames 0:0 \"$5\" > /dev/null && $2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-backend clipper --clipper-io \"tape:$4.tape.ngv\" \"$5\" > /dev/null && $2 \"$6\" \"$4.gold.ngv\" \"$4.tape.ngv\"; r=$?; rm -f \"$4.gold.ngv\" \"$4.tape.ngv\"; exit $r" sh
-			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${NGC_HB}/${dol} $<TARGET_FILE:gold_cmp>)
-		set_tests_properties(gx_clipper_tape_${t} PROPERTIES LABELS "full;fpga" TIMEOUT 600
+		set(n tape_${t})
+		if(cp STREQUAL compact)
+			set(n tape_${t}_compact)
+		endif()
+		set(out ${CMAKE_CURRENT_BINARY_DIR}/${n})
+		add_test(NAME gx_clipper_${n} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-prims $7 --gx-golden \"$4.gold.ngv\" --gx-golden-frames 0:0 \"$5\" > /dev/null && $2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $3 --gx-prims $7 --gx-backend clipper --clipper-io \"tape:$4.tape.ngv\" \"$5\" > /dev/null && $2 \"$6\" \"$4.gold.ngv\" \"$4.tape.ngv\"; r=$?; rm -f \"$4.gold.ngv\" \"$4.tape.ngv\"; exit $r" sh
+			$<TARGET_FILE:nullGC_headless> "${gv_emu}" ${nf} ${out} ${NGC_HB}/${dol} $<TARGET_FILE:gold_cmp> ${cp})
+		set_tests_properties(gx_clipper_${n} PROPERTIES LABELS "full;fpga" TIMEOUT 600
 			PASS_REGULAR_EXPRESSION "gold_cmp: [1-9][0-9]* CMD , [0-9]+ DDR records , the same" FAIL_REGULAR_EXPRESSION "differs;ends")
 	endif()
+	endforeach()
 endforeach()

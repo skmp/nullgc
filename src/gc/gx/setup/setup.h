@@ -40,7 +40,7 @@
 //there v = k + 24 i Sx + 24 j Sy + (o << 14) , all mod 2^64 (mod 2^32 for colors) , >> 15 at the end . (o << 14) is
 //(+-6 (Sx & ~(2^c - 1)) +-6 ..) & ~0x3FFF
 //widths (the fewest that give these bits , proven , docs/fpga/COMMANDS.md 6.8 ; w/ the sign) : su 14 , deltas 15 (lines 16) ,
-//A 29 , m 26 , w 25 (lines 26) , nx 49 for z , 33 colors , 50 texcoords . planes at covered pixels : z 46 , colors 30 ,
+//A 29 , m 26 , w 25 (lines 26) , nx 50 for z , 34 colors , 51 texcoords . planes at covered pixels : z 46 , colors 30 ,
 //texcoords 47 (the weights' cut can put a sliver's plane 2^29 z units off) ; texcoords of uncovered pixels (lod) 60 . stored
 //in 64 and 32 here . what the hw does past its own widths isn't known
 //

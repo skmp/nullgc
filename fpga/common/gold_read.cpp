@@ -98,8 +98,9 @@ uint32_t gold_ddr_r32(const gold_ddr* d, uint32_t phys)
 
 bool gold_seg_parse(const uint32_t* cmd, uint32_t n, gold_seg* s)
 {
-	if (n != 9 || cmd[0] != GV_CMD_HDR(GV_OP_SEGMENT, 0, 8))
+	if (n != 9 || (cmd[0] & ~(GV_SEG_COMPACT << 16)) != GV_CMD_HDR(GV_OP_SEGMENT, 0, 8))
 		return false;
+	s->compact = (cmd[0] >> 16) & GV_SEG_COMPACT;
 	s->prim_base = cmd[1];
 	s->prim_size = cmd[2];
 	s->state_base = cmd[3];
@@ -140,8 +141,50 @@ bool gold_tile_refs(const gold_ddr* d, const gold_tile* t, std::vector<uint32_t>
 	return t->n > 0;
 }
 
+void (*gold_su)(const suc_draw* d, const suc_prim* p, const u32* const v[3], gx_prim* o);
+
+static bool compact_prim(const gold_ddr* d, const gold_seg* s, uint32_t ref, gx_prim* p)
+{
+	static bool warned;
+	if (!gold_su)
+	{
+		if (!warned)
+			printf("gold_read: compact prims , no setup unit linked (gold_su)\n");
+		warned = true;
+		return false;
+	}
+	if ((ref & 3) || (uint64_t)ref * 4 + 16 > s->prim_size)
+		return false;
+	uint32_t w[4], h[2], vw[3][SUC_VMAX];
+	for (uint32_t i = 0; i < 4; i++)
+		w[i] = gold_ddr_r32(d, s->prim_base + (ref + i) * 4);
+	suc_prim c;
+	suc_draw g;
+	suc_unpack(w, &c);
+	if ((uint64_t)c.st * 32 + 32 > s->state_size)
+		return false;
+	for (uint32_t i = 0; i < 2; i++)
+		h[i] = gold_ddr_r32(d, s->state_base + c.st * 32 + 24 + i * 4);
+	if (!suc_hdr_get(h, &g))
+		return false;
+	const u32* v[3];
+	uint32_t n = suc_vwords(&g);
+	for (uint32_t k = 0; k < 3; k++)
+	{
+		if ((uint64_t)c.v[k] * 8 + n * 4 > s->prim_size)
+			return false;
+		for (uint32_t i = 0; i < n; i++)
+			vw[k][i] = gold_ddr_r32(d, s->prim_base + c.v[k] * 8 + i * 4);
+		v[k] = vw[k];
+	}
+	gold_su(&g, &c, v, p);
+	return true;
+}
+
 bool gold_prim(const gold_ddr* d, const gold_seg* s, uint32_t ref, gx_prim* p)
 {
+	if (s->compact)
+		return compact_prim(d, s, ref, p);
 	if ((uint64_t)ref * 4 + 21 * 4 > s->prim_size)
 		return false;
 	uint32_t a = s->prim_base + ref * 4;

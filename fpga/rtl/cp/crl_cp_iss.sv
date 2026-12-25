@@ -1,12 +1,17 @@
 // crl_cp_iss: the prim refs to isp_raster (docs/fpga/RTL.md 6.1, 6.12). In ref order, a ref leaves once its record is
 // in both setup stores, its state slot is loaded and its tile is loaded (the sequencer's count); after a tile's last
-// ref its eot (pf_eot, no prim), after the table's last tile the drain tile D's eot. Drains (a setup slot or a state
-// slot needed): once every earlier ref is out, a pf_flush (isp_hsr closes its batch), then dr_ok when the pipe is seen
-// idle. Setup slots: every issued slot is free once front_idle is seen with no word in the output register (2 clocks
-// after the last word taken, so that the idle reflects it).
+// ref its eot (pf_eot, no prim), after the table's last tile the drain tile D's eot.
+// What is done, in ref order (the spans and the quads leave the isp prim by prim, a setup slot is a ref's place in the
+// ring): tsp_att reads the setup of slot p: every slot before it is free (fr_p); the PE takes a quad of slot p: every ref
+// before it is done w/ its state (dn). Refs w/o a pixel are passed over by the next one; what is left when the front / the
+// pipe is seen idle w/ no word in the output register (2 clocks after the last word taken, so that the idle reflects it) is
+// done too. 64 or more refs w/o a pixel in a row leave dn a round short, never ahead: near holds the issue before crl_cp_st's
+// compares could wrap, until the pipe is idle. A wait (for a slot, setup or state, or for near) needs a pf_flush only when nothing
+// but the isp's open batch is left (batch_only): closing it earlier costs hidden pixels.
 module crl_cp_iss #(
   parameter int SETUP_SLOTS = 64,
-  parameter int TYW         = 5
+  parameter int TYW         = 5,
+  localparam int LS         = $clog2(SETUP_SLOTS)
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -26,10 +31,16 @@ module crl_cp_iss #(
   output logic        pf_flush,
   input  logic        front_idle,
   input  logic        pipe_idle,
+  input  logic        batch_only,
   input  logic        sd_req,
+  input  logic        sr_go,     // no ref waits for its state slot
   output logic [6:0]  fr_p,
+  input  logic        sb_re,     // tsp_att reads the setup of slot sb_p
+  input  logic [5:0]  sb_p,
+  input  logic        pe_v,      // the PE takes a quad of slot pe_p
+  input  logic [5:0]  pe_p,
+  output logic [7:0]  dn,        // refs done w/ their state
   input  logic        dr_req,
-  output logic        dr_ok,
   output logic        idle,
   output logic        p_ref,     // PERF 3
   output logic        p_sdrain,  // PERF 28
@@ -38,36 +49,47 @@ module crl_cp_iss #(
   logic        h_v;
   logic [29:0] h;
   logic [7:0]  ic;
-  logic [6:0]  ip;
-  logic        eot_p, d_p, fl_s, sd_d;
+  logic [7:0]  ip;
+  logic        eot_p, d_p, fl_s;
   logic [9:0]  et;
   logic [1:0]  gc;
   logic        fr, go_r, go_f;
+  logic        near;       // the refs not done : few enough for dn's compares (crl_cp_st's lst)
+  logic        sb_r, pe_r, bo_r;
+  logic [5:0]  sb_q, pe_q;
+  // the steps mod SETUP_SLOTS , wires of their own : sv2v drops the inner of two nested casts (the subtraction gets the outer's width)
+  logic [LS-1:0] fr_s, dn_s;
+  assign fr_s = sb_q[LS-1:0] - fr_p[LS-1:0];
+  assign dn_s = pe_q[LS-1:0] - dn[LS-1:0];
   assign fr   = !pf_v || pf_rdy;
-  assign go_r = go && h_v && !eot_p && !d_p && ic != wr_cnt && !loading[h[23:22]] && ld_cnt > {1'b0, h[11:3]} && fr;
-  assign go_f = go && (sd_req || dr_req) && !fl_s && !h_v && !eot_p && !d_p && fr;
+  assign go_r = go && h_v && !eot_p && !d_p && ic != wr_cnt && !loading[h[23:22]] && ld_cnt > {1'b0, h[11:3]} && fr && near;
+  assign go_f = go && (h_v ? !near : (sd_req && sr_go || dr_req)) && !fl_s && !eot_p && !d_p && !pf_v && gc == 0 && bo_r;
   crl_fifo #(.W(30), .LG(4)) u_q (.clk, .rst, .push(iq_v), .d(iq_d), .full(iq_full), .pop(go_r), .v(h_v), .q(h));
-  assign dr_ok = dr_req && fl_s && !h_v && !pf_v && gc == 0;
 
   always_ff @(posedge clk) begin
+    near <= 8'(ip - dn) < 8'd92;
+    sb_q <= sb_p;
+    pe_q <= pe_p;
+    sb_r <= !rst && sb_re;
+    pe_r <= !rst && pe_v;
+    bo_r <= batch_only;
     if (rst) begin
       pf_v     <= 1'b0;
       ic       <= '0;
       ip       <= '0;
       fr_p     <= '0;
+      dn       <= '0;
       eot_p    <= 1'b0;
       d_p      <= 1'b0;
       fl_s     <= 1'b0;
-      sd_d     <= 1'b0;
       gc       <= '0;
       p_ref    <= 1'b0;
       p_sdrain <= 1'b0;
       p_dclk   <= 1'b0;
     end else begin
       p_ref    <= 1'b0;
-      p_sdrain <= sd_req && !sd_d;
-      p_dclk   <= sd_req;
-      sd_d     <= sd_req;
+      p_sdrain <= go_f && !h_v && !dr_req;
+      p_dclk   <= sd_req && sr_go && !h_v;
       if (pf_v && pf_rdy) begin
         pf_v <= 1'b0;
         gc   <= 2'd2;
@@ -80,7 +102,7 @@ module crl_cp_iss #(
         pf_eot   <= 1'b0;
         pf_flush <= 1'b0;
         ic       <= ic + 8'd1;
-        ip       <= ip + 7'd1;
+        ip       <= ip + 8'd1;
         p_ref    <= 1'b1;
         eot_p    <= h[2];
         d_p      <= h[2] && h[1];
@@ -103,9 +125,12 @@ module crl_cp_iss #(
         pf_flush <= 1'b1;
         fl_s     <= 1'b1;
       end
-      if (!sd_req && !dr_req) fl_s <= 1'b0;
+      if (!sd_req && !dr_req && near || go_r) fl_s <= 1'b0;
       // every issued slot is free when the front is idle w/ nothing in the output register
-      if (front_idle && !pf_v && gc == 0) fr_p <= ip;
+      if (sb_r) fr_p <= fr_p + 7'(fr_s);
+      if (front_idle && !pf_v && gc == 0 && !sb_re && !sb_r) fr_p <= ip[6:0];
+      if (pe_r) dn <= dn + 8'(dn_s);
+      if (pipe_idle && !pf_v && gc == 0 && !pe_v && !pe_r) dn <= ip;
     end
   end
   assign idle = !h_v && !pf_v && !eot_p && !d_p;

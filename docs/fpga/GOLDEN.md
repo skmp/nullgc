@@ -18,6 +18,10 @@ They are produced at test time and never committed (a capture of 2 frames is 14-
 
 - `--gx-golden file` turns recording on (sw backend only). Without it nothing changes: the renderer pays one
   predictable branch per backend call and the texture cache one per decoded image.
+- `--gx-prims records|compact` (default records): the prims of the segments, for a core of VERSION 1 or 2 (COMMANDS.md 5.4,
+  5.4.1). Each SEGMENT command says which it has (`GV_SEG_COMPACT`), so the file version is the same and the readers take both;
+  `gold_prim` sets a compact prim up with the model's unit (`fpga/model/mdl_suc.cpp`). Files with records are byte for byte what they
+  were.
 - `--gx-golden-frames skip:count` counts XFB copies: recording starts right after copy number `skip` and stops
   right after `count` more copies (`count` 0: until the emulator exits). Default `0:0`: from the start to the end.
 - Use `--gx-inline`. With the threaded GX consumer the CPU can write guest RAM while the GX thread reads it, so

@@ -5,10 +5,12 @@
 //box filter / gamma / y scale / filter saturation , a partial clear in rgba6 , the fog's range clamp , a
 //saturating blend) , then reads the vectors back (fpga/common/gold_read) and checks the arm side choices : what got hoisted ,
 //what closed a segment , the flags . the ctest gold_unit replays the same file w/ gold_replay (bit exactness)
+//$NGC_GOLD_COMPACT : the vectors w/ compact prims (COMMANDS.md 5.4)
 //output : $NGC_GOLD_OUT , or gx_golden_unit_<pid>.ngv removed after the read back
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gc.h"
+#include "gc/gc_config.h"
 #include "gc/gx/gx.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/sw/sw_int.h"
@@ -262,6 +264,19 @@ static void more()
 	bp(BP_TEV_COLOR, 12 | 8 << 4 | 10 << 8 | 15 << 12 | 1 << 19);
 	rect(300, 270, 420, 330, 0.1f * 0xFFFFFF);
 	st_default();
+	//only an indirect stage makes requests , no texcoord , between two draws w/ one
+	{
+		u32 g = S.bp[BP_GENMODE], o = S.bp[BP_TEV_ORDER], r = S.bp[BP_IND_REF];
+		rect(430, 300, 530, 340, 0.05f * 0xFFFFFF);
+		bp(BP_GENMODE, (g & ~(15u | 7u << 16)) | 1 << 16);
+		bp(BP_TEV_ORDER, o & ~(1u << 6 | 1u << 18));
+		bp(BP_IND_REF, 0);
+		rect(440, 310, 540, 350, 0.04f * 0xFFFFFF);
+		bp(BP_GENMODE, g);
+		bp(BP_TEV_ORDER, o);
+		bp(BP_IND_REF, r);
+		rect(450, 320, 550, 360, 0.03f * 0xFFFFFF);
+	}
 }
 
 static int t_golden()
@@ -280,7 +295,10 @@ static int t_golden()
 	fill(CI, 256);
 	fill(PAL, 512);
 	fill(PRE, 256);
+	bool cp0 = gc_cfg.gx_compact;
+	gc_cfg.gx_compact = getenv("NGC_GOLD_COMPACT") != 0;
 	sw_gold_open(out, 0, 0);
+	gc_cfg.gx_compact = cp0;
 	CHECK(sw_gold);
 	st_default();
 	//clear (z far) w/ an xfb copy
