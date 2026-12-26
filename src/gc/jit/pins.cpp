@@ -960,26 +960,26 @@ static void contents(pn_st& P, nfn& f)
 				same |= x == vx;
 			if (same)
 				continue;
-			//(a tied operand that ends at v is in the register from its own def on)
+			//(a tied operand that ends at v is in the register from its own def on , and so on up the chain : rlwimi after
+			//rlwimi . it is moved there first : no other operand of these may be in it)
 			s32 dp = P.pos[v];
-			const hop_info& h = hopi(f.n[v].op);
-			opnd to = h.r[r].k == HK_TIED ? f.n[v].a[h.r[r].reg] : (opnd)0;
-			if (okind(to) == K_VAL && !(f.n[val_id(to)].fl & (val_res(to) ? NF_PIN1 : NF_PIN0)) && P.last[vx_of(to)] <= dp)
-				dp = P.pos[val_id(to)];
-			bool ok = !(f.n[v].fl & (r ? NF_PIN1 : NF_PIN0)) && est[p] <= dp && lsite[p] <= dp && hd_cls(d, res_ty(f.n[v], r)) == hr_cls(R);
+			bool ok = !(f.n[v].fl & (r ? NF_PIN1 : NF_PIN0)) && hd_cls(d, res_ty(f.n[v], r)) == hr_cls(R);
+			for (u32 q = vx; hopi(f.n[q >> 1].op).r[q & 1].k == HK_TIED;)
+			{
+				const irn& m = f.n[q >> 1];
+				u32 t = hopi(m.op).r[q & 1].reg;
+				for (u32 a = 0; a < 3; a++)
+					if (a != t && okind(m.a[a]) == K_VAL && (f.n[val_id(m.a[a])].fl & (val_res(m.a[a]) ? NF_PIN1 : NF_PIN0)) && f.hreg[val_id(m.a[a])][val_res(m.a[a])] == R)
+						ok = false;
+				opnd to = m.a[t];
+				if (okind(to) != K_VAL || (f.n[val_id(to)].fl & (val_res(to) ? NF_PIN1 : NF_PIN0)) || P.last[vx_of(to)] > dp)
+					break;
+				q = vx_of(to);
+				dp = P.pos[q >> 1];
+			}
+			ok = ok && est[p] <= dp && lsite[p] <= dp;
 			for (u32 x = eh[p]; x != PN_NO && ok; x = P.nxv[x])
 				ok = P.last[x] <= dp && P.pos[x >> 1] <= dp;
-			if (ok)
-			{
-				//a tied operand is moved into the result's register first : no other operand may be there
-				if (h.r[r].k == HK_TIED)
-					for (u32 a = 0; a < 3; a++)
-					{
-						opnd o = f.n[v].a[a];
-						if (a != h.r[r].reg && okind(o) == K_VAL && (f.n[val_id(o)].fl & (val_res(o) ? NF_PIN1 : NF_PIN0)) && f.hreg[val_id(o)][val_res(o)] == R)
-							ok = false;
-					}
-			}
 			if (ok)
 			{
 				set_pin(f, v, r, R);
