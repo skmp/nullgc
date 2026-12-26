@@ -53,6 +53,8 @@ bool fz_exec(const u32* w, u32 n, bool jit);
 
 //the rng (xorshift , fz_cfg.seed) , for tweak hooks
 u32 fz_rnd();
+//its state set (not 0) , the one it had : what ran before doesn't matter , and what runs after goes on as if nothing had
+u32 fz_seed(u32 s);
 //a random word for gop , 0 if none could be made
 u32 fz_word(u32 gop);
 //random cpu state + window (mode tag updated)

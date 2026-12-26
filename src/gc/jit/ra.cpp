@@ -384,6 +384,34 @@ static void ev_units(rstate& S, u32 b, u64 m, u32 id, u64* lk)
 	}
 }
 
+//is a pin's register R (pins.h) read or written from def's result on up to node id ? a tied operand of the pin's next value
+//that ends at id can't be in it then : P_pins saw it go on , what follows is loaded from its slot since
+static bool pin_used(const rstate& S, u32 def, u32 id, u32 R)
+{
+	const nfn& f = *S.f;
+	for (u32 x = S.prv[id]; x != RA_NO; x = S.prv[x])
+	{
+		const irn& n = f.n[x];
+		//(def's own tied operand is moved there before it reads the others)
+		const hcon& r0 = hopi(n.op).r[0];
+		for (u32 k = 0; k < 3; k++)
+			if ((x != def || (r0.k == HK_TIED && r0.reg != k)) && okind(n.a[k]) == K_VAL && (f.n[val_id(n.a[k])].fl & (val_res(n.a[k]) ? NF_PIN1 : NF_PIN0)) && f.hreg[val_id(n.a[k])][val_res(n.a[k])] == R)
+				return true;
+		if (x == def)
+			break;
+		//(a caller saved one is gone after a call . no tied row has a class of those pins today)
+		if ((hopi(n.op).hf & HF_CALL) && (hr_units(*S.d, R) & ~S.d->bank[hr_bank(*S.d, R)].callee))
+			return true;
+		if ((n.op == OP_h_pinrd || n.op == OP_h_pinwr) && f.aux[x] == R)
+			return true;
+		if (f.smap[x] != NIR_NOSMAP)
+			for (u32 j = 0; j < f.pool[f.smap[x]] && sm_kind(f.pool[f.smap[x] + 1 + j]) != SMK_CMP; j++)
+				if ((sm_loc(f.pool[f.smap[x] + 1 + j]) & 0xFF) == R)
+					return true;
+	}
+	return false;
+}
+
 //the register hint of a value first seen (its last use) at node id
 static u32 v_hint(rstate& S, u32 id, u32 vx)
 {
@@ -641,6 +669,8 @@ static void ra_node(rstate& S, u32 id)
 					if (j != i && okind(n.a[j]) == K_VAL && vx_of(n.a[j]) == vx)
 						via = false;
 			}
+			if (R == HR_NONE && cat == 1 && !(hr_units(d, want[i]) & d.bank[wb].alloc) && pin_used(S, vx >> 1, id, want[i]))
+				via = true;
 			if (via || (R != HR_NONE && want[i] != HR_NONE && R != want[i]))
 			{
 				u16 cp = r_node(S, OP_h_copy, v_ty(f, vx), a & ~(OV_KILL | OV_WEAK), 0, vx_op(vx), f.gidx[id]);

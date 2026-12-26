@@ -18,6 +18,12 @@
 u64 fz_jit_runs, fz_jit_skips;
 
 static u32 rs = 1;
+u32 fz_seed(u32 s)
+{
+	u32 was = rs;
+	rs = s;
+	return was;
+}
 u32 fz_rnd()
 {
 	u32 x = rs;
