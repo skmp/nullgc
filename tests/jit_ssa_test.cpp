@@ -135,9 +135,9 @@ struct cfield
 static const cfield cfields[] = {
 	CF(fpr, 64), CF(gpr, 32), CF(cr, 8), CF(xer, 1), CF(pc, 1), CF(npc, 1), CF(msr, 1), CF(fpscr, 1), CF(cnt, 1), CF(exc_pending, 1), CF(resv_addr, 1), CF(resv_valid, 1), CF(spr_lr, 1), CF(spr_ctr, 1), CF(spr_srr0, 1), CF(spr_srr1, 1), CF(spr_gqr, 8), CF(spr_hid2, 1), CF(spr_wpar, 1), CF(scyc, 1), CF(snext, 1), CF(mtag, 1), CF(sr, 16), CF(tb_ofs, 1), CF(dec_tick, 1), CF(dec_base, 1), CF(gp_fill, 1), CF(gp_bursts, 1), CF(gp_buf, 1), CF(spr, 1024)
 };
+//--fp fast : how far off a lane may be
+static u64 fp_tol = 2ull << 29;
 //noflags : cr , xer , fpscr not compared (an event exit w/o strict flags , d15 : dead flags may be stale there)
-//any nan is as good as another (rg_tied)
-static bool any_nan;
 static u32 diff(const snap& a, const snap& b, bool print, bool noflags = false)
 {
 	u32 n = 0;
@@ -157,9 +157,7 @@ static u32 diff(const snap& a, const snap& b, bool print, bool noflags = false)
 				u64 x, y;
 				memcpy(&x, a.ctx + o, 8);
 				memcpy(&y, b.ctx + o, 8);
-				if (any_nan && x << 1 > 0xFFE0000000000000ull && y << 1 > 0xFFE0000000000000ull)
-					continue;
-				if ((x > y ? x - y : y - x) <= 2ull << 29)
+				if ((x > y ? x - y : y - x) <= fp_tol)
 					continue;
 				//(fctiwz : the high word is undefined , a32_fsctiw's is all ones)
 				u32 xh = (u32)(x >> 32), yh = (u32)(y >> 32);
@@ -1548,13 +1546,28 @@ static bool rg_one(const u32* w, u32 n, bool fast, bool print)
 	put(s0);
 	return ok;
 }
-//a value that goes through tied operands (rlwimi , fmadds) into a pinned register whose old content is read on the way
+#define FMA(o, d, a, b) FA(o, 29, d, a, b, 14)
+#define FMULC(o, d, a) FA(o, 25, d, a, 0, 15)
+//(gen_op's fp ones make anything)
+static u32 gen_int()
+{
+	u32 w;
+	do
+		w = gen_op();
+	while (gisa::desc(gisa::decode(w)).flags & (gisa::F_FPU | gisa::F_PS));
+	return w;
+}
+//a value that goes through tied operands (rlwimi , fmadds) into a pinned register whose old content is read on the way .
+//fp : a region's f32 ops and tier 1's f64 ones don't round the same , so nothing here cancels or overflows : lanes are
+//positive , ops a * c + b or a * c w/ c one of two constants (f14 , f15) , a few percent more each time
 static u32 rg_tied(u32 iters, bool fast)
 {
 	static u32 w[256];
 	const bool was = jit_fp_fast;
 	jit_fp_fast = fast;
-	any_nan = true;//(the sign of one isn't the same as f32 and as f64)
+	//(see below : a wrong register is off by far more)
+	const u64 tol = fp_tol;
+	fp_tol = 1ull << 38;
 	u32 bad = 0;
 	for (u32 it = 0; it < iters; it++)
 	{
@@ -1564,7 +1577,9 @@ static u32 rg_tied(u32 iters, bool fast)
 		C()->snext = C()->scyc + (fz_rnd() % 4 ? 100000 : 1 + fz_rnd() % 60);
 		C()->spr_ctr = 1 + fz_rnd() % 4;
 		for (u32 i = 0; i < 16; i++)
-			set_fpr(i, (f64)((s32)fz_rnd() >> 12) / 16);
+			set_fpr(i, 1 + (f64)(fz_rnd() & 0x7FFFFF) * 3 / 0x800000);
+		set_fpr(14, 1.0 / 24);
+		set_fpr(15, 1 + 1.0 / 64);
 		//(few registers : all of them pins , many : ra is out of registers)
 		const u32 ng = fz_rnd() % 2 ? 5 : 14, nf = fz_rnd() % 2 ? 4 : 13, nc = fz_rnd() % 4, cx = fz_rnd() % 12;
 #define G() (3 + fz_rnd() % ng)
@@ -1580,9 +1595,9 @@ static u32 rg_tied(u32 iters, bool fast)
 			//what may be between them
 #define MID() \
 	for (u32 q = fz_rnd() % 3; q--;) \
-		w[n++] = fp ? FA(o, 21, F_(), SRC(), F_(), 0) : fz_rnd() % 12 < nc ? gen_op() : cx ? ADD(G(), SRC(), G()) : RLWIMI(G(), SRC(), 0, 8, 15)
+		w[n++] = fp ? FMA(o, F_(), SRC(), F_()) : fz_rnd() % 12 < nc ? fast ? gen_int() : gen_op() : cx ? ADD(G(), SRC(), G()) : RLWIMI(G(), SRC(), 0, 8, 15)
 			if (fp)
-				w[n++] = fz_rnd() % 2 ? FA(o, 25, t, F_(), 0, F_()) : FA(o, 21, t, SRC(), F_(), 0);
+				w[n++] = fz_rnd() % 2 ? FMULC(o, t, SRC()) : FMA(o, t, SRC(), F_());
 			else
 				w[n++] = fz_rnd() % 2 ? RLWINM(t, SRC(), fz_rnd() % 32, fz_rnd() % 16, 16 + fz_rnd() % 16) : ADD(t, SRC(), G());
 			for (u32 q = 1 + fz_rnd() % 4; q--;)
@@ -1590,7 +1605,8 @@ static u32 rg_tied(u32 iters, bool fast)
 				MID();
 				const u32 mb = fz_rnd() % 32;
 				if (fp)
-					w[n++] = fz_rnd() % 6 ? FA(o, 28 + fz_rnd() % 2, t, SRC(), t, F_()) : FA(o == 4 ? 4 : 63, 23, t, SRC(), t, F_());
+					w[n++] = fz_rnd() % 6 ? FMA(o, t, SRC(), t) : fz_rnd() % 2 ? FA(o == 4 ? 4 : 63, 23, t, F_(), t, SRC())
+					                                                           : FA(o == 4 ? 4 : 63, 23, t, F_(), SRC(), t);
 				else
 					w[n++] = RLWIMI(t, fz_rnd() % 8 ? SRC() : t, fz_rnd() % 2 ? 0 : fz_rnd() % 32, mb, mb + fz_rnd() % (32 - mb));
 			}
@@ -1600,14 +1616,14 @@ static u32 rg_tied(u32 iters, bool fast)
 			//the value is looked at again , or not
 			MID();
 			if (fz_rnd() % 2)
-				w[n++] = fp ? FA(59, 21, F_(), t, F_(), 0) : ADD(G(), t, G());
+				w[n++] = fp ? FMA(59, F_(), t, F_()) : ADD(G(), t, G());
 			if (fz_rnd() % 4)
-				w[n++] = fp ? FA(59, 25, t, F_(), 0, F_()) : ADDI(t, 0, k);
+				w[n++] = fp ? FMULC(59, t, F_()) : ADDI(t, 0, k);
 			if (fz_rnd() % 5 == 0)
 			{
 				w[n] = bc_w(12, fz_rnd() % 32, 8, 0);
 				n++;
-				w[n++] = fp ? FA(59, 21, p, p, F_(), 0) : ADDI(p, p, 1);
+				w[n++] = fp ? FMA(59, p, p, F_()) : ADDI(p, p, 1);
 			}
 			if (fz_rnd() % 5 == 0)
 			{
@@ -1636,7 +1652,7 @@ static u32 rg_tied(u32 iters, bool fast)
 			printf("\n");
 		}
 	}
-	any_nan = false;
+	fp_tol = tol;
 	jit_fp_fast = was;
 	return bad;
 }
@@ -1712,9 +1728,12 @@ static int t_jit_region()
 		fails += rg_guard(2 * it);
 	}
 #endif
+	const char* se = getenv("NGC_FUZZ_SEED");
+	const u32 rng = fz_seed(se && atoi(se) ? (u32)atoi(se) * 2654435761u : 1);
 	rg_tied_hand();
 	fails += rg_tied(it, false);
 	fails += rg_tied(it, true);
+	fz_seed(rng);
 	jit_alias_guard = true;
 	gdead_strict = true;
 	u32 bad = rg_fuzz(it, false);

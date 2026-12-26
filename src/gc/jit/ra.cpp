@@ -399,6 +399,9 @@ static bool pin_used(const rstate& S, u32 def, u32 id, u32 R)
 				return true;
 		if (x == def)
 			break;
+		//(a caller saved one is gone after a call . no tied row has a class of those pins today)
+		if ((hopi(n.op).hf & HF_CALL) && (hr_units(*S.d, R) & ~S.d->bank[hr_bank(*S.d, R)].callee))
+			return true;
 		if ((n.op == OP_h_pinrd || n.op == OP_h_pinwr) && f.aux[x] == R)
 			return true;
 		if (f.smap[x] != NIR_NOSMAP)

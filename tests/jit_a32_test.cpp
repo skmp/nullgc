@@ -8,6 +8,7 @@
 #include "gc/jit/a32.h"
 #include "gc/jit/jit.h"
 #include "gc/jit/ra.h"
+#include "gc/jit/pins.h"
 #include "gc/jit/rt.h"
 #if defined(__unix__) || defined(__APPLE__)
 #include <unistd.h>
@@ -1259,6 +1260,64 @@ static void t_ra()
 	CHECK(F.hreg[m][0] != HR_NONE && F.hreg[m][1] != HR_NONE && F.hreg[m][0] != F.hreg[m][1]);
 }
 
+//a loop w/ r3 and r4 pinned and two registers left . t is a tied operand of r3's next value v and looked at again after ra
+//ran out : it ends at v , but can't be in r3's register from its def on , each time for another reason (ra.cpp pin_used)
+static void t_pin_used()
+{
+	static const char* const why[] = { "t's own def reads r3", "r3 is written (a move)", "a state map has r3" };
+	const opnd r3 = mk_slot(S_GPR + 3), r4 = mk_slot(S_GPR + 4);
+	jit_profile pr = {};
+	pr.pins = true;
+	for (u32 k = 0; k < 3; k++)
+	{
+		static hdesc hd;
+		hd = kA32;
+		hd.bank[0].alloc = 1 << A_R0 | 1 << A_R1;
+		hb_begin(3);
+		F.hd = &hd;
+		H(OP_h_br, T_NONE, mk_blk(1));
+		nb_at(F, 1);
+		u16 y = H(OP_h_ldctx, T_I32, r4), t;
+		if (k == 0)
+		{
+			u16 old = H(OP_h_ldctx, T_I32, r3), c = H(OP_a32_add, T_I32, V(y), mk_imm(3));
+			t = H(OP_a32_bfi, T_I32, V(c), V(old), 0, 8 | 8 << 8);
+		}
+		else
+		{
+			if (k == 2)
+				H(OP_h_stctx, T_I32, r3, V(H(OP_a32_add, T_I32, V(y), mk_imm(5))));
+			t = H(OP_a32_add, T_I32, V(y), mk_imm(9));
+			if (k == 1)
+				H(OP_h_stctx, T_I32, r3, V(y));
+			else
+				H(OP_h_gblk, T_NONE, 0, 0, 0, 0x80003144);
+		}
+		u16 v = H(OP_a32_bfi, T_I32, V(t), V(y), 0, 16 | 8 << 8);
+		H(OP_h_stctx, T_I32, r3, V(v));
+		u16 a = H(OP_a32_add, T_I32, V(y), mk_imm(1)), b = H(OP_a32_add, T_I32, V(y), mk_imm(2));
+		u16 e = H(OP_a32_add, T_I32, V(H(OP_a32_eor, T_I32, V(a), V(b))), V(t));
+		H(OP_h_stctx, T_I32, r4, V(e));
+		H(OP_a32_cmp, T_I32, V(e), mk_imm(0));
+		H(OP_a32_bcc, T_NONE, mk_imm(0), mk_blk(1), mk_blk(2));
+		nb_at(F, 2);
+		H(OP_h_exit, T_NONE, mk_imm(0));
+		CHECK(hb_end());
+		P_pins.run(F, pr);
+		CHECK(!F.fail && F.npin == 2);
+		P_ra.run(F, pr);
+		CHECK(!F.fail);
+		cfg_build(F);
+		bool ok = nir_validate(F, err, sizeof(err)) && ra_validate(F, *F.hd, err, sizeof(err));
+		if (!ok)
+			printf("  pin_used : %s : %s\n", why[k], err);
+		CHECK(ok);
+		//(the shape is still it : v made in r3's register , t copied there)
+		u32 p = pin_of(F, S_GPR + 3), o = val_id(F.n[v].a[0]);
+		CHECK(p != 0xFF && F.hreg[v][0] == F.pin[p].hr && F.n[o].op == OP_h_copy && val_id(F.n[o].a[0]) == t);
+	}
+}
+
 //---- random H regions of the a32 rows ----
 static u32 rs = 0x5EED;
 static u32 rnd(u32 n)
@@ -1475,6 +1534,7 @@ static int t_a32()
 	t_desc();
 	t_rows();
 	t_ra();
+	t_pin_used();
 	t_random();
 	return fails;
 }
