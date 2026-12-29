@@ -582,7 +582,7 @@ changes the load on the memory but not the DSP's clock. An average above 100 clo
 
 ### 9.9 The HDMI mode: 1080p or 480p (HDMI_MODE)
 
-**Status:** simulated and elaborated by Quartus; no fit yet, not on a board yet.
+**Status:** simulated, and synthesized by Quartus; no fit yet, not on a board yet.
 
 HDMI_MODE (0x134, there when CAPS bit 2 is set) picks what goes out over HDMI: bit 0 asked (0 1080p, 1 480p), reads bit 1
 switching, bit 4 the one running. 1080p after every board reset. nullGC's `--hdmi-mode 1080p|480p`, `clipper-dumpload`'s too.
@@ -632,7 +632,9 @@ the VIC it sends by itself) and 0x56 (the AVI InfoFrame's aspect: 4:3 in 480p; i
 goes through as it comes in. The periodic pass writes the mode's.
 
 **Timing.** `clipper.sdc` has both clocks on `clk_hdmi`'s registers, logically exclusive; the crossings' bounds (9.4) are for both. The
-raster has to close at 148.5 MHz only. build.sh writes `paths_to_hdmi_480.txt` next to `paths_to_hdmi.txt`.
+raster has to close at 148.5 MHz only. Quartus' synthesis (25.1, no fit) of the whole chip, before / after: 37,694 / 37,842 ALMs (its
+estimate), 45,721 / 45,758 registers, the same memory bits, DSP blocks and 4 PLLs; the raster's worst 148.5 MHz path before placement is the same
+one (the displayed buffer into a request's registers), -2.197 / -2.088 ns: nothing new is on it. build.sh writes `paths_to_hdmi_480.txt` next to `paths_to_hdmi.txt`.
 
 **On the board, to check:** a TV and a monitor show both modes and say 720 x 480 at 59.94 Hz, 4:3; both ways while a picture is on; the sound after a switch
 (N 6144 with the CTS the ADV7513 measures by itself); LED 7.
