@@ -1455,7 +1455,8 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
   - **The grant is a register:** decided from the clock before's requests (a request waits a clock at least), so
     `m_wait` is `av_wait` and flops (2 levels). The next grant is computed both ways (this clock's grant taken or
     not) and picked by `take`; the master just taken stays in the round robin, last. A read is granted only with
-    room in the route FIFO, and so is the master taken this clock (its next request may be a read). `wr_idle` also
+    room in the route FIFO, and so is the master taken this clock (its next request may be a read). The master and
+    its write beats left (`lm`, `left`) are loaded every clock but inside a write burst, taken or not. `wr_idle` also
     waits for an open write burst. The route FIFO (16 x 8) is in MLAB.
   - **Tile engine:** the store FIFO is `SF` 256 beats of 4 x 24 bits (3 M10K: the 256-deep M10K costs the same as
     32 deep; the top bytes are put back as 0), so a STORE reads a whole plane at the tb rate and its `te_tbf` does
