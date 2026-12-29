@@ -5,6 +5,7 @@
 #include "gc/host/audio_out.h"
 #include "gc/host/audio_stretch.h"
 #include "gc/host/av_clock.h"
+#include "gc/host/video_out.h"
 
 #define AUD_FIFO 2048
 #define AUD_RATE 48000
@@ -14,6 +15,7 @@
 //w/o --audio-stretch and w/ the guest on this queue's own clock (av_clock.h) : what is in it when the sound starts stays in it .
 //so it starts w/ 10 ms , of the sample the empty queue repeats anyway ; at a gap again , not more often than each second
 #define AUD_LEAD 480
+//there what a stall left too much (the repeats) goes above AUD_HIGH : the guest isn't held for it , its time is the picture's
 static_assert(AUD_LOW + AST_FILL <= AUD_HIGH, "the stretched sound fits");
 
 static clipper_io* io;
@@ -41,6 +43,13 @@ static u32 aud_level()
 	return io->rd(CLIPPER_AUDIO_DATA) & 0xFFF;
 }
 
+//the guest is held at real time by this queue's clock , w/o --audio-stretch
+static bool aud_own()
+{
+	u64 o;
+	return !gc_cfg.audio_stretch && avc_good() && vo_due_off(&o);
+}
+
 void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 {
 	if (!io || !rate)
@@ -58,7 +67,8 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 			io->wr(CLIPPER_AUDIO_DATA, last);
 		since = 0;
 	}
-	u32 room = lvl + AUD_SPARE < AUD_FIFO ? AUD_FIFO - AUD_SPARE - lvl : 0;
+	const u32 top = aud_own() ? AUD_HIGH : AUD_FIFO - AUD_SPARE;
+	u32 room = lvl < top ? top - lvl : 0;
 	const u32 o0 = n_out;
 	u32 step = (u32)(((u64)rate << 16) / AUD_RATE);
 	for (u32 i = 0; i < frames; i++)
@@ -91,7 +101,7 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 
 static bool aud_full()
 {
-	return aud_level() > AUD_HIGH;
+	return !aud_own() && aud_level() > AUD_HIGH;
 }
 
 void cb_audio_open(clipper_io* i)
