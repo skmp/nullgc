@@ -6,7 +6,28 @@ set(BOARD_RTL board/crl_board_aud.sv board/crl_board_yuv.sv board/crl_board_lbuf
 file(STRINGS ${CMAKE_SOURCE_DIR}/fpga/sim/dsp/CMakeLists.txt dsp_l)
 string(REGEX MATCHALL "(common/crl_mlab|dsp/crl_dsp[a-z_]*)\\.sv" DSP_RTL "${dsp_l}")
 list(REMOVE_DUPLICATES DSP_RTL)
+#crl_de10's switch of clk_hdmi (its sequencer and the ADV7513's setup) next to crl_board in the board's benches
+function(board_vsw name)
+	foreach(m csw adv)
+		set(g)
+		if(m STREQUAL csw)
+			set(g ${VCSW_ARGS})
+		endif()
+		verilate(${name} SOURCES ${CRL_RTL}/board/crl_de10_${m}.sv TOP_MODULE crl_de10_${m} PREFIX Vcrl_de10_${m}
+			DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${name}_${m}
+			VERILATOR_ARGS ${CRL_VFLAGS} --x-assign fast --x-initial fast ${g})
+	endforeach()
+	get_target_property(srcs ${name} SOURCES)
+	foreach(f ${srcs})
+		if(f MATCHES "Vcrl_de10_")
+			set_source_files_properties(${f} TARGET_DIRECTORY ${name} PROPERTIES COMPILE_OPTIONS -w)
+		endif()
+	endforeach()
+endfunction()
+#(crl_de10's u_vcsw)
+set(VCSW_ARGS -GN_RST=32 -GN_OFF=16 -GN_SEL=16 -GN_ON=40)
 crl_bench(board_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1)
+board_vsw(board_sim)
 add_test(NAME board_lw COMMAND board_sim --lw --iters 20000 --stall 40)
 add_test(NAME board_lw_nostall COMMAND board_sim --lw --iters 5000 --stall 0 --seed 2)
 add_test(NAME board_irq COMMAND board_sim --irq)
@@ -56,9 +77,37 @@ set_tests_properties(board_lw board_lw_nostall board_irq board_vi_640_f0 board_v
 #random initial registers and inputs
 crl_bench(board_xr TOP crl_board LINT board_xr_lint RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h
 	VARGS -GCORE_STUB=1 --x-initial unique)
+board_vsw(board_xr)
 add_test(NAME board_xr COMMAND board_xr --lw --irq --vi 320:240:0:1 --aud 300 --iters 3000 --seed 5 --lat 200:200
 	--wait 30 +verilator+rand+reset+2 +verilator+seed+5)
 set_tests_properties(board_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
+#480p : each form of the picture (1:1 , 448 lines , 240 doubled , 574 and 576 cropped , a width not a multiple of 16) , both
+#byte orders , the fields , the band (over the picture , above one , an odd first line , line double) , at DDR3 latency 200
+#w/ 30 % waits (no underrun) ; the late lines , the frame's latch and restart as in 1080p
+foreach(c "640_f0|640:480:0:0" "640_f1|640:480:1:0" "448|640:448:0:0" "240_dbl|640:240:0:1" "320_dbl|320:240:1:1" "crop|640:574:0:0"
+	"crop_w|338:576:1:0:1024" "crop_dbl|640:288:0:1" "odd|640:487:0:0" "odd2|640:447:0:0" "odd3|638:241:1:0" "w2|2:480:0:0"
+	"up|640:240:0:1|--scan|1" "low|640:240:1:1|--scan|3" "low_224|640:224:0:1|--scan|3" "low_crop|640:288:0:1|--scan|3"
+	"low_1x|640:480:0:0|--scan|3" "band|640:480:0:0|--band" "band_448|640:448:1:0|--band" "band_446|640:446:0:0|--band"
+	"band_422|640:422:0:0|--band" "band_420|640:420:0:0|--band" "band_418|640:418:0:0|--band" "band_dbl|640:240:0:1|--band"
+	"band_dbl_226|320:226:1:1|--band" "band_dbl_227|640:227:0:1|--band" "band_low|640:226:0:1|--band|--scan|3|--frames|2")
+	string(REPLACE "|" ";" c "${c}")
+	list(POP_FRONT c n vi)
+	add_test(NAME board_480p_${n} COMMAND board_sim --480p --vi ${vi} ${c} --lat 200:200 --wait 30 --seed 21)
+	list(APPEND b480 board_480p_${n})
+endforeach()
+add_test(NAME board_480p_urun COMMAND board_sim --480p --vi 640:480:0:0 --lat 4000:4000 --wait 50 --urun)
+add_test(NAME board_480p_hole COMMAND board_sim --480p --vi 640:480:0:0 --lat 200:200 --wait 30 --urun --hole 3000000:12000)
+add_test(NAME board_480p_wchg COMMAND board_sim --480p --wchg --lat 200:200 --wait 30 --seed 4)
+add_test(NAME board_480p_restart COMMAND board_sim --480p --restart --lat 40:80 --wait 0 --seed 6)
+add_test(NAME board_480p_fields COMMAND board_sim --480p --fields --lat 100:200 --wait 30 --seed 13)
+#the output's mode switched while it runs
+add_test(NAME board_switch COMMAND board_sim --switch 40 --lat 200:200 --wait 30 --seed 1)
+add_test(NAME board_switch_s2 COMMAND board_sim --switch 40 --lat 40:300 --wait 10 --seed 2)
+add_test(NAME board_switch_xr COMMAND board_xr --switch 12 --lat 100:200 --wait 30 --seed 3
+	+verilator+rand+reset+2 +verilator+seed+9)
+set_tests_properties(${b480} board_480p_urun board_480p_hole board_480p_wchg board_480p_restart board_480p_fields board_switch
+	board_switch_s2 board_switch_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 #crl_de10 (quartus only) against the stub atoms
 add_test(NAME de10_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} -GCORE_STUB=1 --top-module crl_de10
 	board/stub/crl_de10_stub.sv board/crl_board_rsync.sv board/crl_de10_term.sv board/crl_de10_adv.sv
@@ -102,6 +151,7 @@ add_test(NAME de10_term64 COMMAND term64_sim --iters 300000 --stall 30 --seed 3)
 set_tests_properties(de10_term64 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
 #crl_board w/ the audio dsp's registers : each access crosses once , in order , bursts too
 crl_bench(board_dsp_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1 -GDSP_KHZ=90000)
+board_vsw(board_dsp_sim)
 target_compile_definitions(board_dsp_sim PRIVATE BOARD_DSP=1)
 add_test(NAME board_dsp_lw COMMAND board_dsp_sim --lw --iters 20000 --stall 30)
 add_test(NAME board_dsp_lw_nostall COMMAND board_dsp_sim --lw --iters 20000 --stall 0 --seed 5)
@@ -117,6 +167,13 @@ crl_bench(csw_sim TOP crl_de10_csw RTL board/crl_de10_csw.sv SRCS csw_tb.cpp)
 add_test(NAME de10_csw COMMAND csw_sim --iters 300)
 add_test(NAME de10_csw_s2 COMMAND csw_sim --iters 300 --seed 2)
 set_tests_properties(de10_csw de10_csw_s2 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "csw_sim: .* : 0 failures")
+#clk_hdmi's : its two clocks and crl_de10's waits for it
+crl_bench(vcsw_sim TOP crl_de10_csw RTL board/crl_de10_csw.sv SRCS csw_tb.cpp VARGS ${VCSW_ARGS})
+target_compile_definitions(vcsw_sim PRIVATE CSW_HDMI=1)
+add_test(NAME de10_vcsw COMMAND vcsw_sim --iters 60)
+add_test(NAME de10_vcsw_s2 COMMAND vcsw_sim --iters 60 --seed 2)
+set_tests_properties(de10_vcsw de10_vcsw_s2 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
 	PASS_REGULAR_EXPRESSION "csw_sim: .* : 0 failures")
 crl_bench(adv_sim TOP crl_de10_adv RTL board/crl_de10_adv.sv SRCS adv_tb.cpp)
 add_test(NAME de10_adv COMMAND adv_sim)
