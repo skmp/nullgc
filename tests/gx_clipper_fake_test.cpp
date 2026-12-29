@@ -54,6 +54,9 @@ struct fk_io : clipper_io
 	u32 rev = 0, clk_ask = 0, clk_cur = 0, clk_sw = 0, nclkw = 0;//crl_board's CLK (BOARD_REV 2) : reads switching a while
 	u32 hd_ask = 0, hd_cur = 0, hd_sw = 0, nhdw = 0;//its HDMI_MODE (CAPS bits 2 , 3)
 	u32 hd_tot = 0, nhds = 0;//the totals' bits , mode switches
+	bool hd_on = false;//a signal (CAPS_15K : from the first mode , or VI_CTRL's first bits)
+	u32 n15 = 0, n31 = 0;//writes that left it a 15 kHz one , another
+	u32 vi_low = 0;//VI_XFB w/ bit 2
 	double mhz = 0;
 	u32 wlo = 0, whi = 0, nwatch = 0;//ddr3 writes into [wlo , whi)
 	u64 c = 0;
@@ -164,7 +167,7 @@ struct fk_io : clipper_io
 		{
 			if (hd_sw && !--hd_sw)
 				hd_cur = hd_ask;
-			return hd_ask | hd_tot | (hd_sw || hd_cur != hd_ask ? CLIPPER_HDMI_SW : 0) | hd_cur << CLIPPER_HDMI_CUR;
+			return (k15() && !hd_on ? CLIPPER_HDMI_OFF : 0) | hd_ask | hd_tot | (hd_sw || hd_cur != hd_ask ? CLIPPER_HDMI_SW : 0) | hd_cur << CLIPPER_HDMI_CUR;
 		}
 		if (r == CLIPPER_CLK_KHZ0 && rev >= 2)
 			return 75000;
@@ -176,9 +179,23 @@ struct fk_io : clipper_io
 	{
 		mhz = m;
 	}
+	bool k15() const
+	{
+		return rev >= 3 && (caps & CLIPPER_CAPS_15K);
+	}
+	void sig()
+	{
+		if (hd_on)
+			(hd_ask & CLIPPER_HDMI_15K ? n15 : n31)++;
+	}
 	void wr(u32 r, u32 v) override
 	{
 		c += 4;
+		if (k15() && r == CLIPPER_VI_CTRL && v)
+		{
+			hd_on = true;
+			sig();
+		}
 		if (r == CLIPPER_CTRL && (v & CLIPPER_CTRL_SOFT_RESET))
 		{
 			nsoft++;
@@ -194,7 +211,7 @@ struct fk_io : clipper_io
 		else if (r == CLIPPER_APER_DATA && queued())
 			fault("an aperture write w/ commands queued");
 		else if (r == CLIPPER_VI_XFB)
-			vi_xfb = v;
+			(k15() && v & CLIPPER_VI_XFB_LOW ? vi_low : vi_xfb) = v;
 		else if (r == CLIPPER_VI_SIZE)
 			vi_size = v;
 		else if (r == CLIPPER_VI_STRIDE)
@@ -208,14 +225,17 @@ struct fk_io : clipper_io
 			nhdw++;
 			if (rev < 3 || (caps & CLIPPER_CAPS_HDMI) != CLIPPER_CAPS_HDMI)
 				fault("HDMI_MODE written on a board w/o it");
-			u32 a = v & 1 ? v & 5 : 0;
+			u32 a = v & 1 ? v & (k15() ? 13 : 5) : 0;
 			if (a != hd_ask)
 			{
 				hd_sw = 3;
 				nhds++;
 			}
 			hd_ask = a;
-			hd_tot = v & 0x7700;
+			hd_tot = v & (k15() ? 0x7F00 : 0x7700);
+			hd_on = !(v & CLIPPER_HDMI_OFF);
+			if (k15())
+				sig();
 		}
 		else if (r == CLIPPER_CLK && rev >= 2)
 		{
@@ -1468,33 +1488,37 @@ UNIT_TEST(gx_clipper_hdmi, t_hdmi);
 //--hdmi-mode guest : the vi's own registers , run a field at a time : the board's mode and totals follow them (480p at the
 //start , a game that goes to 50 Hz and back , progressive , 240p and 288p by the totals alone) CB_HDMI_N fields after the change ,
 //not a glitch shorter than that , not a vi that is off ; totals off every standard : the standard's nearest in rate , said once
-static int t_hdmi_guest()
+//w 0 guest , 1 guest15 : the 15 kHz modes , 240p and 288p by an even number of half lines , nothing else ever ; 2 guest15 w/ the
+//interlaced games (and 480p) converted
+static int hdmi_follow(u32 w)
 {
 	fails = 0;
 	gc_config c0 = gc_cfg;
-	gc_cfg.hdmi_mode = HDMI_GUEST;
+	gc_cfg.hdmi_mode = w ? HDMI_GUEST15 : HDMI_GUEST;
+	gc_cfg.hdmi_conv = w == 2;
+	gc_cfg.no_weave = w == 2;//(nothing there)
 	fk_io* io = new fk_io;
 	F = io;
 	io->board = true;
 	io->rev = 3;
-	io->caps = CLIPPER_CAPS_FIELDS | CLIPPER_CAPS_HDMI;
+	io->caps = CLIPPER_CAPS_FIELDS | CLIPPER_CAPS_HDMI | (w ? CLIPPER_CAPS_15K : 0);
 	bool ok = open_fake();
 	CHECK(ok);
-	CHECK_EQ(io->hd_cur, 1u);
+	CHECK_EQ(io->hd_cur, w == 1 ? 9u : 1u);
 	struct tim
 	{
 		u16 vtr;
 		u32 htr0, vto, vte;
 		u16 clk, dcr;
-		u32 reg;//HDMI_MODE's bits
+		u32 reg[3];//HDMI_MODE's bits
 	};
-	static const tim ntsc = { 0x0F06, 0x476901AD, 0x00030018, 0x00020019, 0, VI_DCR_ENB, 1 },
-	                 n240 = { 0x0F06, 0x476901AD, 0x00040018, 0x00040018, 0, VI_DCR_ENB | VI_DCR_NIN, 0x1001 },
-	                 prog = { 0x1E0C, 0x476901AD, 0x00060030, 0x00060030, 1, VI_DCR_ENB | VI_DCR_NIN, 1 },
-	                 pal = { 0x11F5, 0x4B6A01B0, 0x00010023, 0x00000024, 0, VI_DCR_ENB | 0x100, 5 },
-	                 p288 = { 0x1205, 0x4B6A01B0, 0x00000021, 0x00000021, 0, VI_DCR_ENB | VI_DCR_NIN | 0x100, 0x7005 },
-	                 odd60 = { 0x0F06, 0x476901A0, 0x00030018, 0x00020019, 0, VI_DCR_ENB, 1 },
-	                 odd50 = { 0x11F5, 0x4B6A01BA, 0x00010023, 0x00000024, 0, VI_DCR_ENB | 0x100, 5 };
+	static const tim ntsc = { 0x0F06, 0x476901AD, 0x00030018, 0x00020019, 0, VI_DCR_ENB, { 1, 9, 1 } },
+	                 n240 = { 0x0F06, 0x476901AD, 0x00040018, 0x00040018, 0, VI_DCR_ENB | VI_DCR_NIN, { 0x1001, 0x1009, 0x1009 } },
+	                 prog = { 0x1E0C, 0x476901AD, 0x00060030, 0x00060030, 1, VI_DCR_ENB | VI_DCR_NIN, { 1, 9, 1 } },
+	                 pal = { 0x11F5, 0x4B6A01B0, 0x00010023, 0x00000024, 0, VI_DCR_ENB | 0x100, { 5, 13, 5 } },
+	                 p288 = { 0x1205, 0x4B6A01B0, 0x00000021, 0x00000021, 0, VI_DCR_ENB | VI_DCR_NIN | 0x100, { 0x7005, 0x700D, 0x700D } },
+	                 odd60 = { 0x0F06, 0x476901A0, 0x00030018, 0x00020019, 0, VI_DCR_ENB, { 1, 9, 1 } },
+	                 odd50 = { 0x11F5, 0x4B6A01BA, 0x00010023, 0x00000024, 0, VI_DCR_ENB | 0x100, { 5, 13, 5 } };
 	if (ok)
 	{
 		gc_reset(0x80003100);
@@ -1520,7 +1544,7 @@ static int t_hdmi_guest()
 		auto now = [&] { return io->hd_ask | io->hd_tot; };
 		set(ntsc);
 		fields(20);
-		CHECK_EQ(now(), 1u);
+		CHECK_EQ(now(), ntsc.reg[w]);
 		CHECK_EQ(io->nhdw, 1u);
 		//what runs , what comes : each way ; a change of the totals alone is no switch
 		const tim* seq[] = { &ntsc, &pal, &ntsc, &n240, &prog, &p288, &pal, &n240, &p288, &n240, &ntsc };
@@ -1531,11 +1555,40 @@ static int t_hdmi_guest()
 			fields(CB_HDMI_N - 1);
 			CHECK_EQ(now(), was);
 			fields(2);
-			CHECK_EQ(now(), seq[i]->reg);
-			CHECK_EQ(io->nhds - sw, (u32)((was & 5) != (seq[i]->reg & 5)));
+			CHECK_EQ(now(), seq[i]->reg[w]);
+			CHECK_EQ(io->nhds - sw, (u32)((was & 13) != (seq[i]->reg[w] & 13)));
 			fields(30);
-			CHECK_EQ(now(), seq[i]->reg);
+			CHECK_EQ(now(), seq[i]->reg[w]);
 		}
+		//a picture , both fields in one frame buffer : 576i whole in 576p , 574 lines (the sdk's) , 480i in 480p ; in 15 kHz a field's lines ,
+		//each field's address , the picture 3 pixels right of the middle in ntsc (the sdk's HTR1) , on it in pal
+		for (u32 k = 0; k < 2; k++)
+		{
+			set(k ? pal : ntsc);
+			WriteMem32(VIR(VI_HTR1), k ? 0x02F85640 : 0x02EA5140);
+			WriteMem32(VIR(VI_TFBL), 0x10000000 | 0x100000 >> 5);
+			WriteMem32(VIR(VI_BFBL), 0x100500 >> 5);
+			WriteMem32(VIR(VI_HSW), 0x28500100);
+			fields(CB_HDMI_N + 4);
+			const u32 h = k ? 287 : 240;
+			CHECK_EQ(io->vi_ctrl, 1u);
+			CHECK_EQ(io->vi_xfb, 0x100000u);
+			if (w == 1)
+			{
+				CHECK_EQ(io->vi_low, 0x100504u);
+				CHECK_EQ(io->vi_size, h << 16 | (k ? 0u : 3u) << 10 | 640);
+				CHECK_EQ(io->vi_stride, 2560u);
+			}
+			else
+			{
+				CHECK_EQ(io->vi_size, (2 * h) << 16 | 640);
+				CHECK_EQ(io->vi_stride, 1280u);
+			}
+			WriteMem32(VIR(VI_TFBL), 0);
+			WriteMem32(VIR(VI_BFBL), 0);
+		}
+		set(ntsc);
+		fields(20);
 		//glitches : up to CB_HDMI_N - 1 fields of another timing , over and over
 		u32 nw = io->nhdw;
 		for (u32 k = 1; k < CB_HDMI_N - 1; k++)
@@ -1556,7 +1609,7 @@ static int t_hdmi_guest()
 		CHECK_EQ(io->nhdw, nw);
 		set(pal);
 		fields(CB_HDMI_N);
-		CHECK_EQ(now(), 5u);
+		CHECK_EQ(now(), pal.reg[w]);
 		CHECK_EQ(io->nhdw, nw + 1);
 		//no standard's totals : by the rate , the standard's own (832 x 525 : 61.8 Hz , 884 x 625 : 48.9)
 		set(odd50);
@@ -1564,20 +1617,31 @@ static int t_hdmi_guest()
 		CHECK_EQ(io->nhdw, nw + 1);
 		set(odd60);
 		fields(20);
-		CHECK_EQ(now(), 1u);
+		CHECK_EQ(now(), odd60.reg[w]);
 		set(odd50);
 		fields(20);
-		CHECK_EQ(now(), 5u);
+		CHECK_EQ(now(), odd50.reg[w]);
 #undef VIR
 		gx_be_clipper.term();
 		CHECK_EQ(io->hd_ask | io->hd_tot, 0u);
 		CHECK_EQ(io->nfault, 0);
+		if (w)
+			CHECK(!io->hd_on && io->n15);
+		if (w == 1)
+			CHECK_EQ(io->n31, 0u);
 		gc_reset(0x80003100);
 	}
 	gc_cfg = c0;
 	gx_clipper_sim_open = 0;
 	F = 0;
 	delete io;
+	return fails;
+}
+
+static int t_hdmi_guest()
+{
+	if (hdmi_follow(0))
+		return fails;
 	//said once a change
 	cb_hdmi h;
 	cb_hdmi_init(&h, CLIPPER_480P);
@@ -1598,6 +1662,99 @@ static int t_hdmi_guest()
 	return fails;
 }
 UNIT_TEST(gx_clipper_hdmi_guest, t_hdmi_guest);
+
+//15 kHz : guest15 ; 480i and 576i as fixed modes : each picture's lines on the two fields , whatever the game's video is ; a signal of another
+//rate never , from the open to the end (no signal there) ; a bitstream w/o CAPS_15K : not started , nothing written ; the driver
+static int t_hdmi_15k()
+{
+	if (hdmi_follow(1) || hdmi_follow(2))
+		return fails;
+	gc_config c0 = gc_cfg;
+	for (u32 k = 0; k < 6; k++)
+	{
+		//480i , 576i , 480i w/ composite sync ; an older bitstream , each of the three modes
+		const bool old = k > 2, pal = k == 1;
+		fk_io* io = new fk_io;
+		F = io;
+		io->board = true;
+		io->rev = 3;
+		io->caps = CLIPPER_CAPS_FIELDS | CLIPPER_CAPS_HDMI | (old ? 0 : CLIPPER_CAPS_15K);
+		gc_cfg.hdmi_mode = old ? HDMI_480I + k - 3 : pal ? HDMI_576I
+		                                                 : HDMI_480I;
+		gc_cfg.hdmi_csync = k == 2;
+		gc_cfg.scan_fields = k == 1;//(nothing there)
+		const bool ok = open_fake();
+		CHECK_EQ(ok, !old);
+		if (ok)
+		{
+			CHECK_EQ(io->hd_ask | io->hd_tot, pal ? 13u : k == 2 ? 0x809u
+			                                                     : 9u);
+			CHECK_EQ(io->hd_cur, pal ? 13u : 9u);
+			const u32 max = pal ? 288 : 240;
+			for (auto& x : hd_t)
+				for (u32 il = 0; il < 2; il++)
+				{
+					vo_field f;
+					memset(&f, 0, sizeof(f));
+					if (il && x.h > 288)
+						continue;
+					vo_post_hook(&f);
+					CHECK_EQ(io->vi_ctrl, 0u);
+					f.xfb = 0x100000;
+					f.stride = il ? 2560 : 1280;
+					f.width = 640;
+					f.height = x.h;
+					f.interlaced = il;
+					f.xfb2 = il ? 0x100500 : 0;
+					f.dx = 40;
+					vo_post_hook(&f);
+					const bool two = !il && x.h > 288;
+					const u32 h = two ? x.h / 2 : x.h, st = two ? 2560 : f.stride, n = h > max ? max : h, sk = (h - n) / 2 * st;
+					CHECK_EQ(io->vi_xfb, 0x100000 + sk);
+					CHECK_EQ(io->vi_low, (0x100000 + sk + (il || two ? 1280 : 0)) | 4);
+					CHECK_EQ(io->vi_size, n << 16 | 31 << 10 | 640);
+					CHECK_EQ(io->vi_stride, st);
+					CHECK_EQ(io->vi_ctrl, 1u);
+				}
+			gx_be_clipper.term();
+			CHECK(!io->hd_on && io->n15 && !io->hd_ask);
+		}
+		else
+			CHECK(!io->nhdw && !io->vi_ctrl);
+		CHECK_EQ(io->n31, 0u);
+		CHECK_EQ(io->nfault, 0);
+		gx_clipper_sim_open = 0;
+		F = 0;
+		delete io;
+		gc_cfg = c0;
+	}
+	fk_io io;
+	clipper_drv d;
+	clipper_drv_init(&d, &io, "fake");
+	io.board = true;
+	io.rev = 3;
+	io.caps = CLIPPER_CAPS_HDMI;
+	CHECK(!clipper_hdmi_can(&d, CLIPPER_480I) && clipper_hdmi_can(&d, CLIPPER_576P) && !clipper_set_hdmi(&d, CLIPPER_576I));
+	clipper_hdmi_off(&d);
+	CHECK_EQ(io.nhdw, 0u);
+	io.caps |= CLIPPER_CAPS_15K;
+	static const struct
+	{
+		u32 m, ht, vt, reg;
+		const char* n;
+	} t[] = { { 3, 858, 525, 9, "480i" }, { 3, 858, 526, 0x1009, "240p" }, { 3, 858, 524, 0x7009, "240p" }, { 3, 860, 527, 0x2209, "480i" }, { 3, 858, 523, 9, "480i" }, { 4, 864, 625, 13, "576i" }, { 4, 864, 624, 0x700D, "288p" }, { 4, 864, 626, 0x100D, "288p" }, { 4, 864, 621, 13, "576i" } };
+	for (auto& x : t)
+	{
+		CHECK(clipper_set_hdmi(&d, x.m));
+		CHECK_EQ(clipper_get_hdmi(&d), (int)x.m);
+		clipper_ask_hdmi(&d, x.m, x.ht, x.vt);
+		CHECK_EQ(io.hd_ask | io.hd_tot, x.reg);
+		CHECK(!strcmp(clipper_hdmi_name(x.m, x.vt), x.n));
+	}
+	CHECK_EQ(io.n31, 0u);
+	return fails;
+}
+UNIT_TEST(gx_clipper_hdmi_15k, t_hdmi_15k);
 
 //the board's sound : the sink's frames in AUDIO_DATA , 48 khz as they are , 32 khz 3 for 2 on the line between them ,
 //the rest dropped when the queue is full , the queue left silent

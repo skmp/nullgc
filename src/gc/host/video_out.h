@@ -20,6 +20,8 @@ struct vo_field
 	u32 rate_mhz;//field rate in millihertz (59940 ntsc , 50000 pal) , pacing
 	u32 xfb2;//interlaced : the other field's xfb as the registers are now , 0 none
 	u32 low;//interlaced : this field's lines lie below the other's (the bottom field's , as VTO / VTE place them)
+	u32 prog;//not interlaced , at 31 kHz (480p)
+	s32 dx;//15 kHz : the picture's middle right of the 720 pixel line's , pixels (HTR1)
 	u32 ht, vt;//the vi's field as a progressive picture at 27 mhz (vi_raster) : pixels a line , lines (0 : not whole) ; ht 0 : the vi is off
 };
 
@@ -42,6 +44,20 @@ struct vo_scan
 //f's scan out , once per field (it keeps state from field to field , vo_reset clears it) . fields : alternating fields
 //(the scan out can) , weave : 480i to 480p : two fields one line apart in one frame buffer are shown as the frame
 void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave, u32 max = VO_SCAN_H);
+
+//as well for a scan out that is interlaced itself , at 15 kHz : what its upper and its lower field show . each kind of field
+//has an address of its own there , so however the output's fields fall against the game's , and however often one is shown again
+//(a slow game) , a field's lines are never on the other's places
+struct vo_scan15
+{
+	u32 up, low;//the first lines
+	u32 stride, width, height;//a field's , height 0 : blank
+	s32 dx;
+};
+//an interlaced game's field goes to its own kind ; the other's address moves w/ it when the two are one line apart in one frame buffer ,
+//else it stays the last one of its kind (the first field of a picture : what there is) . a progressive picture of more than 288 lines :
+//every other line each , else all of them on both . max : a field's lines on the screen , the middle of more
+void vo_scan_15k(vo_scan15* s, const vo_field* f, u32 max);
 
 //emulation thread , once per field (also when the vi is blanked : width/height 0)
 //also does --frame-crc / --dump-frame / --frames and the realtime pacing

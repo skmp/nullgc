@@ -114,7 +114,15 @@ struct cb_io
 	virtual void field(const vo_field*)
 	{
 	}
-	//a frame's lines on the screen
+	//its HDMI out is a 15 kHz one : cb_vi gives it vi15 , not vi
+	virtual bool k15()
+	{
+		return false;
+	}
+	virtual void vi15(const vo_scan15*)
+	{
+	}
+	//a frame's lines on the screen (15 kHz : a field's)
 	virtual u32 vi_lines()
 	{
 		return VO_SCAN_H;
@@ -315,6 +323,7 @@ struct drv_io : cb_io
 	bool oc = false;
 	u32 hdmi = CLIPPER_1080P;//the HDMI out as asked last
 	bool guest = false;//as the game's vi
+	bool only15 = false;//a 15 kHz mode asked : no signal at the end
 	cb_hdmi hg;
 	bool cp = false;//VERSION : compact prims
 	u32 vc = 0, bnd = 0;//VI_CTRL's scan out bits , the band's
@@ -491,24 +500,53 @@ struct drv_io : cb_io
 		vc = 1 | (dbl ? 2 : 0);
 		c()->wr(CLIPPER_VI_CTRL, vc | bnd);
 	}
+	bool k15() override
+	{
+		return clipper_hdmi_15k(hdmi);
+	}
+	//as vi() , a field at a time , each at its own address ; the picture where the game's vi has it , all of it on the screen
+	void vi15(const vo_scan15* s) override
+	{
+		if (!s->height)
+		{
+			vc = 0;
+			c()->wr(CLIPPER_VI_CTRL, bnd);
+			return;
+		}
+		const u32 fr = (s->up & 31) >> 1;
+		u32 w = s->width + fr;
+		w = w > 640 ? 640 : (w + 1) & ~1u;
+		s32 dx = s->dx - (s32)(fr / 2), m = (s32)(720 - w) / 2;
+		m = m > 31 ? 31 : m;
+		dx = dx > m ? m : dx < -m ? -m
+		                          : dx;
+		c()->wr(CLIPPER_VI_XFB, s->up & ~31u);
+		c()->wr(CLIPPER_VI_XFB, (s->low & ~31u) | CLIPPER_VI_XFB_LOW);
+		c()->wr(CLIPPER_VI_SIZE, w | ((u32)dx & 63) << CLIPPER_VI_DX | s->height << 16);
+		c()->wr(CLIPPER_VI_STRIDE, s->stride);
+		vc = 1;
+		c()->wr(CLIPPER_VI_CTRL, vc | bnd);
+	}
 	void field(const vo_field* f) override
 	{
-		if (!guest || !cb_hdmi_field(&hg, f->ht, f->vt, f->rate_mhz))
+		if (!guest || !cb_hdmi_field(&hg, f->ht, f->vt, f->rate_mhz, f->interlaced ? CB_HDMI_I : f->prog ? CB_HDMI_P31
+		                                                                                                 : CB_HDMI_P))
 			return;
 		if (hg.odd)
 			printf("gx: clipper : HDMI out : the game's video is %u x %u at 27 MHz (%.2f Hz) , not near a standard : %s's own\n",
-			       f->ht, f->vt, f->rate_mhz * 1e-3, clipper_hdmi_name(hg.mode));
+			       f->ht, f->vt, f->rate_mhz * 1e-3, clipper_hdmi_name(hg.mode, hg.vt));
 		if (!hg.change)
 			return;
 		//not waited for : what the vi gets from here on is the new mode's , and it shows black till that runs
 		hdmi = hg.mode;
 		clipper_ask_hdmi(&d, hg.mode, hg.ht, hg.vt);
-		printf("gx: clipper : HDMI out %s , %u x %u (%.2f Hz) , as the game\n", clipper_hdmi_name(hg.mode), hg.ht, hg.vt,
+		printf("gx: clipper : HDMI out %s , %u x %u (%.2f Hz) , as the game\n", clipper_hdmi_name(hg.mode, hg.vt), hg.ht, hg.vt,
 		       27e6 / (hg.ht * hg.vt));
 	}
 	u32 vi_lines() override
 	{
-		return hdmi == CLIPPER_576P ? VO_MAX_H : VO_SCAN_H;
+		return k15() ? hdmi == CLIPPER_576I ? 288 : 240 : hdmi == CLIPPER_576P ? VO_MAX_H
+		                                                                       : VO_SCAN_H;
 	}
 	bool vi_lit() override
 	{
@@ -552,11 +590,13 @@ struct drv_io : cb_io
 				c()->wr(CLIPPER_VI_CTRL, 0);
 			c()->wr(CLIPPER_CTRL, clipper_ctrl(&d));
 		}
-		//what comes next finds 1080p
-		if (hdmi != CLIPPER_1080P)
+		//what comes next finds 1080p ; after a 15 kHz run no signal till it has set a mode , whatever that is
+		if (only15)
+			clipper_hdmi_off(&d);
+		else if (hdmi != CLIPPER_1080P)
 			clipper_ask_hdmi(&d, CLIPPER_1080P, 0, 0);
 		hdmi = CLIPPER_1080P;
-		guest = false;
+		guest = only15 = false;
 	}
 	//guest ram's part of the window : GUEST_FWD 0 reversed below gtop , 1 forward from it (gmem's layout either way)
 	u8* gram(u8* lo, u32 n, char* why, u32 nwhy) override
@@ -602,6 +642,17 @@ static cb_io* drv_open(clipper_io* io)
 		return 0;
 	}
 	r->cp = ver == GV_VERSION_COMPACT;
+	//a 15 kHz display : nothing else may reach it . a bitstream that can't (it sends 1080p since it was loaded) : not w/ this one
+	const bool k15 = gc_cfg.hdmi_mode >= HDMI_480I;
+	if (k15 && io->board && !clipper_hdmi_can(&r->d, CLIPPER_480I))
+	{
+		printf("gx: clipper : --hdmi-mode %s : THIS BITSTREAM HAS NO 15 kHz MODES (CAPS bit 5) , it sends 1080p (67 kHz) : not started .\n"
+		       "gx: clipper : switch a 15 kHz only display off now , load the bitstream that came w/ this nullGC\n",
+		       gc_cfg.hdmi_mode == HDMI_480I ? "480i" : gc_cfg.hdmi_mode == HDMI_576I ? "576i"
+		                                                                              : "guest15");
+		delete r;
+		return 0;
+	}
 	//the core clock (--clipper-clock , CLK : a switch resets crl_core , before the start) , its MHz from CLK_KHZ unless
 	//--clipper-mhz
 	int cur = clipper_get_clock(&r->d);
@@ -646,13 +697,20 @@ static cb_io* drv_open(clipper_io* io)
 			printf("gx: clipper : --hdmi-mode : 1080p only in this bitstream (CAPS bits 2 , 3) , the HDMI out stays at 1080p\n");
 		return r;
 	}
-	r->guest = want == HDMI_GUEST;
-	r->hdmi = r->guest ? CLIPPER_480P : want;
+	r->guest = want == HDMI_GUEST || want == HDMI_GUEST15;
+	r->only15 = k15;
+	r->d.csync = gc_cfg.hdmi_csync;
+	const bool conv = want == HDMI_GUEST15 && gc_cfg.hdmi_conv;
+	r->hdmi = want == HDMI_GUEST || conv ? CLIPPER_480P : want == HDMI_576I ? CLIPPER_576I
+	                                                      : k15             ? CLIPPER_480I
+	                                                                        : want;
 	if (!clipper_set_hdmi(&r->d, r->hdmi))
 		printf("gx: clipper : the HDMI mode switch never finished (HDMI_MODE %08X)\n", io->rd(CLIPPER_HDMI_MODE));
-	cb_hdmi_init(&r->hg, r->hdmi);
+	cb_hdmi_init(&r->hg, r->hdmi, want == HDMI_GUEST15, conv);
 	if (r->hdmi != CLIPPER_1080P)
-		printf("gx: clipper : HDMI out %s%s\n", clipper_hdmi_name(r->hdmi), r->guest ? " , then as the game's video" : "");
+		printf("gx: clipper : HDMI out %s%s%s\n", clipper_hdmi_name(r->hdmi), r->k15() ? gc_cfg.hdmi_csync ? " (15 kHz , composite sync)" : " (15 kHz)" : conv ? " (31 kHz : 15 kHz for 240p and 288p)"
+		                                                                                                                                                       : "",
+		       r->guest ? " , then as the game's video" : "");
 	return r;
 }
 
@@ -1035,14 +1093,33 @@ static void cb_vi(const vo_field* f)
 	}
 	vo_scan s;
 	io->field(f);
-	vo_scan_out(&s, f, vi_fields, !gc_cfg.no_weave, io->vi_lines());
+	if (io->k15())
+	{
+		//--scanlines and --deinterlace say nothing : the display does both itself
+		vo_scan15 k;
+		vo_scan_15k(&k, f, io->vi_lines());
+		if (k.height)
+		{
+			const u32 n = (k.height - 1) * k.stride + k.width * 2;
+			gmem_cm_flush();
+			sync_range(k.up, k.up + n);
+			if (k.low != k.up)
+				sync_range(k.low, k.low + n);
+		}
+		io->vi15(&k);
+		s.height = 0;
+	}
+	else
+		//(guest15 w/ the interlaced games converted : the frame whenever there is one)
+		vo_scan_out(&s, f, vi_fields && gc_cfg.hdmi_mode < HDMI_480I, !gc_cfg.no_weave || gc_cfg.hdmi_mode >= HDMI_480I, io->vi_lines());
 	if (s.height)
 	{
 		//a cpu drawn xfb : uploaded , or flushed by the guest (window)
 		gmem_cm_flush();
 		sync_range(s.xfb, s.xfb + (s.height - 1) * s.stride + s.width * 2);
 	}
-	io->vi(&s);
+	if (!io->k15())
+		io->vi(&s);
 	if (gc_cfg.stats_band)
 		stats_field(f);
 	if (lk)
@@ -1187,7 +1264,7 @@ static bool cb_init()
 	bb_warn = false;
 	vo_post_hook = cb_vi;
 	vi_fields = gc_cfg.scan_fields && io->board() && io->vi_lit();
-	if (gc_cfg.scan_fields && io->board() && !vi_fields)
+	if (gc_cfg.scan_fields && io->board() && !vi_fields && gc_cfg.hdmi_mode < HDMI_480I)
 		printf("gx: clipper : --scanlines fields : not in this bitstream , off (--deinterlace %s)\n", gc_cfg.no_weave ? "off" : "auto");
 #ifdef NGC_CLIPPER_DRV
 	if (io->board())

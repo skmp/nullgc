@@ -316,6 +316,68 @@ static bool is_field(const vo_field& f, u32 lit = VO_LIT_ALL, bool fields = fals
 	return !s.frame && s.xfb == f.xfb && s.stride == f.stride && s.height == f.height && s.width == f.width && s.lit == lit;
 }
 
+//15 kHz : what the upper and the lower field show
+static void t_scan15()
+{
+	const u32 A = 0x300000, B = 0x400000, L = 1280;
+	vo_scan15 s;
+	auto is = [&](vo_field f, u32 up, u32 low, u32 st, u32 h, u32 max = 240) {
+		f.low = f.interlaced ? f.field : 0;
+		vo_scan_15k(&s, &f, max);
+		return s.up == up && s.low == low && s.stride == st && s.height == h && s.width == f.width;
+	};
+	vo_reset();
+	//both fields in one frame buffer , flipped each frame : a frame's two together
+	for (u32 i = 0; i < 12; i++)
+	{
+		const u32 x = i & 2 ? B : A, n = i & 1;
+		CHECK(is(vf(n, x + n * L, x + (n ^ 1) * L), x, x + L, 2 * L, 240));
+	}
+	//a buffer a field (both registers the same one) : each field to its own kind , the other one's stays ; a slow game : the same again and
+	//again , nothing moves
+	vo_reset();
+	CHECK(is(vf(0, A, A), A, A, 2 * L, 240));
+	CHECK(is(vf(1, B, B), A, B, 2 * L, 240));
+	u32 r[2] = { A, B };
+	for (u32 i = 0; i < 40; i++)
+	{
+		const u32 n = i & 1;
+		if (i % 7 < 2)
+			r[n] = A + (i + 1) * 0x100000;
+		CHECK(is(vf(n, r[n], r[n]), r[0], r[1], 2 * L, 240));
+	}
+	//(the game a field late : its upper one shown twice in a row)
+	CHECK(is(vf(0, A, A), A, r[1], 2 * L, 240) && is(vf(0, B, B), B, r[1], 2 * L, 240));
+	//only the next field's address written , a buffer a field
+	vo_reset();
+	CHECK(is(vf(0, A, B), A, B, 2 * L, 240) && is(vf(1, B, A), A, B, 2 * L, 240) && is(vf(0, A + 0x200000, B), A + 0x200000, B, 2 * L, 240));
+	//the bottom field on top (VTO / VTE) : by where its lines are , not by its name
+	vo_reset();
+	vo_field f = vf(0, A + L, A);
+	f.low = 1;
+	vo_scan_15k(&s, &f, 240);
+	CHECK(s.up == A && s.low == A + L);
+	//a mode of another size starts over ; blank
+	CHECK(is(vf(0, B, B), B, A + L, 2 * L, 240));
+	f = vf(1, B, B);
+	f.height = 224;
+	CHECK(is(f, B, B, 2 * L, 224));
+	f.width = 0;
+	vo_scan_15k(&s, &f, 240);
+	CHECK(!s.height && !s.up);
+	//progressive : 240p the same lines on every field , 480p every other one , 574 the middle of them in 480i
+	f = vf(0, A, 0);
+	f.interlaced = 0;
+	f.dx = -4;
+	CHECK(is(f, A, A, 2 * L, 240) && s.dx == -4);
+	f.height = 480;
+	f.stride = L;
+	CHECK(is(f, A, A + L, 2 * L, 240));
+	f.height = 574;
+	CHECK(is(f, A, A + L, 2 * L, 287, 288) && is(f, A + 23 * 2 * L, A + 23 * 2 * L + L, 2 * L, 240));
+	vo_reset();
+}
+
 static void t_scan()
 {
 	const u32 A = 0x300000, B = 0x400000, L = 1280;
@@ -476,6 +538,7 @@ static int vi_tests()
 	t_fields();
 	t_xfb();
 	t_scan();
+	t_scan15();
 	t_yuv();
 	gc_reset(0x80003100);
 	return fails;

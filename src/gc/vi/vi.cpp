@@ -186,6 +186,7 @@ static void vi_field_desc(vo_field* f, u32 field)
 	f->rate_mhz = (u32)((u64)GEKKO_CLOCK * 1000 / ((u64)hl * vi.hl_cyc));
 	vi_timing t = { vi.hlw, vi.spc, vi.hl_cyc, vi.hl_odd, vi.hl_even, vi.frame_cyc };
 	vi_raster(&t, &f->ht, &f->vt);
+	f->prog = !f->interlaced && t.spc == VI_CYC_27;
 	u32 top = R32(VI_TFBL);
 	u32 base = (f->field ? R32(VI_BFBL) : top) & 0xFFFFFF;
 	u32 other = !f->interlaced ? 0 : (f->field ? top : R32(VI_BFBL)) & 0xFFFFFF;
@@ -203,6 +204,11 @@ static void vi_field_desc(vo_field* f, u32 field)
 	f->stride = (hsw & 0xFF) * 32;
 	f->width = wpl * 16 - xof;
 	f->height = (R(VI_VTR) >> 4) & 0x3FF;
+	//the picture (the first half line's end of blank to the second's start) against bt.601's 720 pixels , from sync's start both :
+	//CEA-861 has those 119 (858 a line) or 132 (864) pixels in . 0 when HTR1 has none
+	const u32 h = R32(VI_HTR1), hbe = h >> 7 & 0x3FF, hbs = h >> 17 & 0x3FF;
+	if (hbe && hbs && !f->prog)
+		f->dx = (s32)(hbe + hbs + t.hlw) / 2 - (t.hlw > 430 ? 132 : 119) - 360;
 	if (!f->interlaced)
 		return;
 	f->xfb2 = other ? other + xof * 2 : 0;
