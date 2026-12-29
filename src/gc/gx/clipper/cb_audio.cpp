@@ -4,18 +4,23 @@
 #include "gc/gc_config.h"
 #include "gc/host/audio_out.h"
 #include "gc/host/audio_stretch.h"
+#include "gc/host/av_clock.h"
 
 #define AUD_FIFO 2048
 #define AUD_RATE 48000
 #define AUD_HIGH 1536//32 ms : --time-rec audio stops its clock there
 #define AUD_SPARE 8//never full : a write to a full queue holds the bus
 #define AUD_LOW 288//6 ms : --audio-stretch looks every 2 ms or so
+//w/o --audio-stretch and w/ the guest on this queue's own clock (av_clock.h) : what is in it when the sound starts stays in it .
+//so it starts w/ 10 ms , of the sample the empty queue repeats anyway ; at a gap again , not more often than each second
+#define AUD_LEAD 480
 static_assert(AUD_LOW + AST_FILL <= AUD_HIGH, "the stretched sound fits");
 
 static clipper_io* io;
 static s16 pl, pr;//the input frame before
 static u32 pos;//the next output frame's place after it , 16.16
 static u32 cur_rate;
+static u32 last, since;//the last frame written , frames since the last lead
 //a line in the log every 10 s of sound
 #define AUD_LOG (AUD_RATE * 10)
 static u32 n_out, n_drop, n_dry, peak;
@@ -47,7 +52,14 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 	}
 	u32 lvl = aud_level();
 	n_dry += !lvl;
+	if (!lvl && avc_on && !gc_cfg.audio_stretch && since >= AUD_RATE)
+	{
+		for (; lvl < AUD_LEAD; lvl++)
+			io->wr(CLIPPER_AUDIO_DATA, last);
+		since = 0;
+	}
 	u32 room = lvl + AUD_SPARE < AUD_FIFO ? AUD_FIFO - AUD_SPARE - lvl : 0;
+	const u32 o0 = n_out;
 	u32 step = (u32)(((u64)rate << 16) / AUD_RATE);
 	for (u32 i = 0; i < frames; i++)
 	{
@@ -65,12 +77,14 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 			u32 a = ol < 0 ? -ol : ol, b = or_ < 0 ? -or_ : or_;
 			peak = a > peak ? a : peak;
 			peak = b > peak ? b : peak;
-			io->wr(CLIPPER_AUDIO_DATA, (u32)(u16)ol | (u32)(u16)or_ << 16);
+			last = (u32)(u16)ol | (u32)(u16)or_ << 16;
+			io->wr(CLIPPER_AUDIO_DATA, last);
 		}
 		pos -= 0x10000;
 		pl = (s16)l;
 		pr = (s16)r;
 	}
+	since = since + n_out - o0 < AUD_RATE ? since + n_out - o0 : AUD_RATE;
 	if (n_out + n_drop >= AUD_LOG)
 		aud_line();
 }
@@ -86,6 +100,8 @@ void cb_audio_open(clipper_io* i)
 	pl = pr = 0;
 	pos = cur_rate = 0;
 	n_out = n_drop = n_dry = peak = 0;
+	last = 0;
+	since = AUD_RATE;
 	audio_sink_set(cb_audio_push, aud_full, aud_level, AUD_LOW);
 }
 

@@ -1,5 +1,6 @@
 #include "audio_out.h"
 #include "audio_stretch.h"
+#include "av_clock.h"
 #include "time_rec.h"
 #include "video_out.h"
 #include "gc/cpu_if.h"
@@ -49,6 +50,15 @@ static bool limited()
 	return trec_on || vo_paced();
 }
 
+//its clock is the sound's : the frames it's behind
+static s32 behind(u64 us)
+{
+	u64 o;
+	if (!vo_due_off(&o))
+		return AST_NO_LATE;
+	return (s32)((s64)(us * AVC_CYC - o - sched_now()) / AVC_FRAME);
+}
+
 void audio_sink_push(const s16* lr, u32 frames, u32 rate)
 {
 	if (wav)
@@ -81,7 +91,7 @@ void audio_sink_push(const s16* lr, u32 frames, u32 rate)
 	if (stretch)
 	{
 		pump_us = audio_time();
-		ast_push(lr, frames, rate, pump_us, sched_now(), limited());
+		ast_push(lr, frames, rate, pump_us, sched_now(), limited(), behind(pump_us));
 	}
 	else if (sink)
 		sink(lr, frames, rate);
@@ -94,7 +104,7 @@ void audio_pump()
 	if (us - pump_us >= AUDIO_LOOK_US / 2)
 	{
 		pump_us = us;
-		ast_pump(us, sched_now(), limited());
+		ast_pump(us, sched_now(), limited(), behind(us));
 	}
 	u64 d = (u64)ast_speed() * (AUDIO_LOOK_US * (GEKKO_CLOCK / 1000000)) >> 16;
 	audio_pump_at = sched_now() + (d < 16384 ? 16384 : d);
