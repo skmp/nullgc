@@ -235,6 +235,7 @@ static void vi_field_event(u32 param, u32 late)
 		memset(&f, 0, sizeof(f));
 		f.rate_mhz = (u32)((u64)GEKKO_CLOCK * 1000 / VI_IDLE_FIELD_CYC);
 	}
+	f.at = vi.field_done;
 	vi_field_sched(vi.field_at + 1);
 	if (vi_field_hook)
 		vi_field_hook(field);

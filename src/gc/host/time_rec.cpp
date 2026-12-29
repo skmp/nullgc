@@ -1,6 +1,7 @@
 //time reconciliation , time_rec.h
 #include "time_rec.h"
 #include "audio_out.h"
+#include "av_clock.h"
 #include "fpga_irq.h"
 #include "gc/cpu_if.h"
 #include "gc/gc_config.h"
@@ -56,7 +57,10 @@ void trec_start(trec_clk* t, u64 us, u64 cyc, u64 comp)
 u64 trec_step(trec_clk* t, u64 us, u64 cyc, u64 comp, u64 game, bool full)
 {
 	u64 d = us > t->us ? us - t->us : 0, c = comp - t->comp, n = cyc - t->cyc;
-	d -= c < d ? c : d;
+	c = c < d ? c : d;
+	const u64 q = t->q;
+	if (!q)
+		d -= c;
 	t->us = us;
 	t->cyc = cyc;
 	t->comp = comp;
@@ -64,20 +68,31 @@ u64 trec_step(trec_clk* t, u64 us, u64 cyc, u64 comp, u64 game, bool full)
 	if (full)
 	{
 		t->held += d;
-		d = 0;
+		d = c = 0;
 	}
 	d *= CYC_US;
 	t->lag += (s64)(d - n);
 	//(the sound is ahead : nothing is missing)
 	if (full && t->lag > 0)
 		t->lag = 0;
+	t->cq = q ? t->cq + c * CYC_US : 0;
 	if (t->lag > TREC_KEEP)
 	{
-		t->lost += t->lag - TREC_KEEP;
-		t->lag = TREC_KEEP;
+		u64 x = t->lag - TREC_KEEP;
+		if (q)
+			x = (x + q - 1) / q * q;
+		t->lost += x;
+		t->lag -= (s64)x;
+		t->cq -= x < t->cq ? x : t->cq;
+	}
+	if (q && t->cq >= q && t->lag >= (s64)q)
+	{
+		t->lost += q;
+		t->lag -= (s64)q;
+		t->cq -= q;
 	}
 	t->credit += game * TREC_X;
-	if (d > (n + 2048) * WAIT_X)
+	if (d - (q ? c * CYC_US : 0) > (n + 2048) * WAIT_X)
 		t->credit += d;
 	if (t->credit > TREC_KEEP)
 		t->credit = TREC_KEEP;
@@ -155,9 +170,16 @@ static bool full_now(u64 us)
 	return full;
 }
 
+bool trec_off(u64* o)
+{
+	*o = T.us * CYC_US - (u64)T.lag - T.cyc;
+	return trec_on && T.us;
+}
+
 static u64 step()
 {
 	u64 us = trec_time();
+	T.q = avc_q;
 	u64 n = trec_step(&T, us, sched_now(), comp_us(), game, full_now(us));
 	game = 0;
 	return n;

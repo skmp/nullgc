@@ -26,6 +26,8 @@ struct gc_config
 	bool time_rec_audio;//--time-rec audio : guest time follows the wall clock (host/time_rec.h) , video (default) : the executed cycles
 	u32 fps_target;//--fps-target 60|50|30|25 : the pe's first interrupt after an xfb copy no earlier than that (pe/pe_gate.h) , 0 = auto
 	bool unthrottled;//--unthrottled : no realtime pacing
+	bool av_clock;//the board's sound counter is the clock of what is held at real time (host/av_clock.h) , where it has one : not w/ the deterministic modes
+	bool av_lock;//--av-lock on|off : the screen's rate is trimmed so a field of the game is one of its own (gx/clipper/cb_sync.h)
 	bool throttle;//--throttle : realtime pacing w/o a window too
 
 	//si / pads (host/pad_in)
