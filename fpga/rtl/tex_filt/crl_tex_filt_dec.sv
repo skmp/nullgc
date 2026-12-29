@@ -7,7 +7,9 @@
 // sub-block. Preloaded (tmem, never reversed) I4, CI4 and CMPR read the group as line_4b reorders it: nibble j of
 // the group is the high nibble of byte j (j < 8), else the low one of byte j - 8. The reversal is an xor on the byte
 // selects (and a mux on CMPR's colour bytes). after polly2-rtl polly2-core/rtl/tsp/tex/tex_decode.sv (lane muxes
-// off the memory word)
+// off the memory word). The byte select bs_i (its xor in it) and the nibble's half bs_h come from registers set w/ n
+// (crl_tex_filt_pkg bsel): the palette index ix (CI4's nibble, else the byte, the other formats' of no use) goes into
+// the TLUT RAM's address register in this clock, past the format's mux.
 module crl_tex_filt_dec
   import crl_tex_filt_pkg::*;
 (
@@ -16,6 +18,10 @@ module crl_tex_filt_dec
   input  logic        rv,
   input  logic [63:0] g,
   input  logic [5:0]  n,
+  input  logic [2:0]  bs_i,
+  input  logic        bs_h,
+  input  logic        c4,    // fmt is CI4
+  output logic [7:0]  ix,
   output logic [15:0] v,
   output logic [15:0] v2,
   output logic [1:0]  cix,
@@ -25,8 +31,7 @@ module crl_tex_filt_dec
   logic [7:0]  c [4];
   logic [7:0]  row, bs;
   logic [31:0] q0, q1;
-  logic [2:0]  r3, bi;
-  logic        f4;
+  logic [2:0]  r3;  // rv for CMPR's bytes and the halfwords
 
   function automatic logic [7:0] gb(input logic [63:0] w, input logic [2:0] i);
     return w[8*i +: 8];
@@ -46,13 +51,11 @@ module crl_tex_filt_dec
       2'd2:    cix = row[3:2];
       default: cix = row[1:0];
     endcase
-    // one byte mux: the 8-bit formats' byte n & 7 ; the 4-bit formats' nibble: (byte (n >> 1) & 7, high when n is
-    // even), preloaded (byte n & 7, high when n < 8)
-    f4 = fmt == TF_I4 || fmt == TF_CI4;
-    bi = f4 && !tm ? n[3:1] : n[2:0];
-    bs = gb(g, bi ^ r3);
+    // one byte mux for the 8-bit and the 4-bit formats (bsel)
+    bs = gb(g, bs_i);
+    ix = {c4 ? 4'd0 : bs[7:4], c4 && bs_h ? bs[7:4] : bs[3:0]};
     case (fmt)
-      TF_I4, TF_CI4: v = {12'd0, (tm ? !n[3] : !n[0]) ? bs[7:4] : bs[3:0]};
+      TF_I4, TF_CI4: v = {12'd0, bs_h ? bs[7:4] : bs[3:0]};
       TF_I8, TF_IA4, TF_CI8: v = {8'd0, bs};
       TF_CMPR: v = {c[0], c[1]};
       // halfword n, reversed: halfword 3 - n w/ its bytes swapped

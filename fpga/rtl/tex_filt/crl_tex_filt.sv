@@ -119,6 +119,8 @@ module crl_tex_filt
   logic [PIPES*6-1:0] s0_fu, s0_fv;
   logic [T*64-1:0]    s0_g;
   logic [T*6-1:0]     s0_n;
+  logic [T*4-1:0]     s0_bs;     // a tap's byte select and nibble half (bsel), here: S1's TLUT address is right behind
+  logic               s0_c4;     // CI4
   logic [PW-1:0]      ph, cur;
   logic               fnd, more, more2, spl, done, ispl, i2, rn;
   logic [PIPES-1:0]   sub_pv;
@@ -154,6 +156,8 @@ module crl_tex_filt
     rn = tk ? !(ispl && i2) : s0_v && !done ? !(spl && more2) : 1'b1;
   end
 
+  logic i_rv;
+  assign i_rv = !guest_fwd && !i_tm;
   always_ff @(posedge clk) begin
     if (rst) begin
       s0_v  <= 1'b0;
@@ -171,7 +175,7 @@ module crl_tex_filt
       s0_map  <= i_map;
       s0_fmt  <= i_fmt;
       s0_tm   <= i_tm;
-      s0_rv   <= !guest_fwd && !i_tm;  // here, not at S1: the cp's register to the TLUT's address was critical
+      s0_rv   <= i_rv;  // here, not at S1: the cp's register to the TLUT's address was critical
       s0_hi   <= i_hi;
       s0_ok   <= i_ok;
       s0_lin  <= i_lin;
@@ -185,11 +189,14 @@ module crl_tex_filt
       s0_fv   <= i_fv;
       s0_g    <= i_g;
       s0_n    <= i_n;
+      s0_c4   <= i_fmt == TF_CI4;
+      for (int t = 0; t < T; t++) s0_bs[4*t +: 4] <= bsel(i_fmt, i_tm, i_rv, i_n[6*t +: 6]);
     end
   end
 
   // S1: decode, TLUT addresses (into the RAM's own address register)
   logic [15:0]  dv [T], dv2 [T], ar [T];
+  logic [7:0]   dix [T];
   logic [1:0]   dcix [T];
   logic         dcg [T];
   logic [26:0]  dcs [T];
@@ -201,14 +208,15 @@ module crl_tex_filt
 
   generate
   for (gv_t = 0; gv_t < T; gv_t++) begin : g_dec
-    crl_tex_filt_dec u_d (.fmt(s0_fmt), .tm(s0_tm), .rv(s0_rv), .g(s0_g[64*gv_t +: 64]), .n(s0_n[6*gv_t +: 6]), .v(dv[gv_t]),
+    crl_tex_filt_dec u_d (.fmt(s0_fmt), .tm(s0_tm), .rv(s0_rv), .g(s0_g[64*gv_t +: 64]), .n(s0_n[6*gv_t +: 6]),
+      .bs_i(s0_bs[4*gv_t +: 3]), .bs_h(s0_bs[4*gv_t+3]), .c4(s0_c4), .ix(dix[gv_t]), .v(dv[gv_t]),
       .v2(dv2[gv_t]), .cix(dcix[gv_t]), .cg(dcg[gv_t]), .cs(dcs[gv_t]));
   end
   endgenerate
 
   always_comb begin
     st0 = tst[{s0_slot, s0_map}];
-    for (int t = 0; t < T; t++) ta[t] = {st0[7:0], 4'd0} | {4'd0, dv[t][7:0]};
+    for (int t = 0; t < T; t++) ta[t] = {st0[7:0], 4'd0} | {4'd0, dix[t]};
     // ports: tap t on port t (R >= T); else bilinear, the taps of pipe cur on ports 0-3, nearest, tap 0 of pipe p
     // on port p
     for (int j = 0; j < R; j++) begin
