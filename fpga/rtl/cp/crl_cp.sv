@@ -180,6 +180,13 @@ module crl_cp
     hold <= !rst && (sr_s != 2'd0 || sr_w);
     sg   <= !rst && (sr_s != 2'd0 || sr_w);
   end
+`ifndef SYNTHESIS
+  logic seen_g;  // a reset was (the registers are random before it)
+  initial seen_g = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen_g <= 1'b1;
+    else if (seen_g && sg != hold) $error("crl_cp: sgate isn't hold");
+`endif
   always_ff @(posedge clk) begin
     sr_clr <= 1'b0;
     if (rst) begin
@@ -259,6 +266,10 @@ module crl_cp
       dq_pq <= 1'b0;
     end else dq_fr <= dq_fr - 10'(dq_an) + 10'(dq_pq);
   end
+`ifndef SYNTHESIS
+  always_ff @(posedge clk)
+    if (seen_g && !ir && 10'(dq_an) > dq_fr) $error("crl_cp: more asked for than dq has room");
+`endif
 
   // ============================================================ executor state (declared here , used below)
   typedef enum logic [4:0] {

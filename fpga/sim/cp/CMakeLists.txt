@@ -6,6 +6,17 @@ set(cp_rtl cp/crl_cp_pkg.sv common/crl_fifo.sv cp/crl_cp_ram.sv cp/crl_cp_bfifo.
 	cp/crl_cp_list.sv cp/crl_cp_rec.sv cp/crl_cp_st.sv cp/crl_cp_iss.sv cp/crl_cp_seq.sv cp/crl_cp_reg.sv cp/crl_cp.sv)
 crl_bench(cp_sim TOP crl_cp LINT cp_lint RTL ${cp_rtl} SRCS cp_tb.cpp)
 
+#the memory master alone : its early loads (ca , cn , the write's registers) under random waitrequest , gaps and hold
+crl_bench(cp_mm TOP crl_cp_mm RTL common/crl_fifo.sv cp/crl_cp_mm.sv SRCS cp_mm_tb.cpp VARGS --x-initial unique)
+foreach(c "4|0" "1|25" "2|60" "3|90")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 s)
+	list(GET c 1 p)
+	add_test(NAME cp_mm_rand_s${s} COMMAND cp_mm --iters 20000 --seed ${s} --stall ${p} +verilator+rand+reset+2 +verilator+seed+${s})
+	set_tests_properties(cp_mm_rand_s${s} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_mm: .* : 0 failures"
+		FAIL_REGULAR_EXPRESSION "Error|Assertion")
+endforeach()
+
 #the golden unit test's vectors (tests/gx_golden_test.cpp) , w/ compact prims : the core takes nothing else
 add_test(NAME cp_unit COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --gold \"$2\"" sh
 	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/cp_unit.ngv $<TARGET_FILE:cp_sim>)

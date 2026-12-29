@@ -493,6 +493,7 @@ module crl_copy
     h_q <= !rst && m_wr && m_wait;
     h_d <= m_wd;
     if (seen && !rst && cy_done && (nq_v || out != 6'd0)) $error("crl_copy: done w/ a read held or beats to come");
+    if (seen && !rst && 2'(f_ack) + 2'(t_ack) + 2'(c_ack) > 2'd1) $error("crl_copy: two clients acked");
     if (seen && !rst && h_q && m_wd != h_d) $error("crl_copy: the write data moved while the port waits");
   end
 `endif
