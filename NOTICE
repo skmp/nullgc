@@ -1,4 +1,4 @@
-nullGC is under the MIT license (LICENSE), with this exception:
+nullGC is under the MIT license (LICENSE), with these exceptions:
 
 IPL ROM font data
 -----------------
@@ -21,3 +21,11 @@ are not under the MIT license; they stay under the fonts' licenses:
 
 Anyone distributing nullGC binaries has to ship these two license files with
 them.
+
+stb_image_write
+---------------
+
+src/deps/stb/stb_image_write.h (the PNG writer of the screenshots) is
+stb_image_write 1.16 by Sean Barrett and contributors, in the public domain or
+under the MIT license, whichever you prefer: its own text is at the end of the
+file. nullGC takes the public domain.

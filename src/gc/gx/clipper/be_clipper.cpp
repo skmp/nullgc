@@ -35,6 +35,7 @@
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/host/video_out.h"
+#include "gc/host/shot.h"
 #include "gc/host/audio_out.h"
 #include "gc/host/fpga_irq.h"
 #include "platform/plat.h"
@@ -56,6 +57,11 @@ struct cb_io
 	virtual void down(u32 pa, u32 n) = 0;
 	virtual void seginfo(const u32*)
 	{
+	}
+	//down , elsewhere : guest ram [pa , pa + n) as the window has it now , the host bytes as they are ; false : no window
+	virtual bool look(u32, u8*, u32)
+	{
+		return false;
 	}
 	virtual void ddr(u32 phys, const u32* w, u32 n) = 0;
 	virtual void cmd(const u32* w, u32 n) = 0;
@@ -372,6 +378,13 @@ struct drv_io : cb_io
 	{
 		if (!dead)
 			c()->mrd(win(pa, n), gptr(pa, n), n);
+	}
+	bool look(u32 pa, u8* d, u32 n) override
+	{
+		if (dead)
+			return false;
+		c()->mrd(win(pa, n), d, n);
+		return true;
 	}
 	void ddr(u32 phys, const u32* w, u32 n) override
 	{
@@ -823,6 +836,41 @@ static void readback()
 	ow_n = 0;
 }
 
+//a screenshot's row (host/shot.h) , the cpu thread . window mode : gmem has it . mirror : the lines the core copied that
+//aren't read back yet are only in the window (as they are : no wait , nothing counts as read back) , gmem has the others
+static bool cb_shot_row(u8* d, u32 pa, u32 n)
+{
+	if (win || !io)
+		return false;
+	plat_mutex_lock(mx);
+	bool any = false, all = false, ok = false;
+	for (u32 i = 0; i < ow_n && !all; i++)
+	{
+		const cb_own* o = &ow[i];
+		if (o->lo >= pa + n || pa >= o->hi)
+			continue;
+		any = true;
+		all = pa >= o->lo && pa + n <= o->hi && (!o->stride || o->stride == o->rb || (pa - o->lo) % o->stride + n <= o->rb);
+	}
+	if (all)
+		ok = io->look(pa, d, n);
+	else if (any)
+	{
+		//(copies narrower than the picture) : line by line
+		for (u32 o = 0, k; o < n; o += k)
+		{
+			k = 32 - ((pa + o) & 31);
+			k = k > n - o ? n - o : k;
+			u8* p = HOST_BIG_ENDIAN ? d + o : d + n - o - k;
+			if (!owned(pa + o) || !io->look(pa + o, p, k))
+				memcpy(p, gptr(pa + o, k), k);
+		}
+		ok = true;
+	}
+	plat_mutex_unlock(mx);
+	return ok;
+}
+
 //the encoder's sink : arenas after STATUS.IDLE (the core may still read the set before last : one wait a segment)
 static void k_seginfo(u32 id, u32 flags, u32 nprim, u32 ndraw, u32 nref, u32 nstate)
 {
@@ -1138,6 +1186,7 @@ static bool cb_init()
 	sb = {};
 	bb_warn = false;
 	vo_post_hook = cb_vi;
+	shot_row_hook = cb_shot_row;
 	vi_fields = gc_cfg.scan_fields && io->board() && io->vi_lit();
 	if (gc_cfg.scan_fields && io->board() && !vi_fields)
 		printf("gx: clipper : --scanlines fields : not in this bitstream , off (--deinterlace %s)\n", gc_cfg.no_weave ? "off" : "auto");
@@ -1170,6 +1219,7 @@ static void cb_reset()
 static void cb_term()
 {
 	vo_post_hook = 0;
+	shot_row_hook = 0;
 #ifdef NGC_CLIPPER_DRV
 	cb_audio_close();
 #endif

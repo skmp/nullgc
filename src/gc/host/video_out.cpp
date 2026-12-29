@@ -10,6 +10,7 @@
 #include "gc/jit/idle.h"
 #include "gc/host/fpga_irq.h"
 #include "gc/host/time_rec.h"
+#include "gc/host/shot.h"
 #include <stdio.h>
 
 #define VO_BUF_SIZE (VO_MAX_W * 2 * VO_MAX_H)
@@ -315,6 +316,9 @@ void vo_post(const vo_field* in)
 		}
 	}
 
+	if (shot_due())
+		shot_field(&f, n);
+
 	if (gc_cfg.frames && n + 1 >= gc_cfg.frames)
 	{
 		printf("vi: %u fields , stopping\n", n + 1);
@@ -381,6 +385,7 @@ void vo_init()
 	vo_wr = &vo_buf[0];
 	vo_rdy = &vo_buf[1];
 	vo_rd = &vo_buf[2];
+	shot_init();
 }
 
 void vo_reset()
@@ -393,6 +398,7 @@ void vo_reset()
 
 void vo_term()
 {
+	shot_term();
 	for (u32 i = 0; i < 3; i++)
 	{
 		free(vo_buf[i].yuyv);
