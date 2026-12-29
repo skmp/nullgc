@@ -1,6 +1,8 @@
 //the verilated crl_core's io (core_io.h) : out of core_tb.cpp , the same clocks
 #include "core_io.h"
+#include <atomic>
 #include <mutex>
+#include <thread>
 #include <sys/mman.h>
 #include "../win_sim.h"
 
@@ -104,18 +106,22 @@ void core_clocks(u32 n)
 struct sim_io : clipper_io
 {
 	std::recursive_mutex mx;
+	std::atomic<u32> nw{ 0 };//threads that want in
 	clipper_irq_sw iq;
 	//a call in , its interrupts after it
 	struct call
 	{
 		sim_io* s;
-		std::lock_guard<std::recursive_mutex> g;
-		call(sim_io* i) : s(i), g(i->mx)
+		call(sim_io* i) : s(i)
 		{
+			s->nw++;
+			s->mx.lock();
+			s->nw--;
 		}
 		~call()
 		{
 			s->iq.run(s);
+			s->mx.unlock();
 		}
 	};
 	void clocks(u32 n)
@@ -156,6 +162,9 @@ struct sim_io : clipper_io
 	}
 	void irq_spin() override
 	{
+		//the others first : the lock isn't fair , a thread that only spins took it again before one that slept on it woke up
+		while (nw)
+			std::this_thread::yield();
 		wait(64);
 	}
 	u32 rd(u32 r) override
