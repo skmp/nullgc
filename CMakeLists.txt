@@ -446,6 +446,12 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				PASS_REGULAR_EXPRESSION "iso: the dol frames" FAIL_REGULAR_EXPRESSION "iso: fail")
 		endforeach()
 	endif()
+	#a screenshot in a run (tests/shot_run.py) : the png has the field's lines , the run's crcs are those w/o it
+	if(Python3_Interpreter_FOUND AND EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
+		add_test(NAME hb_shot COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/shot_run.py ${NGC_HB}/opengx/cube_tex/cube_tex.dol 30
+			${CMAKE_CURRENT_BINARY_DIR}/hb_shot ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --xf-exact --fp exact)
+		set_tests_properties(hb_shot PROPERTIES LABELS full TIMEOUT 600)
+	endif()
 	set(NGC_HB_240p 240p/240pSuite-1.10b.dol 32000000 "mmio: w32 0xCC006430 = 0xF60280\n.*\nmmio: w16 0xCC002034 = 0x1001\nmmio: r16 0xCC002038 = 0x0\nmmio: r16 0xCC00203C = 0x0\nmmio: r16 0xCC00203C = 0x0")
 	foreach(t 240p)
 		list(GET NGC_HB_${t} 0 dol)

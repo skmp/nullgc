@@ -57,6 +57,7 @@ class Sandbox(unittest.TestCase):
             "UPTIME_PATH": str(r / "proc" / "uptime"),
             "STORE_PATH": str(self.fat / "config" / "nullGC.CFG"),
             "SAVES_DIR": str(self.fat / "saves" / "nullGC"),
+            "SHOT_DIR": str(self.fat / "screenshots" / "GameCube"),
             "TMP_DIR": str(r / "tmp" / "nullGC"),
             "CORENAME_PATH": str(r / "tmp" / "CORENAME"),
             "NULLGC_DIR": str(self.fat / "nullGC"),

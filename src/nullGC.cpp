@@ -4,6 +4,7 @@
 #include "gc/gc.h"
 #include "gc/gc_config.h"
 #include "gc/host/video_out.h"
+#include "gc/host/shot.h"
 #include "gc/host/fpga_irq.h"
 #include "gc/host/time_rec.h"
 #include "gc/mmio.h"
@@ -81,6 +82,7 @@ static void usage()
 	printf("  --trace-mmio        print every hw register access\n");
 	printf("  --frames N          stop after N vi fields\n");
 	printf("  --dump-frame N f    write vi field N (0 based) to f as a ppm\n");
+	printf("  --screenshot-dir d  Print Screen (F12 too in the window , a pad's ButtonScreenshot) saves the picture there as a png\n");
 	printf("  --frame-crc         print a crc32 of every presented vi field\n");
 	printf("  --unthrottled       no realtime pacing in the window\n");
 	printf("  --throttle          realtime pacing without a window too\n");
@@ -237,6 +239,11 @@ static bool num_arg(const char* a, u64* v)
 	char* e;
 	*v = strtoull(a, &e, 0);
 	return *a && *e == 0;
+}
+
+static void on_shot()
+{
+	shot_request();
 }
 
 int main(int argc, char* argv[])
@@ -455,6 +462,8 @@ int main(int argc, char* argv[])
 			cfg->dump_file = argv[i + 2];
 			i += 2;
 		}
+		else if (strcmp(a, "--screenshot-dir") == 0 && more && argv[i + 1][0])
+			cfg->shot_dir = argv[++i];
 		else if (strcmp(a, "--pads") == 0 && more && num_arg(argv[i + 1], &n) && n <= 4)
 		{
 			cfg->pads = (u32)n;
@@ -648,7 +657,7 @@ int main(int argc, char* argv[])
 	//emulation on its own thread , the window (if any) on this one
 	gc_start();
 
-	if (evdev && !pad_evdev_start(gc_stop))
+	if (evdev && !pad_evdev_start(gc_stop, on_shot))
 		printf("pad: can't start the evdev reader\n");
 #ifdef NGC_FRONTEND_SDL
 	if (sdl)

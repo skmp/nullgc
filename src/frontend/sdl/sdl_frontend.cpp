@@ -5,6 +5,7 @@
 #include "gc/host/audio_out.h"
 #include "gc/host/pad_in.h"
 #include "gc/host/pad_evdev.h"
+#include "gc/host/shot.h"
 #include <SDL.h>
 
 #define WIN_W 640
@@ -240,6 +241,8 @@ void sdl_frontend_run()
 			{
 				if (ev.type == SDL_QUIT)
 					gc_stop();
+				else if (ev.type == SDL_KEYDOWN && !ev.key.repeat && (ev.key.keysym.scancode == SDL_SCANCODE_PRINTSCREEN || ev.key.keysym.scancode == SDL_SCANCODE_F12))
+					shot_request();
 				else if (ev.type == SDL_CONTROLLERDEVICEADDED)
 					ctrl_add(ev.cdevice.which);
 				else if (ev.type == SDL_CONTROLLERDEVICEREMOVED)

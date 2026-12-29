@@ -231,6 +231,30 @@ static void t_events()
 	merge1(&d, &st);
 	CHECK(st.buttons == 0);
 
+	//a screenshot : its button's press , Print Screen's (no target) , once however long ; Print Screen mapped is what it's mapped to
+	{
+		static pe_map ms;
+		CHECK(pe_map_parse(&ms, "[input0]\nDeviceId = k\nButtonScreenshot = key:314\nButtonA = key:30\n[input1]\nDeviceId = m\nButtonB = key:99\n"));
+		pe_dev k, m1;
+		pe_dev_init(&k, &ms.sec[0]);
+		pe_dev_init(&m1, &ms.sec[1]);
+		bool sh = false;
+		static const s32 ev[][3] = { { 314, 1, 1 }, { 314, 2, 0 }, { 314, 2, 0 }, { 314, 0, 0 }, { 314, 1, 1 }, { 99, 1, 1 }, { 99, 2, 0 }, { 99, 0, 0 }, { 30, 1, 0 } };
+		for (u32 i = 0; i < sizeof(ev) / sizeof(ev[0]); i++)
+		{
+			sh = ex = false;
+			pe_dev_event(&k, K, ev[i][0], ev[i][1], &ex, &sh);
+			CHECK(sh == (ev[i][2] != 0) && !ex);
+		}
+		pe_dev_event(&k, K, 99, 1, &ex);//nobody to tell
+		merge1(&k, &st);
+		CHECK(st.buttons == PAD_A);
+		sh = false;
+		CHECK(pe_dev_event(&m1, K, 99, 1, &ex, &sh) && !sh);
+		merge1(&m1, &st);
+		CHECK(st.buttons == PAD_B);
+	}
+
 	//pad2 : ButtonL forces 255 + l , its trigger alone doesn't make l ; deadzone 0
 	pe_dev_event(&d2, A, 2, 250, &ex);
 	merge1(&d2, &st);
@@ -362,7 +386,11 @@ static void t_sysfs()
 	CHECK(rmdir(dir) == 0);
 }
 
-static volatile int exits;
+static volatile int exits, shots;
+static void on_shot_cb()
+{
+	shots++;
+}
 static void on_exit_cb()
 {
 	exits++;
@@ -413,18 +441,27 @@ static void t_thread()
 	CHECK(!pad_evdev_attach(pf[0], "test:pipe"));//the suffix is part of the id
 	CHECK(pad_evdev_attach(pf[0], "test:pipe#event7"));
 	exits = 0;
-	CHECK(pad_evdev_start(on_exit_cb));
+	shots = 0;
+	CHECK(pad_evdev_start(on_exit_cb, on_shot_cb));
 	put(pf[1], EV_KEY, 304, 1);
 	put(pf[1], EV_ABS, 17, -1);
 	put(pf[1], EV_ABS, 0, 255);
 	put(pf[1], EV_ABS, 2, 255);
 	put(pf[1], EV_SYN, SYN_REPORT, 0);
 	CHECK(wait_pad(is_a_up));
+	//Print Screen held , then the exit
+	put(pf[1], EV_KEY, KEY_SYSRQ, 1);
+	put(pf[1], EV_KEY, KEY_SYSRQ, 2);
+	put(pf[1], EV_KEY, KEY_SYSRQ, 2);
+	put(pf[1], EV_KEY, KEY_SYSRQ, 0);
 	put(pf[1], EV_KEY, 316, 1);
 	put(pf[1], EV_KEY, 316, 0);
 	for (u32 i = 0; i < 400 && !exits; i++)
 		plat_sleep_ms(5);
 	CHECK(exits == 1);
+	for (u32 i = 0; i < 400 && !shots; i++)
+		plat_sleep_ms(5);
+	CHECK(shots == 1);
 	//SYN_DROPPED : skipped up to the next SYN_REPORT (then the state read back , a pipe has none)
 	put(pf[1], EV_SYN, SYN_DROPPED, 0);
 	put(pf[1], EV_KEY, 304, 0);

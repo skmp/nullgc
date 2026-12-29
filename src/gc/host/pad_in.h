@@ -43,8 +43,12 @@ bool pad_connected(u32 port);
 //buttons : a number (PAD_* bits) , '-' (none) or names joined by '+' (a b x y z l r start up down left right)
 //the state holds from vi field <field> (vo_field_count() reached it) until the port's next event ,
 //port 1 if omitted , sticks 0x80 / triggers 0 if omitted , '#' starts a comment
+//<field> shot : a screenshot of vi field <field> (--dump-frame's count ; of the next one if it needs both fields , shot.h)
 //'inline:<script>' instead of a file name : the script itself , lines separated by '/' (tests)
 bool pad_script_load(const char* file);
+//the script's shot lines not taken yet ; true once for each when its field is reached (emulation thread)
+extern u32 pad_shots;
+bool pad_script_shot(u32 field);
 
 //false if the --input script is bad
 bool pad_in_init();
