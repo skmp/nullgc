@@ -33,7 +33,7 @@ module crl_dsp_agu
 
   logic [15:0] i0, i1, ds0, dt0, dh0, ds1, dt1, dh1, s0, t0, h0, s1, t1, h1, ab, n0, n1, a0, rf;
   logic [15:0] dc0, dc1, tc0, tc1;
-  logic        c0, c1;
+  logic        c0, c1, nf0, nf1;
   always_comb begin
     unique case (d.k0)
       S_INC: i0 = 16'h0;
@@ -44,9 +44,9 @@ module crl_dsp_agu
     i1 = d.k1 ? ix3 : 16'h0;
   end
   crl_dsp_step u_s0 (.ix(i0), .wr(wri), .p_s(ds0), .p_t(dt0), .p_hot(dh0), .p_c(dc0),
-    .s(s0), .c(c0), .t(t0), .hot(h0), .tc(tc0), .ar(a0), .nx(n0));
+    .s(s0), .c(c0), .t(t0), .hot(h0), .tc(tc0), .ar(a0), .nx(n0), .nf(nf0));
   crl_dsp_step u_s1 (.ix(i1), .wr(wr3), .p_s(ds1), .p_t(dt1), .p_hot(dh1), .p_c(dc1),
-    .s(s1), .c(c1), .t(t1), .hot(h1), .tc(tc1), .ar(ar[3]), .nx(n1));
+    .s(s1), .c(c1), .t(t1), .hot(h1), .tc(tc1), .ar(ar[3]), .nx(n1), .nf(nf1));
 
   assign a0  = ar[a.a0];
   assign ea0 = a.ear ? a0 : ab;
@@ -54,15 +54,9 @@ module crl_dsp_agu
   assign rf  = a.sr[3:2] == 2'd0 ? ar[a.sr[1:0]] : rx;
   assign ra = g_we && !g_dr[4] && g_dr[3:0] == a.sr[3:0] ? g_d : rf;
 
-  // of each register by itself: this is late
-  logic [3:0] fr;
+  // of each register by itself, written with it: this is late
+  logic [3:0] fr /*verilator public_flat_rw*/;
   logic       fab;
-  genvar gv_i;
-  generate
-  for (gv_i = 0; gv_i < 4; gv_i++) begin : g_f
-    assign fr[gv_i] = ar[gv_i][15:8] == 8'hFF;
-  end
-  endgenerate
   assign io0 = a.ear ? fr[a.a0] : fab;
   assign io3 = fr[3];
 
@@ -91,10 +85,10 @@ module crl_dsp_agu
       fab <= d_abs[15:8] == 8'hFF;
     end
     for (int i = 0; i < 4; i++) begin
-      if (iw && a.dr[1:0] == 2'(i)) ar[i] <= a_imm;
-      else if (ew && g_dr[3:0] == 4'(i)) ar[i] <= g_d;
-      else if (a_go && a.s0 && a.a0 == 2'(i)) ar[i] <= n0;
-      else if (a_go && a.s1 && i == 3) ar[i] <= n1;
+      if (iw && a.dr[1:0] == 2'(i)) {fr[i], ar[i]} <= {a_imm[15:8] == 8'hFF, a_imm};
+      else if (ew && g_dr[3:0] == 4'(i)) {fr[i], ar[i]} <= {g_d[15:8] == 8'hFF, g_d};
+      else if (a_go && a.s0 && a.a0 == 2'(i)) {fr[i], ar[i]} <= {nf0, n0};
+      else if (a_go && a.s1 && i == 3) {fr[i], ar[i]} <= {nf1, n1};
     end
     if (xw && xa == 3'd3) ix3 <= xd;
     if (xw && xa == 3'd7) wr3 <= xd;
@@ -102,7 +96,16 @@ module crl_dsp_agu
     if (g_we && g_dr == 5'h12) cr_q <= g_d[7:0];
     if (rst) begin
       for (int i = 0; i < 4; i++) ar[i] <= '0;
+      fr   <= '0;
       cr_q <= '1;
     end
   end
+`ifndef SYNTHESIS
+  logic up = 1'b0;   // there was a reset
+  always_ff @(posedge clk) begin
+    if (rst) up <= 1'b1;
+    for (int i = 0; i < 4; i++)
+      if (up && !rst && a_go && fr[i] != (ar[i][15:8] == 8'hFF)) $error("crl_dsp_agu: ar%0d's flag isn't its own", i);
+  end
+`endif
 endmodule
