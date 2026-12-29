@@ -69,6 +69,13 @@ when its map leaves them free, so a pad w/o a hat or a DirectInput one (no BTN_M
 Mapping w/o a keyboard. Launch refuses when no connected device has Exit Emulator mapped (the game could not be
 left), except over ssh.
 
+## Smooth motion: one clock
+
+With Speed Limit 100% or Prefer Audio, the game runs by the clock the sound is played with. In Match Guest, Match Guest (15 kHz), and 480p, 576p, 480i or 576i with a game of that rate, the picture is locked to it as well: each field of the game is
+shown once, for hours, about 4 ms after it is due. In 1080p, and with a game of another rate, a field is shown twice or left out now and then, as before. It takes 1 to 10 seconds after the start or a change of the game's video mode, and a game that is too slow is
+locked again within a second once it is at full speed. For that the lines are made one or two pixels longer or shorter for those seconds, and one pixel for a single picture now and then. If a display doesn't like that (it goes black in the first seconds), `--av-lock off`
+turns it off; there is no menu entry for it. It needs a bitstream with the sound counter, the log says which clock is used. Not tried on a board yet.
+
 ## 15 kHz: a CRT TV, a PVM, SCART
 
 HDMI Mode's 480i, 576i and Match Guest (15 kHz) send the console's own video over HDMI, for a cheap HDMI to VGA adapter (a DAC) and a display that takes 15 kHz RGB, as MiSTer's
