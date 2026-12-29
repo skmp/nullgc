@@ -35,12 +35,23 @@
 // game's own rate) come w/ the rest at the frame's latch and are the raster's from the next line 0 on: a frame has one
 // pair from its line 0 to its last. The back porches take the difference: what is shown, the syncs and the front porches
 // don't know. The last clock and the last line are found a clock ahead (he, ve): the counters' ends are one register.
+// 15 kHz (mode bit 2 w/ bit 0): CEA-861's 720(1440) x 480i / 240p (1716 clocks a line) and x 576i / 288p (1728), each pixel two
+// clocks long, a field at a time: 240 (288) lines, the syncs negative. The same units again: vc counts half lines, two a line, a
+// source line is one output line, hc is the window's x as it is. cfg_trim's lines are half lines a field there: more than
+// 525 (625), -4 .. 3 (-3 at 625: 621 leave no front porch). An odd number is interlaced: the fields take turns, fl the one to come from the first blank line on (0 the
+// upper: 262 / 312 lines after the one before's first, its vsync w/ hsync; 1 the lower: 263 / 313, its vsync half a line
+// off hsync, so its lines sit between the upper's); an even one is progressive, every field as the upper. The syncs stand
+// at the standard's distance before the picture, what the totals change is the front porch. The half lines
+// come from one comparator (nx, q): 128 clocks before each half line's start, and it. Composite sync (cfg_csync) on hs: vsync's lines
+// low but for those 128 clocks (4.7 us) before each half line (the serration), hsync's pulses else; no equalizing pulses. vs is
+// the same w/ it.
+// cfg_dx moves the picture right by that many of its pixels (two's complement): the driver keeps it on the screen.
 // vsync is the vertical sync active high in every mode (the interrupt).
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the raster, the two-line lookahead, the request toggle, the underrun).
 module crl_board_vi (
   input  logic         clk,      // clk_hdmi
   input  logic         rst,
-  input  logic [1:0]   mode,     // 0 1080p, 1 480p, 3 576p: static but in reset
+  input  logic [2:0]   mode,     // 0 1080p, 1 480p, 3 576p, 5 480i / 240p, 7 576i / 288p: static but in reset
   // config (clk's registers, quasi-static)
   input  logic         cfg_on,
   input  logic         cfg_dbl,
@@ -48,6 +59,8 @@ module crl_board_vi (
   input  logic [9:0]   cfg_h,
   input  logic         cfg_band,
   input  logic [5:0]   cfg_trim,
+  input  logic [5:0]   cfg_dx,
+  input  logic         cfg_csync,
   // the fetch (crl_board_vif)
   output logic         req_t,
   output logic [9:0]   req_line,
@@ -61,6 +74,7 @@ module crl_board_vi (
   input  logic [1:0]   scan,     // clk's, moves w/ the frame's first request only
   output logic         urun_t,
   output logic [10:0]  line,
+  output logic         fl,       // the field to come (15 kHz: 1 the lower)
   // line buffers
   output logic [7:0]   lb_ra,
   input  logic [127:0] lb_rd,
@@ -78,6 +92,9 @@ module crl_board_vi (
   localparam int HFP5 = 12, HSY5 = 64, HBP5 = 68, VA5 = 1152, VFP5 = 10, VSY5 = 10, VBP5 = 78;
   localparam int HT4 = HA4 + HFP4 + HSY4 + HBP4, HT5 = HA4 + HFP5 + HSY5 + HBP5;
   localparam int VT4 = VA4 + VFP4 + VSY4 + VBP4, VT5 = VA5 + VFP5 + VSY5 + VBP5;
+  // 15 kHz, in clocks (the back porch is the rest), and in half lines, the picture and from vsync's start to the picture's
+  localparam int HAK = 1440, HFPK = 38, HSYK = 124, HTK = 1716, VAK = 480, VBK = 36, VSYK = 6;
+  localparam int HFPK5 = 24, HSYK5 = 126, HTK5 = 1728, VAK5 = 576, VBK5 = 44;
   localparam int BW = 640, BH = 30;
 
   logic [11:0] hc;
@@ -86,25 +103,29 @@ module crl_board_vi (
 
   // the mode and its numbers (registers that stand still while the raster runs): the clock before a line's last (the
   // totals': from the frame's line 0 on), the last line, the active ones, the syncs' edges
-  logic        m, m5, he, ve;
+  logic        m, m5, k, x2, il, he, ve;
   logic [2:0]  th, tv;
   logic [11:0] hl, hln, ha, hs0, hs1;
   logic [10:0] vl, vln, va, vs0, vs1;
   always_ff @(posedge clk) begin
     m <= mode[0];
-    m5 <= &mode;
-    hln <= m ? 12'(m5 ? HT5 - 2 : HT4 - 2) + {{9{th[2]}}, th} : 12'(HA + HFP + HSY + HBP - 2);
-    vln <= m ? 11'(m5 ? VT5 - 2 : VT4 - 2) + {{7{tv[2]}}, tv, 1'b0} : 11'(VA + VFP + VSY + VBP - 1);
+    m5 <= &mode[1:0];
+    k <= mode[2];
+    x2 <= m && !k;
+    il <= k && !tv[0];
+    hln <= k ? 12'(m5 ? HTK5 - 2 : HTK - 2) + {{8{th[2]}}, th, 1'b0} : m ? 12'(m5 ? HT5 - 2 : HT4 - 2) + {{9{th[2]}}, th} : 12'(HA + HFP + HSY + HBP - 2);
+    // (an interlaced period: from the upper field's first line to the lower's a half line more than from there on)
+    vln <= k ? 11'(m5 ? 625 - 2 : 525 - 2) + {{8{tv[2]}}, tv} + {{10{il && fl}}, il} : m ? 11'(m5 ? VT5 - 2 : VT4 - 2) + {{7{tv[2]}}, tv, 1'b0} : 11'(VA + VFP + VSY + VBP - 1);
     if (vc == 11'd0) begin
       hl <= hln;
       vl <= vln;
     end
-    ha <= m ? 12'(HA4) : 12'(HA);
-    hs0 <= m ? 12'(m5 ? HA4 + HFP5 : HA4 + HFP4) : 12'(HA + HFP);
-    hs1 <= m ? 12'(m5 ? HA4 + HFP5 + HSY5 : HA4 + HFP4 + HSY4) : 12'(HA + HFP + HSY);
-    va <= m ? 11'(m5 ? VA5 : VA4) : 11'(VA);
-    vs0 <= m ? 11'(m5 ? VA5 + VFP5 : VA4 + VFP4) : 11'(VA + VFP);
-    vs1 <= m ? 11'(m5 ? VA5 + VFP5 + VSY5 : VA4 + VFP4 + VSY4) : 11'(VA + VFP + VSY);
+    ha <= k ? 12'(HAK) : m ? 12'(HA4) : 12'(HA);
+    hs0 <= k ? 12'(m5 ? HAK + HFPK5 : HAK + HFPK) : m ? 12'(m5 ? HA4 + HFP5 : HA4 + HFP4) : 12'(HA + HFP);
+    hs1 <= k ? 12'(m5 ? HAK + HFPK5 + HSYK5 : HAK + HFPK + HSYK) : m ? 12'(m5 ? HA4 + HFP5 + HSY5 : HA4 + HFP4 + HSY4) : 12'(HA + HFP + HSY);
+    va <= k ? 11'(m5 ? VAK5 : VAK) : m ? 11'(m5 ? VA5 : VA4) : 11'(VA);
+    vs0 <= k ? vl - 11'(m5 ? VBK5 : VBK) : m ? 11'(m5 ? VA5 + VFP5 : VA4 + VFP4) : 11'(VA + VFP);
+    vs1 <= k ? vs0 + 11'(VSYK) : m ? 11'(m5 ? VA5 + VFP5 + VSY5 : VA4 + VFP4 + VSY4) : 11'(VA + VFP + VSY);
   end
   always_ff @(posedge clk) begin
     ve <= vc == vl;
@@ -124,12 +145,13 @@ module crl_board_vi (
   assign lat = vc == va && hc == 12'd0;
 
   // config: synchronizer, stability filter, the frame latch and what follows from it (settled in 6 clocks)
-  logic [28:0] c1, c2, c3, cs;
-  logic        on_f, dbl_f, band_f, kb;
+  logic [35:0] c1, c2, c3, cs;
+  logic        on_f, dbl_f, band_f, kb, cy;
+  logic [5:0]  dx;
   logic [9:0]  w_f, h_f;
   logic [11:0] oh, ohc, y0, y1, x0, w2, l60;
   always_ff @(posedge clk) begin
-    c1 <= {cfg_trim, cfg_band, cfg_on, cfg_dbl, cfg_w, cfg_h};
+    c1 <= {cfg_csync, cfg_dx, cfg_trim, cfg_band, cfg_on, cfg_dbl, cfg_w, cfg_h};
     c2 <= c1;
     c3 <= c2;
     if (c2 == c3) cs <= c3;
@@ -137,7 +159,10 @@ module crl_board_vi (
       dbl_f <= cs[20];
       w_f <= cs[19:10] > 10'd640 ? 10'd640 : {cs[19:11], 1'b0};
       h_f <= cs[9:0];
+      {cy, dx} <= cs[35:29];
     end
+    if (rst) fl <= 1'b0;
+    else if (lat) fl <= k && !cs[26] && !fl;
     if (lat || rst) {tv, th} <= cs[28:23];
     if (rst) {band_f, on_f} <= '0;
     else if (lat) {band_f, on_f} <= cs[22:21];
@@ -147,7 +172,7 @@ module crl_board_vi (
     y1 <= y0 + ohc;
     l60 <= 12'd60 - y0;
     kb <= y0 <= 12'd60 && (dbl_f ? l60[2] : l60[1]);
-    x0 <= (m ? 12'(HA4) : 12'(HA / 2)) - 12'(w_f);
+    x0 <= (m ? 12'(HA4) : 12'(HA / 2)) - 12'(w_f) + {{5{dx[5]}}, dx, 1'b0};
     w2 <= {1'b0, w_f, 1'b0};
   end
 
@@ -245,10 +270,12 @@ module crl_board_vi (
   logic [31:0] w32;
   logic [7:0]  y4, u4, v4, rr, gg, bb;
   logic [6:0][2:0] sp;
-  logic        dh, dv, hg, hn, ve0, vm, ve1;
+  logic        dh, dv, hg, hn, ve0, vm, ve1, tk, vk, ck;
+  logic [1:0]  q;
+  logic [11:0] nx, hh;
   assign w32 = lb_rd[32 * sl3[2:1] +: 32];
   always_ff @(posedge clk) begin
-    xr <= (m ? {hc[10:0], 1'b0} : hc) - xs;
+    xr <= (x2 ? {hc[10:0], 1'b0} : hc) - xs;
     lb_ra <= {db, xr[10:4]};
     sl2 <= xr[3:1];
     sl3 <= sl2;
@@ -272,7 +299,20 @@ module crl_board_vi (
       ve0 <= vc == vs0;
       vm <= vc > vs0 && vc < vs1;
       ve1 <= vc == vs1;
-      sp <= {sp[5:0], dh && dv, hg && hn, ve0 && hg || vm || ve1 && !hg};
+      sp <= {sp[5:0], dh && dv, ck ? !q[0] : hg && hn, k ? vk : ve0 && hg || vm || ve1 && !hg};
+    end
+  end
+  // 15 kHz's vsync (vk; ck: w/ composite sync): q counts a line's four points, the half line's (1) and the line's (3) starts and the
+  // 128 clocks before each (0, 2); nx the next one's hc, two clocks early (hh: the half
+  // line's, a register that stands still: the sums are not in one clock)
+  always_ff @(posedge clk) begin
+    hh <= 12'(m5 ? HAK + HFPK5 - 2 : HAK + HFPK - 2) - 12'(hl[11:1]);
+    nx <= (q[1] ? 12'(m5 ? HAK + HFPK5 - 1 : HAK + HFPK - 1) : hh) - (q[0] ? 12'd0 : 12'd128);
+    if (rst || !k) {tk, q, vk, ck} <= '0;
+    else begin
+      tk <= hc == nx;
+      if (tk) q <= q + 1'b1;
+      if (tk && q[0] && q[1] != fl && (ve0 || ve1)) {vk, ck} <= {ve0, ve0 && cy};
     end
   end
   crl_board_yuv u_yuv (.clk(clk), .rst(rst), .m(m4), .y(y4), .u(u4), .v(v4), .r(rr), .g(gg), .b(bb));

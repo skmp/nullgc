@@ -41,6 +41,10 @@
 //         crl_de10_csw and crl_de10_adv as crl_de10 has them (a model of the clock control block , both pll outputs at
 //         random phases) : no clock or reset edge that shouldn't be , the registers go on , and what comes after a switch is a
 //         whole frame of that mode w/ every pixel right and no underrun
+//  --k15 60|50 w/ --vi w:h:fwd:dx  15 kHz : 480i (--trim h:1 and the other odd ones : 240p , progressive) , 576i / 288p ; w , h a field's , dx pixels
+//         right of the middle ; --two the two fields in two buffers , else lines of one ; --csync composite sync ; --band ; every pin
+//         at every clock against CEA-861's figures , VI_STATUS's field
+//  --k15fields n , --k15safe n , --k15totals n  the two fields' addresses ; nothing but 15 kHz from load to unload ; 480i <-> 240p , rates
 //clk_hdmi is always behind that switch here , whatever the test
 //the summary line : board_sim: <tests> : n failures
 #include "Vcrl_board.h"
@@ -78,7 +82,7 @@ struct regs
 {
 	u32 ctrl = 0, xfb = 0, size = 0, stride = 0, clk = 0, band = 0, hdmi = 0;
 	u32 e = 0, ist = 0, imk = 0, gtop = 0;
-	bool ien = false, fwd = false;
+	bool ien = false, fwd = false, von = false;
 	bool irq() const
 	{
 		return (ist & imk) && ien;
@@ -102,17 +106,17 @@ struct regs
 				gtop = d;
 		}
 		else if (a == 0x100)
-			ctrl = d & 7;
+			ctrl = d & 7, von |= ctrl != 0;
 		else if (a == 0x118)
 			clk = d & 1;
 		else if (a == 0x128)
 			band = d & ~31u;
 		else if (a == 0x134)
-			hdmi = (d & 0x7701) | ((d & 5) == 5 ? 4 : 0);
+			hdmi = (d & 0x7F01) | (d & 1 ? d & 12 : 0), von = !(d >> 15 & 1);
 		else if (a == 0x104)
-			xfb = d & ~0x1Cu;
+			xfb = d & 4 ? xfb : d & ~0x1Cu;
 		else if (a == 0x108)
-			size = d & 0x03FF03FF;
+			size = d & 0x03FFFFFF;
 		else if (a == 0x10C)
 			stride = d & 0xFFE0;
 	}
@@ -136,7 +140,7 @@ struct regs
 		else if (a == 0x110)//the level : checked by the caller
 			*v = 0, *m = ~0xFFFu;
 		else if (a == 0x114)//the line moves ; underrun : the vi tests
-			*v = 0, *m = ~0x107FFu;
+			*v = 0, *m = ~0x117FFu;
 		else if (a == 0x118)//the sequencer is the bench's loop back : the clock asked runs
 			*v = clk | clk << 4;
 		else if (a == 0x11C)
@@ -148,11 +152,11 @@ struct regs
 		else if (a == 0x128)
 			*v = band;
 		else if (a == 0x12C)
-			*v = DSP_ON | 0x1E;
+			*v = DSP_ON | 0x3E;
 		else if (a == 0x130)
 			*v = DSP_ON ? 90000 : 0;
 		else if (a == 0x134)//switching , the mode running : --switch
-			*v = hdmi, *m = ~0x52u;
+			*v = hdmi | (von ? 0 : 0x8000), *m = ~0xD2u;
 		else if (a == 0x138 || a == 0x13C)//the sound's frames : --lock
 			*v = 0, *m = 0;
 		else if (DSP_ON && a == 0x150)
@@ -202,12 +206,14 @@ struct vmode
 		return (u64)ha * va;
 	}
 };
-static const vmode VM[3] = { { 1920, 88, 44, 148, 1080, 4, 5, 36, 0, 6734 }, { 720, 16, 62, 60, 480, 9, 6, 30, 1, 37037 }, { 720, 12, 64, 68, 576, 5, 5, 39, 1, 37037 } };
+//(the last two : 15 kHz , a field as k15_bench has it ; their clock is what counts)
+static const vmode VM[5] = { { 1920, 88, 44, 148, 1080, 4, 5, 36, 0, 6734 }, { 720, 16, 62, 60, 480, 9, 6, 30, 1, 37037 }, { 720, 12, 64, 68, 576, 5, 5, 39, 1, 37037 }, { 1440, 38, 124, 114, 240, 4, 3, 15, 1, 37037 }, { 1440, 24, 126, 138, 288, 2, 3, 19, 1, 37037 } };
 //as HDMI_MODE has them , as crl_de10_csw's select (its bits 4 and 6) does
-static const u32 VM_REG[3] = { 0, 1, 5 };
+static const u32 VM_REG[5] = { 0, 1, 5, 9, 13 };
 static u32 vm_of(u32 sel)
 {
-	return sel == 3 ? 2 : sel & 1;
+	return sel & 4 ? 3 + (sel >> 1 & 1) : sel == 3 ? 2
+	                                               : sel & 1;
 }
 
 struct bench
@@ -263,7 +269,7 @@ struct bench
 		cs->clk = ad->clk = 0;
 		cs->sel_a = cs->quiet_a = 0;
 		ad->rst = 1;
-		ad->mode = ad->sw = 0;
+		ad->mode = ad->sw = ad->en_a = ad->prog_a = 0;
 		cs->eval();
 		ad->eval();
 		tv = 1 + seed * 7919 % PV;
@@ -308,6 +314,9 @@ struct bench
 	virtual void on_mode()
 	{
 	}
+	virtual void on_i2c()
+	{
+	}
 	//FPGA_CLK1_50's edge
 	void vsw_edge()
 	{
@@ -315,6 +324,8 @@ struct bench
 		cs->sel_a = v->vid_sel;
 		cs->quiet_a = ad->off;
 		ad->sw = cs->rq;
+		ad->en_a = v->vid_en;
+		ad->prog_a = v->vid_prog;
 		ad->mode = cs->sel;
 		cs->clk = ad->clk = 0;
 		cs->eval();
@@ -341,6 +352,7 @@ struct bench
 		v->vid_busy = cs->busy;
 		v->vid_cur = cs->sel;
 		tv += PV;
+		on_i2c();
 	}
 	const vmode& vm() const
 	{
@@ -355,7 +367,7 @@ struct bench
 	{
 		const u32 m = VM_REG[mi];
 		const bool sw = settled() && vm_of(cs->sel) != mi;
-		wr(0x134, m | (this->m.hdmi & 0x7700));
+		wr(0x134, m | (this->m.hdmi & 0x7F00));
 		drain();
 		//(switching from the first read on , before the sequencer says so)
 		if (sw && !(rd_now(0x134) & 2))
@@ -1400,6 +1412,626 @@ static void test_switch(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32
 	       b.nsw, full, (unsigned long long)b.bad);
 }
 
+//15 kHz (HDMI_MODE bit 3 : 480i , 240p , 576i , 288p) : the pins against a raster drawn from CEA-861's figures 5 , 9 , 10 and 15 ,
+//clock by clock . a period is a field's picture and the blank lines after it , the next field's vsync in them
+struct kmode
+{
+	u32 ht, hfp, hsy, va, half, vb;//clocks a line , front porch , sync ; lines a field ; half lines a field ; lines from vsync's start to the picture
+};
+static const kmode KM[2] = { { 1716, 38, 124, 240, 525, 18 }, { 1728, 24, 126, 288, 625, 22 } };
+struct k15_bench : bench
+{
+	const kmode* K = KM;
+	bool csync = false, on = false, chk = false;
+	//the config the raster takes at the first blank line , the running period's
+	s32 th = 0, tv = 0, rth = 0, rtv = 0;
+	bool rcs = false, fl = false, nfl = false;//the period's field , the next one's
+	u32 x = 0, y = 0, lines = 0, ht = 0;//in the period
+	u64 vs0 = 0, vs1 = 0;//the next vsync , in clocks from the period's start
+	u32 fields = 0, start = 0;
+	u64 px = 0, bad = 0, tbad = 0, clks = 0;
+	//what each field shows (0 : not checked) ; at each picture's end : taken as it was at its first request
+	std::vector<u8> img[2];
+	const std::vector<u8>* scr[2] = {};
+	u32 ab[4] = {};
+	const std::vector<u8>* alt[4] = {};
+	struct fres
+	{
+		bool low;
+		u32 ab[4];
+	};
+	std::vector<fres> res;
+	//edges , for the figures' own numbers
+	u32 hs_p = 1, vs_p = 1, de_p = 0;
+	u64 t_vs = 0, t_de = 0, t_hs = 0;
+	std::vector<std::array<u64, 5>> ev;//a field : vsync's start to the first de , the last de's end before it to vsync's start , vsync's length , its distance from hsync's start , the lower one
+	std::array<u64, 5> e{};
+	k15_bench(const tb_ddr3::cfg& c, u64 seed, u32 st, bool vb) : bench(c, seed, st, vb)
+	{
+	}
+	bool il(s32 v) const
+	{
+		return (K->half + v) & 1;
+	}
+	void on_mode() override
+	{
+		on = false;
+	}
+	void begin(bool first)
+	{
+		if (first)
+		{
+			nfl = false;
+			fields = 0;
+			rth = th;
+			rtv = tv;
+			rcs = csync;
+			ev.clear();
+			t_de = t_vs = 0;
+			vs_p = hs_p = 1;
+			de_p = 0;
+			K = &KM[cs->sel >> 1 & 1];
+		}
+		fl = nfl;
+		x = y = 0;
+		ht = K->ht + 2 * rth;
+		const u32 n = K->half + rtv;
+		//263 lines from the upper field's first line to the lower's , 262 from there on (at the standard's 525)
+		lines = !il(rtv) ? n / 2 : fl ? n / 2
+		                              : n / 2 + 1;
+		vs0 = vs1 = ~0ull;
+		start = 0;
+	}
+	void bad_t(const char* what, u32 v, u32 e)
+	{
+		if (tbad++ < 10)
+			fprintf(stderr, "FAIL: 15 kHz : %s %u , expected %u (field %u , line %u , clock %u)\n", what, v, e, fields, y, x);
+		fails++;
+	}
+	virtual void on_field()
+	{
+	}
+	void on_hdmi() override
+	{
+		if (!(cs->sel & 4))
+			return;
+		//the pins are 9 clocks behind the counters
+		if (!on)
+		{
+			if (start++ < 8)
+				return;
+			on = true;
+			begin(true);
+		}
+		clks++;
+		//the first blank line : what the next period is , where its vsync starts
+		if (y == K->va && x == 0)
+		{
+			rth = th;
+			rtv = tv;
+			rcs = csync;
+			nfl = il(tv) && !fl;
+			vs0 = (u64)(lines - 1 - K->vb) * ht + 1440 + K->hfp - (nfl ? ht / 2 : 0);
+			vs1 = vs0 + 3 * ht;
+		}
+		const u64 p = (u64)y * ht + x;
+		const bool de = y < K->va && x < 1440, vs = p >= vs0 && p < vs1;
+		bool hs = x >= 1440 + K->hfp && x < 1440 + K->hfp + K->hsy;
+		if (rcs && vs)
+			hs = (p - vs0) % (ht / 2) < ht / 2 - 128;
+		if (chk)
+		{
+			if (v->hdmi_de != de)
+				bad_t("de", v->hdmi_de, de);
+			if (v->hdmi_hs != !hs)
+				bad_t("hsync", v->hdmi_hs, !hs);
+			if (v->hdmi_vs != !vs)
+				bad_t("vsync", v->hdmi_vs, !vs);
+			if ((v->f2h_irq & 1) != vs)
+				bad_t("the vsync interrupt", v->f2h_irq & 1, vs);
+			if (!de && v->hdmi_d)
+				bad_t("a colour in the blank", v->hdmi_d, 0);
+			const u32 o = (y * 720 + x / 2) * 3;
+			if (de && scr[fl])
+			{
+				const u8* c = &(*scr[fl])[o];
+				const u32 w = c[0] << 16 | c[1] << 8 | c[2];
+				px++;
+				if (v->hdmi_d != w && bad++ < 10)
+					fprintf(stderr, "FAIL: 15 kHz : field %u (%s) pixel %u,%u = 0x%06X , expected 0x%06X\n", fields, fl ? "lower" : "upper", x,
+					        y, v->hdmi_d, w);
+			}
+			for (u32 k = 0; de && k < 4; k++)
+				if (alt[k])
+				{
+					const u8* c = &(*alt[k])[o];
+					ab[k] += v->hdmi_d != (u32)(c[0] << 16 | c[1] << 8 | c[2]);
+				}
+		}
+		//the edges
+		if (hs_p && !v->hdmi_hs)
+			t_hs = clks;
+		if (vs_p && !v->hdmi_vs)
+		{
+			e = {};
+			e[1] = t_de ? clks - t_de : 0;
+			e[3] = clks - t_hs;
+			t_vs = clks;
+		}
+		if (!vs_p && v->hdmi_vs)
+			e[2] = clks - t_vs;
+		if (!de_p && v->hdmi_de && y == 0 && t_vs)
+		{
+			e[0] = clks - t_vs;
+			e[4] = fl;
+			ev.push_back(e);
+		}
+		if (de_p && !v->hdmi_de)
+			t_de = clks;
+		hs_p = v->hdmi_hs, vs_p = v->hdmi_vs, de_p = v->hdmi_de;
+		if (++x == ht)
+		{
+			x = 0;
+			if (++y == K->va)
+			{
+				res.push_back({ fl, { ab[0], ab[1], ab[2], ab[3] } });
+				memset(ab, 0, sizeof(ab));
+				fields++;
+				on_field();
+			}
+			if (y == lines)
+				begin(false);
+		}
+	}
+	//HDMI_MODE : the mode as it is , the totals and the sync . not near the first blank line (vi_sim has those)
+	void cfg(s32 h, s32 v, bool cs)
+	{
+		while (on && y + 3 > K->va && y < K->va + 2)
+			step();
+		wr(0x134, (m.hdmi & 13) | (u32)(h & 7) << 8 | (u32)(v & 7) << 12 | (cs ? 0x800 : 0));
+		drain();
+		for (u32 k = 0; k < 40; k++)
+			step();
+		th = h, tv = v, csync = cs;
+	}
+	void run(u32 n)
+	{
+		const u32 f = fields;
+		const u64 lim = nh + (u64)(n + 2) * 1732 * 320;
+		while (fields < f + n && nh < lim)
+			step();
+		if (fields < f + n)
+			FAIL("15 kHz : no %u fields\n", n);
+	}
+	void until(u32 l, u32 c)
+	{
+		while (!on || y != l || x < c)
+			step();
+	}
+};
+
+//a field's picture of w x h at dx pixels from the middle , 720 pixels a line
+static void k15_exp(const std::vector<u8>& g, u32 w, u32 h, u32 stride, s32 dx, u32 va, std::vector<u8>* e, const std::vector<u8>* bd = 0)
+{
+	const u32 n = h > va ? va : h, y0 = (va - n) / 2, x0 = (u32)((s32)(720 - (w & ~1u)) / 2 + dx);
+	e->assign(720 * va * 3, 0);
+	for (u32 y = 0; y < n; y++)
+		for (u32 x = 0; x < (w & ~1u); x++)
+		{
+			const u8* p = &g[y * stride + (x & ~1u) * 2];
+			board_yuv_rgb(x & 1 ? p[2] : p[0], p[1], p[3], &(*e)[((y0 + y) * 720 + x0 + x) * 3]);
+		}
+	for (u32 y = 0; bd && y < 30; y++)
+		for (u32 x = 0; x < 720; x++)
+		{
+			u8* o = &(*e)[(y * 720 + x) * 3];
+			o[0] = o[1] = o[2] = 0;
+			if (x < 40 || x >= 680)
+				continue;
+			const u8* p = &(*bd)[y * 1280 + ((x - 40) & ~1u) * 2];
+			board_yuv_rgb((x - 40) & 1 ? p[2] : p[0], p[1], p[3], o);
+		}
+}
+
+//--k15 60|50 w/ --vi w:h:fwd:dx[:stride] : two random fields in one frame buffer (the lower a line on) or , w/ --two , in two :
+//whole frames of both fields , every pin at every clock ; the figures' numbers w/ the standard's totals
+static u32 g_km;
+static bool g_two, g_csync;
+static void test_k15(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 w, u32 h, bool fwd, s32 dx, u32 stride, u32 frames)
+{
+	k15_bench b(c, seed, stall, vb);
+	const kmode& K = KM[g_km];
+	if (!stride)
+		stride = (w * 2 + 31) & ~31u;
+	const u32 fs = g_two ? stride : 2 * stride, sz = h * fs + 64, gtop = fwd ? 0x34000000 : 0x35800000;
+	const u32 pa[2] = { 0x123400, g_two ? 0x800000u : 0x123400 + stride };
+	std::vector<u8> g[2], bd(1280 * 30), all(pa[1] - pa[0] + sz);
+	for (u8& x : all)
+		x = (u8)b.r.next();
+	for (u8& x : bd)
+		x = (u8)b.r.next();
+	for (u32 i = 0; i < all.size(); i++)
+		if (i < sz || i >= pa[1] - pa[0])
+			b.ddr.wr(fwd ? (u64)gtop + pa[0] + i : (u64)gtop - 1 - pa[0] - i, &all[i], 1);
+	b.ddr.wr(BAND_PA, bd.data(), (u32)bd.size());
+	const bool il = (K.half + g_tv) & 1;
+	for (u32 k = 0; k < 2; k++)
+	{
+		g[k].assign(all.begin() + (il ? pa[k] - pa[0] : 0), all.begin() + (il ? pa[k] - pa[0] : 0) + sz);
+		k15_exp(g[k], w, h, fs, dx, K.va, &b.img[k], g_band ? &bd : 0);
+		b.scr[k] = &b.img[k];
+	}
+	b.th = g_th, b.tv = g_tv, b.csync = g_csync;
+	b.wr(0x134, (g_km ? 13 : 9) | (u32)(g_th & 7) << 8 | (u32)(g_tv & 7) << 12 | (g_csync ? 0x800 : 0));
+	b.wr(0x030, gtop);
+	b.wr(0x008, fwd ? 4 : 0);
+	b.wr(0x104, pa[0]);
+	b.wr(0x104, pa[1] | 4);
+	b.wr(0x108, h << 16 | (u32)(dx & 63) << 10 | w);
+	b.wr(0x10C, fs);
+	b.wr(0x128, BAND_PA);
+	b.wr(0x100, g_band ? 5 : 1);
+	b.drain();
+	while (!b.settled() || !b.on)
+		b.step();
+	b.run(2);
+	b.rd_now(0x114);
+	b.chk = true;
+	//(from the line after : a whole number of frames)
+	const u32 f0 = b.fields;
+	while (b.fields < f0 + 2 * frames)
+	{
+		b.step();
+		if (!b.has_req && !b.has_rsp && b.q.empty() && b.r.pct(1) && b.r.pct(1) && b.y > 2 && b.x > 100 && b.x < 1500 && b.y != b.K->va)
+		{
+			//which field , which line
+			const bool low = b.y > b.K->va ? b.nfl : b.fl;
+			const u32 y = b.y, s = b.rd_now(0x114);
+			if ((s >> 12 & 1) != low || (s & 0x7FF) != y || s >> 16 & 1)
+				FAIL("15 kHz : VI_STATUS 0x%08X , expected line %u , field %u\n", s, y, low);
+		}
+	}
+	const u64 want = 2ull * frames * 1440 * K.va;
+	if (b.px < want - 1440 || b.px > want + 1440 * 4)
+		FAIL("15 kHz : %llu pixels checked , expected %llu\n", (unsigned long long)b.px, (unsigned long long)want);
+	fails += (u32)b.bad;
+	//the figures : vsync to the first de , the last de to vsync , vsync's length , its place in the line . fig 5 : line 4 to 22 , 524 to 4 ;
+	//266 1/2 to 285 , 261 to 266 1/2 . fig 9 : 1 to 23 , 623 to 1 ; 313 1/2 to 336 , 310 to 313 1/2 . fig 10 , 15 : the lines as counted there
+	if (!g_th)
+	{
+		const u64 H = K.ht, bp = g_km ? 264 : 238, fp = K.hfp;
+		u32 seen[2] = {};
+		for (size_t i = 1; i < b.ev.size(); i++)
+		{
+			const std::array<u64, 5>& e = b.ev[i];
+			const bool low = e[4];
+			seen[low]++;
+			const u64 a = g_km ? 22 : 18;
+			//lines from the last one shown to the vsync's : what the total leaves
+			const u64 f = !il ? (K.half + g_tv) / 2 - K.va - a : (K.half + g_tv - 1) / 2 - K.va - a;
+			const std::array<u64, 5> x = { a * H + bp + (low ? H / 2 : 0), f * H + fp + (low ? H / 2 : 0), 3 * H, low && !g_csync ? H / 2 : 0, low };
+			if (e != x)
+				FAIL("15 kHz : field %u : vsync %llu before the picture , %llu after the last , %llu long , %llu into its line\n", (u32)i,
+				     (unsigned long long)e[0], (unsigned long long)e[1], (unsigned long long)e[2], (unsigned long long)e[3]);
+		}
+		if (!seen[0] || (seen[1] != 0) != il)
+			FAIL("15 kHz : %u fields w/ vsync on hsync , %u between\n", seen[0], seen[1]);
+	}
+	printf("board_sim k15 %s: %llu clocks , %llu pixels , %llu mismatches , %zu fields measured\n", g_km ? "50 Hz" : "60 Hz",
+	       (unsigned long long)b.clks, (unsigned long long)b.px, (unsigned long long)b.bad, b.ev.size());
+}
+
+//--k15fields n : four fields in four buffers , the two addresses written at random places of the frame , apart or together , or not at
+//all for a while (a slow game) : a field on the wire is always one of its own kind , whole , the one written last before
+//its first request , and w/o a write the one before of its kind
+static void test_k15_fields(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
+{
+	k15_bench b(c, seed, stall, vb);
+	tb_rng& r = b.r;
+	const u32 pa[4] = { 0x100000, 0x280000, 0x400000, 0x580000 };//upper , lower , upper , lower
+	std::vector<u8> g[4], e[4];
+	for (u32 k = 0; k < 4; k++)
+	{
+		g[k].resize(240 * 1280 + 64);
+		for (u8& x : g[k])
+			x = (u8)r.next();
+		for (u32 i = 0; i < g[k].size(); i++)
+			b.ddr.wr(0x35800000ull - 1 - pa[k] - i, &g[k][i], 1);
+		k15_exp(g[k], 640, 240, 1280, 0, 240, &e[k]);
+		b.alt[k] = &e[k];
+	}
+	b.wr(0x134, 9);
+	b.wr(0x030, 0x35800000);
+	b.wr(0x008, 0);
+	b.wr(0x104, pa[0]);
+	b.wr(0x104, pa[1] | 4);
+	b.wr(0x108, 240 << 16 | 640);
+	b.wr(0x10C, 1280);
+	b.wr(0x100, 1);
+	b.drain();
+	while (!b.settled() || !b.on)
+		b.step();
+	b.run(3);
+	b.chk = true;
+	b.run(1);
+	u32 cur[2] = { 0, 1 }, wrs = 0, held = 0;
+	for (u32 i = 0; i < n; i++)
+	{
+		//from the first blank line on : the next field's request is on the last line of the period
+		b.until(240, 5);
+		const bool low = b.nfl;
+		const u32 lines = b.lines;
+		u32 want = cur[low];
+		if (r.pct(70))
+		{
+			const u32 k = r.u32n(4), l = 241 + r.u32n(lines - 243);
+			b.until(l, r.u32n(1200));
+			b.wr(0x104, pa[k] | (k & 1 ? 4 : 0));
+			b.drain();
+			cur[k & 1] = k;
+			wrs++;
+			want = cur[low];
+			if (r.pct(40))
+			{
+				//too late for this one : the next of its kind
+				const u32 j = r.u32n(4);
+				b.until(3 + r.u32n(200), 0);
+				b.wr(0x104, pa[j] | (j & 1 ? 4 : 0));
+				b.drain();
+				cur[j & 1] = j;
+				wrs++;
+			}
+		}
+		else
+			held++;
+		const size_t s = b.res.size();
+		while (b.res.size() == s)
+			b.step();
+		const k15_bench::fres& f = b.res.back();
+		if (f.low != low || f.ab[want])
+			FAIL("15 kHz fields : %s field %u : %u %u %u %u pixels unlike the four , expected %u\n", low ? "lower" : "upper", i, f.ab[0], f.ab[1], f.ab[2],
+			     f.ab[3], want);
+	}
+	if (b.rd_now(0x114) >> 16 & 1)
+		FAIL("15 kHz fields : an underrun\n");
+	printf("board_sim k15 fields: %u fields , %u addresses written , %u fields w/o one\n", n, wrs, held);
+}
+
+//--k15safe n : what a 15 kHz display gets , over the bitstream's load , n runs (15 kHz modes , their switches , the totals , the end or
+//a kill) and the loader's reset : the ADV7513 as its I2C writes leave it (up : after 0x41 0x10) ; while it's up the clock is
+//27 MHz , the raster a 15 kHz one and hsync's starts a 15 kHz line apart . then a program that knows none of it : 1080p
+struct safe_bench : k15_bench
+{
+	bool up = false, armed = true, ever = false;
+	u32 scl = 1, sda = 1, sh = 0, nb = 0, r17 = 0, r3b = 0, r3c = 0, r57 = 0, rises = 0;
+	u64 lead = 0, nl = 0;
+	bool hp = true, in = false;
+	safe_bench(const tb_ddr3::cfg& c, u64 seed, u32 st, bool vb) : k15_bench(c, seed, st, vb)
+	{
+	}
+	void on_i2c() override
+	{
+		const u32 s = !ad->scl_lo, d = !ad->sda_lo;
+		if (s && scl && d != sda)
+		{
+			if (!d)
+				in = true, sh = nb = 0;
+			else if (in)
+			{
+				in = false;
+				//(the stop's own scl edge is a bit more)
+				const u32 a = sh >> 11 & 0xFF, x = sh >> 2 & 0xFF;
+				if (a == 0x41)
+				{
+					const bool u = !(x & 0x40);
+					if (u && !up)
+						rises++, lead = 0;
+					up = u;
+				}
+				(a == 0x17 ? r17 : a == 0x3B     ? r3b
+				                   : a == 0x3C   ? r3c
+				                     : a == 0x57 ? r57
+				                                 : sh) = x;
+			}
+		}
+		if (s && !scl && in)
+			sh = sh << 1 | d, nb++;
+		scl = s, sda = d;
+		if (up && armed)
+		{
+			ever = true;
+			if (!(cs->sel & 4))
+				FAIL("15 kHz safe : the ADV7513 up in mode %u\n", cs->sel);
+		}
+	}
+	void on_mode() override
+	{
+		k15_bench::on_mode();
+		lead = 0;
+	}
+	void on_hdmi() override
+	{
+		k15_bench::on_hdmi();
+		const bool h = v->hdmi_hs;
+		if (hp && !h && up && armed)
+		{
+			const u64 t = bench::th;
+			//(1710 .. 1734 clocks of 27 MHz)
+			if (lead && (t - lead < 1709ull * 37037 || t - lead > 1735ull * 37037))
+				FAIL("15 kHz safe : hsync %llu ps after the last\n", (unsigned long long)(t - lead));
+			lead = t;
+			nl++;
+		}
+		hp = h;
+	}
+};
+static void test_k15_safe(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
+{
+	safe_bench b(c, seed, stall, vb);
+	tb_rng& r = b.r;
+	auto wait = [&](u64 k) {
+		for (u64 t = b.nclk + k; b.nclk < t;)
+			b.step();
+	};
+	//(the I2C is slow : a pass is 25 writes of 0.29 ms)
+	const u64 pass = 25 * 29000 + 60000;
+	auto vi = [&] {
+		b.wr(0x030, 0x35800000);
+		b.wr(0x008, 0);
+		b.wr(0x104, 0x100000);
+		b.wr(0x104, 0x100500 | 4);
+		b.wr(0x108, 240 << 16 | 640);
+		b.wr(0x10C, 2560);
+		b.wr(0x100, 1);
+		b.drain();
+	};
+	auto regs = [&](u32 md, s32 v) {
+		const u32 vic = md == 13 ? ((625 + v) & 1 ? 21 : 23) : ((525 + v) & 1 ? 6 : 8);
+		if (!b.up || b.r17 != 0 || b.r3b != 0x42 || b.r3c != vic || b.r57 != 8)
+			FAIL("15 kHz safe : the ADV7513 %s , 0x17 %02X 0x3B %02X 0x3C %02X (vic %u) 0x57 %02X\n", b.up ? "up" : "down", b.r17, b.r3b, b.r3c, vic,
+			     b.r57);
+	};
+	u32 kills = 0, sws = 0;
+	//the load : no program for a while
+	wait(200000 + r.u32n(300000));
+	if (b.ever || !(b.rd_now(0x134) >> 15 & 1))
+		FAIL("15 kHz safe : a signal w/o a mode set\n");
+	for (u32 i = 0; i < n; i++)
+	{
+		u32 md = r.u32n(2) ? 13 : 9;
+		s32 v = (s32)r.u32n(7) - 3;
+		b.th = (s32)r.u32n(8) - 4, b.tv = v;
+		b.wr(0x134, md | (u32)(b.th & 7) << 8 | (u32)(v & 7) << 12);
+		vi();
+		wait(pass);
+		regs(md, v);
+		for (u32 k = r.u32n(4); k; k--)
+		{
+			if (r.pct(50))
+			{
+				//its own totals : 240p <-> 480i , no switch
+				v = r.pct(50) ? 0 : 1;
+				b.wr(0x134, md | (u32)(v & 7) << 12);
+			}
+			else
+			{
+				md ^= 4;
+				v = 0;
+				b.wr(0x134, md);
+				sws++;
+				if (r.pct(40))
+				{
+					b.drain();
+					wait(r.u32n(60000));
+					md ^= 4;
+					b.wr(0x134, md);
+				}
+			}
+			b.drain();
+			wait(pass * 2 + r.u32n(300000));
+			regs(md, v);
+		}
+		const u32 how = r.u32n(3);
+		if (how == 0)
+		{
+			//the end : the vi off , no signal , the mode 1080p
+			b.wr(0x100, 0);
+			b.wr(0x134, 0x8000);
+			b.drain();
+			//(long enough for the switch and the first writes of a pass there should be none of)
+			wait(300000);
+			if (b.up || b.cs->sel || !(b.rd_now(0x134) >> 15 & 1))
+				FAIL("15 kHz safe : %s after the end , mode %u\n", b.up ? "up" : "down", b.cs->sel);
+		}
+		if (how < 2 || r.pct(50))
+		{
+			//the loader's reset , as it is before a new bitstream (10 ms there)
+			kills += how != 0;
+			b.drain();
+			while (b.has_req || b.has_rsp)
+				b.step();
+			b.in_rst = true;
+			b.v->rst = b.v->rst_core = b.v->rst_hdmi = b.v->rst_aud = 1;
+			b.rr = 1;
+			wait(80000);
+			if (b.up)
+				FAIL("15 kHz safe : up 0.8 ms into the loader's reset\n");
+			b.v->rst = b.v->rst_core = b.v->rst_hdmi = b.v->rst_aud = 0;
+			b.in_rst = false;
+			b.m = ::regs();
+			wait(r.u32n(200000));
+			if (b.up || !(b.rd_now(0x134) >> 15 & 1))
+				FAIL("15 kHz safe : a signal after the reset\n");
+		}
+	}
+	if (!b.nl || !b.rises)
+		FAIL("15 kHz safe : nothing seen\n");
+	const u64 nl = b.nl;
+	//an older program : down till its picture , then 1080p
+	b.wr(0x100, 0);
+	b.wr(0x134, 0x8000);
+	b.drain();
+	wait(300000);
+	b.armed = false;
+	b.wr(0x100, 1);
+	b.drain();
+	wait(pass);
+	if (!b.up || b.cs->sel || b.r3b || b.r3c || b.r57 || b.r17 != 2 || (b.rd_now(0x134) & 0x8000))
+		FAIL("15 kHz safe : VI_CTRL alone : the ADV7513 %s , mode %u , 0x3B %02X\n", b.up ? "up" : "down", b.cs->sel, b.r3b);
+	printf("board_sim k15 safe: %u runs , %u killed , %u switches , the ADV7513 up %u times , %llu lines seen by the display\n", n, kills, sws, b.rises,
+	       (unsigned long long)nl);
+}
+
+//--k15totals n : 480i to 240p and back , the rate's trims , the sync's kind , while a picture is shown : no line but whole ones , each
+//field w/ its own vsync , every pixel
+static void test_k15_totals(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
+{
+	k15_bench b(c, seed, stall, vb);
+	tb_rng& r = b.r;
+	std::vector<u8> g(576 * 1280 + 64);
+	for (u8& x : g)
+		x = (u8)r.next();
+	for (u32 i = 0; i < g.size(); i++)
+		b.ddr.wr(0x35800000ull - 1 - 0x100000 - i, &g[i], 1);
+	for (g_km = 0; g_km < 2; g_km++)
+	{
+		const u32 va = KM[g_km].va;
+		b.chk = false;
+		b.th = b.tv = 0, b.csync = false;
+		for (u32 k = 0; k < 2; k++)
+		{
+			k15_exp(std::vector<u8>(g.begin() + k * 1280, g.end()), 640, va, 2560, 0, va, &b.img[k]);
+			b.scr[k] = &b.img[k];
+		}
+		b.wr(0x134, g_km ? 13 : 9);
+		b.wr(0x030, 0x35800000);
+		b.wr(0x008, 0);
+		b.wr(0x104, 0x100000);
+		b.wr(0x104, 0x100500 | 4);
+		b.wr(0x108, va << 16 | 640);
+		b.wr(0x10C, 2560);
+		b.wr(0x100, 1);
+		b.drain();
+		for (u32 k = 0; k < 1000; k++)
+			b.step();
+		while (!b.settled() || !b.on)
+			b.step();
+		b.run(2);
+		b.chk = true;
+		for (u32 i = 0; i < n; i++)
+		{
+			//(50 Hz : 621 half lines leave no line for the front porch)
+			b.cfg((s32)r.u32n(8) - 4, g_km ? (s32)r.u32n(7) - 3 : (s32)r.u32n(8) - 4, r.u32n(2));
+			b.run(1 + r.u32n(3));
+		}
+	}
+	fails += (u32)b.bad;
+	if (b.rd_now(0x114) >> 16 & 1)
+		FAIL("15 kHz totals : an underrun\n");
+	printf("board_sim k15 totals: %u changes a rate , %llu clocks , %llu pixels , %llu mismatches\n", n, (unsigned long long)b.clks,
+	       (unsigned long long)b.px, (unsigned long long)b.bad);
+}
+
 //--totals n
 static void test_totals(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
 {
@@ -1799,7 +2431,8 @@ int main(int argc, char** argv)
 	u64 seed = 1;
 	u32 iters = 3000, stall = 25, frames = 1, aud_n = 0, lat0 = 40, lat1 = 80, wt = 0;
 	bool vb = false, lw = false, irq = false, any = false, urun = false, wchg = false, rst = false, flds = false;
-	u32 nswt = 0, ntot = 0, nlock = 0;
+	u32 nswt = 0, ntot = 0, nlock = 0, nkf = 0, nks = 0, nkt = 0;
+	bool k15 = false;
 	unsigned long long hole_at = 0, hole_n = 0;
 	const char* dump = 0;
 	const char* xfbf = 0;
@@ -1829,6 +2462,18 @@ int main(int argc, char** argv)
 			if (sscanf(argv[++i], "%d:%d", &g_th, &g_tv) != 2)
 				return fprintf(stderr, "--trim h:v\n"), 2;
 		}
+		else if (i + 1 < argc && !strcmp(argv[i], "--k15"))
+			k15 = true, g_km = !strcmp(argv[++i], "50");
+		else if (!strcmp(argv[i], "--two"))
+			g_two = true;
+		else if (!strcmp(argv[i], "--csync"))
+			g_csync = true;
+		else if (i + 1 < argc && !strcmp(argv[i], "--k15fields"))
+			nkf = (u32)strtoul(argv[++i], 0, 0), any = true;
+		else if (i + 1 < argc && !strcmp(argv[i], "--k15safe"))
+			nks = (u32)strtoul(argv[++i], 0, 0), any = true;
+		else if (i + 1 < argc && !strcmp(argv[i], "--k15totals"))
+			nkt = (u32)strtoul(argv[++i], 0, 0), any = true;
 		else if (i + 1 < argc && !strcmp(argv[i], "--totals"))
 		{
 			ntot = (u32)strtoul(argv[++i], 0, 0);
@@ -1860,7 +2505,7 @@ int main(int argc, char** argv)
 		else if (i + 1 < argc && !strcmp(argv[i], "--vi"))
 		{
 			vic c{};
-			if (sscanf(argv[++i], "%u:%u:%u:%u:%u", &c.w, &c.h, &c.fwd, &c.dbl, &c.stride) < 4)
+			if (sscanf(argv[++i], "%u:%u:%u:%i:%u", &c.w, &c.h, &c.fwd, (int*)&c.dbl, &c.stride) < 4)
 				return fprintf(stderr, "--vi w:h:fwd:dbl[:stride]\n"), 2;
 			vis.push_back(c);
 			any = true;
@@ -1924,8 +2569,26 @@ int main(int argc, char** argv)
 	}
 	for (const vic& x : vis)
 	{
-		test_vi(c, seed, stall, vb, x.w, x.h, x.fwd, x.dbl, x.stride, frames, dump, urun, hole_at, hole_n);
-		what += " vi";
+		if (k15)
+			test_k15(c, seed, stall, vb, x.w, x.h, x.fwd, (s32)x.dbl, x.stride, frames);
+		else
+			test_vi(c, seed, stall, vb, x.w, x.h, x.fwd, x.dbl, x.stride, frames, dump, urun, hole_at, hole_n);
+		what += k15 ? " k15" : " vi";
+	}
+	if (nkf)
+	{
+		test_k15_fields(c, seed, stall, vb, nkf);
+		what += " k15fields";
+	}
+	if (nks)
+	{
+		test_k15_safe(c, seed, stall, vb, nks);
+		what += " k15safe";
+	}
+	if (nkt)
+	{
+		test_k15_totals(c, seed, stall, vb, nkt);
+		what += " k15totals";
 	}
 	if (wchg)
 	{

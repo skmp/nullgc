@@ -12,7 +12,7 @@
 // The HDMI output's clock (1080p's 148.5 MHz, 480p's and 576p's 27: two outputs of its PLL, a control block of their own) has a second
 // one (BOARD.md 9.9): HDMI_MODE's select, the raster's reset, and quiet_a says the ADV7513 is powered down (crl_de10_adv,
 // on this clock). The clock it leaves or goes to may be slower than this one: N_RST, N_OFF and N_ON are long enough for a
-// few of its clocks. W: that one's select is 2 bits, the mode: bit 0 the clock, bit 1 576p for 480p at the same 27 MHz: the
+// few of its clocks. W: that one's select is 3 bits, the mode: bit 0 the clock, bits 1 and 2 which of the 27 MHz ones: the
 // same steps (the raster starts over, the ADV7513 gets the other table), the clkselect just doesn't move. Its bits may be seen
 // a clock apart: that starts a switch, and sel is loaded long after.
 module crl_de10_csw #(

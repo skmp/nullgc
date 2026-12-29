@@ -40,11 +40,12 @@ set clk_dsp [get_clocks {u_pll_dsp|*}]
 # the crossings between clk and clk_hdmi / clk_aud (crl_board: docs/fpga/RTL.md 6.14) are all synchronized:
 #   clk -> clk_hdmi: the line buffers (a dual clock M10K: the read side reads a line only after its done toggle),
 #     the done and request toggles (2-flop synchronizers) and the payloads they carry (stable from a clock before
-#     the toggle till the next one), the VI config and the totals' trim (2-flop synchronizer and a stability filter),
+#     the toggle till the next one), the VI config, the picture's place, the sync's kind and the totals' trim (2-flop synchronizer and a stability filter),
 #     the frame's alternating fields bits (2-flop synchronizers: they move w/ the frame's first request, two lines before
 #     its window);
 #   clk_hdmi -> clk: the request toggle and its payload (the source line, first), the underrun toggle, the raster's
-#     width latch (quasi-static: moves at the first blank line, sampled w/ the frame's first request);
+#     width latch (quasi-static: moves at the first blank line, sampled w/ the frame's first request), 15 kHz's field (a
+#     2-flop synchronizer: moves there too);
 #   clk <-> clk_aud: the audio FIFO (dual clock M10K) and its pointers (Gray codes through 2-flop synchronizers);
 #   clk_aud's lrclk and clk_hdmi's vsync -> clk: AUD_CNT and AUD_VS (2-flop synchronizers, their edges counted / taken on clk).
 #   clk <-> clk_dsp (crl_dsp_cdc): a request's toggle and its answer's through 3-flop synchronizers, the payloads stable
@@ -80,6 +81,8 @@ set_false_path -from [get_registers {*crl_de10_csw:*|sel[*] *crl_de10_csw:*|ena}
 # (mb, mc1); its sel is the mode in the raster, the fetch and crl_de10_adv too: it moves w/ the raster in reset, its clock
 # gated and the ADV7513's writes stopped
 set_false_path -to [get_registers {*crl_board_lw:*|mb[0] *crl_board_lw:*|mc1[*]}]
+# a signal wanted and 240p's / 288p's VIC into crl_de10_adv's 2-flop synchronizers (es, ps): levels, taken at any clock
+set_false_path -to [get_registers {*crl_de10_adv:*|es[0] *crl_de10_adv:*|ps[0]}]
 
 # the HDMI outputs: the last register of each in its IO cell (FAST_OUTPUT_REGISTER), the pixel clock from a DDIO
 # cell (inverted clk_hdmi): the ADV7513 samples half a clk_hdmi period after the data leave, which the IO cells

@@ -115,7 +115,8 @@ module crl_de10 #(
   logic clk, clk_hdmi, clk_aud, clk_dsp, lk, lk_hdmi, lk_aud, lk_dsp, locked, clk_m, csel, cena, cena_o, crq, cbusy, tq, clk_sel;
   logic [1:0] clk_pll, clk_vpll;
   logic       clk_vm, vid_busy, vcena, vcena_o, vrq, adv_off;
-  logic [1:0] vid_sel, vcsel;   // the output's mode: 0 1080p, 1 480p, 3 576p (bit 0: the 27 MHz)
+  logic       vid_en, vid_prog;
+  logic [2:0] vid_sel, vcsel;   // the output's mode: 0 1080p, 1 480p, 3 576p, 5 480i / 240p, 7 576i / 288p (bit 0: the 27 MHz)
   altera_pll #(
     .fractional_vco_multiplier("false"), .reference_clock_frequency("50.0 MHz"), .operation_mode("direct"),
     .number_of_clocks(2), .output_clock_frequency0(CLK_FREQ), .phase_shift0("0 ps"), .duty_cycle0(50),
@@ -142,7 +143,7 @@ module crl_de10 #(
   cyclonev_clkena #(
     .clock_type("Global Clock"), .ena_register_mode("falling edge"), .lpm_type("cyclonev_clkena")
   ) u_vena (.inclk(clk_vm), .ena(vcena), .enaout(vcena_o), .outclk(clk_hdmi));
-  crl_de10_csw #(.N_RST(32), .N_OFF(16), .N_SEL(16), .N_ON(40), .W(2)) u_vcsw (
+  crl_de10_csw #(.N_RST(32), .N_OFF(16), .N_SEL(16), .N_ON(40), .W(3)) u_vcsw (
     .clk(FPGA_CLK1_50), .sel_a(vid_sel), .quiet_a(adv_off), .sel(vcsel), .ena(vcena), .rq(vrq), .busy(vid_busy)
   );
   altera_pll #(
@@ -211,7 +212,7 @@ module crl_de10 #(
   logic         sclk, lrclk, sd;
   crl_board #(.CORE_STUB(CORE_STUB), .KHZ0(KHZ0), .KHZ1(KHZ1), .DSP_KHZ(KHZ_DSP)) u_board (
     .clk(clk), .rst(rst), .rst_core(rst_core), .clk_sel(clk_sel), .clk_busy(cbusy), .clk_cur(csel),
-    .vid_sel(vid_sel), .vid_busy(vid_busy), .vid_cur(vcsel), .clk_hdmi(clk_hdmi),
+    .vid_sel(vid_sel), .vid_busy(vid_busy), .vid_cur(vcsel), .vid_en(vid_en), .vid_prog(vid_prog), .clk_hdmi(clk_hdmi),
     .rst_hdmi(rst_hdmi), .clk_aud(clk_aud), .rst_aud(rst_aud),
     .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready), .wdata(wdata),
     .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid),
@@ -291,7 +292,7 @@ module crl_de10 #(
   always_ff @(posedge FPGA_CLK1_50)
     if (ar != 4'hF) ar <= ar + 1'b1;
   crl_de10_adv u_adv (
-    .clk(FPGA_CLK1_50), .rst(ar != 4'hF), .mode(vcsel), .sw(vrq), .off(adv_off), .scl_lo(scl_lo), .sda_lo(sda_lo), .busy(adv_busy)
+    .clk(FPGA_CLK1_50), .rst(ar != 4'hF), .mode(vcsel), .sw(vrq), .en_a(vid_en), .prog_a(vid_prog), .off(adv_off), .scl_lo(scl_lo), .sda_lo(sda_lo), .busy(adv_busy)
   );
   assign HDMI_I2C_SCL = scl_lo ? 1'b0 : 1'bz;
   assign HDMI_I2C_SDA = sda_lo ? 1'b0 : 1'bz;
@@ -320,7 +321,7 @@ module crl_de10 #(
   assign HDMI_I2S = sd;
 
   // LEDs: a heartbeat, the lock, the reset, the ADV7513 setup running, crl_core's irq, the overclock running,
-  // the DSP running, 480p or 576p
+  // the DSP running, the HDMI out not 1080p
   logic [25:0] hb;
   always_ff @(posedge clk) hb <= hb + 1'b1;
   assign LED = {vcsel[0], d_st[7], csel, f2h_irq[1], adv_busy, rst, !locked, hb[25]};

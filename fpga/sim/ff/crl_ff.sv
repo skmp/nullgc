@@ -58,11 +58,12 @@ module crl_ff #(
   logic [7:0]   d_st;
   logic [11:0]  bid, rid;
   logic         rlast, clk_sel, hs, de, i0, i1, i2;
-  logic [1:0]   vid_sel;
+  logic [2:0]   vid_sel;
+  logic         v0, v1;
   logic [23:0]  hd;
   crl_board #(.CORE_STUB(CORE_STUB), .KHZ0(32'd100000), .KHZ1(32'd100000), .DSP_KHZ(32'd90000)) u_board (
     .clk(clk), .rst(rst), .rst_core(rst_core), .clk_sel(clk_sel), .clk_busy(1'b0), .clk_cur(clk_sel), .clk_hdmi(clk_hdmi),
-    .vid_sel(vid_sel), .vid_busy(1'b0), .vid_cur(2'd0),
+    .vid_sel(vid_sel), .vid_busy(1'b0), .vid_cur(3'd0), .vid_en(v0), .vid_prog(v1),
     .rst_hdmi(rst_hdmi), .clk_aud(clk_aud), .rst_aud(rst_aud), .awid(12'd0), .awaddr(awaddr), .awlen(4'd0),
     .awvalid(awvalid), .awready(awready), .wdata(wdata), .wstrb(4'hF), .wvalid(wvalid), .wready(wready), .bid(bid),
     .bvalid(bvalid), .bready(1'b1), .arid(12'd0), .araddr(araddr), .arlen(4'd0), .arvalid(arvalid), .arready(arready),

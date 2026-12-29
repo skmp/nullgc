@@ -25,7 +25,7 @@ function(board_vsw name)
 	endforeach()
 endfunction()
 #(crl_de10's u_vcsw)
-set(VCSW_ARGS -GN_RST=32 -GN_OFF=16 -GN_SEL=16 -GN_ON=40 -GW=2)
+set(VCSW_ARGS -GN_RST=32 -GN_OFF=16 -GN_SEL=16 -GN_ON=40 -GW=3)
 crl_bench(board_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1)
 board_vsw(board_sim)
 add_test(NAME board_lw COMMAND board_sim --lw --iters 20000 --stall 40)
@@ -131,6 +131,25 @@ add_test(NAME board_lock COMMAND board_sim --lock 60 --lat 40:80 --seed 1)
 add_test(NAME board_lock_xr COMMAND board_xr --lock 30 --lat 40:80 --seed 3 +verilator+rand+reset+2 +verilator+seed+9)
 list(APPEND b480 board_576p_urun board_576p_hole board_576p_wchg board_576p_restart board_576p_fields board_totals board_totals_s2
 	board_lock board_lock_xr)
+#15 kHz (--k15) : 480i , 240p (263 and 262 lines) , 576i , 288p (312 , 313 , 314) , both fields' every pin against CEA-861's figures ;
+#the two fields in one frame buffer or two , the picture's place , fewer lines and more , the band , composite sync , odd totals
+foreach(c "480i|60|640:240:0:0" "480i_two|60|640:240:1:3|--two" "480i_224|60|640:224:0:0" "480i_crop|60|640:243:0:0" "480i_w|60|338:239:1:-31:1024|--two"
+	"480i_left|60|638:240:0:-32" "480i_right|60|576:240:0:31" "480i_band|60|640:240:0:0|--band" "480i_csync|60|640:240:0:0|--csync" "240p|60|640:240:0:3|--trim|0:1"
+	"240p_262|60|320:240:1:0|--trim|0:-1|--two" "240p_csync|60|640:224:0:3|--trim|0:1|--csync|--band" "480i_tmax|60|640:240:0:0|--trim|3:2" "480i_tmin|60|640:240:0:0|--trim|-4:-4|--csync"
+	"576i|50|640:288:0:0" "576i_two|50|640:288:1:0|--two" "576i_240|50|640:240:0:-5" "576i_287|50|640:287:0:0" "576i_band|50|640:288:0:0|--band|--two" "576i_csync|50|640:288:0:0|--csync"
+	"288p|50|640:288:0:0|--trim|0:-1" "288p_313|50|640:288:0:0|--trim|0:1|--csync" "288p_314|50|320:240:1:0|--trim|0:3" "576i_tmin|50|640:288:0:0|--trim|-4:-2|--csync")
+	string(REPLACE "|" ";" c "${c}")
+	list(POP_FRONT c n hz vi)
+	add_test(NAME board_15k_${n} COMMAND board_sim --k15 ${hz} --vi ${vi} ${c} --lat 200:200 --wait 30 --seed 31)
+	list(APPEND b480 board_15k_${n})
+endforeach()
+#the fields' two addresses (a slow game's too) ; the totals and the sync changed while it runs ; what a 15 kHz display gets from the
+#bitstream's load to its unload
+add_test(NAME board_15k_fields COMMAND board_sim --k15fields 80 --lat 100:200 --wait 30 --seed 1)
+add_test(NAME board_15k_totals COMMAND board_sim --k15totals 24 --lat 200:200 --wait 30 --seed 1)
+add_test(NAME board_15k_safe COMMAND board_sim --k15safe 14 --lat 40:80 --seed 1)
+add_test(NAME board_15k_safe_xr COMMAND board_xr --k15safe 5 --lat 40:80 --seed 3 +verilator+rand+reset+2 +verilator+seed+9)
+list(APPEND b480 board_15k_fields board_15k_totals board_15k_safe board_15k_safe_xr)
 #the output's mode switched while it runs
 add_test(NAME board_switch COMMAND board_sim --switch 48 --lat 200:200 --wait 30 --seed 1)
 add_test(NAME board_switch_s2 COMMAND board_sim --switch 48 --lat 40:300 --wait 10 --seed 2)
