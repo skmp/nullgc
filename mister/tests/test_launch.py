@@ -99,6 +99,33 @@ class CommandLineTests(Sandbox):
                          "Off")
         self.assertEqual(L.STRETCH_OPT.current(g), "on")
 
+    def test_av_lock(self):
+        def cmd(**o):
+            return L.nullgc_command(self.view(**o), GAME, "75", 1)
+        for mode in ("480p", "576p", "guest", "480i", "576i", "guest15"):
+            c = cmd(HDMI_OPT=mode)
+            self.assertEqual(c[c.index("--av-lock") + 1], "on")
+            c = cmd(HDMI_OPT=mode, LOCK_OPT="off")
+            self.assertEqual(c[c.index("--av-lock") + 1], "off")
+        # Prefer Audio is at real time w/o the limit
+        c = cmd(HDMI_OPT="guest", LIMIT_OPT="off", TIMEREC_OPT="audio")
+        self.assertIn("--av-lock", c)
+        # nothing to lock
+        for o in ({"HDMI_OPT": "1080p"},
+                  {"HDMI_OPT": "guest", "LIMIT_OPT": "off"},
+                  {"HDMI_OPT": "guest", "GXB_OPT": "null"}):
+            self.assertNotIn("--av-lock", cmd(LOCK_OPT="off", **o))
+            self.assertFalse(L.LOCK_OPT.enabled(self.view(**o)))
+        store = L.open_store()
+        g, v = L.global_view(store), L.game_view(store, GAME)
+        L.set_option_value(v, L.LOCK_OPT, "off")
+        L.save_cfg(v)
+        self.assertEqual(L.LOCK_OPT.display(L.game_view(store, GAME)), "Off")
+        self.assertEqual(L.LOCK_OPT.current(g), "on")
+        # a store from before the option
+        g.remove_option("nullgc", "AvLock")
+        self.assertEqual(L.LOCK_OPT.current(g), "on")
+
     def test_time_rec_per_game(self):
         store = L.open_store()
         g, v = L.global_view(store), L.game_view(store, GAME)

@@ -334,6 +334,21 @@ FPS_OPT = FpsOption("FPS Target", "FpsTarget",
 # no faster than the console, or as fast as it goes (nullGC --throttle)
 LIMIT_OPT = Option("Speed Limit", "SpeedLimit",
                    [("on", "100%"), ("off", "Off")], "on")
+
+
+# the game's fields and the output's in step, by lines a pixel longer or
+# shorter now and then (nullGC --av-lock)
+class LockOption(Option):
+    """Not at 1080p (no game's rate), and only w/ the game held at real
+    time."""
+    def enabled(self, cfg):
+        return HDMI_OPT.enabled(cfg) and HDMI_OPT.current(cfg) != "1080p" \
+            and (LIMIT_OPT.current(cfg) == "on" or
+                 TIMEREC_OPT.current(cfg) == "audio")
+
+
+LOCK_OPT = LockOption("Picture Lock", "AvLock",
+                      [("on", "On"), ("off", "Off")], "on")
 # the sound as slow as the game is (as fast too, w/o the limit), the pitch
 # stays (nullGC --audio-stretch)
 STRETCH_OPT = Option("Audio Stretch", "AudioStretch",
@@ -369,8 +384,8 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, FIQ_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
-               CLIPPER_CLOCK_OPT, HDMI_OPT, ILACE_OPT, SYNC_OPT, SCAN_OPT,
-               WEAVE_OPT, STATS_OPT, VERTS_OPT,
+               CLIPPER_CLOCK_OPT, HDMI_OPT, ILACE_OPT, SYNC_OPT, LOCK_OPT,
+               SCAN_OPT, WEAVE_OPT, STATS_OPT, VERTS_OPT,
                DSP_OPT,
                TIMEREC_OPT, FPS_OPT, LIMIT_OPT, STRETCH_OPT]
 
@@ -2097,6 +2112,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", GRAM_OPT),
              ("opt", CLIPPER_CLOCK_OPT), ("opt", HDMI_OPT),
              ("opt", ILACE_OPT), ("opt", SYNC_OPT),
+             ("opt", LOCK_OPT),
              ("opt", SCAN_OPT),
              ("opt", WEAVE_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
@@ -2519,6 +2535,8 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
             cmd += ["--interlaced", ILACE_OPT.current(view)]
         if SYNC_OPT.enabled(view):
             cmd += ["--hdmi-sync", SYNC_OPT.current(view)]
+        if LOCK_OPT.enabled(view):
+            cmd += ["--av-lock", LOCK_OPT.current(view)]
         # --deinterlace w/ scanlines too: a bitstream without them falls back
         # to it
         cmd += ["--scanlines", SCAN_OPT.current(view),
