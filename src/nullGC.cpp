@@ -12,6 +12,7 @@
 #include "gc/gx/backend.h"
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
+#include "platform/plat_a9_timer.h"
 #include "gc/host/pad_evdev.h"
 #include "gc/jit/idle.h"
 #include "gc/jit/rt.h"
@@ -575,6 +576,7 @@ int main(int argc, char* argv[])
 	cfg->cpu_name = core == GC_CPU_JIT ? "jit" : core == GC_CPU_IRINT ? "irint"
 	                                                                  : "interp";
 
+	plat_a9_timer_init();
 	if (!gc_init())
 	{
 		gc_term();

@@ -2,6 +2,7 @@
 //64 bit off_t on 32 bit hosts (disc images)
 #define _FILE_OFFSET_BITS 64
 #include "plat.h"
+#include "plat_a9_timer.h"
 #include <stdlib.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -229,6 +230,9 @@ u32 plat_cpu_count()
 }
 u64 plat_time_us()
 {
+	u64 us;
+	if (plat_a9_time_us(&us))
+		return us;
 	timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (u64)ts.tv_sec * 1000000 + (u64)ts.tv_nsec / 1000;
