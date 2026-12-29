@@ -12,12 +12,23 @@
 typedef Vcrl_de10_adv V;
 
 static const u16 tab[] = { 0x4110, 0xD6C0, 0x9803, 0x9AE0, 0x9C30, 0x9D61, 0xA2A4, 0xA3A4, 0xE0D0, 0xF900, 0x1520,
-                           0x1630, 0x1702, 0x1846, 0xAF06, 0x5500, 0x0100, 0x0218, 0x0300, 0x0A00, 0x1402, 0x5600 };
-//480p's : 4:3 , the part tells vic 2 by it
+                           0x1630, 0x1702, 0x1846, 0xAF06, 0x5500, 0x0100, 0x0218, 0x0300, 0x0A00, 0x1402, 0x5600, 0x3B00, 0x3C00 };
+//480p's and 576p's (m 1 , 2) : 4:3 , the vic given : 2 , 17
 static u16 entry(u32 i, u32 m)
 {
-	return m && tab[i] == 0x1702 ? 0x1700 : m && tab[i] == 0x5600 ? 0x5618
-	                                                              : tab[i];
+	if (m)
+		switch (tab[i])
+		{
+		case 0x1702:
+			return 0x1700;
+		case 0x5600:
+			return 0x5618;
+		case 0x3B00:
+			return 0x3B40;
+		case 0x3C00:
+			return m == 2 ? 0x3C11 : 0x3C02;
+		}
+	return tab[i];
 }
 static const u32 n_tab = sizeof(tab) / sizeof(tab[0]);
 
@@ -41,11 +52,11 @@ int main(int argc, char** argv)
 	u64 n = (2ull << 26) + 400000;
 	//the switches , from the third pass on : 0 none , 1 asked , 2 powered down (a while more)
 	tb_rng r(a.seed);
-	const u32 nsw = 40;
+	const u32 nsw = 60;
 	u32 m = 0, st = 0, sws = 0;
 	u64 at = n, asked = 0, off_at = 0, last = 0;
 	bool late = false, two = false;
-	n += 30000000 + (1ull << 26) + 400000;
+	n += 45000000 + (1ull << 26) + 400000;
 	for (u64 c = 0; c < n; c++)
 	{
 		if (sws < nsw || st)
@@ -64,8 +75,8 @@ int main(int argc, char** argv)
 				if (in || w)
 					fail("off in the middle of something");
 				off_at = t.clk + 40 + r.u32n(200);
-				m = r.pct(80) ? m ^ 1 : m;
-				v->mode = m;
+				m = r.pct(80) ? (m + 1 + r.u32n(2)) % 3 : m;
+				v->mode = m == 2 ? 3 : m;
 			}
 			else if (st == 2 && t.clk >= off_at)
 			{
@@ -74,7 +85,7 @@ int main(int argc, char** argv)
 				sws++;
 				late = true;
 				last = t.clk;
-				//in the next pass , or after it (a pass : 22 writes of 14500 clocks)
+				//in the next pass , or after it (a pass : 24 writes of 14500 clocks)
 				at = t.clk + (r.pct(20) ? r.u32n(4) : r.u32n(600000));
 			}
 		}

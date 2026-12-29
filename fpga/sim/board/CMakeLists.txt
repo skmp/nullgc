@@ -25,7 +25,7 @@ function(board_vsw name)
 	endforeach()
 endfunction()
 #(crl_de10's u_vcsw)
-set(VCSW_ARGS -GN_RST=32 -GN_OFF=16 -GN_SEL=16 -GN_ON=40)
+set(VCSW_ARGS -GN_RST=32 -GN_OFF=16 -GN_SEL=16 -GN_ON=40 -GW=2)
 crl_bench(board_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1)
 board_vsw(board_sim)
 add_test(NAME board_lw COMMAND board_sim --lw --iters 20000 --stall 40)
@@ -100,9 +100,40 @@ add_test(NAME board_480p_hole COMMAND board_sim --480p --vi 640:480:0:0 --lat 20
 add_test(NAME board_480p_wchg COMMAND board_sim --480p --wchg --lat 200:200 --wait 30 --seed 4)
 add_test(NAME board_480p_restart COMMAND board_sim --480p --restart --lat 40:80 --wait 0 --seed 6)
 add_test(NAME board_480p_fields COMMAND board_sim --480p --fields --lat 100:200 --wait 30 --seed 13)
+#576p : 574 , 480 , 448 and 446 lines whole , a field's 288 and 240 doubled , the fields , the band as in 480p (here over a
+#picture's first lines and above it) , more lines than it has cropped ; and the totals off the standard's
+foreach(c "576|640:576:0:0" "576_f1|640:576:1:0" "574|640:574:0:0" "480|640:480:1:0" "448|640:448:0:0" "446|640:446:0:0" "odd|640:487:0:0"
+	"crop|640:600:0:0" "288_dbl|640:288:0:1" "240_dbl|640:240:0:1" "287_dbl|338:287:1:1:1024" "up|640:288:0:1|--scan|1" "low|640:288:1:1|--scan|3"
+	"up_240|640:240:0:1|--scan|1" "low_240|640:240:0:1|--scan|3" "low_1x|640:576:0:0|--scan|3" "band|640:576:0:0|--band" "band_542|640:542:1:0|--band"
+	"band_518|640:518:0:0|--band" "band_516|640:516:0:0|--band" "band_514|640:514:0:0|--band" "band_480|640:480:0:0|--band"
+	"band_dbl|640:288:0:1|--band" "band_dbl_274|320:274:1:1|--band" "band_dbl_275|640:275:0:1|--band" "band_low|640:274:0:1|--band|--scan|3|--frames|2"
+	"t624|640:576:0:0|--trim|0:-1" "tmax|640:576:0:0|--trim|3:3|--band" "tmin|640:576:0:0|--trim|-4:-4|--band")
+	string(REPLACE "|" ";" c "${c}")
+	list(POP_FRONT c n vi)
+	add_test(NAME board_576p_${n} COMMAND board_sim --576p --vi ${vi} ${c} --lat 200:200 --wait 30 --seed 22)
+	list(APPEND b480 board_576p_${n})
+endforeach()
+foreach(c "t526|640:240:0:1|0:1" "tmax|640:480:0:0|3:3" "tmin|640:480:0:0|-4:-4")
+	string(REPLACE "|" ";" c "${c}")
+	list(POP_FRONT c n vi t)
+	add_test(NAME board_480p_${n} COMMAND board_sim --480p --vi ${vi} --trim ${t} --band --lat 200:200 --wait 30 --seed 23)
+	list(APPEND b480 board_480p_${n})
+endforeach()
+add_test(NAME board_576p_urun COMMAND board_sim --576p --vi 640:480:0:0 --lat 4000:4000 --wait 50 --urun)
+add_test(NAME board_576p_hole COMMAND board_sim --576p --vi 640:576:0:0 --lat 200:200 --wait 30 --urun --hole 3000000:12000)
+add_test(NAME board_576p_wchg COMMAND board_sim --576p --wchg --lat 200:200 --wait 30 --seed 4)
+add_test(NAME board_576p_restart COMMAND board_sim --576p --restart --lat 40:80 --wait 0 --seed 6)
+add_test(NAME board_576p_fields COMMAND board_sim --576p --fields --lat 100:200 --wait 30 --seed 13)
+#the totals changed while a picture is shown ; the sound's frames (AUD_CNT , AUD_VS)
+add_test(NAME board_totals COMMAND board_sim --totals 40 --lat 200:200 --wait 30 --seed 1)
+add_test(NAME board_totals_s2 COMMAND board_sim --totals 40 --lat 40:300 --wait 10 --seed 2)
+add_test(NAME board_lock COMMAND board_sim --lock 60 --lat 40:80 --seed 1)
+add_test(NAME board_lock_xr COMMAND board_xr --lock 30 --lat 40:80 --seed 3 +verilator+rand+reset+2 +verilator+seed+9)
+list(APPEND b480 board_576p_urun board_576p_hole board_576p_wchg board_576p_restart board_576p_fields board_totals board_totals_s2
+	board_lock board_lock_xr)
 #the output's mode switched while it runs
-add_test(NAME board_switch COMMAND board_sim --switch 40 --lat 200:200 --wait 30 --seed 1)
-add_test(NAME board_switch_s2 COMMAND board_sim --switch 40 --lat 40:300 --wait 10 --seed 2)
+add_test(NAME board_switch COMMAND board_sim --switch 48 --lat 200:200 --wait 30 --seed 1)
+add_test(NAME board_switch_s2 COMMAND board_sim --switch 48 --lat 40:300 --wait 10 --seed 2)
 add_test(NAME board_switch_xr COMMAND board_xr --switch 12 --lat 100:200 --wait 30 --seed 3
 	+verilator+rand+reset+2 +verilator+seed+9)
 set_tests_properties(${b480} board_480p_urun board_480p_hole board_480p_wchg board_480p_restart board_480p_fields board_switch
@@ -150,12 +181,14 @@ target_compile_definitions(term64_sim PRIVATE TERM_64=1)
 add_test(NAME de10_term64 COMMAND term64_sim --iters 300000 --stall 30 --seed 3)
 set_tests_properties(de10_term64 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
 #crl_board w/ the audio dsp's registers : each access crosses once , in order , bursts too
-crl_bench(board_dsp_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1 -GDSP_KHZ=90000)
+crl_bench(board_dsp_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1 -GDSP_KHZ=90000 --public-flat-rw)
 board_vsw(board_dsp_sim)
 target_compile_definitions(board_dsp_sim PRIVATE BOARD_DSP=1)
 add_test(NAME board_dsp_lw COMMAND board_dsp_sim --lw --iters 20000 --stall 30)
 add_test(NAME board_dsp_lw_nostall COMMAND board_dsp_sim --lw --iters 20000 --stall 0 --seed 5)
-set_tests_properties(board_dsp_lw board_dsp_lw_nostall PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
+#AUD_CNT over its end
+add_test(NAME board_dsp_lock COMMAND board_dsp_sim --lock 20 --lat 40:80 --seed 2)
+set_tests_properties(board_dsp_lw board_dsp_lw_nostall board_dsp_lock PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
 	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 add_test(NAME de10_term COMMAND term_sim --iters 300000 --stall 30)
 set_tests_properties(de10_term PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
