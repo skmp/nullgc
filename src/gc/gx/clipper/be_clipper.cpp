@@ -1047,6 +1047,7 @@ static void stats_field(const vo_field* f)
 		cb_stats_lines(&s, l0, l1, l2, sizeof(l0));
 		cb_stats_band(l0, l1, l2, b);
 		io->band(b);
+		shot_band = b;
 		return;
 	}
 	//PERF 0 cleared (SOFT_RESET after an error) or wrapped : the busy count from here
@@ -1289,6 +1290,7 @@ static void cb_term()
 	vo_post_hook = 0;
 	shot_lock_hook = 0;
 	shot_row_hook = 0;
+	shot_band = 0;
 #ifdef NGC_CLIPPER_DRV
 	cb_audio_close();
 #endif

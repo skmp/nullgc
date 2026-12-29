@@ -8,6 +8,7 @@
 #include "gc/gc.h"
 #include "gc/gc_config.h"
 #include "gc/bootrom/boot.h"
+#include "gc/gx/clipper/cb_stats.h"
 #include "gc/mem/gmem.h"
 #include "gc/host/pad_in.h"
 #include "gc/host/shot.h"
@@ -463,6 +464,67 @@ static void t_png()
 	check_png(XFB, 1280, 640, 480, 1, false);
 }
 
+//the stats band above the picture : its pixels , its ground to the edges , black sides of a narrow picture , the picture whole ;
+//none w/ the video off
+static void t_band()
+{
+	static u8 b[CB_BAND_W * CB_BAND_H * 2];
+	cb_stats_band("SPEED 100%", "MAX WAIT", "GX IDLE", b);
+	void (*h)(const vo_field*) = vo_post_hook;
+	vo_post_hook = hook0;
+	shot_band = b;
+	const u32 ws[4] = { 640, 720, 634, 64 };
+	for (u32 k = 0; k < 4; k++)
+	{
+		u32 w = ws[k], rep = k == 1 ? 2 : 1, lines = 480 / rep, pw = w < 640 ? 640 : w, px0 = (pw - w) / 2, bx0 = (pw - 640) / 2;
+		fill(XFB, 1440, w, lines);
+		vo_field f = field(XFB, 1440, w, lines, 0, false);
+		CHECK(shot_request());
+		armed();
+		vo_post(&f);
+		shot_wait();
+		std::vector<std::string> v = files(dir);
+		CHECK(v.size() == 1);
+		u32 iw = 0, ih = 0;
+		std::vector<u8> rgb;
+		bool ok = v.size() == 1 && png_read(v[0], &iw, &ih, rgb) && iw == pw && ih == 480 + CB_BAND_H;
+		CHECK(ok);
+		std::vector<u8> want(pw * 3), row(w * 2);
+		u32 bad = 0, ink = 0;
+		for (u32 y = 0; ok && y < ih; y++)
+		{
+			if (y < CB_BAND_H)
+			{
+				board_yuyv_line(b + y * CB_BAND_W * 2, CB_BAND_W, &want[bx0 * 3]);
+				for (u32 x = 0; x < pw; x++)
+				{
+					if (x < bx0 || x >= bx0 + 640)
+						memcpy(&want[x * 3], &want[bx0 * 3], 3);
+					ink += want[x * 3] > 200;
+				}
+			}
+			else
+			{
+				for (u32 x = 0; x < w * 2; x++)
+					row[x] = g_r8(XFB + (y - CB_BAND_H) / rep * 1440 + x);
+				memset(&want[0], 0, pw * 3);
+				board_yuyv_line(&row[0], w, &want[px0 * 3]);
+			}
+			bad += memcmp(&want[0], &rgb[(size_t)y * pw * 3], pw * 3) != 0;
+		}
+		CHECK(bad == 0 && ink > 100);
+		clean(dir);
+	}
+	vo_field f = field(0, 0, 0, 0, 0, false);
+	CHECK(shot_request());
+	armed();
+	vo_post(&f);
+	shot_wait();
+	CHECK(files(dir).empty());
+	shot_band = 0;
+	vo_post_hook = h;
+}
+
 static void shoot()
 {
 	vo_field f = field(XFB, 1280, 64, 480, 0, false);
@@ -623,6 +685,7 @@ static int shot_tests()
 	t_conv();
 	t_png();
 	t_hook();
+	t_band();
 	t_names();
 	t_bad();
 	fill(XFB, 1280, 640, 500);

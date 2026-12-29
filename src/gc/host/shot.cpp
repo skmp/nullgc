@@ -3,6 +3,7 @@
 #include "pad_in.h"
 #include "gc/gc_config.h"
 #include "gc/bootrom/boot.h"
+#include "gc/gx/clipper/cb_stats.h"
 #include "gc/mem/gmem.h"
 #include "platform/plat.h"
 #include <errno.h>
@@ -19,12 +20,17 @@
 u32 shot_st;
 bool (*shot_lock_hook)(bool on);
 bool (*shot_row_hook)(u8* d, u32 pa, u32 n);
+const u8* shot_band;
 
 static plat_mutex* sm;//the requests' , never the emulation thread's (but for the script's)
 static plat_thread* sthr;
 static bool quit;
 //the picture : rows packed , each in the host's byte order (gptr's)
 static u8* raw;
+#define RAW_SZ (VO_MAX_W * 2 * VO_MAX_H)
+//behind it the band's , guest order
+#define BAND_SZ (CB_BAND_W * 2 * CB_BAND_H)
+static bool band;
 static shot_pic pic;
 static bool board;
 static u8 disc_id[6];
@@ -123,6 +129,9 @@ void shot_field(const vo_field* f, u32 n)
 		shot_lock_hook(false);
 	for (u32 i = 0; i < 6; i++)
 		disc_id[i] = g_r8(OSG_DISC_ID + i);
+	band = shot_band && pic.lines;
+	if (band)
+		memcpy(raw + RAW_SZ, shot_band, BAND_SZ);
 	//(a scan out of its own : the clipper's)
 	board = vo_post_hook != 0;
 	st_set(SHOT_TAKEN);
@@ -208,6 +217,23 @@ static void shot_save(const u8* png, u32 n, u32 w, u32 h)
 		printf("screenshot : %s (%ux%u)\n", path, w, h);
 }
 
+static void shot_rgb(u8* d, const u8* row, u32 w)
+{
+	if (board)
+	{
+		shot_board_rgb(d, row, w);
+		return;
+	}
+	u32 x32[VO_MAX_W];
+	vo_yuyv_to_xrgb(x32, row, w, 1);
+	for (u32 x = 0; x < w; x++, d += 3)
+	{
+		d[0] = (u8)(x32[x] >> 16);
+		d[1] = (u8)(x32[x] >> 8);
+		d[2] = (u8)x32[x];
+	}
+}
+
 static void shot_write()
 {
 	u32 w = pic.width, h = pic.lines * pic.rep, nb = w * 2;
@@ -216,15 +242,26 @@ static void shot_write()
 		printf("screenshot : the video is off , no picture\n");
 		return;
 	}
-	u8* rgb = (u8*)malloc(w * 3 * h);
+	//the png : the band's lines , then the picture's , the narrower one in the middle
+	u32 bh = band ? CB_BAND_H : 0, pw = band && w < CB_BAND_W ? CB_BAND_W : w, ph = h + bh, pb = pw * 3;
+	u8* rgb = (u8*)calloc(ph, pb);
 	u8 row[VO_MAX_W * 2];
-	u32 x32[VO_MAX_W];
+	for (u32 y = 0; rgb && y < bh; y++)
+	{
+		u8* d = rgb + y * pb;
+		u32 x0 = (pw - CB_BAND_W) / 2;
+		shot_rgb(d + x0 * 3, raw + RAW_SZ + y * CB_BAND_W * 2, CB_BAND_W);
+		//(its ground to the edges)
+		for (u32 x = 0; x < pw; x++)
+			if (x < x0 || x >= x0 + CB_BAND_W)
+				memcpy(d + x * 3, d + x0 * 3, 3);
+	}
 	for (u32 y = 0; rgb && y < h; y++)
 	{
-		u8* d = rgb + y * w * 3;
+		u8* d = rgb + (bh + y) * pb + (pw - w) / 2 * 3;
 		if (y % pic.rep)
 		{
-			memcpy(d, d - w * 3, w * 3);
+			memcpy(d, d - pb, w * 3);
 			continue;
 		}
 		const u8* s = raw + y / pic.rep * nb;
@@ -234,24 +271,13 @@ static void shot_write()
 		for (u32 i = 0; i < nb; i++)
 			row[i] = s[nb - 1 - i];
 #endif
-		if (board)
-		{
-			shot_board_rgb(d, row, w);
-			continue;
-		}
-		vo_yuyv_to_xrgb(x32, row, w, 1);
-		for (u32 x = 0; x < w; x++, d += 3)
-		{
-			d[0] = (u8)(x32[x] >> 16);
-			d[1] = (u8)(x32[x] >> 8);
-			d[2] = (u8)x32[x];
-		}
+		shot_rgb(d, row, w);
 	}
 	int n = 0;
-	u8* png = rgb ? stbi_write_png_to_mem(rgb, w * 3, w, h, 3, &n) : 0;
+	u8* png = rgb ? stbi_write_png_to_mem(rgb, pb, pw, ph, 3, &n) : 0;
 	free(rgb);
 	if (png)
-		shot_save(png, (u32)n, w, h);
+		shot_save(png, (u32)n, pw, ph);
 	else
 		printf("screenshot : no memory\n");
 	free(png);
@@ -260,11 +286,11 @@ static void shot_write()
 static u32 shot_thread(void*)
 {
 	plat_thread_background();
-	raw = (u8*)malloc(VO_MAX_W * 2 * VO_MAX_H);
+	raw = (u8*)malloc(RAW_SZ + BAND_SZ);
 	if (raw)
 	{
 		//(the pages are there before the emulation thread writes them)
-		memset(raw, 0, VO_MAX_W * 2 * VO_MAX_H);
+		memset(raw, 0, RAW_SZ + BAND_SZ);
 		looks = 0;
 		st_set(SHOT_ARMED);
 		//(no lock and no wake up for the emulation thread to pay)
