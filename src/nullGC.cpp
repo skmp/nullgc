@@ -44,11 +44,6 @@ static void on_sig(int)
 }
 #endif
 
-static void on_shot()
-{
-	shot_request();
-}
-
 static void usage()
 {
 	printf("usage: nullGC [options] [file.dol]\n");
@@ -232,6 +227,11 @@ static bool num_arg(const char* a, u64* v)
 	char* e;
 	*v = strtoull(a, &e, 0);
 	return *a && *e == 0;
+}
+
+static void on_shot()
+{
+	shot_request();
 }
 
 int main(int argc, char* argv[])
