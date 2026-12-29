@@ -524,9 +524,11 @@ module crl_cp
   ws_t          ws;
   logic [19:0]  w_dst;
   logic [9:0]   w_rl;      // TLUT : the line's entries' TMEM line / 16 (tm_r + line)
-  logic         w_ok, wb, wk, wlast, t3;
+  logic         w_ok, wb, wk, wlast;
   logic [2:0]   w_i;
-  logic         wg, t0, w_in;
+  logic         wg, w_in;
+  // the PRELOAD's type , set as E_TM starts (t0 w/ w_ok : type 0 and the line in RAM) : they pick each byte of a beat
+  logic         t0, t1, t3, ty0;
   logic [27:0]  ga;        // the guest line's DDR3 address
   logic [27:0]  gbs;       // GUEST_TOP , GUEST_FWD 0 : GUEST_TOP - 32 (registered , the bases are static)
   logic [26:0]  gs32;      // gsz - 32 (gs_lo : gsz < 32)
@@ -540,8 +542,6 @@ module crl_cp
   // the guest beat in guest byte order : DDR3 beat wb of the line is guest beat wg (GUEST_FWD 0 : the line reversed)
   logic [127:0] gq, px;
   assign wg   = w_ok && !guest_fwd ? !wb : wb;
-  assign t0   = !tm_tl && tm_ty == 2'd0 && w_ok;
-  assign t3   = !tm_tl && tm_ty == 2'd3;
   assign w_in = !w_ok || (dq_ov && dq_tag == 2'd2);
   always_comb begin
     for (int b = 0; b < 16; b++) gq[8*b+:8] = !w_ok ? 8'd0 : guest_fwd ? dq_od[8*b+:8] : dq_od[8*(15-b)+:8];
@@ -549,12 +549,21 @@ module crl_cp
     // type 0 : TMEM beat wk's nibbles h (both halves) from the beat's {h[2] , wk , h[3] , h[1:0]}
     for (int n = 0; n < 32; n++) begin
       logic [4:0] q;
-      if (tm_ty == 2'd1) q = 5'((n & 16) | (n >> 1 & 7) | (n & 1) << 3);
+      if (t1) q = 5'((n & 16) | (n >> 1 & 7) | (n & 1) << 3);
       else if (t0) q = {n[2], wk, n[3], n[1:0]};
       else q = 5'(n);
       px[8*(n>>1)+(n[0] ? 0 : 4)+:4] = q[0] ? gq[8*q[4:1]+:4] : gq[8*q[4:1]+4+:4];
     end
   end
+
+`ifndef SYNTHESIS
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (ir) seen <= 1'b1;
+    else if (seen && es == E_TM && (t3 != (!tm_tl && tm_ty == 2'd3) || (!tm_tl && t1 != (tm_ty == 2'd1)) ||
+        (ws != W_IDLE && t0 != (!tm_tl && tm_ty == 2'd0 && w_ok)))) $error("crl_cp: the TMEM load's type flags");
+`endif
 
   // ------------------------------------------------------------ init pass , EFB_RESET
   logic [12:0] ic;       // tile states 0-339 , TLUT entries 0-4095
@@ -658,7 +667,7 @@ module crl_cp
     end else if (es == E_TM && ws == W_TL0) begin
       tl_we = wq_rdy;  // the address and data w/o the ready (the memory's : the copies' write registers' worst path)
       tl_a  = {w_rl[7:0], wg, w_i};
-      tl_d  = {wq_d[7:0], wq_d[15:8]};  // the entry's big-endian halfword (the TMEM line's data)
+      tl_d  = {gq[16*w_i+:8], gq[16*w_i+8+:8]};  // the entry's big-endian halfword (the TMEM line's data , wq_d's)
     end
   end
 
@@ -832,6 +841,7 @@ module crl_cp
               tz    <= '0;
               tzb   <= '0;
               w_ok  <= 1'b0;
+              t0    <= 1'b0;
             end else es <= E_RET;  // NOP w/o payload
           end
         // ---------------------------------------------------- the payload
@@ -891,6 +901,9 @@ module crl_cp
               8'h20, 8'h21: begin
                 es    <= E_TM;
                 tm_tl <= op == 8'h21;
+                ty0   <= op == 8'h20 && tm_ty == 2'd0;
+                t1    <= tm_ty == 2'd1;
+                t3    <= op == 8'h20 && tm_ty == 2'd3;
               end
               8'h22: begin
                 es       <= E_INV;
@@ -971,6 +984,7 @@ module crl_cp
                 w_dst <= li_dst;
                 w_rl  <= tm_r + li_dst[9:0];
                 w_ok  <= li_ok;
+                t0    <= ty0 && li_ok;
                 wb    <= 1'b0;
                 wk    <= 1'b0;
                 w_i   <= '0;
