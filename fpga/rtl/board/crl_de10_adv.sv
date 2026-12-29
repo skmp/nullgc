@@ -2,9 +2,11 @@
 // (100 kHz off the board's 50 MHz, open drain: scl_lo / sda_lo pull the line low) that writes the table below to
 // device 0x39 (address byte 0x72) after reset and again every 2^26 clocks (1.3 s), so a monitor plugged in later (the
 // part powers down w/ HPD low) is set up again within that. No ACK is checked (the next pass writes it all again).
-// The output's mode (mode: 0 1080p, 1 480p): the picture's aspect (16:9; 4:3 in 480p) in the input's description, from
-// which and the raster the part tells the VIC it sends (16; 2), and in the AVI infoframe. The syncs' polarity goes
-// through as it comes (0x17 bits 5-6 0), N is the same at 27 MHz, the fixed registers don't know the clock.
+// The output's mode (mode: 0 1080p, 1 480p, 3 576p): the picture's aspect (16:9; 4:3 in the other two) in the input's
+// description and in the AVI infoframe, and the VIC it sends: 1080p's (16) the part finds itself from the raster and the aspect; 480p's
+// and 576p's (2, 17) are given (0x3B's manual mode, no repetition; 0x3C): the raster's totals may be the game's, a line
+// or two off the standard's, which the part doesn't have to know, and the infoframe must not change w/ them. The syncs'
+// polarity goes through as it comes (0x17 bits 5-6 0), N is the same at 27 MHz, the fixed registers don't know the clock.
 // A mode switch (sw, crl_de10_csw's reset request): the write under way ends, the part is powered down (no TMDS, so no
 // sink sees the clock change), off says so and lets the clock switch; when it is over (sw low, mode the new one, static
 // since) the whole table is written, the power up first, and the passes count from there.
@@ -15,16 +17,16 @@
 module crl_de10_adv (
   input  logic clk,       // 50 MHz
   input  logic rst,
-  input  logic mode,      // 480p; moves only while sw is high
+  input  logic [1:0] mode, // moves only while sw is high
   input  logic sw,        // a mode switch runs
   output logic off,       // the part is powered down for it
   output logic scl_lo,
   output logic sda_lo,
   output logic busy
 );
-  localparam int N = 22;
+  localparam int N = 24;
   localparam logic [4:0] PD = 5'd31;   // the entry that powers down
-  function automatic logic [15:0] tab(input logic [4:0] i, input logic m);
+  function automatic logic [15:0] tab(input logic [4:0] i, input logic m, input logic m5);
     case (i)
       5'd0: tab = 16'h41_10;    // power up (bit 6 0)
       5'd1: tab = 16'hD6_C0;    // HPD always high
@@ -48,6 +50,8 @@ module crl_de10_adv (
       5'd19: tab = 16'h0A_00;   // I2S, CTS automatic
       5'd20: tab = 16'h14_02;   // 16-bit words
       5'd21: tab = m ? 16'h56_18 : 16'h56_00;   // AVI: the picture 4:3; 1080p: not said (the reset value: VIC 16 is 16:9)
+      5'd22: tab = m ? 16'h3B_40 : 16'h3B_00;   // the VIC as given, no pixel repetition; 1080p: found (the reset values)
+      5'd23: tab = m ? (m5 ? 16'h3C_11 : 16'h3C_02) : 16'h3C_00;
       PD: tab = 16'h41_50;      // power down
       default: tab = 16'h41_10;
     endcase
@@ -63,7 +67,7 @@ module crl_de10_adv (
   logic [25:0] t;          // the next pass
   logic        nd;         // the pass ends w/ this quarter
   logic        v;
-  wire  [15:0] e = tab(i, mode);
+  wire  [15:0] e = tab(i, mode[0], mode[1]);
   wire  [26:0] sh = {8'h72, 1'b1, e[15:8], 1'b1, e[7:0], 1'b1};
 
   always_comb begin

@@ -2,10 +2,10 @@
 // are crl_de10's): crl_core, the lightweight bridge's register window (crl_board_lw: crl_core's register port and
 // the board's registers), the VI (crl_board_vi on clk_hdmi, crl_board_vif on clk: mem's master 0, crl_board_lbuf
 // between them), the audio FIFO and I2S (crl_board_aud, clk -> clk_aud) and the interrupts.
-//   clocks: clk (crl_core, the F2SDRAM port, the bridge; 75 MHz on the board: crl_de10), clk_hdmi 148.5 MHz (480p: 27),
+//   clocks: clk (crl_core, the F2SDRAM port, the bridge; 75 MHz on the board: crl_de10), clk_hdmi 148.5 MHz (480p, 576p: 27),
 //   clk_aud 24.576 MHz, each w/ its synchronous reset (crl_de10 synchronizes them). Crossings: the line buffers and
 //   the audio FIFO (dual clock M10K), Gray pointers, toggles and quasi-static values through 2-flop synchronizers.
-//   f2h_irq: [0] the raster's vsync (active high in both modes; polly2's IRQ0, GIC 72), [1] crl_core's irq (a level, GIC 73), [2] the audio DSP's (a
+//   f2h_irq: [0] the raster's vsync (active high in every mode; polly2's IRQ0, GIC 72), [1] crl_core's irq (a level, GIC 73), [2] the audio DSP's (a
 //   level, GIC 74).
 //   dsp_*: the audio DSP's registers (crl_de10_dsp, outside: its clock and memory port are); DSP_KHZ 0: there is none.
 //   SYNTH_1CLK 1 ties clk_hdmi and clk_aud (and their resets) to clk (the synthesis flow's one clock: the same area).
@@ -13,7 +13,7 @@
 //   the bridge keep theirs); clk_sel / clk_busy / clk_cur: the core clock's select and crl_de10's sequencer (CLK);
 //   KHZ0 / KHZ1 the two clocks (CLK_KHZ0 / 1).
 //   vid_sel / vid_busy / vid_cur: the output's mode asked (HDMI_MODE), crl_de10's sequencer for clk_hdmi and the mode
-//   running: vid_cur moves only while rst_hdmi is on and clk_hdmi gated; everything but the raster goes on.
+//   running (0 1080p, 1 480p, 3 576p): vid_cur moves only while rst_hdmi is on and clk_hdmi gated; everything but the raster goes on.
 //   CORE_STUB 1 puts crl_board_cstub (a register stub w/ crl_core's ports) in crl_core's place: synthesis of the
 //   board alone, board_sim.
 // After polly2-rtl polly2-de10nano/rtl/sys_top.v (what the top holds, the IRQ lines, the HDMI and I2S outputs).
@@ -30,9 +30,9 @@ module crl_board #(
   output logic         clk_sel,
   input  logic         clk_busy,
   input  logic         clk_cur,
-  output logic         vid_sel,
+  output logic [1:0]   vid_sel,
   input  logic         vid_busy,
-  input  logic         vid_cur,
+  input  logic [1:0]   vid_cur,
   input  logic         clk_hdmi,
   input  logic         rst_hdmi,
   input  logic         clk_aud,
@@ -109,6 +109,7 @@ module crl_board #(
   logic [10:0] vi_line, line_h;
   logic        vi_urun, aud_wr, aud_full, vsync;
   logic [31:0] aud_wd;
+  logic [5:0]  vid_trim;
   logic [11:0] aud_level;
   crl_board_lw #(.KHZ0(KHZ0), .KHZ1(KHZ1), .DSP_KHZ(DSP_KHZ)) u_lw (
     .clk(clk), .rst(rst), .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready),
@@ -118,7 +119,8 @@ module crl_board #(
     .rvalid(rvalid),
     .rready(rready), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait), .rg_rdv(rg_rdv),
     .rg_rd_d(rg_rd_d), .vi_ctrl(vi_ctrl), .vi_band(vi_band), .clk_sel(clk_sel), .clk_busy(clk_busy),
-    .clk_cur(clk_cur), .rst_core(rst_core), .vid_sel(vid_sel), .vid_busy(vid_busy), .vid_cur(vid_cur), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
+    .clk_cur(clk_cur), .rst_core(rst_core), .vid_sel(vid_sel), .vid_busy(vid_busy), .vid_cur(vid_cur),
+    .vid_trim(vid_trim), .aud_lr(i2s_lrclk), .vsync(vsync), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
     .vi_line(vi_line), .vi_urun(vi_urun), .aud_wr(aud_wr), .aud_wd(aud_wd), .aud_full(aud_full),
     .aud_level(aud_level), .dsp_v(dsp_v), .dsp_we(dsp_we), .dsp_a(dsp_a), .dsp_d(dsp_d), .dsp_ack(dsp_ack), .dsp_q(dsp_q),
     .dsp_st(dsp_st)
@@ -160,13 +162,14 @@ module crl_board #(
   crl_board_vif u_vif (
     .clk(clk), .rst(rst_core), .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band),
     .req_buf(req_buf), .done_t(done_t), .done_line(done_line), .done_band(done_band), .band(vi_band), .urun_t(urun_t),
-    .line_h(line_h), .mode(vid_cur), .urun(vi_urun), .line(vi_line), .scan(vi_scan), .xfb(vi_xfb), .stride(vi_stride), .w(w_frm),
+    .line_h(line_h), .mode(vid_cur[0]), .urun(vi_urun), .line(vi_line), .scan(vi_scan), .xfb(vi_xfb), .stride(vi_stride), .w(w_frm),
     .guest_top(guest_top), .guest_fwd(guest_fwd), .vi_rd(vi_rd), .vi_a(vi_a), .vi_n(vi_n), .vi_wait(vi_wait),
     .vi_rv(vi_rv), .vi_d(vi_d), .lb_we(lb_we), .lb_wa(lb_wa), .lb_wd(lb_wd)
   );
   crl_board_lbuf u_lbuf (.wclk(clk), .we(lb_we), .wa(lb_wa), .wd(lb_wd), .rclk(ch), .ra(lb_ra), .rd(lb_rd));
   crl_board_vi u_vi (
     .clk(ch), .rst(rh), .mode(vid_cur), .cfg_on(vi_ctrl[0]), .cfg_dbl(vi_ctrl[1]), .cfg_w(vi_w), .cfg_h(vi_h), .cfg_band(vi_ctrl[2]),
+    .cfg_trim(vid_trim),
     .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band), .req_buf(req_buf), .done_t(done_t),
     .done_line(done_line), .done_band(done_band), .w_frm(w_frm), .scan(vi_scan), .urun_t(urun_t),
     .line(line_h), .lb_ra(lb_ra),
