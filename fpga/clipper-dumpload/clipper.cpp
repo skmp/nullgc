@@ -162,10 +162,12 @@ static void xfb_vi(clipper_run* r, const xfb* x)
 {
 	clipper_io* io = r->io;
 	u32 w = x->gw > 640 ? 640 : x->gw, nl = x->nl > 576 ? 576 : x->nl;
-	io->wr(CLIPPER_VI_XFB, x->pa);
+	bool dbl;
+	u32 sk = clipper_vi_fit(r->p480, false, &nl, &dbl);
+	io->wr(CLIPPER_VI_XFB, x->pa + sk * x->st);
 	io->wr(CLIPPER_VI_SIZE, w | nl << 16);
 	io->wr(CLIPPER_VI_STRIDE, x->st);
-	io->wr(CLIPPER_VI_CTRL, 1 | (nl <= CLIPPER_VI_DOUBLE_MAX ? 2 : 0));
+	io->wr(CLIPPER_VI_CTRL, 1 | (dbl ? 2 : 0));
 }
 
 //============================================================ frames

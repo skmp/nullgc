@@ -331,3 +331,37 @@ bool clipper_set_clock(clipper_drv* d, u32 sel)
 	clipper_start(d);
 	return true;
 }
+
+int clipper_get_hdmi(clipper_drv* d)
+{
+	clipper_io* io = d->io;
+	if (!io->board || io->rd(CLIPPER_BOARD_REV) < 3 || !(io->rd(CLIPPER_CAPS) & CLIPPER_CAPS_HDMI))
+		return -1;
+	return (io->rd(CLIPPER_HDMI_MODE) & CLIPPER_HDMI_CUR) != 0;
+}
+
+bool clipper_set_hdmi(clipper_drv* d, u32 p480)
+{
+	clipper_io* io = d->io;
+	if (clipper_get_hdmi(d) < 0)
+		return false;
+	p480 &= 1;
+	io->wr(CLIPPER_HDMI_MODE, p480);
+	u64 t0 = clipper_ns();
+	u32 c;
+	while (((c = io->rd(CLIPPER_HDMI_MODE)) & CLIPPER_HDMI_SW) || ((c & CLIPPER_HDMI_CUR) != 0) != (p480 != 0))
+		if (clipper_ns() - t0 > 50000000ull)
+			return false;
+	return true;
+}
+
+u32 clipper_vi_fit(bool p480, bool frame, u32* nl, bool* dbl)
+{
+	*dbl = !frame && *nl <= (p480 ? CLIPPER_VI_DOUBLE_480P : CLIPPER_VI_DOUBLE_MAX);
+	u32 max = *dbl ? 240 : 480;
+	if (!p480 || *nl <= max)
+		return 0;
+	u32 sk = (*nl - max) / 2;
+	*nl = max;
+	return sk;
+}

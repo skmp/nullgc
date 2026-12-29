@@ -51,6 +51,7 @@ struct fk_io : clipper_io
 	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0, vi_band = 0, vi_stride = 0, caps = 0;
 	u32 ver = GV_VERSION_RECORDS;//VERSION : a segment w/ the other kind of prims is a fault
 	u32 rev = 0, clk_ask = 0, clk_cur = 0, clk_sw = 0, nclkw = 0;//crl_board's CLK (BOARD_REV 2) : reads switching a while
+	u32 hd_ask = 0, hd_cur = 0, hd_sw = 0, nhdw = 0;//its HDMI_MODE (CAPS bit 2)
 	double mhz = 0;
 	u32 wlo = 0, whi = 0, nwatch = 0;//ddr3 writes into [wlo , whi)
 	u64 c = 0;
@@ -157,6 +158,12 @@ struct fk_io : clipper_io
 				clk_cur = clk_ask;
 			return clk_ask | (clk_sw ? CLIPPER_CLK_SW : 0) | (clk_cur ? CLIPPER_CLK_CUR : 0);
 		}
+		if (r == CLIPPER_HDMI_MODE && rev >= 3 && (caps & CLIPPER_CAPS_HDMI))
+		{
+			if (hd_sw && !--hd_sw)
+				hd_cur = hd_ask;
+			return hd_ask | (hd_sw || hd_cur != hd_ask ? CLIPPER_HDMI_SW : 0) | (hd_cur ? CLIPPER_HDMI_CUR : 0);
+		}
 		if (r == CLIPPER_CLK_KHZ0 && rev >= 2)
 			return 75000;
 		if (r == CLIPPER_CLK_KHZ1 && rev >= 2)
@@ -194,6 +201,14 @@ struct fk_io : clipper_io
 			vi_ctrl = v;
 		else if (r == CLIPPER_VI_BAND)
 			vi_band = v;
+		else if (r == CLIPPER_HDMI_MODE)
+		{
+			nhdw++;
+			if (rev < 3 || !(caps & CLIPPER_CAPS_HDMI))
+				fault("HDMI_MODE written on a board w/o it");
+			hd_ask = v & 1;
+			hd_sw = 3;
+		}
 		else if (r == CLIPPER_CLK && rev >= 2)
 		{
 			//the switch resets crl_core
@@ -1326,6 +1341,78 @@ static int t_clock()
 	return fails;
 }
 UNIT_TEST(gx_clipper_clock, t_clock);
+
+//the HDMI out : --hdmi-mode 480p asked of a board that has it (switched before the first picture , a field's lines doubled up
+//to 288 , the middle 240 / 480 shown , back to 1080p at the end , switched while it runs) and of an older one (a line , 1080p as
+//ever) ; 1080p asked of a board left in 480p
+static int t_hdmi()
+{
+	fails = 0;
+	gc_config c0 = gc_cfg;
+	for (u32 m = 0; m < 4; m++)
+	{
+		//0 480p , 1 480p of an older bitstream , 2 1080p , 3 1080p , the board left in 480p
+		fk_io* io = new fk_io;
+		F = io;
+		io->board = true;
+		io->rev = 3;
+		io->caps = CLIPPER_CAPS_FIELDS | (m != 1 ? CLIPPER_CAPS_HDMI : 0);
+		io->hd_ask = io->hd_cur = m == 3;
+		gc_cfg.hdmi_480p = m < 2;
+		bool ok = open_fake();
+		CHECK(ok);
+		bool p = m == 0;
+		CHECK_EQ(io->hd_cur, p ? 1u : 0u);
+		CHECK_EQ(io->hd_ask, p ? 1u : 0u);
+		//lines , a frame's (both fields') -> what the vi gets : lines , the first one , line double
+		static const struct
+		{
+			u32 h, h4, sk4, d4, h1, d1;
+		} t[] = { { 240, 240, 0, 1, 240, 1 }, { 224, 224, 0, 1, 224, 1 }, { 243, 240, 1, 1, 243, 1 }, { 288, 240, 24, 1, 288, 0 }, { 287, 240, 23, 1, 287, 0 }, { 480, 480, 0, 0, 480, 0 }, { 448, 448, 0, 0, 448, 0 }, { 574, 480, 47, 0, 574, 0 } };
+		for (auto& x : t)
+		{
+			vo_field f;
+			memset(&f, 0, sizeof(f));
+			f.xfb = 0x100000;
+			f.stride = 1280;
+			f.width = 640;
+			f.height = x.h;
+			if (ok && vo_post_hook)
+				vo_post_hook(&f);
+			CHECK_EQ(io->vi_xfb, 0x100000 + (p ? x.sk4 * 1280 : 0));
+			CHECK_EQ(io->vi_size, 640 | (p ? x.h4 : x.h1) << 16);
+			CHECK_EQ(io->vi_ctrl, 1 | (p ? x.d4 : x.d1) << 1);
+		}
+		if (ok)
+			gx_be_clipper.term();
+		//1080p for what comes next
+		CHECK_EQ(io->hd_ask, 0u);
+		CHECK_EQ(io->nhdw, m == 0 ? 2u : m == 1 ? 0u
+		                                        : 1u);
+		CHECK_EQ(io->nfault, 0);
+		gx_clipper_sim_open = 0;
+		F = 0;
+		delete io;
+	}
+	gc_cfg = c0;
+	//the driver : both ways while it runs , a switch that never ends , no such register
+	fk_io io;
+	clipper_drv d;
+	clipper_drv_init(&d, &io, "fake");
+	CHECK_EQ(clipper_get_hdmi(&d), -1);
+	CHECK(!clipper_set_hdmi(&d, 1));
+	io.board = true;
+	io.rev = 3;
+	io.caps = CLIPPER_CAPS_HDMI;
+	for (u32 i = 0; i < 6; i++)
+	{
+		CHECK(clipper_set_hdmi(&d, i & 1));
+		CHECK_EQ(clipper_get_hdmi(&d), (int)(i & 1));
+	}
+	CHECK_EQ(io.nfault, 0);
+	return fails;
+}
+UNIT_TEST(gx_clipper_hdmi, t_hdmi);
 
 //the board's sound : the sink's frames in AUDIO_DATA , 48 khz as they are , 32 khz 3 for 2 on the line between them ,
 //the rest dropped when the queue is full , the queue left silent

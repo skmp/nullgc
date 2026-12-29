@@ -151,6 +151,15 @@ int clipper_get_clock(clipper_drv* d);
 //CLK written , the switch awaited (crl_board_lw's switching bit : crl_core was reset , so the start registers again ,
 //the ring empty , RUN off) , the io's clock moved . false : no switch , or it never finished (50 ms)
 bool clipper_set_clock(clipper_drv* d, u32 sel);
+//the board's HDMI output (HDMI_MODE , CAPS_HDMI , BOARD.md 9.9) : 0 1080p , 1 480p , -1 : this bitstream has 1080p only
+int clipper_get_hdmi(clipper_drv* d);
+//HDMI_MODE written , the switch awaited (under a ms : the picture goes away , nothing else notices) ; any time . false : it
+//can't , or it never finished (50 ms)
+bool clipper_set_hdmi(clipper_drv* d, u32 p480);
+//how nl lines (576 at most) go on the screen : line double or not , and how many of the first ones to skip so that the
+//middle is shown (*nl then what's left) . frame : both fields' lines , never doubled . 1080p : doubled up to 270 , all of
+//them given to the vi (it shows the first 540) ; 480p : a line is a line , a field's (up to 288) two , 480 / 240 shown
+u32 clipper_vi_fit(bool p480, bool frame, u32* nl, bool* dbl);
 u64 clipper_ns();
 
 //the board : the lightweight bridge and the ddr3 window through /dev/mem (uncached : O_SYNC) or /dev/mem_wc (mister-utils'

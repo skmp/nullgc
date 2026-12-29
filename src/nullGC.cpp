@@ -120,6 +120,8 @@ static void usage()
 	printf("  --clipper-mem m     guest ram : window (in the core's ddr3 , mem_wc.ko's cached + write combining views ,\n");
 	printf("                      the default on hw when it's loaded) or mirror (uploads , read backs ; the default else)\n");
 	printf("  --clipper-clock c   base (default) or oc : the core clock (oc : the overclock , not timing closed)\n");
+	printf("  --hdmi-mode m       the board's HDMI out : 1080p (default) or 480p (59.94 Hz , a line a line ; a bitstream that\n");
+	printf("                      has it , else 1080p and a line that says so)\n");
 	printf("  --fpga-irq m        gx and dsp completion : async (the fpga's interrupts , mem_wc.ko ; the default on the board\n");
 	printf("                      w/ a relaxed gx thread) or sync (waited for , polled ; always w/ --test , --frame-crc ,\n");
 	printf("                      --jit-lockstep , --gx-inline , --gx-sync strict)\n");
@@ -413,6 +415,8 @@ int main(int argc, char* argv[])
 			cfg->clipper_mem = argv[++i];
 		else if (strcmp(a, "--clipper-clock") == 0 && more && (!strcmp(argv[i + 1], "base") || !strcmp(argv[i + 1], "oc")))
 			cfg->clipper_clock = !strcmp(argv[++i], "oc");
+		else if (strcmp(a, "--hdmi-mode") == 0 && more && (!strcmp(argv[i + 1], "1080p") || !strcmp(argv[i + 1], "480p")))
+			cfg->hdmi_480p = !strcmp(argv[++i], "480p");
 		else if (strcmp(a, "--fpga-irq") == 0 && more && (!strcmp(argv[i + 1], "async") || !strcmp(argv[i + 1], "sync")))
 			fiq = !strcmp(argv[++i], "async");
 		else if (strcmp(a, "--scanlines") == 0 && more && (!strcmp(argv[i + 1], "off") || !strcmp(argv[i + 1], "fields")))
