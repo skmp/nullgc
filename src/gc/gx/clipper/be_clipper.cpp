@@ -562,11 +562,12 @@ struct drv_io : cb_io
 		if (avc_on)
 			sync(f);
 	}
-	//--av-lock : the raster to be locked to is the mode as asked . 1080p's has no trims , and no game its rate
+	//--av-lock : the raster to be locked to is the mode as asked . 1080p's has no trims , and no game its rate . both trims have to be in
+	//the driver's range (out of it they'd be the standard's) : a game that is off the standard's pixels isn't locked
 	void sync_mode(u32 ht, u32 vt)
 	{
 		const bool k = clipper_hdmi_15k(hdmi), pal = hdmi == CLIPPER_576P || hdmi == CLIPPER_576I;
-		const bool can = gc_cfg.av_lock && hdmi != CLIPPER_1080P;
+		const bool can = gc_cfg.av_lock && clipper_hdmi_total(hdmi, ht - 2, vt) && clipper_hdmi_total(hdmi, ht + 2, vt);
 		//(BOARD.md 9.9 , 9.10 : 15 kHz's vsync is as far before the picture whatever the total)
 		cb_sync_mode(&cb_sy, can ? ht : 0, vt, k ? pal ? vt - 576 - 44 : vt - 480 - 36 : pal ? 5
 		                                                                                     : 9,
@@ -591,9 +592,6 @@ struct drv_io : cb_io
 		const s32 t = cb_sync_field(&cb_sy, &in);
 		avc_q = cb_sy.q;
 		if (t == trim)
-			return;
-		//(out of the driver's range it would be the standard's : a game that is off it already)
-		if (t && !clipper_hdmi_total(hdmi, cb_sy.ht + t, cb_sy.vt))
 			return;
 		trim = t;
 		clipper_ask_hdmi(&d, hdmi, cb_sy.ht + t, cb_sy.vt);

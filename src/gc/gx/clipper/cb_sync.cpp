@@ -24,7 +24,7 @@ u64 cb_sync_want(const cb_sync* s)
 
 const char* cb_sync_name(const cb_sync* s)
 {
-	static const char* const n[] = { "not locked (another rate)", "not locked (waits for full speed)", "not locked yet", "locked" };
+	static const char* const n[] = { "not locked (another rate , or pixels a line off the standard)", "not locked (waits for full speed)", "not locked yet", "locked" };
 	return n[s->st];
 }
 

@@ -144,7 +144,15 @@ static void vo_do_pace_board(u64 at)
 		{
 			//(the sound's queue is looked at in between)
 			const u64 us = (u64)-late / AVC_CYC + 1;
+#if defined(__arm__)
+			//(a sleep there ends late , the picture has 3 ms : it spins at the end)
+			if (us <= AUDIO_LOOK_US)
+				plat_thread_yield();
+			else
+				trec_sleep(us < 2 * AUDIO_LOOK_US ? (u32)us - AUDIO_LOOK_US : AUDIO_LOOK_US);
+#else
 			trec_sleep(us < 2 * AUDIO_LOOK_US ? (u32)us : AUDIO_LOOK_US);
+#endif
 			audio_wait();
 		}
 }
