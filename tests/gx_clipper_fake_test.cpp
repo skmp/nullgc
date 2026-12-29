@@ -1485,4 +1485,83 @@ static int gx_clipper_audio_stretch_tests()
 	return fails;
 }
 UNIT_TEST(gx_clipper_audio_stretch, gx_clipper_audio_stretch_tests);
+
+//a peek that waits for the core for 100 ms : the sound goes on in it , not in the gx thread's waits
+struct slow_io : fk_io
+{
+	u64 busy = 0;//us
+	u32 rd(u32 r) override
+	{
+		if (r == CLIPPER_STATUS && as_us < busy)
+			return CLIPPER_ST_BUSY;
+		return fk_io::rd(r);
+	}
+	void wait(u32 n) override
+	{
+		as_us += 4;
+		fk_io::wait(n);
+	}
+};
+static f64 pw_lvl;
+static u64 pw_us;
+static u32 pw_n, pw_dry;
+static u32 pw_level()
+{
+	pw_lvl -= (as_us - pw_us) * 0.048;
+	pw_us = as_us;
+	pw_dry += pw_lvl < 0;
+	pw_lvl = pw_lvl < 0 ? 0 : pw_lvl;
+	return (u32)pw_lvl;
+}
+static void pw_sink(const s16*, u32 n, u32)
+{
+	pw_lvl += n;
+	pw_n++;
+}
+
+static int gx_clipper_audio_peek_tests()
+{
+	fails = 0;
+	gc_config c0 = gc_cfg;
+	slow_io* io = new slow_io;
+	F = io;
+	as_us = pw_us = 1000000;
+	pw_lvl = 0;
+	audio_time = as_time;
+	gc_cfg.audio_stretch = true;
+	gc_cfg.gx_inline = false;
+	bool ok = open_fake();
+	CHECK(ok);
+	if (ok)
+	{
+		audio_sink_set(pw_sink, 0, pw_level, 288);
+		static const s16 in[2 * 240] = {};
+		for (u32 i = 0; i < 100; i++)
+		{
+			as_us += 5000;
+			sched_cyc += GEKKO_CLOCK / 200;
+			audio_sink_push(in, 240, 48000);
+		}
+		pw_n = pw_dry = 0;
+		io->busy = as_us + 100000;
+		//(a command that is queued)
+		gx_be_clipper.fence(true);
+		gx_be_clipper.peek(10, 10, false);
+		pw_level();
+		CHECK(as_us >= io->busy && pw_n > 5 && !pw_dry);
+		pw_n = 0;
+		io->busy = as_us + 100000;
+		gx_be_clipper.sync();
+		CHECK(as_us >= io->busy && !pw_n);
+		audio_sink_set(0);
+	}
+	gx_be_clipper.term();
+	audio_time = plat_time_us;
+	gc_cfg = c0;
+	gx_clipper_sim_open = 0;
+	F = 0;
+	delete io;
+	return fails;
+}
+UNIT_TEST(gx_clipper_audio_peek, gx_clipper_audio_peek_tests);
 #endif
