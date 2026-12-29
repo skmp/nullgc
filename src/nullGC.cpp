@@ -140,6 +140,9 @@ static void usage()
 	printf("  --interlaced m      guest15's interlaced games : native (default , 480i / 576i) or progressive (480p / 576p , 31 kHz :\n");
 	printf("                      only for a monitor that takes both , it can damage a 15 kHz one)\n");
 	printf("  --hdmi-sync m       15 kHz : separate (default) or composite (csync on the hsync pin)\n");
+	printf("  --av-lock m         on (default) or off : w/ --time-rec audio or --throttle , where the game's field rate is the output's (guest ,\n");
+	printf("                      guest15 , 480p w/ an ntsc game ..) : the output's lines a pixel longer or shorter for a frame when it\n");
+	printf("                      drifts , so each field is shown once (a bitstream w/ the sound counter , its clock is the game's either way)\n");
 	printf("  --fpga-irq m        gx and dsp completion : async (the fpga's interrupts , mem_wc.ko ; the default on the board\n");
 	printf("                      w/ a relaxed gx thread) or sync (waited for , polled ; always w/ --test , --frame-crc ,\n");
 	printf("                      --jit-lockstep , --gx-inline , --gx-sync strict)\n");
@@ -273,7 +276,7 @@ int main(int argc, char* argv[])
 	s32 fpf = -1;
 	s32 gxs = -1;
 	s32 fiq = -1;
-	bool tr_audio = false, exact_ev = false, a_str = true;
+	bool tr_audio = false, exact_ev = false, a_str = true, av_lock = true;
 	u32 fps = 0;
 
 #ifndef NGC_FRONTEND_SDL
@@ -353,6 +356,8 @@ int main(int argc, char* argv[])
 			cfg->unthrottled = true;
 		else if (strcmp(a, "--throttle") == 0)
 			cfg->throttle = true;
+		else if (strcmp(a, "--av-lock") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
+			av_lock = strcmp(argv[++i], "on") == 0;
 		else if (strcmp(a, "--time-rec") == 0 && more && (!strcmp(argv[i + 1], "video") || !strcmp(argv[i + 1], "audio")))
 			tr_audio = !strcmp(argv[++i], "audio");
 		else if (strcmp(a, "--fps-target") == 0 && more && !strcmp(argv[i + 1], "auto"))
@@ -575,6 +580,8 @@ int main(int argc, char* argv[])
 		bool tape = cfg->clipper_io && !strncmp(cfg->clipper_io, "tape:", 5);
 		bool det = test || jit_lockstep || cfg->frame_crc || exact_ev || tape || cfg->gx_trace || cfg->gx_golden || cfg->gx_profile;
 		cfg->audio_stretch = a_str && !det;
+		cfg->av_clock = !det;
+		cfg->av_lock = av_lock && !det;
 		trec_mode(cfg, tr_audio, fps, det, &why);
 		if (why)
 			printf("time : %s\n", why);

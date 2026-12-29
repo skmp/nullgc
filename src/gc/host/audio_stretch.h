@@ -53,8 +53,12 @@ typedef u32 ast_level_fn();
 void ast_open(ast_write_fn* write, ast_level_fn* level, u32 lo);
 void ast_reset();
 //us : the wall clock , cyc : the guest's , limit : the guest is held at real time , the tempo stays <= 1.0
-void ast_push(const s16* lr, u32 frames, u32 rate, u64 us, u64 cyc, bool limit);
-void ast_pump(u64 us, u64 cyc, bool limit);
+//late : the guest is held at real time by this very queue's clock (av_clock.h) and is that many frames behind now (< 0 ahead) : these come yet ,
+//so what waits is told to the frame , a stall that is made up doesn't count as too little . what a longer one left too much of (its
+//repeats) is played off a little faster , the guest isn't held for it : its time is the picture's
+#define AST_NO_LATE 0x7FFFFFFF
+void ast_push(const s16* lr, u32 frames, u32 rate, u64 us, u64 cyc, bool limit, s32 late = AST_NO_LATE);
+void ast_pump(u64 us, u64 cyc, bool limit, s32 late = AST_NO_LATE);
 //--time-rec audio : enough is waiting
 bool ast_full();
 //the guest's speed , 16.16

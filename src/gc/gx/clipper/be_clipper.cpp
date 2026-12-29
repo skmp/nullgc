@@ -37,12 +37,14 @@
 #include "gc/host/video_out.h"
 #include "gc/host/shot.h"
 #include "gc/host/audio_out.h"
+#include "gc/host/av_clock.h"
 #include "gc/host/fpga_irq.h"
 #include "platform/plat.h"
 #ifdef NGC_CLIPPER_DRV
 #include "clipper_drv.h"
 #include "cb_audio.h"
 #include "cb_hdmi.h"
+#include "cb_sync.h"
 #endif
 
 void* (*gx_clipper_sim_open)();
@@ -174,6 +176,10 @@ struct cb_io
 	virtual bool clk_oc()
 	{
 		return false;
+	}
+	//its sound counter is there : the clock from here on
+	virtual void clock()
+	{
 	}
 	//the driver's clipper_io (gx_clipper_io)
 	virtual void* drv()
@@ -336,6 +342,7 @@ struct drv_io : cb_io
 	bool guest = false;//as the game's vi
 	bool only15 = false;//a 15 kHz mode asked : no signal at the end
 	cb_hdmi hg;
+	s32 trim = 0;//pixels a line asked for on top
 	bool cp = false;//VERSION : compact prims
 	u32 vc = 0, bnd = 0;//VI_CTRL's scan out bits , the band's
 	bool compact() override
@@ -551,6 +558,76 @@ struct drv_io : cb_io
 	}
 	void field(const vo_field* f) override
 	{
+		follow(f);
+		if (avc_on)
+			sync(f);
+	}
+	//--av-lock : the raster to be locked to is the mode as asked . 1080p's has no trims , and no game its rate . both trims have to be in
+	//the driver's range (out of it they'd be the standard's) : a game that is off the standard's pixels isn't locked
+	void sync_mode(u32 ht, u32 vt)
+	{
+		const bool k = clipper_hdmi_15k(hdmi), pal = hdmi == CLIPPER_576P || hdmi == CLIPPER_576I;
+		const bool can = gc_cfg.av_lock && clipper_hdmi_total(hdmi, ht - 2, vt) && clipper_hdmi_total(hdmi, ht + 2, vt);
+		//(BOARD.md 9.9 , 9.10 : 15 kHz's vsync is as far before the picture whatever the total)
+		cb_sync_mode(&cb_sy, can ? ht : 0, vt, k ? pal ? vt - 576 - 44 : vt - 480 - 36 : pal ? 5
+		                                                                                     : 9,
+		             k && (vt & 1));
+		trim = 0;
+	}
+	void sync(const vo_field* f)
+	{
+		cb_sync_in in = {};
+		in.due = avc_good() && vo_due_off(&in.off);
+		in.at = f->at;
+		in.now = avc_cyc();
+		in.ht = f->ht;
+		in.vt = f->vt;
+		in.il = f->interlaced;
+		in.low = f->low;
+		if (in.due && cb_sy.ht)
+		{
+			const u32 vs = c()->rd(CLIPPER_AUD_VS), l = cb_sy.il ? c()->rd(CLIPPER_VI_STATUS) : 0;
+			cb_sync_vs(&cb_sy, &in, avc_cnt_cyc(vs), l, !cb_sy.il || c()->rd(CLIPPER_AUD_VS) == vs);
+		}
+		const s32 t = cb_sync_field(&cb_sy, &in);
+		avc_q = cb_sy.q;
+		if (t == trim)
+			return;
+		trim = t;
+		clipper_ask_hdmi(&d, hdmi, cb_sy.ht + t, cb_sy.vt);
+	}
+	//--speed-log
+	void sync_log()
+	{
+		static cb_sync o;
+		u64 x;
+		//(another run)
+		if (cb_sy.n_late < o.n_late || cb_sy.n_lost < o.n_lost)
+			o = {};
+		if (!avc_good())
+			printf("clock : the a9's timer (the sound counter failed)");
+		else
+			printf("clock : the board's sound , the a9's timer %+.1f ppm", -avc_ppb() * 1e-3);
+		if (!vo_due_off(&x))
+			printf(" , no speed limit");
+		else if (hdmi == CLIPPER_1080P)
+			printf(" , 1080p : the picture isn't locked");
+		else if (!gc_cfg.av_lock)
+			printf(" , --av-lock off");
+		else
+		{
+			printf(" , picture %s", cb_sync_name(&cb_sy));
+			if (cb_sy.st == CB_SYNC_LOCK)
+				printf(" , the field %.2f ms before its vsync (%.2f wanted)", (cb_sync_want(&cb_sy) + cb_sy.err) / 486e3, cb_sync_want(&cb_sy) / 486e3);
+			printf(" , %u trims , %u fields late", cb_sy.n_trim, cb_sy.n_late - o.n_late);
+			if (cb_sy.n_lost != o.n_lost)
+				printf(" , lost %u times", cb_sy.n_lost - o.n_lost);
+		}
+		printf("\n");
+		o = cb_sy;
+	}
+	void follow(const vo_field* f)
+	{
 		if (!guest || !cb_hdmi_field(&hg, f->ht, f->vt, f->rate_mhz, f->interlaced ? CB_HDMI_I : f->prog ? CB_HDMI_P31
 		                                                                                                 : CB_HDMI_P))
 			return;
@@ -562,6 +639,7 @@ struct drv_io : cb_io
 		//not waited for : what the vi gets from here on is the new mode's , and it shows black till that runs
 		hdmi = hg.mode;
 		clipper_ask_hdmi(&d, hg.mode, hg.ht, hg.vt);
+		sync_mode(hg.ht, hg.vt);
 		printf("gx: clipper : HDMI out %s , %u x %u (%.2f Hz) , as the game\n", clipper_hdmi_name(hg.mode, hg.vt), hg.ht, hg.vt,
 		       27e6 / (hg.ht * hg.vt));
 	}
@@ -590,6 +668,26 @@ struct drv_io : cb_io
 			c()->wr(CLIPPER_VI_BAND, CLIPPER_BAND);
 			c()->wr(CLIPPER_VI_CTRL, vc | bnd);
 		}
+	}
+	static drv_io*& avc_io()
+	{
+		static drv_io* p;
+		return p;
+	}
+	static u32 aud_cnt()
+	{
+		return avc_io()->c()->rd(CLIPPER_AUD_CNT);
+	}
+	void clock() override
+	{
+		if (c()->rd(CLIPPER_BOARD_REV) < 3 || !(c()->rd(CLIPPER_CAPS) & CLIPPER_CAPS_AUD_CNT))
+		{
+			printf("gx: clipper : no sound counter in this bitstream (CAPS bit 4) : the a9's timer is the clock\n");
+			return;
+		}
+		avc_io() = this;
+		avc_open(aud_cnt);
+		avc_log_hook = [] { avc_io()->sync_log(); };
 	}
 	void* drv() override
 	{
@@ -732,6 +830,10 @@ static cb_io* drv_open(clipper_io* io)
 	if (!clipper_set_hdmi(&r->d, r->hdmi))
 		printf("gx: clipper : the HDMI mode switch never finished (HDMI_MODE %08X)\n", io->rd(CLIPPER_HDMI_MODE));
 	cb_hdmi_init(&r->hg, r->hdmi, want == HDMI_GUEST15, conv);
+	//(a fixed mode : the standard's totals)
+	const bool pal = r->hdmi == CLIPPER_576P || r->hdmi == CLIPPER_576I;
+	cb_sy = {};
+	r->sync_mode(pal ? 864 : 858, pal ? 625 : 525);
 	if (r->hdmi != CLIPPER_1080P)
 		printf("gx: clipper : HDMI out %s%s%s\n", clipper_hdmi_name(r->hdmi), r->k15() ? gc_cfg.hdmi_csync ? " (15 kHz , composite sync)" : " (15 kHz)" : conv ? " (31 kHz : 15 kHz for 240p and 288p)"
 		                                                                                                                                                       : "",
@@ -1342,7 +1444,11 @@ static bool cb_init()
 #ifdef NGC_CLIPPER_DRV
 	io->cpu_waits(gc_cfg.gx_inline);
 	if (io->board())
+	{
 		cb_audio_open((clipper_io*)io->drv());
+		if (gc_cfg.av_clock)
+			io->clock();
+	}
 #endif
 	return true;
 }
@@ -1372,6 +1478,7 @@ static void cb_term()
 	shot_row_hook = 0;
 	shot_band = 0;
 #ifdef NGC_CLIPPER_DRV
+	avc_close();
 	cb_audio_close();
 #endif
 	if (io)

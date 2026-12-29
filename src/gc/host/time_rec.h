@@ -11,6 +11,8 @@
 //so it only ever goes forward . not counted : the jit's compiling , while the audio queue is nearly full (the sound's own
 //clock is the slower one then) . forward by 1/60 s at once at most ; a stall (a vblank that waits for the gx , a disc read)
 //is made up over several steps , 4/60 s of it , what is missing past that is lost
+//the picture locked to the guest's fields (av_clock.h , avc_q) : only whole fields may go missing . what is lost is that , and
+//compiling counts : made up as a stall is , but for a field of it now and then
 //
 //a slow host must get somewhere : a guest whose interrupt handlers take longer than their period would only run these . so
 //  no time is added while a handler runs , from the interrupt until a run ends w/ them on again
@@ -36,6 +38,7 @@ struct trec_clk
 	u64 us, cyc, comp;//at the last step : the wall clock , the guest's , the time compiled so far (us)
 	s64 lag;//the guest is that many cycles behind , < 0 ahead
 	u64 credit;//cycles it may be put forward
+	u64 q, cq;//lost by that many cycles , 0 : by any ; compiled since the last one lost for it
 	//since the start
 	u64 exec, lost, held;//cycles executed (skipped ones too) , not made up , us the audio queue was full
 };
@@ -51,6 +54,8 @@ void trec_mode(gc_config* c, bool audio, u32 fps, bool det, const char** why);
 void trec_reset();
 //cpu thread , between runs
 void trec_look();
+//the clock (cycles) - the guest's time , as they should be : moves only w/ what is lost . false : not started
+bool trec_off(u64* o);
 //the rest of --speed-log's line , dt us since the last
 void trec_log(u64 dt);
 

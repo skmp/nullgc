@@ -255,6 +255,11 @@ u32 ws_out(wsola* w, s16* out, u32 n, u32 tempo, bool dry, bool stop)
 //a paced guest's sleep at one end of the SPD_N steps looks like that much less speed : not believed while enough waits (each
 //time a little slower for nothing , and w/ a limit what then waits more stays)
 #define ASLEEP (WS_ONE * 8 / 100)
+//w/ the guest on the queue's clock : more than that too much , till it's even , over half a second , 2% .. 15% faster
+#define DRAIN (12 * MS)
+#define DRAIN_FILL (12 * MS)
+//and a stall as long as this is made up w/o a repeat
+#define SPARE_OWN (8 * MS)
 //more than that waits here : the oldest goes , down to KEEP (at tempos over 1.0 : that many times as much)
 #define CAP (80 * MS)
 #define KEEP (30 * MS)
@@ -277,7 +282,9 @@ static struct
 	u64 st_us[SPD_N], st_cyc[SPD_N];
 	u32 n_st, speed;
 	u32 flr[FLR_N], flr_now;
-	bool refill;
+	bool refill, drain;
+	bool due, own;//the guest is held by the queue's clock , and on time
+	s32 even, in_n;//what would wait right before a push w/ the guest on time (1/16 frames , smoothed) , the last push's frames
 	u32 start;//waits for that many , 0 : the usual
 	u64 on_us;//plays since
 	u64 in_us, in_cyc;//the last push
@@ -333,7 +340,7 @@ bool ast_range(u32* lo, u32* hi)
 bool ast_full()
 {
 	//(a tempo below 1.0 fills the queue itself , and what is too much makes it faster : the guest isn't held for that)
-	return A.tempo >= WS_ONE && A.level() + ws_avail(&A.w) > A.lo + WS_OV + SPARE + 24 * MS;
+	return !A.due && A.tempo >= WS_ONE && A.level() + ws_avail(&A.w) > A.lo + WS_OV + SPARE + 24 * MS;
 }
 
 static u32 speed_from(u32 i, u64 us, u64 cyc)
@@ -355,6 +362,12 @@ static void step(u64 us, u64 cyc)
 	A.flr_now = ~0u;
 }
 
+static s32 lim(s32 v, s32 lo, s32 hi)
+{
+	return v < lo ? lo : v > hi ? hi
+	                            : v;
+}
+
 static void control(u64 us, u64 cyc, bool limit)
 {
 	u32 last = (A.n_st + SPD_N - 1) % SPD_N;
@@ -371,42 +384,68 @@ static void control(u64 us, u64 cyc, bool limit)
 		f = A.flr[i] < f ? A.flr[i] : f;
 	s32 t = (s32)A.speed, want = (s32)(A.lo + WS_OV + SPARE);
 	s32 e = f == ~0u ? 0 : (s32)f - want;
-	if (t > WS_ONE - (e < 0 ? NEAR : ASLEEP) && (limit || (t < WS_ONE + NEAR * 2 && e < 20 * MS)))
+	//(on time : whatever the last steps say)
+	if (A.own)
+		e = A.even / 16 - want - (SPARE_OWN - SPARE);
+	if (A.own || (t > WS_ONE - (e < 0 ? NEAR : ASLEEP) && (limit || (t < WS_ONE + NEAR * 2 && e < 20 * MS))))
 	{
 		A.refill = e < (A.refill ? 0 : -(s32)(SPARE / 2));
+		A.drain = A.own && e > (A.drain ? 0 : DRAIN);
 		t = A.refill ? REFILL : WS_ONE;
+		if (A.drain)
+			t += lim(e * (WS_ONE / (WS_RATE / 2)), WS_ONE / 50, WS_ONE * 15 / 100);
 	}
 	else
+	{
+		A.drain = false;
 		t += (s32)((s64)e * WS_ONE / (WS_RATE / 2));
-	s32 top = limit ? WS_ONE : WS_MAX;
+	}
+	s32 top = A.drain ? WS_ONE * 23 / 20 : limit ? WS_ONE
+	                                             : WS_MAX;
 	t = t < (s32)WS_MIN ? (s32)WS_MIN : t > top ? top
 	                                            : t;
 	A.tempo = (u32)t;
 }
 
-void ast_pump(u64 us, u64 cyc, bool limit)
+void ast_pump(u64 us, u64 cyc, bool limit, s32 late)
 {
 	u32 q = A.level(), a = ws_avail(&A.w), up = A.tempo > WS_ONE ? A.tempo : WS_ONE;
+	A.due = late != AST_NO_LATE;
 	if (A.w.play)
 	{
 		u32 f = q + (u32)(((u64)a << 16) / up);
 		A.flr_now = f < A.flr_now ? f : A.flr_now;
+		//(frames of the guest's since the last push : in no push yet)
+		const u64 s = (cyc - A.in_cyc) / (GEKKO_CLOCK / WS_RATE);
+		if (late < SPARE_OWN && s < (u32)A.in_n + 2 * MS)
+		{
+			const s32 v = ((s32)f + (s32)s - A.in_n + late) * 16;
+			A.even = A.own ? A.even + (v - A.even) / 4 : v;
+			A.own = true;
+		}
 	}
+	//(later than that : too little may be left till these come , as w/o it)
+	A.own = A.own && A.w.play && late < SPARE_OWN;
 	control(us, cyc, limit);
 	if (!A.w.play)
 	{
 		u32 n = A.start ? A.start : A.speed < WS_ONE - NEAR ? START_SLOW
 		                                                    : A.lo + WS_OV + SPARE;
+		//(even from the start : what came early , this push too , is on top)
+		if (A.due && n < START_SLOW)
+			n = A.lo + WS_OV + SPARE_OWN + A.in_n + (u32)lim(-late, 0, 40 * MS);
 		if (a < n)
 			return;
 		A.on_us = us;
 	}
 	u64 dc = cyc - A.in_cyc;
 	bool stop = dc > ENDED && dc >= (us - A.in_us) * CYC_US * 9 / 10;
-	while (q + WS_OV <= A.lo + AST_FILL)
+	//(what is to be left out has to be here still)
+	const u32 fill = A.lo + (A.drain ? DRAIN_FILL : AST_FILL);
+	while (q + WS_OV <= fill)
 	{
 		s16 o[512 * 2];
-		u32 n = A.lo + AST_FILL - q;
+		u32 n = fill - q;
 		n = ws_out(&A.w, o, n < 512 ? n : 512, A.tempo, q < A.lo, stop);
 		if (!n)
 			break;
@@ -435,8 +474,9 @@ static void in(const s16* lr, u32 n)
 	ws_in(&A.w, lr, n, (u32)((u64)CAP * up >> 16), (u32)((u64)KEEP * up >> 16));
 }
 
-void ast_push(const s16* lr, u32 frames, u32 rate, u64 us, u64 cyc, bool limit)
+void ast_push(const s16* lr, u32 frames, u32 rate, u64 us, u64 cyc, bool limit, s32 late)
 {
+	A.in_n = (s32)((u64)frames * WS_RATE / rate);
 	if (rate != A.rate)
 	{
 		A.rate = rate;
@@ -469,5 +509,5 @@ void ast_push(const s16* lr, u32 frames, u32 rate, u64 us, u64 cyc, bool limit)
 		in(o, k);
 	A.in_us = us;
 	A.in_cyc = cyc;
-	ast_pump(us, cyc, limit);
+	ast_pump(us, cyc, limit, late);
 }

@@ -10,6 +10,8 @@
 #include "gc/jit/idle.h"
 #include "gc/host/fpga_irq.h"
 #include "gc/host/time_rec.h"
+#include "gc/host/av_clock.h"
+#include "gc/host/audio_out.h"
 #include "gc/host/shot.h"
 #include <stdio.h>
 
@@ -121,6 +123,50 @@ static void vo_do_pace(u32 rate_mhz)
 	vo_pace_t += period;
 }
 
+//the same by the board's sound clock (av_clock.h) : to the cycle , a guest second is the sound's . before the field is shown , so it
+//gets to the screen when it is due however fast the host was . far behind : w/ the picture locked whole fields are given up
+#define PACE_KEEP (GEKKO_CLOCK / 10)
+static u64 vo_pace_o;
+static bool vo_pace_set;
+static void vo_do_pace_board(u64 at)
+{
+	u64 now = avc_cyc();
+	s64 late = (s64)(now - at - vo_pace_o);
+	if (!vo_pace_set || late < -(s64)GEKKO_CLOCK)
+	{
+		vo_pace_set = true;
+		vo_pace_o = now - at;
+	}
+	else if (late > PACE_KEEP)
+		vo_pace_o += avc_q ? (u64)late / avc_q * avc_q : (u64)late;
+	else
+		for (; late < 0; late = (s64)(avc_cyc() - at - vo_pace_o))
+		{
+			//(the sound's queue is looked at in between)
+			const u64 us = (u64)-late / AVC_CYC + 1;
+#if defined(__arm__)
+			//(a sleep there ends late , the picture has 3 ms : it spins at the end)
+			if (us <= AUDIO_LOOK_US)
+				plat_thread_yield();
+			else
+				trec_sleep(us < 2 * AUDIO_LOOK_US ? (u32)us - AUDIO_LOOK_US : AUDIO_LOOK_US);
+#else
+			trec_sleep(us < 2 * AUDIO_LOOK_US ? (u32)us : AUDIO_LOOK_US);
+#endif
+			audio_wait();
+		}
+}
+
+bool vo_due_off(u64* o)
+{
+	if (!avc_on)
+		return false;
+	if (trec_on)
+		return trec_off(o);
+	*o = vo_pace_o;
+	return vo_pace && vo_pace_set;
+}
+
 void (*vo_post_hook)(const vo_field* f);
 
 //--speed-log : guest speed (guest time against wall time) , vi fields and frames (a new xfb) a second , the guest
@@ -183,6 +229,8 @@ static void speed_field(const vo_field* f)
 		fl = s;
 		il = i.n;
 	}
+	if (avc_log_hook)
+		avc_log_hook();
 	fflush(stdout);
 	t0 = now;
 	c0 = sched_now();
@@ -329,6 +377,8 @@ void vo_post(const vo_field* in)
 	if (f.height > VO_MAX_H)
 		f.height = VO_MAX_H;
 	f.width &= ~1;
+	if (vo_pace && !trec_on && avc_on)
+		vo_do_pace_board(f.at);
 	if (vo_post_hook)
 		vo_post_hook(&f);
 	if (gc_cfg.speed_log)
@@ -365,7 +415,7 @@ void vo_post(const vo_field* in)
 	}
 
 	//(prefer audio : the clock paces it already)
-	if (vo_pace && !trec_on)
+	if (vo_pace && !trec_on && !avc_on)
 		vo_do_pace(f.rate_mhz);
 }
 
@@ -401,6 +451,7 @@ void vo_set_pacing(bool on)
 {
 	vo_pace = on;
 	vo_pace_t = 0;
+	vo_pace_set = false;
 }
 
 bool vo_paced()
@@ -431,6 +482,7 @@ void vo_reset()
 {
 	vo_fields = 0;
 	vo_pace_t = 0;
+	vo_pace_set = false;
 	vo_new = false;
 	memset(&wv, 0, sizeof(wv));
 	memset(&s15, 0, sizeof(s15));

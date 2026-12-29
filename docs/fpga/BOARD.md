@@ -668,14 +668,14 @@ goes on when AUDIO_DATA's queue is empty and over switches of the output's mode 
 `f2h_irq[0]`. In a switch of the output's mode no vsync comes and AUD_VS keeps its value. A core clock switch stops the registers' clock for
 0.5 us; a frame's edge there is counted when it runs again, so none is lost, but an AUD_VS taken right there can be one off.
 From one vsync to the next, standard totals and the game's (pixels x lines x 48000 / `clk_hdmi`): 800 frames in 1080p, 800.8 in 480p (4004 in 5 pictures), 802.32 at 858 x 526,
-960 in 576p, 958.464 at 864 x 624. nullGC does not use them yet.
+960 in 576p, 958.464 at 864 x 624. nullGC's use of them: 9.11.
 
 **Picture and sound from one clock.** The DE10-Nano has one CDCE937 clock generator with one 25 MHz input for all three 50 MHz pins (reference 2, "Clock Circuitry",
 Figure 3-15 and Table 3-5), so FPGA_CLK1_50 and FPGA_CLK3_50 never drift apart. Still, `u_pll_aud` is off FPGA_CLK1_50 now, `u_pll_hdmi`'s own pin (it was FPGA_CLK3_50). A fit of the
 PLLs alone (not of this chip) put all four on dedicated pins this way too.
 What is left is the rounding of the two fractional dividers. As fitted there: HDMI M = 11 + 3779571135 / 2^32, C = 4 (148.5 MHz) and 22 (27 MHz); sound M = 8 + 1528321163 / 2^32,
 C = 17; N = 1 in both. So 148.5 and 27 MHz are 1.675 ppb low, 24.576 MHz 0.011 ppb high, and the ratio (27 : 24.576 = 1125 : 1024) is off by **-1.686 ppb**, the same for both video clocks.
-The sound gets one 48 kHz frame ahead of the picture in 12,355 s, 3.4 hours (740,576 pictures of 480p, 617,764 of 576p). Software can take that out with the totals: one picture with one
+The sound gets one 48 kHz frame ahead of the picture in 12,355 s, 3.4 hours (740,576 pictures of 480p, 617,764 of 576p). Software takes that out with the totals (9.11): one picture with one
 pixel a line less is 0.93 of a sound frame shorter in 480p (1.11 in 576p). A full fit may choose other dividers: its `fit.rpt` ("PLL Usage Summary") has them.
 
 **Timing.** `clipper.sdc` has both clocks on `clk_hdmi`'s registers, logically exclusive; the crossings' bounds (9.4) are for both. The
@@ -765,6 +765,53 @@ before placement -0.188 / 0.000 ns, and none of 15 kHz's own is among the worst 
 
 **On the board, to check:** an adapter's hsync and vsync on a scope first (rates, widths, the half line, csync), from the bitstream's load to the menu core's; then a multisync monitor, then a CRT TV: 480i's fields the right way round (a one line high edge must not
 look like two), 240p steady, the sound at the adapter's jack, every change by a game; no line above 15.8 kHz at any time.
+
+### 9.11 One clock: sound, game and picture (`host/av_clock.*`, `gx/clipper/cb_sync.*`)
+
+**Status:** simulated (a board with clocks of its own under the real code, and the lock on the RTL of `crl_board`); nothing of it has run on a board.
+
+**The master is AUD_CNT**: what the FPGA plays is the time. With CAPS bit 4, Prefer Audio's guest time and the 100 % limit's pacing (Prefer Video) come from it, in every HDMI mode. Without it, and with the
+deterministic modes (`--test`, `--frame-crc`, lockstep, tapes, traces), all is as before.
+
+- The counter is read every 10 ms (`AVC_LOOK`), so about 100 bridge reads a second; the A9's global timer fills in between. What a read costs is not measured on the board yet (8.3). The lock adds one read a field (AUD_VS), three with an interlaced
+  15 kHz raster (AUD_VS, VI_STATUS, AUD_VS again).
+- The A9's time is steered, never set: while it is inside the counter's 20.8 us step nothing is done, outside it runs a little faster or slower (0.2 % at most), and its rate is learned. It never jumps or goes back. Simulated with the A9 up to 200 ppm off
+  and a thread that is away for up to 2 ms in a read: off by 4.3 us at most without an error of its own, below 40 us in all cases. A read that takes long (the bus held) steers
+  it too, as closely as the read was long.
+- The wrap (24.9 h) and mode and core clock switches need nothing: the counter goes on, the difference is taken in 32 bits.
+- Three looks in a row (30 ms) more than 2 ms and 1/64 away from what the A9 says: the counter stands still or jumped. One line in the log, then the A9 alone at the rate it had, and no lock.
+
+**The same second everywhere.** In guest cycles (486 MHz):
+
+| | cycles | 48 kHz frames |
+|---|---|---|
+| a sample at 48 kHz / 32 kHz (AI, the DSP's DMA, the stream) | 10,125 / 15,187.5 (a DMA block of 8: 81,000 / 121,500) | 1 / 1.5 |
+| a 27 MHz pixel | 18 | |
+| a field of 480i, 480p (858 x 525) | 8,108,100 | 800.8 |
+| 240p (858 x 526) | 8,123,544 | 802.325 |
+| 576i (864 x 625) / 288p (864 x 624) | 9,720,000 / 9,704,448 | 960 / 958.464 |
+
+All whole numbers, and 32 kHz becomes 48 kHz in exact thirds (`ai_stream.cpp`), so a guest second is 48,000 frames and a field is the raster's to the clock. What is left is the two PLLs' rounding, -1.686 ppb (9.9). (The old pacing took the
+field rate in mHz and whole us: 20 ppm fast in 480i, one 48 kHz frame a second too many. It is still used where there is no counter.) The emulated machine's sample rate is exactly 48,000; whether a console's is, is not looked at here.
+
+**The lock** (`--av-lock on`, the default), where the game's field has the raster's nominal length: Match Guest, Match Guest (15 kHz), and the fixed modes when they agree (480p and 480i with 480i / 480p games, 576p and 576i with 576i games). Not 1080p: 60.000 Hz
+is no game's rate and it has no trims; there, and where the rates differ, fields are shown again or left out as before. It needs Prefer Audio or the 100 % limit. A game whose lines are a pixel or more off 858 / 864 isn't locked either: the driver's range has no room for two pixels both ways there.
+
+- **The phase**: a field is due (VI_XFB and the rest are written) **3 ms before the raster takes the registers**, at the first blank line. The vsync that shows it is 3.29 ms after the due time in 480p and 480i, 3.32 in 240p, 3.16 in 576p and 576i, 3.13 in 288p; its first line 1.14 ms later
+  (576: 1.4), so 4.4 ms in all. Unlocked it is anything up to a field, 8 ms more or less. The 3 ms are for the host: a field may be that late and is still shown in its turn. It is a guess until it's measured on a board.
+- **Both interlaced**: the game's upper field is due before the raster's upper one (VI_STATUS bit 12), so nothing waits a field more.
+- **To get there** (start, a new mode): two pixels a line more or less, 1.87 sound frames a picture, the shorter way: 3.6 s at most (576: 4.3; twice that where the fields count), after 0.8 s at full speed. Then single pictures of one pixel a line to within 1.5 sound frames.
+- **To stay there**: the mean of 16 fields (AUD_VS is in whole sound frames). Under 4 sound frames off (83 us) nothing is done; over, **one picture with one pixel a line** more or less (0.933 frames, 1.11 in 576). At -1.686 ppb that is a trim every 3.2 hours, the first after 9 to 19.
+- **A slow game**: time that can't be made up is given up by whole fields (two where the fields count), in Prefer Audio and in the limit, and the JIT's compiling is made up as other stalls are. So the phase is where it was when full speed returns: no search, locked again after 0.8 s. No trims meanwhile.
+- **The sound** is never changed for the picture. With Audio Stretch, a stall up to 8 ms is made up without a repeat; what a longer one left too much in the queue is played off 2 to 15 % faster (it held the game before, which moves the game against the picture). With it off the queue starts with 10 ms. What a stall left too much there is left out above 32 ms.
+
+**Only pixels are trimmed**, 858 +- 2 or 864 +- 2, never lines, so a 15 kHz raster stays one and an interlaced one keeps its half line. Is it harmless? One pixel is 0.12 % of a line, for one picture; two for some seconds at the start are 0.23 %, and CEA-861 allows the pixel clock 0.5 %.
+The picture's clocks and the syncs' widths don't change, the back porch does: on a CRT behind an adapter the picture moves by at most a pixel or two (74 ns each) meanwhile, and its line oscillator follows far larger errors. A TV that measures the totals strictly could still blink [U]: `--av-lock off` then.
+
+**Checked** (`ngc_unit av_lock`, `board_15k_avlock`): 6 hours of 480i on 480i, 1 h 12 min of each other mode, every field shown once, the queue's mean level the same to 2 frames at the end; the lock alone over 5 days (36 trims, 37.5 by the drift); slow stretches, stalls to 150 ms, changes of mode,
+a counter that stops or jumps. On the RTL: 20 sound frames off at the start, 11 pictures trimmed, then 1.4 off at most, every pin of every clock right.
+
+**On the board, to check:** the `clock :` line of `--speed-log` (locked, the phase, trims, late fields) over an hour of each mode; a TV and a CRT during the first seconds; the cost of a register read; whether 3 ms are enough or more than enough.
 
 ## References
 

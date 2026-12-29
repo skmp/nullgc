@@ -22,6 +22,7 @@ struct vo_field
 	u32 low;//interlaced : this field's lines lie below the other's (the bottom field's , as VTO / VTE place them)
 	u32 prog;//not interlaced , at 31 kHz (480p)
 	s32 dx;//15 kHz : the picture's middle right of the 720 pixel line's , pixels (HTR1)
+	u64 at;//the guest's time of its start (cycles)
 	u32 ht, vt;//the vi's field as a progressive picture at 27 mhz (vi_raster) : pixels a line , lines (0 : not whole) ; ht 0 : the vi is off
 };
 
@@ -82,6 +83,9 @@ const vo_frame* vo_take();
 //realtime pacing to the field rate , on for windowed frontends unless --unthrottled
 void vo_set_pacing(bool on);
 bool vo_paced();
+//the clock (av_clock.h) - the guest's time , cycles : a field is due at its 'at' + that . false : nothing holds the guest at real
+//time , or not by that clock
+bool vo_due_off(u64* o);
 
 //bt.601 limited range yuyv -> host u32 0xFFRRGGBB , w even , src packed (w*2 per line)
 void vo_yuyv_to_xrgb(u32* dst, const u8* src, u32 w, u32 h);
