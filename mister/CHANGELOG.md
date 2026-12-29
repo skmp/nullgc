@@ -2,6 +2,19 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-pre1
+
+The first test build towards r4. The bitstream and the kernel module are r3's. Nothing new here has run on a board yet.
+
+- **JIT Regions, a bug fixed:** a value could be overwritten in a register while it was still needed, which gave wrong results in
+  a game, its graphics for one.
+- **Pad Mapping:** a trigger that reports both a button and an axis is mapped by its axis. Before, it could end up as an on / off
+  button. Map such triggers again: saved mappings are not changed. Pull them at a normal speed, a very slow pull still takes the
+  button.
+- **Time:** nullGC reads the time from the ARM's own timer instead of asking Linux each time, for Prefer Audio, the waits between
+  the threads and the frame pacing. It follows a CPU overclock. The log should say `time : the a9's global timer , 200 MHz` near
+  its start (250 MHz with the CPU at 1 GHz). If the speed or the sound is off, please send the log with that line.
+
 ## r3
 
 r3-pre31 and one fix: with FPGA Completion on Interrupts, a renderer that hung could freeze the game for good when the CPU was
