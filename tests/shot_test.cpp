@@ -2,6 +2,8 @@
 //the pngs read back (a small inflate here) and compared w/ the xfb : both fields , one field , progressive , low
 //progressive , a row outside ram , the write combining view ; names that are taken , directories that can't be made , a disk
 //that is full (RLIMIT_FSIZE) , one request at a time , nothing w/o one ; the --input script's shot lines
+//readdir : a 32 bit one w/o this gives nothing on ext4 under qemu (64 bit d_off)
+#define _FILE_OFFSET_BITS 64
 #include "unit.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
