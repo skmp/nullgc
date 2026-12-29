@@ -282,6 +282,45 @@ void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave, u32 max
 	}
 }
 
+//the last picture's , w/o max
+static vo_scan15 s15;
+
+void vo_scan_15k(vo_scan15* s, const vo_field* f, u32 max)
+{
+	memset(s, 0, sizeof(*s));
+	if (!f->width || !f->height)
+	{
+		memset(&s15, 0, sizeof(s15));
+		return;
+	}
+	vo_scan15 n = { f->xfb, f->xfb, f->stride, f->width, f->height, f->dx };
+	if (!f->interlaced && f->height > 288)
+	{
+		n.low += f->stride;
+		n.stride *= 2;
+		n.height /= 2;
+	}
+	else if (f->interlaced)
+	{
+		const u32 line = f->stride / 2;
+		const bool one = f->xfb2 && (f->xfb2 == f->xfb + line || f->xfb2 + line == f->xfb);
+		const bool first = !s15.height || s15.stride != n.stride || s15.width != n.width || s15.height != n.height;
+		u32& o = f->low ? n.up : n.low;
+		if (one || (first && f->xfb2))
+			o = f->xfb2;
+		else if (!first)
+			o = f->low ? s15.up : s15.low;
+	}
+	s15 = *s = n;
+	if (s->height > max)
+	{
+		const u32 sk = (s->height - max) / 2 * s->stride;
+		s->up += sk;
+		s->low += sk;
+		s->height = max;
+	}
+}
+
 void vo_post(const vo_field* in)
 {
 	vo_field f = *in;
@@ -394,6 +433,7 @@ void vo_reset()
 	vo_pace_t = 0;
 	vo_new = false;
 	memset(&wv, 0, sizeof(wv));
+	memset(&s15, 0, sizeof(s15));
 }
 
 void vo_term()

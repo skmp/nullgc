@@ -162,6 +162,8 @@ static void xfb_vi(clipper_run* r, const xfb* x)
 {
 	clipper_io* io = r->io;
 	u32 w = x->gw > 640 ? 640 : x->gw, nl = x->nl > 576 ? 576 : x->nl;
+	if (clipper_hdmi_15k(r->hdmi))
+		return clipper_vi_15k(io, r->hdmi, x->pa, w, nl, x->st);
 	bool dbl;
 	u32 sk = clipper_vi_fit(r->hdmi, false, &nl, &dbl);
 	io->wr(CLIPPER_VI_XFB, x->pa + sk * x->st);

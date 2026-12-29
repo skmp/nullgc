@@ -165,6 +165,8 @@ IdleSkip = normal
 Overclock = off
 ClipperClock = base
 HdmiMode = 1080p
+Interlaced = native
+Sync15k = separate
 Scanlines = off
 Deinterlace = auto
 Stats = off
@@ -262,7 +264,8 @@ CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
 
 
 # what goes out over hdmi (nullGC --hdmi-mode ; guest : 480p or 576p, at the
-# rate of the game's own video)
+# rate of the game's own video ; the last three 15 kHz, for a CRT behind an
+# hdmi to vga adapter)
 class HdmiOption(Option):
     """The core's output: nothing to choose w/o the core."""
     def enabled(self, cfg):
@@ -271,7 +274,39 @@ class HdmiOption(Option):
 
 HDMI_OPT = HdmiOption("HDMI Mode", "HdmiMode",
                       [("1080p", "1080p"), ("480p", "480p"), ("576p", "576p"),
-                       ("guest", "Match Guest")], "1080p")
+                       ("guest", "Match Guest"), ("480i", "480i (15 kHz)"),
+                       ("576i", "576i (15 kHz)"),
+                       ("guest15", "Match Guest (15 kHz)")], "1080p")
+
+
+def hdmi_15k(cfg):
+    return HDMI_OPT.current(cfg) in ("480i", "576i", "guest15")
+
+
+# match guest at 15 kHz : an interlaced game as it is, or at 31 kHz (nullGC
+# --interlaced)
+class InterlacedOption(Option):
+    """Match Guest (15 kHz) only"""
+    def enabled(self, cfg):
+        return HDMI_OPT.enabled(cfg) and HDMI_OPT.current(cfg) == "guest15"
+
+
+ILACE_OPT = InterlacedOption("Interlaced Games", "Interlaced",
+                             [("native", "Native 480i / 576i"),
+                              ("progressive", "Convert to 480p / 576p")],
+                             "native")
+
+
+class SyncOption(Option):
+    """15 kHz only"""
+    def enabled(self, cfg):
+        return HDMI_OPT.enabled(cfg) and hdmi_15k(cfg)
+
+
+# composite : csync on the hsync pin, for scart / rgbs (nullGC --hdmi-sync)
+SYNC_OPT = SyncOption("15 kHz Sync", "Sync15k",
+                      [("separate", "Separate"), ("composite", "Composite")],
+                      "separate")
 # compact triangles : the neon code or the one before it (nullGC --gx-verts)
 VERTS_OPT = Option("Vertex Code", "GxVerts",
                    [("fast", "Fast"), ("old", "Old")], "fast")
@@ -305,17 +340,25 @@ STRETCH_OPT = Option("Audio Stretch", "AudioStretch",
                      [("on", "On"), ("off", "Off")], "on")
 # interlaced games : each field's lines at their own places, the other field's
 # black (nullGC --scanlines)
-SCAN_OPT = Option("Scanlines", "Scanlines",
-                  [("off", "Off"), ("fields", "Alternating Fields")], "off")
+class ScanOption(Option):
+    """At 15 kHz the display does it."""
+    def enabled(self, cfg):
+        return not hdmi_15k(cfg)
+
+
+SCAN_OPT = ScanOption("Scanlines", "Scanlines",
+                      [("off", "Off"), ("fields", "Alternating Fields")],
+                      "off")
 
 
 class WeaveOption(Option):
-    """Scanlines Off only"""
+    """Scanlines Off only, not at 15 kHz (Interlaced Games there)"""
     def enabled(self, cfg):
-        return SCAN_OPT.current(cfg) == "off"
+        return SCAN_OPT.current(cfg) == "off" and not hdmi_15k(cfg)
 
 
-# interlaced games w/ both fields in one frame buffer shown as 480p (nullGC
+# interlaced games w/ both fields in one frame buffer shown as 480p, 576i as
+# 576p (nullGC
 # --deinterlace)
 WEAVE_OPT = WeaveOption("480i to 480p", "Deinterlace",
                         [("auto", "On"), ("off", "Off")], "auto")
@@ -326,7 +369,8 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, FIQ_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
-               CLIPPER_CLOCK_OPT, HDMI_OPT, SCAN_OPT, WEAVE_OPT, STATS_OPT, VERTS_OPT,
+               CLIPPER_CLOCK_OPT, HDMI_OPT, ILACE_OPT, SYNC_OPT, SCAN_OPT,
+               WEAVE_OPT, STATS_OPT, VERTS_OPT,
                DSP_OPT,
                TIMEREC_OPT, FPS_OPT, LIMIT_OPT, STRETCH_OPT]
 
@@ -1826,6 +1870,14 @@ CLIPPER_OC_WARNING = [
     "possible. Set Clipper Clock back to Normal to",
     "return to the timing-closed clock.",
 ]
+ILACE_WARNING = [
+    "Send interlaced games at 31 kHz?",
+    "",
+    "Only for a monitor that takes both 15 kHz and",
+    "31 kHz. The output changes between the two by",
+    "itself, with the game. 31 kHz can damage a TV",
+    "or monitor that is made for 15 kHz only.",
+]
 RESTORE_WARNING = [
     "Restore all global settings to their defaults?",
     "",
@@ -2044,6 +2096,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
              ("opt", GRAM_OPT),
              ("opt", CLIPPER_CLOCK_OPT), ("opt", HDMI_OPT),
+             ("opt", ILACE_OPT), ("opt", SYNC_OPT),
              ("opt", SCAN_OPT),
              ("opt", WEAVE_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
@@ -2115,6 +2168,10 @@ def configure_screen(scr, cfg, subtitle, launch=False):
                 if opt is CLIPPER_CLOCK_OPT and new == "oc" and \
                         not confirm_screen(scr, CLIPPER_OC_WARNING,
                                            "Clipper Overclock"):
+                    continue
+                if opt is ILACE_OPT and new == "progressive" and \
+                        not confirm_screen(scr, ILACE_WARNING,
+                                           "Interlaced Games"):
                     continue
                 set_option_value(cfg, opt, new)
                 save_cfg(cfg)
@@ -2458,6 +2515,10 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd += ["--clipper-io", "hw",
                 "--clipper-clock", CLIPPER_CLOCK_OPT.current(view),
                 "--hdmi-mode", HDMI_OPT.current(view)]
+        if ILACE_OPT.enabled(view):
+            cmd += ["--interlaced", ILACE_OPT.current(view)]
+        if SYNC_OPT.enabled(view):
+            cmd += ["--hdmi-sync", SYNC_OPT.current(view)]
         # --deinterlace w/ scanlines too: a bitstream without them falls back
         # to it
         cmd += ["--scanlines", SCAN_OPT.current(view),

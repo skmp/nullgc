@@ -6,17 +6,21 @@
 // register port (rg_*: held until !rg_wait, a read's data rg_rdv any number of clocks later); 0x100-0x13C are the
 // board's own registers; everything else is taken and reads 0. Writes w/ wstrb != 0xF are taken and ignored (32-bit
 // accesses only). 0x100 VI_CTRL    RW  bit 0 scan out on, bit 1 line double, bit 2 the stats band 0x104 VI_XFB     RW
-// the XFB's guest address (bits 5-31), bit 0 alternating fields, bit 1 this one the lower field 0x108 VI_SIZE    RW  width bits 0-9, lines bits 16-25 0x10C VI_STRIDE  RW  bytes
+// the XFB's guest address (bits 5-31), bit 0 alternating fields, bit 1 this one the lower field; a write w/ bit 2: the lower
+// field's address in 15 kHz instead, nothing else (reads give the other) 0x108 VI_SIZE    RW  width bits 0-9, lines bits 16-25, bits 10-15 how many pixels right of the middle (-32 .. 31) 0x10C VI_STRIDE  RW  bytes
 // a line (bits 5-15) 0x110 AUDIO_DATA RW  a write pushes a sample (waits while the FIFO is full), a read gives the fill
-// level 0x114 VI_STATUS  RO  bits 0-10 the raster's line, bit 16 underrun (sticky, cleared by this read) 0x118 CLK
+// level 0x114 VI_STATUS  RO  bits 0-10 the raster's line, bit 12 the field from the last picture's end on (15 kHz: 1 the lower), bit 16 underrun (sticky, cleared by this read) 0x118 CLK
 // RW  bit 0 the core clock asked (0 base, 1 overclock); reads bit 1 switching (crl_de10's sequencer busy, the asked
 // and running clocks differ, or crl_core's reset held), bit 4 the clock running 0x11C BOARD_REV  RO  3 0x120 CLK_KHZ0
 // RO  the base clock in kHz (KHZ0) 0x124 CLK_KHZ1   RO  the overclock in kHz (KHZ1) 0x128 VI_BAND    RW  the stats
 // band's phys address (bits 5-31; 640 x 30 YUYV, 1280 bytes a line) 0x12C CAPS RO  bit 0 the audio DSP is there, bit 1 VI_XFB's bits 0-1, bit 2 HDMI_MODE, bit 3 its 576p and
-// totals, bit 4 AUD_CNT and AUD_VS (0 up to BOARD_REV 2) 0x130 DSP_KHZ RO  its clock. 0x134 HDMI_MODE RW bits 0 and 2 the output asked (0 1080p, 1 480p, 5 576p; bit 2
+// totals, bit 4 AUD_CNT and AUD_VS, bit 5 15 kHz and what goes w/ it: VI_XFB bit 2, VI_SIZE bits 10-15, HDMI_MODE bits 3, 7, 11, 15 (0 up to BOARD_REV 2) 0x130 DSP_KHZ RO  its clock. 0x134 HDMI_MODE RW bits 0 and 2 the output asked (0 1080p, 1 480p, 5 576p; bit 2
 // alone is 1080p); reads bit 1 switching (crl_de10's sequencer busy, or the asked and running ones differ), bits 4 and 6 the one
 // running; bits 8-10 the pixels a line and 12-14 the lines a frame more than the standard's (-4 .. 3, two's complement;
-// 480p and 576p, from the next frame on: crl_board_vi) 0x138 AUD_CNT RO  the 48 kHz frames sent since rst (32 bits, wraps):
+// 480p and 576p, from the next frame on: crl_board_vi). Bit 3 w/ bit 0: 15 kHz (9 480i / 240p, 13 576i / 288p; bit 7 it runs; bits 12-14
+// are half lines a field there), bit 11 composite sync. Bit 15 no signal: the ADV7513 powered down (vid_en), so from
+// the reset on, till a write w/o it, or VI_CTRL's first bits (a program that knows no HDMI_MODE or finds 1080p there). vid_en is off too while the mode
+// asked is not the one running, so whatever is on the wire is the mode asked. 0x138 AUD_CNT RO  the 48 kHz frames sent since rst (32 bits, wraps):
 // clk_aud's lrclk through a 2-flop synchronizer, its falling edges counted here: whatever AUDIO_DATA's queue has, the output's mode or
 // the core clock does (a switch stops clk for 0.5 us, a frame's half is 10) 0x13C AUD_VS RO  AUD_CNT at the last vertical
 // sync's start (none comes while the output's mode switches). 0x140-0x1FF
@@ -73,18 +77,24 @@ module crl_board_lw #(
   input  logic        clk_cur,
   input  logic        rst_core,
   // the HDMI output's mode (its own sequencer: vid_busy, vid_cur asynchronous)
-  output logic [1:0]  vid_sel,
+  output logic [2:0]  vid_sel,
   input  logic        vid_busy,
-  input  logic [1:0]  vid_cur,
+  input  logic [2:0]  vid_cur,
+  output logic        vid_en,
+  output logic        vid_on,   // bit 15 as it is: a signal wanted, in whatever mode
   output logic [5:0]  vid_trim,
+  output logic        vid_csync,
   // the sound's frames (clk_aud's lrclk) and the raster's vsync (clk_hdmi), both asynchronous
   input  logic        aud_lr,
   input  logic        vsync,
   output logic [31:0] vi_xfb,
+  output logic [31:5] vi_xfl,
   output logic [9:0]  vi_w,
   output logic [9:0]  vi_h,
+  output logic [5:0]  vi_dx,
   output logic [15:0] vi_stride,
   input  logic [10:0] vi_line,
+  input  logic        vi_field,
   input  logic        vi_urun,
   output logic        aud_wr,
   output logic [31:0] aud_wd,
@@ -107,7 +117,9 @@ module crl_board_lw #(
   logic        f, core, brd, us, wgo, dsp, dst;
   logic [3:0]  bn;
   logic [31:0] br;
-  logic [1:0]  cb, cc, mb, mc, mc1;
+  logic [1:0]  cb, cc, mb;
+  logic [2:0]  mc, mc1;
+  logic        von, vsw;
   logic [2:0]  al, av;
   logic [31:0] acnt, avs;
   always_ff @(posedge clk) begin
@@ -116,6 +128,7 @@ module crl_board_lw #(
     mb <= {mb[0], vid_busy};
     mc1 <= vid_cur;
     mc <= mc1;
+    vid_en <= von && !vsw && !rst;
     al <= {al[1:0], aud_lr};
     av <= {av[1:0], vsync};
     if (rst) acnt <= '0;
@@ -123,6 +136,8 @@ module crl_board_lw #(
     if (rst) avs <= '0;
     else if (av[2:1] == 2'b01) avs <= acnt;
   end
+  assign vid_on = von;
+  assign vsw = mb[1] || mc != vid_sel;
   assign rlast = bn == 4'd0;
   // a write beat issued (S_WISS)
   always_comb
@@ -145,18 +160,18 @@ module crl_board_lw #(
     case (a[5:2])
       4'd0: br = {29'b0, vi_ctrl};
       4'd1: br = vi_xfb;
-      4'd2: br = {6'b0, vi_h, 6'b0, vi_w};
+      4'd2: br = {6'b0, vi_h, vi_dx, vi_w};
       4'd3: br = {16'b0, vi_stride};
       4'd4: br = {20'b0, aud_level};
-      4'd5: br = {15'b0, us, 5'b0, vi_line};
+      4'd5: br = {15'b0, us, 3'b0, vi_field, 1'b0, vi_line};
       4'd6: br = {27'b0, cc[1], 2'b0, cb[1] || cc[1] != clk_sel || rst_core, clk_sel};
       4'd7: br = 32'd3;
       4'd8: br = KHZ0;
       4'd9: br = KHZ1;
       4'd10: br = vi_band;
-      4'd11: br = {27'b0, 4'b1111, DSP_KHZ != '0};
+      4'd11: br = {26'b0, 5'b11111, DSP_KHZ != '0};
       4'd12: br = DSP_KHZ;
-      4'd13: br = {17'b0, vid_trim[5:3], 1'b0, vid_trim[2:0], 1'b0, mc[1], 1'b0, mc[0], 1'b0, vid_sel[1], mb[1] || mc != vid_sel, vid_sel[0]};
+      4'd13: br = {16'b0, !von, vid_trim[5:3], vid_csync, vid_trim[2:0], mc[2:1], 1'b0, mc[0], vid_sel[2:1], vsw, vid_sel[0]};
       4'd14: br = acnt;
       default: br = avs;
     endcase
@@ -190,16 +205,22 @@ module crl_board_lw #(
       S_WISS: begin
         if (brd && f && !(a[5:2] == 4'd4 && (aud_full || aud_wr)))
           case (a[5:2])
-            4'd0: vi_ctrl <= d[2:0];
-            4'd1: vi_xfb <= {d[31:5], 3'b0, d[1:0]};
-            4'd2: {vi_h, vi_w} <= {d[25:16], d[9:0]};
+            4'd0: begin
+              vi_ctrl <= d[2:0];
+              if (d[2:0] != '0) von <= 1'b1;
+            end
+            4'd1:
+              if (d[2]) vi_xfl <= d[31:5];
+              else vi_xfb <= {d[31:5], 3'b0, d[1:0]};
+            4'd2: {vi_h, vi_dx, vi_w} <= d[25:0];
             4'd3: vi_stride <= {d[15:5], 5'b0};
             4'd4: aud_wd <= d;
             4'd6: clk_sel <= d[0];
             4'd10: vi_band <= {d[31:5], 5'b0};
             4'd13: begin
-              vid_sel <= {d[2] && d[0], d[0]};
-              vid_trim <= {d[14:12], d[10:8]};
+              vid_sel <= {d[3:2] & {2{d[0]}}, d[0]};
+              {vid_trim, vid_csync} <= {d[14:12], d[10:8], d[11]};
+              von <= !d[15];
             end
             default: ;
           endcase
@@ -222,7 +243,7 @@ module crl_board_lw #(
     if (rst) begin
       st <= S_IDLE;
       {awready, wready, arready, bvalid, rvalid, rg_rd, rg_wr, aud_wr, us} <= '0;
-      {vi_ctrl, vi_xfb, vi_h, vi_w, vi_stride, vi_band, clk_sel, vid_sel, vid_trim} <= '0;
+      {vi_ctrl, vi_xfb, vi_h, vi_w, vi_stride, vi_band, clk_sel, vid_sel, vid_trim, vid_csync, vi_xfl, vi_dx, von} <= '0;
     end else begin
       {awready, wready, arready, aud_wr} <= '0;
       if (vi_urun) us <= 1'b1;

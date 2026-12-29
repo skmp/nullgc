@@ -342,39 +342,53 @@ int clipper_get_hdmi(clipper_drv* d)
 	if (!io->board || io->rd(CLIPPER_BOARD_REV) < 3 || (io->rd(CLIPPER_CAPS) & CLIPPER_CAPS_HDMI) != CLIPPER_CAPS_HDMI)
 		return -1;
 	u32 c = io->rd(CLIPPER_HDMI_MODE) >> CLIPPER_HDMI_CUR;
-	return !(c & CLIPPER_HDMI_27) ? CLIPPER_1080P : c & CLIPPER_HDMI_576 ? CLIPPER_576P
-	                                                                     : CLIPPER_480P;
+	if (!(c & CLIPPER_HDMI_27))
+		return CLIPPER_1080P;
+	return (c & CLIPPER_HDMI_15K ? CLIPPER_480I : CLIPPER_480P) + (c & CLIPPER_HDMI_576 ? 1 : 0);
 }
 
-const char* clipper_hdmi_name(u32 mode)
+const char* clipper_hdmi_name(u32 mode, u32 vt)
 {
-	return mode == CLIPPER_576P ? "576p" : mode == CLIPPER_480P ? "480p"
-	                                                            : "1080p";
+	static const char* const n[] = { "1080p", "480p", "576p", "480i", "576i" };//CLIPPER_1080P ..
+	if (clipper_hdmi_15k(mode) && vt && !(vt & 1))
+		return mode == CLIPPER_480I ? "240p" : "288p";
+	return n[mode];
+}
+
+bool clipper_hdmi_can(clipper_drv* d, u32 mode)
+{
+	return clipper_get_hdmi(d) >= 0 && (!clipper_hdmi_15k(mode) || (d->io->rd(CLIPPER_CAPS) & CLIPPER_CAPS_15K));
+}
+
+void clipper_hdmi_off(clipper_drv* d)
+{
+	if (clipper_hdmi_can(d, CLIPPER_480I))
+		d->io->wr(CLIPPER_HDMI_MODE, CLIPPER_HDMI_OFF);
 }
 
 bool clipper_hdmi_total(u32 mode, u32 ht, u32 vt)
 {
-	if (mode == CLIPPER_480P)
+	if (mode == CLIPPER_480P || mode == CLIPPER_480I)
 		return ht >= 856 && ht <= 860 && vt >= 524 && vt <= 528;
-	return mode == CLIPPER_576P && ht >= 862 && ht <= 866 && vt >= 623 && vt <= 627;
+	return (mode == CLIPPER_576P || mode == CLIPPER_576I) && ht >= 862 && ht <= 866 && vt >= 623 && vt <= 627;
 }
 
 void clipper_ask_hdmi(clipper_drv* d, u32 mode, u32 ht, u32 vt)
 {
-	u32 v = mode == CLIPPER_576P ? CLIPPER_HDMI_27 | CLIPPER_HDMI_576 : mode == CLIPPER_480P ? CLIPPER_HDMI_27
-	                                                                                         : 0;
+	const bool p = mode == CLIPPER_576P || mode == CLIPPER_576I;
+	u32 v = mode == CLIPPER_1080P ? 0 : p ? CLIPPER_HDMI_27 | CLIPPER_HDMI_576
+	                                      : CLIPPER_HDMI_27;
+	if (clipper_hdmi_15k(mode))
+		v |= CLIPPER_HDMI_15K | (d->csync ? CLIPPER_HDMI_CSYNC : 0);
 	if (clipper_hdmi_total(mode, ht, vt))
-	{
-		bool p = mode == CLIPPER_576P;
 		v |= ((ht - (p ? 864 : 858)) & 7) << CLIPPER_HDMI_HT | ((vt - (p ? 625 : 525)) & 7) << CLIPPER_HDMI_VT;
-	}
 	d->io->wr(CLIPPER_HDMI_MODE, v);
 }
 
 bool clipper_set_hdmi(clipper_drv* d, u32 mode)
 {
 	clipper_io* io = d->io;
-	if (clipper_get_hdmi(d) < 0)
+	if (!clipper_hdmi_can(d, mode))
 		return false;
 	clipper_ask_hdmi(d, mode, 0, 0);
 	u64 t0 = clipper_ns();
@@ -382,6 +396,28 @@ bool clipper_set_hdmi(clipper_drv* d, u32 mode)
 		if (clipper_ns() - t0 > 50000000ull)
 			return false;
 	return true;
+}
+
+void clipper_vi_15k(clipper_io* io, u32 mode, u32 pa, u32 w, u32 nl, u32 st)
+{
+	const u32 max = mode == CLIPPER_576I ? 288 : 240;
+	u32 low = 0;
+	if (nl > 288)
+	{
+		low = st;
+		nl /= 2;
+		st *= 2;
+	}
+	if (nl > max)
+	{
+		pa += (nl - max) / 2 * st;
+		nl = max;
+	}
+	io->wr(CLIPPER_VI_XFB, pa);
+	io->wr(CLIPPER_VI_XFB, (pa + low) | CLIPPER_VI_XFB_LOW);
+	io->wr(CLIPPER_VI_SIZE, w | nl << 16);
+	io->wr(CLIPPER_VI_STRIDE, st);
+	io->wr(CLIPPER_VI_CTRL, 1);
 }
 
 u32 clipper_vi_fit(u32 mode, bool frame, u32* nl, bool* dbl)

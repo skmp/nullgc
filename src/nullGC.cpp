@@ -46,8 +46,8 @@ static void on_sig(int)
 
 static int hdmi_mode_arg(const char* s)
 {
-	static const char* const n[] = { "1080p", "480p", "576p", "guest" };//HDMI_*
-	for (int i = 0; i < 4; i++)
+	static const char* const n[] = { "1080p", "480p", "576p", "guest", "480i", "576i", "guest15" };//HDMI_*
+	for (int i = 0; i < 7; i++)
 		if (!strcmp(s, n[i]))
 			return i;
 	return -1;
@@ -134,13 +134,18 @@ static void usage()
 	printf("  --clipper-clock c   base (default) or oc : the core clock (oc : the overclock , not timing closed)\n");
 	printf("  --hdmi-mode m       the board's HDMI out : 1080p (default) , 480p (59.94 Hz) , 576p (50 Hz) , a line a line , or guest :\n");
 	printf("                      480p or 576p at the rate of the game's own video , line for line (a bitstream that has\n");
-	printf("                      them , else 1080p and a line that says so)\n");
+	printf("                      them , else 1080p and a line that says so) . 15 kHz , for an HDMI to VGA adapter and a CRT TV or\n");
+	printf("                      monitor : 480i , 576i , or guest15 : the game's own 480i , 240p , 576i or 288p (a bitstream w/o\n");
+	printf("                      them : it doesn't start . no other rate till it's unloaded)\n");
+	printf("  --interlaced m      guest15's interlaced games : native (default , 480i / 576i) or progressive (480p / 576p , 31 kHz :\n");
+	printf("                      only for a monitor that takes both , it can damage a 15 kHz one)\n");
+	printf("  --hdmi-sync m       15 kHz : separate (default) or composite (csync on the hsync pin)\n");
 	printf("  --fpga-irq m        gx and dsp completion : async (the fpga's interrupts , mem_wc.ko ; the default on the board\n");
 	printf("                      w/ a relaxed gx thread) or sync (waited for , polled ; always w/ --test , --frame-crc ,\n");
 	printf("                      --jit-lockstep , --gx-inline , --gx-sync strict)\n");
 	printf("  --scanlines m       the clipper VI , interlaced modes : off (default) or fields (each field's lines on their own\n");
 	printf("                      places , the other field's black)\n");
-	printf("  --deinterlace m     the clipper VI , w/o --scanlines fields : auto (default , 480i as 480p when both fields are in\n");
+	printf("  --deinterlace m     the clipper VI , w/o --scanlines fields : auto (default , 480i as 480p , 576i as 576p when both fields are in\n");
 	printf("                      one frame buffer) or off (field after field)\n");
 	printf("  --stats-band        the clipper VI's stats band above the picture (speed , fields / s , copies / s ,\n");
 	printf("                      core busy , max wait , max core frame , clock , cpu)\n");
@@ -438,6 +443,10 @@ int main(int argc, char* argv[])
 			cfg->clipper_clock = !strcmp(argv[++i], "oc");
 		else if (strcmp(a, "--hdmi-mode") == 0 && more && hdmi_mode_arg(argv[i + 1]) >= 0)
 			cfg->hdmi_mode = (u32)hdmi_mode_arg(argv[++i]);
+		else if (strcmp(a, "--interlaced") == 0 && more && (!strcmp(argv[i + 1], "native") || !strcmp(argv[i + 1], "progressive")))
+			cfg->hdmi_conv = !strcmp(argv[++i], "progressive");
+		else if (strcmp(a, "--hdmi-sync") == 0 && more && (!strcmp(argv[i + 1], "separate") || !strcmp(argv[i + 1], "composite")))
+			cfg->hdmi_csync = !strcmp(argv[++i], "composite");
 		else if (strcmp(a, "--fpga-irq") == 0 && more && (!strcmp(argv[i + 1], "async") || !strcmp(argv[i + 1], "sync")))
 			fiq = !strcmp(argv[++i], "async");
 		else if (strcmp(a, "--scanlines") == 0 && more && (!strcmp(argv[i + 1], "off") || !strcmp(argv[i + 1], "fields")))

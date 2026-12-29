@@ -49,11 +49,13 @@
 #define CLIPPER_VI_CTRL_BAND 0x04u
 #define CLIPPER_VI_DOUBLE_MAX 270//line double up to this many lines : 1080p shows 540 source lines , 4 x 270 (RTL.md 6.14)
 #define CLIPPER_VI_DOUBLE_27 288//in 480p and 576p : any field (480p shows 240 of its lines : clipper_vi_fit)
-#define CLIPPER_VI_XFB 0x104//guest address , w/ CAPS_FIELDS bit 0 alternating fields , bit 1 the lower one (VO_LIT_*)
-#define CLIPPER_VI_SIZE 0x108//width bits 0-9 , lines bits 16-25
+#define CLIPPER_VI_XFB 0x104//guest address , w/ CAPS_FIELDS bit 0 alternating fields , bit 1 the lower one (VO_LIT_*) ; w/ CAPS_15K bit 2 : the lower field's address (15 kHz) , in a register of its own
+#define CLIPPER_VI_XFB_LOW 0x04u
+#define CLIPPER_VI_SIZE 0x108//width bits 0-9 , lines bits 16-25 ; w/ CAPS_15K bits 10-15 : pixels right of the middle , -32 .. 31
+#define CLIPPER_VI_DX 10
 #define CLIPPER_VI_STRIDE 0x10C
 #define CLIPPER_AUDIO_DATA 0x110
-#define CLIPPER_VI_STATUS 0x114
+#define CLIPPER_VI_STATUS 0x114//bits 0-10 the raster's line , bit 16 underrun (a read clears it) ; w/ CAPS_15K bit 12 : the field from the last picture's end on
 #define CLIPPER_CLK 0x118//bit 0 the core clock asked (0 base , 1 overclock) ; reads bit 1 switching , bit 4 the one running
 #define CLIPPER_CLK_SW 0x02u
 #define CLIPPER_CLK_CUR 0x10u
@@ -66,14 +68,18 @@
 #define CLIPPER_CAPS_FIELDS 0x02u//VI_XFB's bits 0-1
 #define CLIPPER_CAPS_HDMI 0x0Cu//HDMI_MODE (bit 2) w/ 576p and the totals (bit 3) : one bitstream has both or none
 #define CLIPPER_CAPS_AUD_CNT 0x10u//AUD_CNT , AUD_VS
+#define CLIPPER_CAPS_15K 0x20u//HDMI_MODE's 15 kHz (bits 3 , 7 , 11) and no signal (bit 15) , VI_XFB bit 2 , VI_SIZE bits 10-15 , VI_STATUS bit 12
 #define CLIPPER_DSP_KHZ 0x130//its clock in kHz
 #define CLIPPER_HDMI_MODE 0x134//w/ CAPS_HDMI , bits 0 and 2 the output asked (0 1080p , 1 480p , 5 576p) ; reads bit 1 switching , bits 4 and 6 the one running
 #define CLIPPER_HDMI_27 0x01u//480p or 576p
 #define CLIPPER_HDMI_576 0x04u//w/ it : 576p
+#define CLIPPER_HDMI_15K 0x08u//w/ HDMI_27 : 480i / 240p , w/ HDMI_576 too : 576i / 288p
+#define CLIPPER_HDMI_CSYNC 0x800u//15 kHz : composite sync on hsync's pin
+#define CLIPPER_HDMI_OFF 0x8000u//no signal (the ADV7513 powered down) : so from the board's reset to the first mode set (or VI_CTRL's first bits)
 #define CLIPPER_HDMI_SW 0x02u
 #define CLIPPER_HDMI_CUR 4//the running one's bits : the asked one's << 4
 #define CLIPPER_HDMI_HT 8//bits 8-10 : pixels a line more than the standard's , -4 .. 3
-#define CLIPPER_HDMI_VT 12//bits 12-14 : lines a frame , as well
+#define CLIPPER_HDMI_VT 12//bits 12-14 : lines a frame , as well (15 kHz : half lines a field)
 #define CLIPPER_AUD_CNT 0x138//w/ CAPS_AUD_CNT , ro : the 48 khz frames sent out so far (goes on when AUDIO_DATA's queue is empty)
 #define CLIPPER_AUD_VS 0x13C//ro : AUD_CNT at the last vertical sync's start
 

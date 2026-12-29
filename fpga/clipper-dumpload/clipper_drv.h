@@ -125,6 +125,7 @@ struct clipper_drv
 	u32 wp, rp;//the ring's pointers as the ARM knows them
 	bool pend;//commands queued since the last idle
 	bool stop;//an error or a hang : the ARM stopped
+	bool csync;//clipper_ask_hdmi : 15 kHz w/ composite sync
 	void (*waits)();//called now and then in the waits , 0 : nothing
 };
 
@@ -156,10 +157,23 @@ bool clipper_set_clock(clipper_drv* d, u32 sel);
 #define CLIPPER_1080P 0
 #define CLIPPER_480P 1
 #define CLIPPER_576P 2
+#define CLIPPER_480I 3//15 kHz , CAPS_15K : 480i , or 240p by the totals
+#define CLIPPER_576I 4//576i , 288p
 int clipper_get_hdmi(clipper_drv* d);
-const char* clipper_hdmi_name(u32 mode);
+//w/ a field's half lines : 480i / 240p , 576i / 288p (0 : the mode's own)
+const char* clipper_hdmi_name(u32 mode, u32 vt = 0);
+static INLINE bool clipper_hdmi_15k(u32 mode)
+{
+	return mode >= CLIPPER_480I;
+}
+//this bitstream has the mode
+bool clipper_hdmi_can(clipper_drv* d, u32 mode);
+//no signal on the HDMI out (the ADV7513 powered down , the mode 1080p behind it) till a mode is set again : how a 15 kHz run ends ,
+//what comes next can't reach its display . nothing w/o CAPS_15K
+void clipper_hdmi_off(clipper_drv* d);
 //a mode's totals (pixels a line , lines a frame) that the board can have instead of the standard's (858 x 525 , 864 x 625) :
-//480p 856 - 860 x 524 - 528 , 576p 862 - 866 x 623 - 627 . 1080p has the standard's only
+//480p 856 - 860 x 524 - 528 , 576p 862 - 866 x 623 - 627 . 1080p has the standard's only . 480i , 576i :
+//as 480p , 576p , pixels at 13.5 MHz x half lines a field (odd : interlaced , even : 240p , 288p)
 bool clipper_hdmi_total(u32 mode, u32 ht, u32 vt);
 //HDMI_MODE written , nothing waited for : another mode switches (under a ms w/o a picture) , other totals of the one that runs
 //are the next frame's , nothing else happens . ht 0 , or totals it can't have : the standard's
@@ -171,6 +185,9 @@ bool clipper_set_hdmi(clipper_drv* d, u32 mode);
 //them given to the vi (it shows the first 540) ; 480p , 576p : a line is a line , a field's (up to 288) two , 480 / 240 shown ,
 //576p : all
 u32 clipper_vi_fit(u32 mode, bool frame, u32* nl, bool* dbl);
+//15 kHz : a picture of nl lines from pa on , st apart , on the two fields : more than a field has (288) : every other line on each ,
+//else all of them on both ; more than it shows : the middle . the vi on
+void clipper_vi_15k(clipper_io* io, u32 mode, u32 pa, u32 w, u32 nl, u32 st);
 u64 clipper_ns();
 
 //the board : the lightweight bridge and the ddr3 window through /dev/mem (uncached : O_SYNC) or /dev/mem_wc (mister-utils'

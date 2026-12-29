@@ -159,10 +159,15 @@ static int selftest(clipper_run* r)
 	io->wr(CLIPPER_GUEST_TOP, r->gtop);
 	if (io->board)
 	{
-		io->wr(CLIPPER_VI_XFB, 0x100000);
-		io->wr(CLIPPER_VI_SIZE, 640 | 480 << 16);
-		io->wr(CLIPPER_VI_STRIDE, 1280);
-		io->wr(CLIPPER_VI_CTRL, 1);
+		if (clipper_hdmi_15k(r->hdmi))
+			clipper_vi_15k(io, r->hdmi, 0x100000, 640, 480, 1280);
+		else
+		{
+			io->wr(CLIPPER_VI_XFB, 0x100000);
+			io->wr(CLIPPER_VI_SIZE, 640 | 480 << 16);
+			io->wr(CLIPPER_VI_STRIDE, 1280);
+			io->wr(CLIPPER_VI_CTRL, 1);
+		}
 		io->rd(CLIPPER_VI_STATUS);
 		u32 l0 = io->rd(CLIPPER_VI_STATUS) & 0x7FF;
 		io->wait(2000000);
@@ -187,7 +192,9 @@ static int usage()
 	                "  --mhz f            the core's clock (clocks from the wall clock , timeouts ; default : CLK_KHZ\n"
 	                "                     of the clock running , else 75 : build.sh)\n"
 	                "  --clock base|oc    switch the core clock first (CLK : the overclock isn't timing closed)\n"
-	                "  --hdmi-mode m      1080p , 480p or 576p (HDMI_MODE , a bitstream that has it ; default : as it is)\n"
+	                "  --hdmi-mode m      1080p , 480p or 576p , 480i or 576i (15 kHz) (HDMI_MODE , a bitstream that has it ; default : as it is ,\n"
+	                "                     a board nothing has set yet : 1080p)\n"
+	                "  --hdmi-csync       480i , 576i : composite sync on hsync's pin\n"
 	                "  --max-clk n        stop after n clocks\n"
 	                "  --irq dev          /dev/uioN , /dev/mem_wc or /dev/polly2 : the core's interrupt (default : IRQ_STATUS polled)\n"
 	                "  --no-vi            leave the VI alone (default : each xfb copy scanned out)\n"
@@ -198,7 +205,7 @@ static int usage()
 int dumpload_main(int argc, char** argv, clipper_io* io)
 {
 	const char *path = 0, *irq = 0, *dump = 0;
-	bool quiet = false, verbose = false, fwd = false, st = false, vi = true, fw = true;
+	bool quiet = false, verbose = false, fwd = false, st = false, vi = true, fw = true, csync = false;
 	u32 frames = ~0u, loops = 1;
 	u64 max_clk = ~0ull;
 	double mhz = 0;
@@ -231,12 +238,17 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 		}
 		else if (i + 1 < argc && !strcmp(argv[i], "--clock") && (!strcmp(argv[i + 1], "base") || !strcmp(argv[i + 1], "oc")))
 			clk = !strcmp(argv[++i], "oc");
-		else if (i + 1 < argc && !strcmp(argv[i], "--hdmi-mode") && (!strcmp(argv[i + 1], "1080p") || !strcmp(argv[i + 1], "480p") || !strcmp(argv[i + 1], "576p")))
+		else if (i + 1 < argc && !strcmp(argv[i], "--hdmi-mode"))
 		{
-			i++;
-			hdmi = !strcmp(argv[i], "480p") ? CLIPPER_480P : !strcmp(argv[i], "576p") ? CLIPPER_576P
-			                                                                          : CLIPPER_1080P;
+			hdmi = CLIPPER_576I;
+			for (i++; hdmi >= 0 && strcmp(argv[i], clipper_hdmi_name((u32)hdmi)); hdmi--)
+			{
+			}
+			if (hdmi < 0)
+				return usage();
 		}
+		else if (!strcmp(argv[i], "--hdmi-csync"))
+			csync = true;
 		else if (i + 1 < argc && !strcmp(argv[i], "--max-clk"))
 			max_clk = strtoull(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--irq"))
@@ -290,6 +302,12 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 	if (mhz > 0)
 		io->set_mhz(mhz);
 	//the output , before the first picture
+	r.csync = csync;
+	if (hdmi > 0 && clipper_get_hdmi(&r) >= 0 && !clipper_hdmi_can(&r, (u32)hdmi))
+	{
+		printf("clipper-dumpload: --hdmi-mode %s : this bitstream has no 15 kHz modes (CAPS bit 5)\n", clipper_hdmi_name((u32)hdmi));
+		return 3;
+	}
 	if (hdmi >= 0 && !clipper_set_hdmi(&r, (u32)hdmi) && (hdmi || clipper_get_hdmi(&r) >= 0))
 	{
 		printf("clipper-dumpload: --hdmi-mode : %s\n", clipper_get_hdmi(&r) < 0 ? "1080p only in this bitstream (CAPS bits 2 , 3)"

@@ -8,7 +8,7 @@
 //the reset asked ; the reset is asked before the gate closes and held for >= 8 clocks of the new clock after it opens ;
 //busy while a switch runs ; after the last request the running clock is the one asked , the gate open , no reset , and
 //the output's period the selected clock's
-//CSW_HDMI : clk_hdmi's (a 2 bit select : 0 148.5 MHz , 1 and 3 27 , its bits sometimes a clock apart , crl_de10's u_vcsw and its waits ; the quiet bit is the ADV7513 powered down : up
+//CSW_HDMI : clk_hdmi's (a 3 bit select : 0 148.5 MHz , 1 , 3 , 5 and 7 27 , its bits sometimes a clock apart , crl_de10's u_vcsw and its waits ; the quiet bit is the ADV7513 powered down : up
 //0.3 - 0.6 ms after the reset came , down after it went)
 //  csw_sim [--iters n] [--seed s] [-v]
 #include "Vcrl_de10_csw.h"
@@ -52,7 +52,7 @@ int main(int argc, char** argv)
 	u64 q_at = 0;
 	//the request
 	u32 want = 0, want0 = 0;
-	auto code = [](u32 m) { return m == 2 ? 3u : m; };
+	auto code = [](u32 m) { return m ? 2 * m - 1 : 0u; };
 	u64 next_req = 200000;
 	u32 reqs_left = a.iters;
 	v->clk = 0;
@@ -84,13 +84,13 @@ int main(int argc, char** argv)
 				if (reqs_left && t >= next_req)
 				{
 					want0 = want;
-					want = !adv ? want ^ 1 : (want + 1 + r.u32n(2)) % 3;
+					want = !adv ? want ^ 1 : (want + 1 + r.u32n(4)) % 5;
 					reqs_left--;
 					nreq++;
 					next_req = t + (r.pct(30) ? r.u32n(400000) : 1000000 + r.u32n(3000000)) * (adv ? 400ull : 1);
 				}
-				//(3 for 2 ; a bit of it earlier than the other)
-				v->sel_a = code(want0) ^ ((code(want0) ^ code(want)) & (r.pct(50) ? 1 : 2));
+				//(some of its bits earlier than the others)
+				v->sel_a = code(want0) ^ ((code(want0) ^ code(want)) & r.u32n(8));
 				want0 = want;
 				v->quiet_a = q;
 				v->clk = 1;

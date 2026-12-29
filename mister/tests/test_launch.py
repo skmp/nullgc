@@ -160,7 +160,10 @@ class CommandLineTests(Sandbox):
             return L.nullgc_command(self.view(**o), GAME, "75", 1)
         self.assertEqual(L.HDMI_OPT.choices,
                          [("1080p", "1080p"), ("480p", "480p"),
-                          ("576p", "576p"), ("guest", "Match Guest")])
+                          ("576p", "576p"), ("guest", "Match Guest"),
+                          ("480i", "480i (15 kHz)"),
+                          ("576i", "576i (15 kHz)"),
+                          ("guest15", "Match Guest (15 kHz)")])
         for m, _ in L.HDMI_OPT.choices:
             cmd = of(HDMI_OPT=m)
             self.assertEqual(cmd[cmd.index("--hdmi-mode") + 1], m)
@@ -171,6 +174,26 @@ class CommandLineTests(Sandbox):
         self.assertNotIn("--hdmi-mode", of(HDMI_OPT="480p", GXB_OPT="null"))
         self.assertTrue(L.HDMI_OPT.enabled(self.view()))
         self.assertFalse(L.HDMI_OPT.enabled(self.view(GXB_OPT="null")))
+
+    def test_15k(self):
+        def of(**o):
+            cmd = L.nullgc_command(self.view(**o), GAME, "75", 1)
+            return tuple(cmd[cmd.index(x) + 1] if x in cmd else None
+                         for x in ("--interlaced", "--hdmi-sync"))
+        for m in ("1080p", "480p", "576p", "guest"):
+            self.assertEqual(of(HDMI_OPT=m, ILACE_OPT="progressive",
+                                SYNC_OPT="composite"), (None, None))
+        for m in ("480i", "576i"):
+            self.assertEqual(of(HDMI_OPT=m, ILACE_OPT="progressive"),
+                             (None, "separate"))
+        self.assertEqual(of(HDMI_OPT="guest15"), ("native", "separate"))
+        self.assertEqual(of(HDMI_OPT="guest15", ILACE_OPT="progressive",
+                            SYNC_OPT="composite"),
+                         ("progressive", "composite"))
+        self.assertEqual(of(HDMI_OPT="guest15", GXB_OPT="null"), (None, None))
+        # an unknown value is never the 31 kHz one
+        self.assertEqual(of(HDMI_OPT="guest15", ILACE_OPT="yes"),
+                         ("native", "separate"))
 
     def test_clipper_clock_and_stats(self):
         cmd = L.nullgc_command(self.view(CLIPPER_CLOCK_OPT="oc",

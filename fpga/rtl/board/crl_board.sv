@@ -13,7 +13,8 @@
 //   the bridge keep theirs); clk_sel / clk_busy / clk_cur: the core clock's select and crl_de10's sequencer (CLK);
 //   KHZ0 / KHZ1 the two clocks (CLK_KHZ0 / 1).
 //   vid_sel / vid_busy / vid_cur: the output's mode asked (HDMI_MODE), crl_de10's sequencer for clk_hdmi and the mode
-//   running (0 1080p, 1 480p, 3 576p): vid_cur moves only while rst_hdmi is on and clk_hdmi gated; everything but the raster goes on.
+//   running (0 1080p, 1 480p, 3 576p, 5 480i / 240p, 7 576i / 288p): vid_en: a signal wanted, in that mode (else the ADV7513 stays powered down); vid_prog: 15 kHz's
+//   field has an even number of half lines, 240p / 288p (the VIC). vid_cur moves only while rst_hdmi is on and clk_hdmi gated; everything but the raster goes on.
 //   CORE_STUB 1 puts crl_board_cstub (a register stub w/ crl_core's ports) in crl_core's place: synthesis of the
 //   board alone, board_sim.
 // After polly2-rtl polly2-de10nano/rtl/sys_top.v (what the top holds, the IRQ lines, the HDMI and I2S outputs).
@@ -30,9 +31,11 @@ module crl_board #(
   output logic         clk_sel,
   input  logic         clk_busy,
   input  logic         clk_cur,
-  output logic [1:0]   vid_sel,
+  output logic [2:0]   vid_sel,
   input  logic         vid_busy,
-  input  logic [1:0]   vid_cur,
+  input  logic [2:0]   vid_cur,
+  output logic         vid_en,
+  output logic         vid_prog,
   input  logic         clk_hdmi,
   input  logic         rst_hdmi,
   input  logic         clk_aud,
@@ -104,6 +107,11 @@ module crl_board #(
   logic [31:0] rg_wd, rg_rd_d;
   logic [2:0]  vi_ctrl;
   logic [31:0] vi_xfb, vi_band;
+  logic [31:5] vi_xfl;
+  logic [5:0]  vi_dx;
+  logic        vi_field, field_h, vid_csync, vid_on, v_hs, v_vs, v_de;
+  logic [1:0]  ven, vrn;
+  logic        vgo;
   logic [9:0]  vi_w, vi_h;
   logic [15:0] vi_stride;
   logic [10:0] vi_line, line_h;
@@ -111,6 +119,7 @@ module crl_board #(
   logic [31:0] aud_wd;
   logic [5:0]  vid_trim;
   logic [11:0] aud_level;
+  assign vid_prog = vid_trim[3];
   crl_board_lw #(.KHZ0(KHZ0), .KHZ1(KHZ1), .DSP_KHZ(DSP_KHZ)) u_lw (
     .clk(clk), .rst(rst), .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready),
     .wdata(wdata),
@@ -120,7 +129,7 @@ module crl_board #(
     .rready(rready), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait), .rg_rdv(rg_rdv),
     .rg_rd_d(rg_rd_d), .vi_ctrl(vi_ctrl), .vi_band(vi_band), .clk_sel(clk_sel), .clk_busy(clk_busy),
     .clk_cur(clk_cur), .rst_core(rst_core), .vid_sel(vid_sel), .vid_busy(vid_busy), .vid_cur(vid_cur),
-    .vid_trim(vid_trim), .aud_lr(i2s_lrclk), .vsync(vsync), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
+    .vid_en(vid_en), .vid_on(vid_on), .vid_csync(vid_csync), .vi_xfl(vi_xfl), .vi_dx(vi_dx), .vi_field(vi_field), .vid_trim(vid_trim), .aud_lr(i2s_lrclk), .vsync(vsync), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
     .vi_line(vi_line), .vi_urun(vi_urun), .aud_wr(aud_wr), .aud_wd(aud_wd), .aud_full(aud_full),
     .aud_level(aud_level), .dsp_v(dsp_v), .dsp_we(dsp_we), .dsp_a(dsp_a), .dsp_d(dsp_d), .dsp_ack(dsp_ack), .dsp_q(dsp_q),
     .dsp_st(dsp_st)
@@ -162,19 +171,28 @@ module crl_board #(
   crl_board_vif u_vif (
     .clk(clk), .rst(rst_core), .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band),
     .req_buf(req_buf), .done_t(done_t), .done_line(done_line), .done_band(done_band), .band(vi_band), .urun_t(urun_t),
-    .line_h(line_h), .mode(vid_cur[0]), .urun(vi_urun), .line(vi_line), .scan(vi_scan), .xfb(vi_xfb), .stride(vi_stride), .w(w_frm),
+    .line_h(line_h), .mode(vid_cur[0]), .field_h(field_h), .field(vi_field), .xfl(vi_xfl), .urun(vi_urun), .line(vi_line), .scan(vi_scan), .xfb(vi_xfb), .stride(vi_stride), .w(w_frm),
     .guest_top(guest_top), .guest_fwd(guest_fwd), .vi_rd(vi_rd), .vi_a(vi_a), .vi_n(vi_n), .vi_wait(vi_wait),
     .vi_rv(vi_rv), .vi_d(vi_d), .lb_we(lb_we), .lb_wa(lb_wa), .lb_wd(lb_wd)
   );
   crl_board_lbuf u_lbuf (.wclk(clk), .we(lb_we), .wa(lb_wa), .wd(lb_wd), .rclk(ch), .ra(lb_ra), .rd(lb_rd));
   crl_board_vi u_vi (
     .clk(ch), .rst(rh), .mode(vid_cur), .cfg_on(vi_ctrl[0]), .cfg_dbl(vi_ctrl[1]), .cfg_w(vi_w), .cfg_h(vi_h), .cfg_band(vi_ctrl[2]),
-    .cfg_trim(vid_trim),
+    .cfg_trim(vid_trim), .cfg_dx(vi_dx), .cfg_csync(vid_csync), .fl(field_h),
     .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band), .req_buf(req_buf), .done_t(done_t),
     .done_line(done_line), .done_band(done_band), .w_frm(w_frm), .scan(vi_scan), .urun_t(urun_t),
     .line(line_h), .lb_ra(lb_ra),
-    .lb_rd(lb_rd), .hd(hdmi_d), .hs(hdmi_hs), .vs(hdmi_vs), .de(hdmi_de), .vsync(vsync)
+    .lb_rd(lb_rd), .hd(hdmi_d), .hs(v_hs), .vs(v_vs), .de(v_de), .vsync(vsync)
   );
+  // no sync leaves the chip w/o a signal wanted (vid_on; the syncs at rest: high in all modes but 1080p): a power down the
+  // ADV7513 missed (its I2C has no ACK check) shows nothing
+  // (they open once the mode asked runs, and shut w/ vid_on alone: a switch ends in the raster's reset as before)
+  always_ff @(posedge ch) begin
+    ven <= {ven[0], vid_on};
+    vrn <= {vrn[0], vid_en};
+    vgo <= ven[1] && (vrn[1] || vgo);
+  end
+  assign {hdmi_hs, hdmi_vs, hdmi_de} = vgo ? {v_hs, v_vs, v_de} : {vid_cur[0], vid_cur[0], 1'b0};
 
   // audio
   crl_board_aud u_aud (

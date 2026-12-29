@@ -254,6 +254,51 @@ class ConfigStoreTests(Sandbox):
         self.assertEqual(self.reopen().global_flat()["nullgc.HdmiMode"],
                          "guest")
 
+    def test_15k_rows(self):
+        """Interlaced Games w/ Match Guest (15 kHz) only and only after the
+        question, 15 kHz Sync in the three modes, Scanlines and 480i to 480p
+        in the others."""
+        left, right = L.curses.KEY_LEFT, L.curses.KEY_RIGHT
+        g = L.global_view(self.open())
+        asked = []
+        answers = [False, True]
+
+        def confirm(scr, lines, *a):
+            asked.append(lines)
+            return answers.pop(0)
+        with mock.patch.object(L, "confirm_screen", confirm):
+            s = self.drive(g, [
+                (L.ILACE_OPT, right), (L.HDMI_OPT, left),
+                (L.ILACE_OPT, right), (L.ILACE_OPT, right),
+                (L.SYNC_OPT, right), (L.SCAN_OPT, right), (L.WEAVE_OPT, right),
+                (L.HDMI_OPT, left), (L.HDMI_OPT, left), (L.HDMI_OPT, left),
+                (L.HDMI_OPT, right), (L.HDMI_OPT, right), (L.HDMI_OPT, right),
+                (L.ILACE_OPT, left)])
+        self.assertEqual(asked, [L.ILACE_WARNING, L.ILACE_WARNING])
+        n, c = "< Native 480i / 576i >", "< Convert to 480p / 576p >"
+        self.assertEqual([x["Interlaced Games"] for x in s],
+                         [(n, False), (n, False), (n, True), (n, True),
+                          (c, True), (c, True), (c, True), (c, True),
+                          (c, False), (c, False), (c, False), (c, False),
+                          (c, False), (c, True), (n, True)])
+        on = [False] * 2 + [True] * 8 + [False] + [True] * 4
+        self.assertEqual([x["15 kHz Sync"][1] for x in s], on)
+        self.assertEqual([x["Scanlines"] for x in s],
+                         [("< Off >", not x) for x in on])
+        self.assertEqual([x["480i to 480p"] for x in s],
+                         [("< On >", not x) for x in on])
+        flat = self.reopen().global_flat()
+        self.assertEqual((flat["nullgc.HdmiMode"], flat["nullgc.Interlaced"],
+                          flat["nullgc.Sync15k"]),
+                         ("guest15", "native", "composite"))
+
+    def test_store_without_the_15k_options(self):
+        g = L.global_view(self.open())
+        for key in ("Interlaced", "Sync15k"):
+            g.remove_option("nullgc", key)
+        self.assertEqual(L.ILACE_OPT.current(g), "native")
+        self.assertEqual(L.SYNC_OPT.current(g), "separate")
+
     def test_store_without_the_hdmi_mode(self):
         g = L.global_view(self.open())
         g.remove_option("nullgc", "HdmiMode")

@@ -15,6 +15,7 @@
 // A switch of the output's mode resets the raster alone: a line being fetched ends as always, the request toggle's fall is
 // one request more (a line nobody shows), and the raster drops what it was told so far at its first frame's latch.
 // VI_XFB's bits 0-1 (alternating fields: on, the lower field) are sampled w/ the address: scan, crl_board_vi's.
+// The address: xfb, or in 15 kHz (field: the raster's fl, 0 else; it moves two lines before the first request at the latest) xfl for the lower field.
 // A band request (req_band, crl_board_vi's stats band) fetches its line at band + line * 1280 phys, 80 beats forward
 // (no guest translation, no stride stepping: the XFB's offset is left as it was), done w/ done_band.
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the fetch FSM, the toggle crossings).
@@ -32,12 +33,15 @@ module crl_board_vif (
   output logic         done_band,
   input  logic         urun_t,
   input  logic [10:0]  line_h,
-  input  logic         mode,     // 480p, 576p (static but while the raster is in reset)
+  input  logic         mode,     // all but 1080p (static but while the raster is in reset)
+  input  logic         field_h,
+  output logic         field,
   output logic         urun,     // a pulse: an underrun
   output logic [10:0]  line,
   output logic [1:0]   scan,     // the frame's (xfb bits 0-1)
   // registers
   input  logic [31:0]  xfb,
+  input  logic [31:5]  xfl,
   input  logic [15:0]  stride,
   input  logic [9:0]   w,        // crl_board_vi's w_frm
   input  logic [31:0]  guest_top,
@@ -62,13 +66,15 @@ module crl_board_vif (
   logic       r1, r2, r3, u1, u2, u3, pend, pf, pb, pk;
   logic [9:0] pl;
   logic [10:0] l1, l2, l3;
-  logic [1:0]  md;
+  logic [1:0]  md, fd;
+  assign field = fd[1];
   assign urun = u2 ^ u3;
   always_ff @(posedge clk) begin
     l1 <= line_h;
     l2 <= l1;
     l3 <= l2;
     md <= {md[0], mode};
+    fd <= {fd[0], field_h};
     if (l2 == l3) line <= md[1] ? {1'b0, l3[10:1]} : l3;
     if (r2 ^ r3) begin
       pl <= req_line;
@@ -112,7 +118,7 @@ module crl_board_vif (
           if (pf && !pb) begin
             off <= '0;
             cl <= '0;
-            xf <= {xfb[31:5], 5'b0};
+            xf <= {fd[1] ? xfl : xfb[31:5], 5'b0};
             scan <= xfb[1:0];
             sf <= {stride[15:5], 5'b0};
             wf <= w;

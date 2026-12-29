@@ -69,7 +69,8 @@ the ctests (`build/fpga/sim/core/core_*.ngv`, `gold_unit.ngv`). Retail vectors s
 | `--fwd 0\|1` | Guest RAM byte order (CTRL.GUEST_FWD). Default 0: reversed below GUEST_TOP 0x35800000 |
 | `--loop n` | Run the vector n times, with a SOFT_RESET before each pass |
 | `--mhz f` | The core clock (default the board's CLK_KHZ, BOARD_REV 2; else 75). Pass the clock the bitstream was built for. It turns the wall clock into clocks, for the timeouts and the `clock` in messages |
-| `--hdmi-mode 1080p\|480p\|576p` | The board's HDMI out (HDMI_MODE, `BOARD.md` 9.9), left as it is without this. Exit 3 for 480p or 576p on a bitstream without them |
+| `--hdmi-mode 1080p\|480p\|576p\|480i\|576i` | The board's HDMI out (HDMI_MODE, `BOARD.md` 9.9, 9.10), left as it is without this (nothing set since the load: 1080p). Exit 3 for one the bitstream doesn't have. A dump's frame on 480i / 576i: every other line a field |
+| `--hdmi-csync` | 480i, 576i: composite sync on hsync's pin |
 | `--max-clk n` | Stop after n (estimated) clocks |
 | `--irq dev` | `/dev/uioN` (`uio_pdrv_genirq` on GIC 73, level high), `/dev/mem_wc` (nullGC's `mem_wc.ko`, abi 2: the line masked at each interrupt, SIGUSR1) or `/dev/polly2` (polly2-rtl's `polly2.ko`, SIGUSR1). Default: the line's terms are polled (IRQ_STATUS & IRQ_MASK, CTRL.IRQ_EN) |
 | `--no-vi` | Leave the VI alone. By default each XFB copy is put on the VI (VI_XFB / SIZE / STRIDE / CTRL), so the frames show on HDMI |
