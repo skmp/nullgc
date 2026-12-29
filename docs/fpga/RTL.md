@@ -1518,7 +1518,7 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
   stub atoms in `fpga/rtl/board/stub/`.
 - **How:**
   - **Clocks:** `clk` (100 MHz on the board, 140 the overclock; two outputs of one PLL, the base and an overclock, through the hard
-    clock control block, switched by `crl_de10_csw`: BOARD.md 9.4), `clk_hdmi` 148.5 MHz (27 in 480p, switched the same way: BOARD.md 9.9), `clk_aud` 24.576 MHz,
+    clock control block, switched by `crl_de10_csw`: BOARD.md 9.4), `clk_hdmi` 148.5 MHz (27 in 480p and 576p, switched the same way: BOARD.md 9.9), `clk_aud` 24.576 MHz,
     from PLLs in `crl_de10`; resets synchronized per domain (crl_core's and the VI fetch's, `rst_core`, also held
     across a clock switch). Crossings only through dual-clock M10Ks and 2-flop
     synchronizers of quasi-static or Gray-coded values.
@@ -1532,15 +1532,17 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     | 0x108 | VI_SIZE | RW | width (bits 0-9, even, <= 640) and lines (bits 16-25, <= 576) of the XFB |
     | 0x10C | VI_STRIDE | RW | bytes from a line to the next (a multiple of 32) |
     | 0x110 | AUDIO_DATA | RW | polly2's (0x2018): a write pushes a stereo sample (left bits 0-15, right 16-31), waiting while the 2048-entry FIFO is full; a read gives the fill level |
-    | 0x114 | VI_STATUS | RO | bits 0-10 the current output line (480p: 0-524), bit 16 underrun (sticky, cleared on read) |
+    | 0x114 | VI_STATUS | RO | bits 0-10 the current output line (1080p 0-1124, 480p 0-524, 576p 0-624, the last two as HDMI_MODE's totals say), bit 16 underrun (sticky, cleared on read) |
     | 0x118 | CLK | RW | bit 0 the core clock asked (0 the base, 1 the overclock: not timing closed); reads bit 1 switching (the sequencer busy, the clocks asked and running differ, or crl_core's reset held), bit 4 the clock running. A switch resets crl_core (its registers, the ring) and the VI fetch, not the board's registers (BOARD.md 9.4) |
     | 0x11C | BOARD_REV | RO | 3 (2: no CAPS, no DSP; 1: no CLK, CLK_KHZ, VI_BAND either) |
     | 0x120 | CLK_KHZ0 | RO | the base clock in kHz (`build.sh --clk`) |
     | 0x124 | CLK_KHZ1 | RO | the overclock in kHz (`build.sh --oc`, default the base * 1.4 as the VCO allows) |
-    | 0x128 | VI_BAND | RW | the stats band's phys address (32-byte aligned): 640 x 30 YUYV (1280 bytes a line), shown over output lines 0-59, 2x each way at x 320-1599, over the XFB where they meet (polly2's FB_TOP band); in 480p lines 0-29, 1:1 at x 40-679 |
-    | 0x12C | CAPS | RO | bit 0 the audio DSP is there (`DSP_KHZ` not 0); bit 1 VI_XFB's bits 0-1 (alternating fields); bit 2 HDMI_MODE |
+    | 0x128 | VI_BAND | RW | the stats band's phys address (32-byte aligned): 640 x 30 YUYV (1280 bytes a line), shown over output lines 0-59, 2x each way at x 320-1599, over the XFB where they meet (polly2's FB_TOP band); in 480p and 576p lines 0-29, 1:1 at x 40-679 |
+    | 0x12C | CAPS | RO | bit 0 the audio DSP is there (`DSP_KHZ` not 0); bit 1 VI_XFB's bits 0-1 (alternating fields); bit 2 HDMI_MODE; bit 3 its 576p and totals; bit 4 AUD_CNT, AUD_VS |
     | 0x130 | DSP_KHZ | RO | its clock in kHz, 0 without one |
-    | 0x134 | HDMI_MODE | RW | bit 0 the output asked (0 1080p, 1 480p); reads bit 1 switching, bit 4 the one running (CAPS bit 2; BOARD.md 9.9). Its reset value is 1080p |
+    | 0x134 | HDMI_MODE | RW | bits 0 and 2 the output asked (0 1080p, 1 480p, 5 576p); reads bit 1 switching, bits 4 and 6 the one running; bits 8-10 the pixels a line, 12-14 the lines a frame more than the standard's (-4 .. 3, two's complement, not 1080p; the next frame's) (CAPS bits 2, 3; BOARD.md 9.9). Its reset value is 1080p |
+    | 0x138 | AUD_CNT | RO | the 48 kHz frames sent since the reset, 32 bits, wraps; never stops (CAPS bit 4; BOARD.md 9.9) |
+    | 0x13C | AUD_VS | RO | AUD_CNT at the last vertical sync's start |
     | 0x140-0x1FC | DSP | | the audio DSP's registers and counters: DSP.md 9. Read 0 and take writes without one |
 
   - **VI:** polly2's `spg.sv` (1080p59.94 / 60 raster at `clk_hdmi`, 2x nearest in a 1280-wide window centred,
@@ -1609,12 +1611,13 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     Cost, `synth.sh` before / after: 1,004 / 1,009 estimated ALMs, 2,008 / 2,017 FFs, no RAM or DSP; Quartus 25.1
     (the board with the core's stub, virtual pins, 3 seeds): 1,225 1,222 1,223 / 1,219 1,222 1,219 ALMs, within a
     seed's noise.
-  - 480p (CAPS bit 2, HDMI_MODE; the modes, the picture and the switch: BOARD.md 9.9): the raster is the same one with other constants. `vc` counts
-    half lines there (+2 a line, 1050 a frame) and the window's x comes from 2 `hc`, so the window, the line double, the band, the requests and
+  - 480p and 576p (CAPS bits 2 and 3, HDMI_MODE; the modes, the picture and the switch: BOARD.md 9.9): the raster is the same one with other constants. `vc` counts
+    half lines there (+2 a line, 1050 or 1250 a frame) and the window's x comes from 2 `hc`, so the window, the line double, the band, the requests and
     the underrun check keep 1080p's units and logic; y0's bit 0 is cleared (an odd height's window starts on a whole line), a source line
     that has only one output line is always lit, the syncs are inverted in the pins' register, and `f2h_irq[0]` has its own
-    flop (high in the sync in both modes). `mode` moves only while the raster is in reset with its clock gated. In 1080p the pins, the interrupts and
-    the port's reads are the same clock for clock as the RTL before it (14 setups, 3 frames each).
+    flop (high in the sync in every mode). The totals' trim is latched with the size (line 1080's place) and loaded into
+    the counters' ends in line 0; those ends are compared a clock ahead (`he`, `ve`). `mode` moves only while the raster is in reset with its clock gated. In 1080p the pins, the interrupts and
+    the port's reads are the same clock for clock as the RTL before it (14 setups, 3 frames each); so are 480p's with the standard's totals against the RTL that had 480p only (14, 5 frames).
   - The underrun check is exact per line: the fetch's done toggle carries the line it fetched, each buffer keeps
     the last line done into it (cleared at line 1080), and a line that is not its buffer's at clock 8 of its first
     output line is flagged (polly2: two or more outstanding). A dropped request costs only its own line's flag; the
@@ -1681,12 +1684,14 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     underrun check on the lit lines only, `_urun`; 1 line lit at 4x, or the fields swapped, `_dbl` (and more). With
     bits 0-1 at 0 the HDMI pins and the port's reads are the same clock for clock as the RTL before them (7
     setups, 2 frames each).
-  - `board_480p_*` (27 pictures, and the special cases above): a 480p frame, its syncs against CEA-861 and every pixel, at DDR3 latency 200
+  - `board_480p_*` and `board_576p_*` (27 and 29 pictures, and the special cases above): a 480p or 576p frame, some with totals off the standard's, its syncs against CEA-861 and every pixel, at DDR3 latency 200
     with 30% waits, no underrun: 640 x 480, 448, 240 doubled, 574 / 576 / 288 cropped, odd heights, both fields' scanlines, the
     band over and next to each kind of line; `_urun`, `_hole`, `_wchg`, `_restart`, `_fields` as in 1080p.
-    `board_switch*`: the mode asked 92 times in all at random places of the frame and 49 more in the middle of a switch (81 switches made), through the real
+    `board_switch*`: the mode, any of the three, asked at random places of the frame and in the middle of a switch, through the real
     `crl_de10_csw` and `crl_de10_adv` and a model of the clock control block, the PLL's outputs at random phases: the select moves only
-    with the gate shut, the raster in reset and the ADV7513 down; the registers answer; after a switch a whole right frame, no underrun. `de10_vcsw`:
+    with the gate shut, the raster in reset and the ADV7513 down; the registers answer; after a switch a whole right frame, no underrun. `board_totals*`: the totals changed at random places while a
+    picture is shown: every frame has one pair, the one asked at its latch, and its picture is right. `board_lock*`, `board_dsp_lock`: AUD_CNT and AUD_VS against the pins' lrclk over
+    mode switches, totals, core clock switches (100 / 140 MHz), the queue full and dry, and (the last one) the count's wrap. `de10_vcsw`:
     no runt on the gated clock.
   - `board_aud`: 2,200 samples through AUDIO_DATA: the pushes past a full FIFO wait (the longest 4,167 clocks),
     the level read back (>= 2,040), the I2S pins decoded (sampled on sclk's rising edge, a sclk after each lrclk

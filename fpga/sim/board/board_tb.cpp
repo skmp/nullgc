@@ -354,8 +354,12 @@ struct bench
 	void mode(u32 mi, bool wait = true)
 	{
 		const u32 m = VM_REG[mi];
+		const bool sw = settled() && vm_of(cs->sel) != mi;
 		wr(0x134, m | (this->m.hdmi & 0x7700));
 		drain();
+		//(switching from the first read on , before the sequencer says so)
+		if (sw && !(rd_now(0x134) & 2))
+			FAIL("switch : HDMI_MODE 0x%X right after the write\n", done.back().got);
 		//the sequencer sees it
 		for (u32 k = 0; k < 40; k++)
 			step();
@@ -1476,6 +1480,7 @@ struct lock_bench : vi_bench
 	u32 lr_p = 0, n = 0, vs_p = 0, sel_p = 0, ncsw = 0;
 	std::deque<std::pair<u64, u32>> e;//lrclk's last falling edges , the count from each on
 	u64 vs_t = 0, gap = 0;//the last vsync , the end of clk's last stop
+	u64 rc_n = 0;
 	lock_bench(const tb_ddr3::cfg& c, u64 seed, u32 st, bool vb) : vi_bench(c, seed, st, vb)
 	{
 		e.push_back({ 0, n });
@@ -1519,10 +1524,15 @@ struct lock_bench : vi_bench
 			v->clk_cur = sel_p;
 			ncsw++;
 		}
-		else if (rcore && !--rcore)
+		else if (rcore && nclk != rc_n)
 		{
-			v->rst_core = 0;
-			v->clk_busy = 0;
+			//(clocks of clk : on_clk is called at every clock's edge)
+			rc_n = nclk;
+			if (!--rcore)
+			{
+				v->rst_core = 0;
+				v->clk_busy = 0;
+			}
 		}
 	}
 	//the count at time t

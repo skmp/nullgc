@@ -111,9 +111,11 @@ the audio DSP at 0x130-0x1FC (DSP.md 9), and since BOARD_REV 2:
 | 0x118 | CLK | RW | bit 0 the core clock asked: 0 the base (timing closed), 1 the overclock (the same PLL's second output, never timing closed); reads bit 1 switching, bit 4 the clock running. Writing a new value resets crl_core (as SOFT_RESET and more: every register of this section back to its reset value, the ring empty) for a few microseconds while the clock is gated, switched and restarted; the board's registers keep theirs. The ARM polls until switching is 0 and the running bit is the one asked, then writes the start registers again (12.1) |
 | 0x120 | CLK_KHZ0 | RO | the base clock in kHz (100000 in the current build) |
 | 0x124 | CLK_KHZ1 | RO | the overclock in kHz (140000) |
-| 0x128 | VI_BAND | RW | phys of the stats band, 640 x 30 YUYV (1280 bytes a line, 32-byte aligned), shown over the output's top 60 lines (30 in 480p) |
-| 0x12C | CAPS | RO | bit 0 the audio DSP, bit 1 VI_XFB's bits 0-1, bit 2 HDMI_MODE (0 up to BOARD_REV 2) |
-| 0x134 | HDMI_MODE | RW | with CAPS bit 2 (else it reads 0): bit 0 the HDMI out asked, 0 1080p60, 1 480p59.94; reads bit 1 switching, bit 4 the one running. A write of another mode stops the raster and the HDMI transmitter for up to 0.6 ms, nothing else (BOARD.md 9.9). The ARM polls until switching is 0. In 480p a source line is one output line (two with line double) and the first 480 (240) are shown |
+| 0x128 | VI_BAND | RW | phys of the stats band, 640 x 30 YUYV (1280 bytes a line, 32-byte aligned), shown over the output's top 60 lines (30 in 480p and 576p) |
+| 0x12C | CAPS | RO | bit 0 the audio DSP, bit 1 VI_XFB's bits 0-1, bit 2 HDMI_MODE, bit 3 its 576p and totals, bit 4 AUD_CNT and AUD_VS (0 up to BOARD_REV 2) |
+| 0x134 | HDMI_MODE | RW | with CAPS bits 2 and 3 (without either it reads 0): bits 0 and 2 the HDMI out asked, 0 1080p60, 1 480p59.94, 5 576p50; reads bit 1 switching, bits 4 and 6 the one running. Bits 8-10 the pixels a line and 12-14 the lines a frame more than the standard's (-4 .. 3), in 480p and 576p: a write that changes only these is the next frame's, w/o a switch. A write of another mode stops the raster and the HDMI transmitter for up to 0.6 ms, nothing else (BOARD.md 9.9). The ARM polls until switching is 0. In 480p and 576p a source line is one output line (two with line double) and the first 480 (240), 576 (288) are shown |
+| 0x138 | AUD_CNT | RO | with CAPS bit 4: the 48 kHz sound frames sent since the board's reset (32 bits, wraps), w/ AUDIO_DATA's queue empty too |
+| 0x13C | AUD_VS | RO | AUD_CNT at the last vertical sync's start (BOARD.md 9.9) |
 
 ---------------------------------------------------------------------------------------------------------------
 
