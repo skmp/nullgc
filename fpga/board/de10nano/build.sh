@@ -134,7 +134,8 @@ set b [get_clocks {u_pll|general\[0\]*divclk}]
 set o [get_clocks {u_pll|general\[1\]*divclk}]
 report_timing -setup -npaths 20 -detail summary -from_clock $b -to_clock $b -file paths_clk.txt
 report_timing -setup -npaths 20 -detail summary -to_clock $b -file paths_to_clk.txt
-report_timing -setup -npaths 10 -detail summary -to_clock [get_clocks {u_pll_hdmi|*}] -file paths_to_hdmi.txt
+report_timing -setup -npaths 10 -detail summary -to_clock [get_clocks {u_pll_hdmi|general\[0\]*divclk}] -file paths_to_hdmi.txt
+report_timing -setup -npaths 10 -detail summary -to_clock [get_clocks {u_pll_hdmi|general\[1\]*divclk}] -file paths_to_hdmi_480.txt
 set p [get_clocks {u_pll_dsp|*divclk}]
 report_timing -setup -npaths 20 -detail summary -from_clock $p -to_clock $p -file paths_dsp.txt
 report_timing -setup -npaths 10 -detail summary -from_clock $b -to_clock $p -file paths_to_dsp.txt

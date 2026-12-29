@@ -242,6 +242,23 @@ class ConfigStoreTests(Sandbox):
         self.assertEqual(L.SCAN_OPT.current(g), "off")
         self.assertEqual(L.WEAVE_OPT.current(g), "auto")
 
+    def test_hdmi_mode_row(self):
+        right = L.curses.KEY_RIGHT
+        g = L.global_view(self.open())
+        s = self.drive(g, [(L.HDMI_OPT, right), (L.HDMI_OPT, right),
+                           (L.HDMI_OPT, right), (L.GXB_OPT, right)])
+        self.assertEqual([x["HDMI Mode"] for x in s],
+                         [("< 1080p >", True), ("< 480p >", True),
+                          ("< 576p >", True), ("< Match Guest >", True),
+                          ("< Match Guest >", False)])
+        self.assertEqual(self.reopen().global_flat()["nullgc.HdmiMode"],
+                         "guest")
+
+    def test_store_without_the_hdmi_mode(self):
+        g = L.global_view(self.open())
+        g.remove_option("nullgc", "HdmiMode")
+        self.assertEqual(L.HDMI_OPT.current(g), "1080p")
+
     def test_bad_value_reads_as_default(self):
         store = self.open()
         g = L.global_view(store)

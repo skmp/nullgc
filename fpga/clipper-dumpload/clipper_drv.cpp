@@ -335,3 +335,62 @@ bool clipper_set_clock(clipper_drv* d, u32 sel)
 	clipper_start(d);
 	return true;
 }
+
+int clipper_get_hdmi(clipper_drv* d)
+{
+	clipper_io* io = d->io;
+	if (!io->board || io->rd(CLIPPER_BOARD_REV) < 3 || (io->rd(CLIPPER_CAPS) & CLIPPER_CAPS_HDMI) != CLIPPER_CAPS_HDMI)
+		return -1;
+	u32 c = io->rd(CLIPPER_HDMI_MODE) >> CLIPPER_HDMI_CUR;
+	return !(c & CLIPPER_HDMI_27) ? CLIPPER_1080P : c & CLIPPER_HDMI_576 ? CLIPPER_576P
+	                                                                     : CLIPPER_480P;
+}
+
+const char* clipper_hdmi_name(u32 mode)
+{
+	return mode == CLIPPER_576P ? "576p" : mode == CLIPPER_480P ? "480p"
+	                                                            : "1080p";
+}
+
+bool clipper_hdmi_total(u32 mode, u32 ht, u32 vt)
+{
+	if (mode == CLIPPER_480P)
+		return ht >= 856 && ht <= 860 && vt >= 524 && vt <= 528;
+	return mode == CLIPPER_576P && ht >= 862 && ht <= 866 && vt >= 623 && vt <= 627;
+}
+
+void clipper_ask_hdmi(clipper_drv* d, u32 mode, u32 ht, u32 vt)
+{
+	u32 v = mode == CLIPPER_576P ? CLIPPER_HDMI_27 | CLIPPER_HDMI_576 : mode == CLIPPER_480P ? CLIPPER_HDMI_27
+	                                                                                         : 0;
+	if (clipper_hdmi_total(mode, ht, vt))
+	{
+		bool p = mode == CLIPPER_576P;
+		v |= ((ht - (p ? 864 : 858)) & 7) << CLIPPER_HDMI_HT | ((vt - (p ? 625 : 525)) & 7) << CLIPPER_HDMI_VT;
+	}
+	d->io->wr(CLIPPER_HDMI_MODE, v);
+}
+
+bool clipper_set_hdmi(clipper_drv* d, u32 mode)
+{
+	clipper_io* io = d->io;
+	if (clipper_get_hdmi(d) < 0)
+		return false;
+	clipper_ask_hdmi(d, mode, 0, 0);
+	u64 t0 = clipper_ns();
+	while ((io->rd(CLIPPER_HDMI_MODE) & CLIPPER_HDMI_SW) || clipper_get_hdmi(d) != (int)mode)
+		if (clipper_ns() - t0 > 50000000ull)
+			return false;
+	return true;
+}
+
+u32 clipper_vi_fit(u32 mode, bool frame, u32* nl, bool* dbl)
+{
+	*dbl = !frame && *nl <= (mode != CLIPPER_1080P ? CLIPPER_VI_DOUBLE_27 : CLIPPER_VI_DOUBLE_MAX);
+	u32 max = *dbl ? 240 : 480;
+	if (mode != CLIPPER_480P || *nl <= max)
+		return 0;
+	u32 sk = (*nl - max) / 2;
+	*nl = max;
+	return sk;
+}

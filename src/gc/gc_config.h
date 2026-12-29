@@ -3,6 +3,12 @@
 
 //run configuration , filled from the command line (nullGC.cpp) before gc_init , read only after
 //the blocks read what they need in their _init/_reset
+//gc_config's hdmi_mode : the first three as the driver's CLIPPER_1080P .. ; HDMI_GUEST : 480p or 576p as the game's vi runs
+#define HDMI_1080P 0
+#define HDMI_480P 1
+#define HDMI_576P 2
+#define HDMI_GUEST 3
+
 struct gc_config
 {
 	//video (host/video_out)
@@ -47,6 +53,7 @@ struct gc_config
 	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts , the stats) , 0 : CLK_KHZ's , else 75
 	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko) , else mirror
 	u32 clipper_clock;//--clipper-clock base|oc : the core clock the board runs (0 base , 1 the overclock)
+	u32 hdmi_mode;//--hdmi-mode 1080p|480p|576p|guest : the board's HDMI out (HDMI_* , clipper's HDMI_MODE , docs/fpga/BOARD.md 9.9)
 	bool fpga_irq;//--fpga-irq async / sync : gx and dsp completion by the fpga's interrupts (host/fpga_irq.h) , off : waited for and polled . on by default on the board (threaded , relaxed ; not w/ --test , the lockstep or --frame-crc)
 	bool scan_fields;//--scanlines off|fields : the clipper VI shows each field's lines on their own places , black between them (interlaced modes)
 	bool no_weave;//--deinterlace auto|off : off : the clipper VI shows the fields one by one , never the frame both are in (vo_scan_out)

@@ -311,11 +311,11 @@ the r3 test builds: games play at 100 MHz, w/ sound from the audio DSP.
 | `fpga/rtl/board/crl_de10.sv` | the top: pins, HPS atoms, PLLs (`altera_pll`, parameters after polly2's `plls/`), resets, crl_board |
 | `fpga/rtl/board/crl_de10_term.sv` | between crl_board's F2SDRAM master and the port: a reset never cuts a burst (written for this board: it replaces polly2's use of a third-party terminator, which nullGC does not carry) |
 | `fpga/rtl/board/crl_de10_dsp.sv` | the audio DSP (DSP.md) and its terminator, on `clk_dsp` |
-| `fpga/rtl/board/crl_de10_adv.sv` | the ADV7513's setup over I2C, by the FPGA (9.6) |
-| `fpga/rtl/board/crl_de10_csw.sv` | the core clock's switch sequencer on the 50 MHz clock (9.4) |
+| `fpga/rtl/board/crl_de10_adv.sv` | the ADV7513's setup over I2C, by the FPGA (9.6), for every output mode (9.9) |
+| `fpga/rtl/board/crl_de10_csw.sv` | a clock switch's sequencer on a 50 MHz clock: the core clock's (9.4) and, a second one, `clk_hdmi`'s (9.9) |
 | `fpga/rtl/board/stub/crl_de10_stub.sv` | the atoms and `altera_pll` as ports only: `de10_lint` (Verilator), never Quartus |
-| `fpga/sim/board/csw_tb.cpp` | ctests `de10_csw`, `de10_csw_s2`: the sequencer against a model of the clock control block (clkselect + clkena) and the terminator's quiet bit (9.4) |
-| `fpga/sim/board/term_tb.cpp`, `adv_tb.cpp` | ctests `de10_term`, `de10_term_nostall` (random resets mid wait / mid burst against a port model that checks the protocol; four planted bugs each fail it), `de10_adv` (the I2C decoded: the table, the bus timing, a pass every 2^26 clocks) |
+| `fpga/sim/board/csw_tb.cpp` | ctests `de10_csw`, `de10_csw_s2`: the sequencer against a model of the clock control block (clkselect + clkena) and the terminator's quiet bit (9.4); `de10_vcsw`, `de10_vcsw_s2`: the same with `clk_hdmi`'s two clocks and waits (9.9) |
+| `fpga/sim/board/term_tb.cpp`, `adv_tb.cpp` | ctests `de10_term`, `de10_term_nostall` (random resets mid wait / mid burst against a port model that checks the protocol; four planted bugs each fail it), `de10_adv` (the I2C decoded: the table, the bus timing, a pass every 2^26 clocks, 60 switches between the three modes at random places) |
 
 ### 9.2 Build
 
@@ -367,10 +367,10 @@ menu core (u-boot then also applies the FPGA-to-SDRAM port configuration, 9.6).
 | Clock | Source | Frequency | Domain |
 |---|---|---|---|
 | `clk` | `u_pll` off FPGA_CLK2_50 | **100 MHz** (`CLK_FREQ`), 140 MHz the overclock (9.4) | crl_core, crl_board's logic, the LW bridge atom, the F2SDRAM port |
-| `clk_hdmi` | `u_pll_hdmi` off FPGA_CLK1_50 (fractional) | 148.5 MHz | the VI raster (1080p60), the HDMI pins |
-| `clk_aud` | `u_pll_aud` off FPGA_CLK3_50 (fractional) | 24.576 MHz | I2S, the ADV7513's MCLK |
+| `clk_hdmi` | `u_pll_hdmi` off FPGA_CLK1_50 (fractional), two outputs through a clock control block (9.9) | 148.5 MHz, 27 MHz in 480p and 576p | the VI raster (1080p60, 480p59.94, 576p50), the HDMI pins |
+| `clk_aud` | `u_pll_aud` off FPGA_CLK1_50, as `u_pll_hdmi` (fractional; 9.9) | 24.576 MHz | I2S, the ADV7513's MCLK |
 | `clk_dsp` | `u_pll_dsp` off FPGA_CLK3_50 (360 MHz / 4, `DSP_KHZ` 90000) | 90 MHz, the overclock doesn't change it | the audio DSP, F2SDRAM port 1 |
-| FPGA_CLK1_50 | the pin | 50 MHz | the ADV7513's I2C (`crl_de10_adv`) |
+| FPGA_CLK1_50 | the pin | 50 MHz | the ADV7513's I2C (`crl_de10_adv`), `clk_hdmi`'s switch |
 | FPGA_CLK2_50 | the pin | 50 MHz | the loader's reset handshake (gp 31:30) |
 
 The core clock is the highest round PLL frequency that closed with positive setup and hold slack on all four
@@ -483,7 +483,7 @@ Whether the silicon runs it is for the board test.
 
 - **Registers:** the lightweight HPS-to-FPGA bridge at **0xFF200000**: offsets 0x000-0x0FC crl_core's registers
   (COMMANDS.md 2), 0x100-0x1FC the board's (VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, AUDIO_DATA, VI_STATUS, CLK,
-  BOARD_REV = 3, CLK_KHZ0, CLK_KHZ1, VI_BAND, CAPS: RTL.md 6.14, COMMANDS.md 2; the audio DSP's: DSP.md 9); the rest of the bridge's 2 MB reads 0 and ignores writes. 32-bit accesses (bursts are taken: RTL.md
+  BOARD_REV = 3, CLK_KHZ0, CLK_KHZ1, VI_BAND, CAPS, HDMI_MODE, AUD_CNT, AUD_VS: RTL.md 6.14, COMMANDS.md 2; the audio DSP's: DSP.md 9); the rest of the bridge's 2 MB reads 0 and ignores writes. 32-bit accesses (bursts are taken: RTL.md
   6.14). Map it with `/dev/mem`, `O_SYNC` (uncached).
 - **Memory:** crl_core masters the FPGA-to-SDRAM port 0 (128 bits, 16-byte word address: all of the HPS DDR3 is
   reachable) and addresses DDR3 physically, only through pointers the ARM gave it (COMMANDS.md 3). The layout
@@ -500,13 +500,13 @@ Whether the silicon runs it is for the board test.
   whole register is harmless (no reset while 31:30 stay 00).
 - **LEDs** (LED[7:0]): 0 a heartbeat on `clk` (a 0.67 s period at 100 MHz: the core clock runs), 1 PLLs not locked, 2 reset,
   3 the ADV7513 setup writing, 4 crl_core's irq, 5 the overclock running,
-  6 the audio DSP running.
+  6 the audio DSP running, 7 the HDMI out in 480p or 576p.
 - **Alternating fields:** VI_XFB bits 0-1 (CAPS bit 1): a field's lines on their own places of the frame, black between
   them; the bits go with the address, so the lit lines are always those of the field shown. nullGC's `--scanlines fields`.
 - **Stats band:** VI_BAND (phys, 32-byte aligned) and VI_CTRL bit 2: a 640 x 30 YUYV image shown over the output's
   top 60 lines, 2x each way (x 320-1599), above a 480-line picture (which starts at line 60) and over a taller one;
   fetched like the XFB's lines, through the same line buffers (polly2's FB_TOP band; the band's buffers flipped so its
-  last line never shares one w/ the first XFB line under it, whatever the picture's height). nullGC's `--stats-band` draws
+  last line never shares one w/ the first XFB line under it, whatever the picture's height). In 480p and 576p the top 30 lines, 1:1 (9.9). nullGC's `--stats-band` draws
   it at 0x30080000 (`cb_stats.cpp`, its own 5x7 font) once a second: speed, VI fields / s, copies / s, core busy,
   the ARM's longest wait, the most core busy time in a field, the clock, the cpu core.
 
@@ -523,7 +523,7 @@ Whether the silicon runs it is for the board test.
   Linux. Because the configuration is the same, the port works without it. **Do not change the atom's `cfg_*`
   values** without a boot-time apply (u-boot loading this rbf instead of the menu core).
 - **The ADV7513:** set up by the FPGA (`crl_de10_adv`): power up, its fixed registers, HPD forced high, 24-bit RGB
-  4:4:4 in with separate syncs, RGB out, HDMI mode, 16:9, I2S 16-bit 48 kHz (N 6144), written after reset and again
+  4:4:4 in with separate syncs, RGB out, HDMI mode, 16:9 (4:3 in 480p and 576p, 9.9), I2S 16-bit 48 kHz (N 6144), written after reset and again
   every 1.3 s (a monitor plugged in later is set up within that). polly2 did this from the ARM over the HPS I2C
   (minicast); the FPGA owning the bus needs no Linux side tool. The values are from the ADV7513 programming guide,
   not yet checked on the board [U].
@@ -579,6 +579,115 @@ registers on the DSP's side (`crl_dsp_cdc`: `ar`, `dr`; DSP.md 9): a new one has
 **What to read back**: the average and largest latency and the histogram, with a still picture and with a heavy scene; the
 commands' waits; the stretches past the deadline, which are what one would hear. Then the same with `--clipper-clock oc`, which
 changes the load on the memory but not the DSP's clock. An average above 100 clocks (1.1 us) is trouble for Burnout 2.
+
+### 9.9 The HDMI mode: 1080p, 480p or 576p (HDMI_MODE)
+
+**Status:** simulated, and synthesized by Quartus; no fit yet, not on a board yet.
+
+HDMI_MODE (0x134, there when CAPS bits 2 and 3 are set) picks what goes out over HDMI: bits 0 and 2 asked (0 1080p, 1 480p, 5 576p; bit 2 alone
+is 1080p), reads bit 1 switching, bits 4 and 6 the one running, bits 8-10 and 12-14 the totals (below). 1080p after every board reset. nullGC's
+`--hdmi-mode 1080p|480p|576p|guest`, `clipper-dumpload`'s first three. A bitstream with one of the two CAPS bits only is treated as 1080p only.
+
+| | 1080p (default) | 480p | 576p |
+|---|---|---|---|
+| `clk_hdmi` | 148.5 MHz (`u_pll_hdmi` output 0) | 27.0 MHz (output 1) | the same 27.0 MHz |
+| active / front porch / sync / back porch, across | 1920 / 88 / 44 / 148 (2200) | 720 / 16 / 62 / 60 (858) | 720 / 12 / 64 / 68 (864) |
+| the same, down | 1080 / 4 / 5 / 36 (1125) | 480 / 9 / 6 / 30 (525) | 576 / 5 / 5 / 39 (625) |
+| syncs | positive | negative | negative |
+| field rate | 60 Hz | 59.94 Hz (31.469 kHz lines) | 50 Hz (31.25 kHz lines) |
+| CEA-861 | VIC 16, 16:9 | VIC 2, 4:3 | VIC 17, 4:3 |
+| a source pixel / line | 2 pixels / 2 lines, 4 with line double | 1 pixel / 1 line, 2 with line double | as 480p |
+| lines of a picture shown | 540, 270 with line double | 480, 240 with line double | 576, 288 with line double |
+| VI_STATUS's line | 0-1124 | 0-524, and the totals' difference | 0-624, as well |
+
+**The picture in 480p and 576p** is 640 pixels wide in the middle of the 720 (x 40-679) and centred down. 480p: 480 lines fill it, 448 leave
+16 black at the top and at the bottom, a 240 line field is doubled. The raster shows the first 480 lines of a taller XFB; the
+software moves VI_XFB so that they are the **middle** ones: of PAL's 576 the top and the bottom 48 are lost (574: 47), of a 288 line
+field 24 and 24. 576p: 576 lines, or a 288 line field doubled, fill it; 574 leave 1 and 1 black, 480 leave 48 and 48, as a doubled 240 does.
+The TV is told 4:3 and does the scaling; whether it stretches that to 16:9 is its own setting. A TV shows the
+640 pixels as 640 / 720 of a 4:3 picture's width, as the console's own output does.
+
+**Alternating fields** in both: with line double one line lit and one black (the upper field on the even ones), 240p as scanlines at the wire's
+own resolution. Without line double there's no other line to blank, so the bits do nothing and the picture is whole. **The stats band** is
+640 x 30 at x 40-679, lines 0-29, 1:1. Over 480 lines in 480p (576 in 576p) it hides the first 30 lines of the picture; 480 lines in 576p start below it.
+
+**The totals.** HDMI_MODE's bits 8-10 are the pixels a line and bits 12-14 the lines a frame more than the standard's, two's complement,
+-4 .. 3 each; one write carries them and the mode, 1080p ignores them. They are for the rate of the game's own video:
+
+| the game's VI | half lines a field, samples a half line | pixels x lines at 27 MHz | rate |
+|---|---|---|---|
+| 480i | 525, 429 | 858 x 525 | 59.940 Hz |
+| 480p (VI_CLK bit 0) | 1050, 429 at twice the rate | 858 x 525 | 59.940 Hz |
+| 240p | 526, 429 | 858 x 526 | 59.826 Hz |
+| 576i | 625, 432 | 864 x 625 | 50 Hz |
+| 288p | 624, 432 | 864 x 624 | 50.080 Hz |
+
+`vi_raster` (`gc/vi/vi.cpp`) works them out from the emulated registers; the test `vi` checks each against the field's length in CPU cycles, to the
+cycle. The raster takes new totals at the first blank line, with the other settings, and runs with them from the next line 0 on, so a
+frame has one pair from its first line to its last. Their bits may be seen a clock apart: a stability filter takes no mix of the old and the new
+(`board_vi_skew` moves each bit by itself around the latch). The active size, the sync widths and the front porches stay; the back porches take the
+difference. A change of the totals alone switches nothing: no reset, no black, the ADV7513 not written. The driver takes 480p 856-860 x 524-528 and 576p
+862-866 x 623-627 (`clipper_hdmi_total`), all else is the standard's. Whether a given TV holds its picture over a change of a line or two is the TV's
+matter [U]: the mode the infoframe names stays.
+
+**nullGC's guest mode** (`cb_hdmi.cpp`) starts in 480p and looks at the timing of every field of the game's VI. A timing is taken when **8 fields in a row**
+have had it (0.13 to 0.16 s): the SDK writes the VI's registers one by one over a retrace, and a glitch must not black a TV for seconds. The fields
+of a VI that is off neither count nor start the count again. Near 480p's totals it is 480p with them, near 576p's 576p with them; anything else is
+the standard mode nearest in rate (below 55 Hz 576p) with its own totals, and one line in the log.
+
+**The clock.** Both outputs of `u_pll_hdmi` (one VCO, no PLL more) go into a second clock control block, `cyclonev_clkselect` (inclk 2 / 3)
+then `cyclonev_clkena` on the falling edge, as the core clock's (9.4), with a second `crl_de10_csw` on FPGA_CLK1_50:
+
+1. HDMI_MODE's mode differs from the one running: the raster's reset asked, held 32 clocks of 50 MHz (it needs `clk_hdmi` running);
+2. `crl_de10_adv` ends the I2C write it is in, writes 0x41 = 0x50 (the ADV7513 powered down: no picture on the wire
+   rather than a torn one) and says so: the sequencer's quiet bit;
+3. the gate off, 16 clocks (27 MHz's low half is 18.5 ns); the select flipped, 16 clocks; the gate on, 40 clocks with the reset held;
+4. the reset released (`crl_board_rsync`: 16 more of `clk_hdmi`); the raster starts at the top of a frame, whose first picture
+   is black; the ADV7513 gets its whole table at once, for the new mode, power up first (about 7 ms), and again every 1.3 s
+   from there.
+
+Between 480p and 576p it is the same sequence; the select is 2 bits, and the clock control block's input (bit 0) doesn't move.
+
+At most two I2C writes and 104 clocks, about 0.6 ms, whether or not the ADV7513 answers (its ACK isn't looked at). The TV then takes its
+own time to lock. The mode the raster uses is the select itself, so it moves only while the raster is in reset and its clock is
+gated. A mode changed again in the middle of a switch is taken up after it. The core, the VI's registers, the fetch and the audio
+go on: the vsync interrupt misses the time of the switch. nullGC's guest time doesn't come from it.
+
+**The raster** (`crl_board_vi`) counts half lines in 480p and 576p, two a line, so everything between the counters and the line buffers
+is in the units it had: a source line is asked for one output line ahead, 31.8 us (32 in 576p; 1080p: two lines, 29.6 us). VI_STATUS's line is the output's own.
+The mode's numbers are registers that stand still while it runs, and a line's and a frame's end are found a clock ahead, so the third set of constants isn't in the
+counters' paths.
+
+**The ADV7513.** Its table has four entries that depend on the mode: 0x17 bit 1 (the input's aspect, 16:9 or 4:3), 0x56 (the AVI InfoFrame's aspect: 4:3
+in 480p and 576p; its reset value in 1080p), 0x3B and 0x3C (the VIC: found by the part itself in 1080p; given, 2 and 17, in the other two, because its
+detection is for the standard's totals and the InfoFrame mustn't change with the game's). The syncs' polarity
+goes through as it comes in. The periodic pass writes the mode's.
+
+**The sound's clock.** AUD_CNT (0x138, CAPS bit 4) counts the 48 kHz frames sent out (`clk_aud`'s lrclk), 32 bits, wrapping after 24.9 hours, from the board's reset on. It
+goes on when AUDIO_DATA's queue is empty and over switches of the output's mode and of the core clock. AUD_VS (0x13C) is AUD_CNT at the last vertical sync's start, the event of
+`f2h_irq[0]`. In a switch of the output's mode no vsync comes and AUD_VS keeps its value. A core clock switch stops the registers' clock for
+0.5 us; a frame's edge there is counted when it runs again, so none is lost, but an AUD_VS taken right there can be one off.
+From one vsync to the next, standard totals and the game's (pixels x lines x 48000 / `clk_hdmi`): 800 frames in 1080p, 800.8 in 480p (4004 in 5 pictures), 802.32 at 858 x 526,
+960 in 576p, 958.464 at 864 x 624. nullGC does not use them yet.
+
+**Picture and sound from one clock.** The DE10-Nano has one CDCE937 clock generator with one 25 MHz input for all three 50 MHz pins (reference 2, "Clock Circuitry",
+Figure 3-15 and Table 3-5), so FPGA_CLK1_50 and FPGA_CLK3_50 never drift apart. Still, `u_pll_aud` is off FPGA_CLK1_50 now, `u_pll_hdmi`'s own pin (it was FPGA_CLK3_50). A fit of the
+PLLs alone (not of this chip) put all four on dedicated pins this way too.
+What is left is the rounding of the two fractional dividers. As fitted there: HDMI M = 11 + 3779571135 / 2^32, C = 4 (148.5 MHz) and 22 (27 MHz); sound M = 8 + 1528321163 / 2^32,
+C = 17; N = 1 in both. So 148.5 and 27 MHz are 1.675 ppb low, 24.576 MHz 0.011 ppb high, and the ratio (27 : 24.576 = 1125 : 1024) is off by **-1.686 ppb**, the same for both video clocks.
+The sound gets one 48 kHz frame ahead of the picture in 12,355 s, 3.4 hours (740,576 pictures of 480p, 617,764 of 576p). Software can take that out with the totals: one picture with one
+pixel a line less is 0.93 of a sound frame shorter in 480p (1.11 in 576p). A full fit may choose other dividers: its `fit.rpt` ("PLL Usage Summary") has them.
+
+**Timing.** `clipper.sdc` has both clocks on `clk_hdmi`'s registers, logically exclusive; the crossings' bounds (9.4) are for both. The
+raster has to close at 148.5 MHz only. Quartus' synthesis (25.1, no fit) of the whole chip, before the modes / with 480p / with 576p, the totals and
+the sound's counters: 37,694 / 37,842 / 37,828 ALMs (its estimate), 45,721 / 45,758 / 45,905 registers, the same memory bits, DSP blocks and 4 PLLs. The raster's worst
+148.5 MHz path before placement is the same one in all three (the displayed buffer into a request's registers), -2.197 / -2.088 / -2.280 ns: nothing new is on it, the
+differences are how its functions were packed. With that comparison (`cf`) in a register of its own, settled for the clock it is used at, the worst one is -0.072 ns, and 1080p's
+pins are the same clock for clock. build.sh writes `paths_to_hdmi_480.txt` (27 MHz) next to `paths_to_hdmi.txt`.
+
+**On the board, to check:** a TV and a monitor show all three modes and say 720 x 480 at 59.94 Hz and 720 x 576 at 50 Hz, 4:3; every way while a picture is on; the picture held over
+a change of the totals (a 240p game in guest mode); the sound after a switch
+(N 6144 with the CTS the ADV7513 measures by itself); AUD_VS's steps against the numbers above; LED 7.
 
 ## References
 

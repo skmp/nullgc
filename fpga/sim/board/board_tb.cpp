@@ -1,6 +1,6 @@
 //board_sim [--lw] [--vi w:h:fwd:dbl[:stride]] [--aud n] [--irq] [--seed s] [--iters n] [--stall p] [--lat a:b]
 //          [--wait p] [--frames n] [--dump f.ppm] [--urun] [--hole at:n] [--wchg] [--restart]
-//          [--band] [--scan 1|3] [--fields] [-v] [+verilator+...] :
+//          [--band] [--scan 1|3] [--fields] [--480p | --576p] [--trim h:v] [--switch n] [--totals n] [--lock n] [-v] [+verilator+...] :
 //the board (fpga/rtl/board , docs/fpga/RTL.md
 //6.14) , crl_board w/ CORE_STUB (crl_board_cstub) and its three clocks (100 , 148.5 , 24.576 MHz) , the ddr3 model
 //(tb_ddr3.h) on the f2sdram port . w/o a test flag every test runs :
@@ -28,8 +28,27 @@
 //  --irq  IRQ_EN / IRQ_MASK / IRQ_STATUS through the stub -> f2h_irq[1] ; f2h_irq[0] is the raster's vsync
 //  --band w/ --vi : the stats band on too (VI_BAND , VI_CTRL bit 2) : a random 640 x 30 yuyv band at 0x30080000 , the
 //         output's lines 0-59 its lines 2x each way at x 320-1599 , black around it , over the xfb where they meet
+//  --480p  the vi tests w/ the output in 480p (HDMI_MODE 1 , asked before the vi is set up) : clk_hdmi 27 MHz , 858 x 525 ,
+//         the syncs negative ; the xfb 1:1 , the band 640 x 30 at x 40-679
+//  --576p  as --480p w/ 864 x 625 (HDMI_MODE 5) . --trim h:v  the totals h pixels and v lines off the standard's
+//  --totals n  480p and 576p , the totals changed n times each while a picture is shown : anywhere in the frame , around the
+//         raster's latch , a few times in one frame : each frame has one pair of totals from its line 0 to its last , the one
+//         asked at the latch , nothing else moves , every pixel right , no underrun , no line or vsync missing
+//  --lock n  AUD_CNT and AUD_VS against lrclk's falling edges on the pins , over n random mode switches , changes of the
+//         totals and core clock switches (its reset , clk stopped 0.5 us , 100 / 140 MHz) , the sound's queue full or dry ;
+//         then whole frames of each mode in samples (BOARD_DSP : the counter set near its end first)
+//  --switch n  the mode changed n times at random places of the frame , some again in the middle of a switch , through
+//         crl_de10_csw and crl_de10_adv as crl_de10 has them (a model of the clock control block , both pll outputs at
+//         random phases) : no clock or reset edge that shouldn't be , the registers go on , and what comes after a switch is a
+//         whole frame of that mode w/ every pixel right and no underrun
+//clk_hdmi is always behind that switch here , whatever the test
 //the summary line : board_sim: <tests> : n failures
 #include "Vcrl_board.h"
+#ifdef BOARD_DSP
+#include "Vcrl_board___024root.h"
+#endif
+#include "Vcrl_de10_adv.h"
+#include "Vcrl_de10_csw.h"
 #include "board_vi.h"
 #include "gold_read.h"
 #include "tb.h"
@@ -57,7 +76,7 @@ static u32 fails;
 //the c model of the register window (crl_board_lw , crl_board_cstub)
 struct regs
 {
-	u32 ctrl = 0, xfb = 0, size = 0, stride = 0, clk = 0, band = 0;
+	u32 ctrl = 0, xfb = 0, size = 0, stride = 0, clk = 0, band = 0, hdmi = 0;
 	u32 e = 0, ist = 0, imk = 0, gtop = 0;
 	bool ien = false, fwd = false;
 	bool irq() const
@@ -88,6 +107,8 @@ struct regs
 			clk = d & 1;
 		else if (a == 0x128)
 			band = d & ~31u;
+		else if (a == 0x134)
+			hdmi = (d & 0x7701) | ((d & 5) == 5 ? 4 : 0);
 		else if (a == 0x104)
 			xfb = d & ~0x1Cu;
 		else if (a == 0x108)
@@ -127,9 +148,13 @@ struct regs
 		else if (a == 0x128)
 			*v = band;
 		else if (a == 0x12C)
-			*v = DSP_ON | 2;
+			*v = DSP_ON | 0x1E;
 		else if (a == 0x130)
 			*v = DSP_ON ? 90000 : 0;
+		else if (a == 0x134)//switching , the mode running : --switch
+			*v = hdmi, *m = ~0x52u;
+		else if (a == 0x138 || a == 0x13C)//the sound's frames : --lock
+			*v = 0, *m = 0;
 		else if (DSP_ON && a == 0x150)
 			*v = 0xA5;
 		else
@@ -154,6 +179,37 @@ struct op
 	bool irq;//the model's irq after it
 };
 
+//the output's modes (CEA-861 : 1080p60 vic 16 , 480p59.94 vic 2 / 3 , 576p50 vic 17 / 18) : active , front porch , sync , back porch ; the
+//syncs' polarity ; clk_hdmi's period in ps
+struct vmode
+{
+	u32 ha, hfp, hsy, hbp, va, vfp, vsy, vbp, neg;
+	u64 ps;
+	u32 ht() const
+	{
+		return ha + hfp + hsy + hbp;
+	}
+	u32 vt() const
+	{
+		return va + vfp + vsy + vbp;
+	}
+	u64 frame() const
+	{
+		return (u64)ht() * vt();
+	}
+	u64 px() const
+	{
+		return (u64)ha * va;
+	}
+};
+static const vmode VM[3] = { { 1920, 88, 44, 148, 1080, 4, 5, 36, 0, 6734 }, { 720, 16, 62, 60, 480, 9, 6, 30, 1, 37037 }, { 720, 12, 64, 68, 576, 5, 5, 39, 1, 37037 } };
+//as HDMI_MODE has them , as crl_de10_csw's select (its bits 4 and 6) does
+static const u32 VM_REG[3] = { 0, 1, 5 };
+static u32 vm_of(u32 sel)
+{
+	return sel == 3 ? 2 : sel & 1;
+}
+
 struct bench
 {
 	VerilatedContext* ctx;
@@ -163,8 +219,19 @@ struct bench
 	u32 stall;
 	bool verbose;
 	//ps , the next rising edge of each clock
-	static const u64 PC = 10000, PH = 6734, PA = 40690;
+	static const u64 PA = 40690, PV = 20000;
+	u64 PC = 10000;
+	//clk's switch (--lock) : stopped till tc , the core's reset for a while after it
+	u32 rcore = 0;
 	u64 tc = 0, th = 0, ta = 0, nclk = 0, nh = 0, na = 0;
+	//clk_hdmi's switch as crl_de10 has it : its sequencer and the ADV7513's setup on FPGA_CLK1_50 (tv) ; the clock control
+	//block : the pll output selected (its next rising edge th , falling tf) , the clkena's register (gen , on the falling
+	//edge) ; crl_board_rsync (rs , rn , rr)
+	Vcrl_de10_csw* cs;
+	Vcrl_de10_adv* ad;
+	u64 tv = 0, tf = ~0ull;
+	bool gen = true;
+	u32 rs = 0, rn = 0, rr = 0, nsw = 0;
 	regs m;
 	//the axi master : ops not yet offered , the one offered (req) , the one waiting for its response (rsp) , done
 	std::deque<op> q;
@@ -183,7 +250,7 @@ struct bench
 	u32 d_dly = 0;
 	bool d_on = false;
 	u64 hole0 = 0, hole1 = 0;//clocks [hole0 , hole1) : waitrequest high
-	u32 wait0 = 0;
+	u32 wait0 = 0, nvs = 0;
 
 	bench(const tb_ddr3::cfg& c, u64 seed, u32 st, bool vb) : ddr(c), r(seed), stall(st), verbose(vb), wait0(c.wait_pct)
 	{
@@ -191,6 +258,16 @@ struct bench
 		if (tb_argc)
 			ctx->commandArgs(tb_argc, tb_argv);
 		v = new Vcrl_board(ctx);
+		cs = new Vcrl_de10_csw(ctx);
+		ad = new Vcrl_de10_adv(ctx);
+		cs->clk = ad->clk = 0;
+		cs->sel_a = cs->quiet_a = 0;
+		ad->rst = 1;
+		ad->mode = ad->sw = 0;
+		cs->eval();
+		ad->eval();
+		tv = 1 + seed * 7919 % PV;
+		v->vid_busy = v->vid_cur = 0;
 		//inputs at rest before the reset
 		v->awvalid = v->wvalid = v->arvalid = v->bready = v->rready = 0;
 		v->av_wait = 0;
@@ -206,6 +283,7 @@ struct bench
 		while (na < 6 || nclk < 40)
 			step();
 		v->rst = v->rst_core = v->rst_hdmi = v->rst_aud = 0;
+		ad->rst = 0;
 		in_rst = false;
 	}
 	virtual ~bench()
@@ -213,8 +291,87 @@ struct bench
 		if (ddr.errs)
 			FAIL("%llu ddr3 protocol errors\n", (unsigned long long)ddr.errs);
 		v->final();
+		cs->final();
+		ad->final();
 		delete v;
+		delete cs;
+		delete ad;
 		delete ctx;
+	}
+
+	//CLK's select : the clock asked runs at once
+	virtual void on_clk()
+	{
+		v->clk_cur = v->clk_sel;
+	}
+	//the raster starts over in the mode that runs now
+	virtual void on_mode()
+	{
+	}
+	//FPGA_CLK1_50's edge
+	void vsw_edge()
+	{
+		u32 sel = cs->sel;
+		cs->sel_a = v->vid_sel;
+		cs->quiet_a = ad->off;
+		ad->sw = cs->rq;
+		ad->mode = cs->sel;
+		cs->clk = ad->clk = 0;
+		cs->eval();
+		ad->eval();
+		cs->clk = ad->clk = 1;
+		cs->eval();
+		ad->eval();
+		if (cs->sel != sel)
+		{
+			if (gen)
+				FAIL("switch : the clock selected moved w/ the gate open\n");
+			if (!v->rst_hdmi)
+				FAIL("switch : the clock selected moved w/ the raster running\n");
+			if (!ad->off)
+				FAIL("switch : the clock selected moved w/ the ADV7513 up\n");
+			nsw++;
+			//the other output , at any phase (480p <-> 576p : the same one)
+			if ((cs->sel ^ sel) & 1)
+			{
+				th = tv + 1 + r.u32n((u32)vm().ps);
+				tf = ~0ull;
+			}
+		}
+		v->vid_busy = cs->busy;
+		v->vid_cur = cs->sel;
+		tv += PV;
+	}
+	const vmode& vm() const
+	{
+		return VM[vm_of(cs->sel)];
+	}
+	//no switch asked , none running , the raster out of its reset
+	bool settled() const
+	{
+		return !cs->busy && cs->sel == v->vid_sel && !v->rst_hdmi && !cs->rq;
+	}
+	void mode(u32 mi, bool wait = true)
+	{
+		const u32 m = VM_REG[mi];
+		const bool sw = settled() && vm_of(cs->sel) != mi;
+		wr(0x134, m | (this->m.hdmi & 0x7700));
+		drain();
+		//(switching from the first read on , before the sequencer says so)
+		if (sw && !(rd_now(0x134) & 2))
+			FAIL("switch : HDMI_MODE 0x%X right after the write\n", done.back().got);
+		//the sequencer sees it
+		for (u32 k = 0; k < 40; k++)
+			step();
+		//a write lands , then : 2 I2C writes at most (0.6 ms) , the sequencer
+		u64 t = nclk + 100000;
+		while (wait && !settled() && nclk < t)
+			step();
+		if (wait && (!settled() || vm_of(cs->sel) != mi))
+			FAIL("switch : mode %u not running after 1 ms\n", mi);
+		//(HDMI_MODE says so : bit 1 off , bits 4 and 6)
+		if (wait && (rd_now(0x134) & 0xFF) != (m | m << 4))
+			FAIL("switch : HDMI_MODE 0x%X , expected 0x%X\n", done.back().got, m | m << 4);
 	}
 
 	//video and audio samplers , set by the tests
@@ -325,7 +482,24 @@ struct bench
 	{
 		u64 t = tc < th ? tc : th;
 		t = t < ta ? t : ta;
-		bool c = tc == t, h = th == t, a = ta == t;
+		if (tv <= t || tf <= t)
+		{
+			//between the others' edges : the clkena's register , the 50 MHz clock
+			if (tf <= tv)
+			{
+				gen = cs->ena;
+				tf = ~0ull;
+			}
+			else
+				vsw_edge();
+			return;
+		}
+		bool c = tc == t, h = th == t, a = ta == t, hs = h;
+		if (h)
+		{
+			tf = th + vm().ps / 2;
+			h = gen;
+		}
 		tb_ddr3::out o;
 		if (c && in_rst)
 		{
@@ -344,7 +518,7 @@ struct bench
 			v->eval();
 			dsp_side();
 		}
-		v->clk_cur = v->clk_sel;
+		on_clk();
 		v->clk = v->clk_hdmi = v->clk_aud = 0;
 		v->eval();
 		bool haw = 0, hw = 0, har = 0, hb = 0, hr = 0;
@@ -371,6 +545,8 @@ struct bench
 			rdata = v->rdata;
 			rlast = v->rlast;
 		}
+		if (h && !in_rst)
+			v->rst_hdmi = rr;
 		v->clk = c;
 		v->clk_hdmi = h;
 		v->clk_aud = a;
@@ -381,11 +557,29 @@ struct bench
 			nclk++;
 			axi_post(haw, hw, har, hb, hr, bid, rid, rdata, rlast);
 		}
+		if (hs)
+			th += vm().ps;
 		if (h)
 		{
-			th += PH;
 			nh++;
-			on_hdmi();
+			if (!v->rst_hdmi)
+				on_hdmi();
+			else if (!in_rst)
+			{
+				if (v->f2h_irq & 1)
+					nvs++;
+				else
+					nvs = 0;
+				if (nvs > 2)
+					FAIL("switch : the vsync interrupt up in the raster's reset\n");
+				on_mode();
+			}
+			//crl_board_rsync
+			u32 s1 = rs >> 1 & 1;
+			rr = s1 || rn;
+			rn = s1 ? 15 : rn ? rn - 1
+			                  : 0;
+			rs = rs << 1 | cs->rq;
 		}
 		if (a)
 		{
@@ -598,7 +792,7 @@ struct vi_bench : bench
 {
 	u32 w = 0, h = 0, stride = 0, xfb = 0, gtop = 0, frames = 0;
 	bool fwd = false, dbl = false;//vi_setup's tests leave them (GUEST_FWD 0 , no line double)
-	std::vector<u8> exp, exp2, out;//1920 x 1080 rgb : expected (exp2 : from frame 2 , if set) , the first checked frame
+	std::vector<u8> exp, exp2, out;//the mode's screen , rgb : expected (exp2 : from frame 2 , if set) , the first checked frame
 	u32 f0 = 1, sk0 = 0, sk1 = 0;//the first frame checked ; rows [sk0 , sk1) not checked
 	//the raster as it comes out ; clocks since the last de fall , hs fall , vs rise , vs fall (cdf , chf , cvr , cvf)
 	u32 hs_p = 0, vs_p = 0, de_p = 0, hrun = 0, hper = 0, x = 0, y = 0, run = 0, frame = 0, hsn = 0;
@@ -610,13 +804,56 @@ struct vi_bench : bench
 	const std::vector<u8>* alt[2] = {};
 	u64 ab[2] = {};
 	std::vector<std::array<u64, 2>> res;
+	//the totals : the running line's , what the next frame may have (one , two when HDMI_MODE is written as the raster takes
+	//it) , asked before / now (amb : on its way till nh amb_to) ; when the raster takes them ; the frame's line 0 to come ,
+	//seen , its period known w/ the next hs
+	u32 ht = 0, vt = 0, ntot = 0;
+	std::vector<std::pair<u32, u32>> tc_n, tc_v;
+	u32 tr0 = 0, tr1 = 0;
+	bool amb = false, first = true;
+	u64 amb_to = 0, lat_at = ~0ull;
+	u32 l0 = 0;
 
 	vi_bench(const tb_ddr3::cfg& c, u64 seed, u32 st, bool vb) : bench(c, seed, st, vb)
 	{
+		on_mode();
 	}
 	u64 phys(u32 g) const
 	{
 		return fwd ? (u64)gtop + g : (u64)gtop - 1 - g;
+	}
+	void on_mode() override
+	{
+		hs_p = vs_p = de_p = hrun = hper = x = y = run = frame = hsn = 0;
+		hs_seen = df_seen = hf_seen = vf_seen = deline = false;
+		first = true;
+		l0 = 0;
+		lat_at = ~0ull;
+		tot_cands();
+	}
+	std::pair<u32, u32> tot(u32 reg) const
+	{
+		const vmode& T = vm();
+		if (!T.neg)
+			return { T.ht(), T.vt() };
+		return { T.ht() + ((s32)(reg << 21) >> 29), T.vt() + ((s32)(reg << 17) >> 29) };
+	}
+	void tot_cands()
+	{
+		tc_n.assign(1, tot(tr1));
+		if (amb)
+			tc_n.push_back(tot(tr0));
+	}
+	//HDMI_MODE's totals , the mode as it is
+	void totals(s32 h, s32 l)
+	{
+		tr0 = tr1;
+		tr1 = (u32)(h & 7) << 8 | (u32)(l & 7) << 12;
+		amb = true;
+		amb_to = ~0ull;
+		wr(0x134, (m.hdmi & 5) | tr1);
+		drain();
+		amb_to = nh + 8;
 	}
 	void tfail(const char* what, u32 n)
 	{
@@ -626,14 +863,21 @@ struct vi_bench : bench
 	}
 	void on_hdmi() override
 	{
-		u32 hs = v->hdmi_hs, vs = v->hdmi_vs, de = v->hdmi_de;
-		//where the syncs sit (CEA-861 1080p : h 1920 / 88 / 44 / 148 , v 1080 / 4 / 5 / 36) : hs rises 88 after a
+		const vmode& T = vm();
+		if (amb && nh > amb_to)
+			amb = false;
+		if (nh == lat_at)
+			tot_cands();
+		u32 hs = v->hdmi_hs ^ T.neg, vs = v->hdmi_vs ^ T.neg, de = v->hdmi_de;
+		if ((v->f2h_irq & 1) != vs)
+			tfail("the vsync interrupt", vs);
+		//where the syncs sit (CEA-861 , VM ; 1080p's numbers) : hs rises 88 after a
 		//line's de , de rises 148 after hs falls ; vs rises 5 lines + 88 after the last de (4 blank lines) , is 5
 		//lines , de rises 36 lines - 2008 after it falls
 		cdf++, chf++, cvr++, cvf++;
 		if (hs && !hs_p)
 		{
-			if (deline && cdf != 88)
+			if (deline && cdf != T.hfp)
 				tfail("hs front porch", cdf);
 			deline = false;
 			hsn++;
@@ -642,49 +886,75 @@ struct vi_bench : bench
 			chf = 0, hf_seen = true;
 		if (de && !de_p)
 		{
-			if (hf_seen && chf != 148)
+			//(line 1's : the new frame's period , not measured yet)
+			bool ok = false;
+			for (const auto& c : tc_v)
+				ok |= chf + T.ha + T.hfp + T.hsy == (l0 == 2 ? c.first : ht);
+			if (hf_seen && !ok)
 				tfail("hs back porch", chf);
-			if (vf_seen && cvf != 36 * 2200 - 2008)
-				tfail("vs back porch", cvf);
+			if (first)
+			{
+				ok = !vf_seen;
+				for (const auto& c : tc_v)
+					if (c.first == ht && cvf == (c.second - T.va - T.vfp - T.vsy) * ht - T.ha - T.hfp)
+						ok = true, vt = c.second;
+				if (!ok)
+					tfail("vs back porch", cvf);
+				ntot++;
+				first = false;
+				tc_v = tc_n;
+				l0 = 1;
+			}
 			vf_seen = false;
 		}
 		if (!de && de_p)
 			cdf = 0, df_seen = deline = true;
 		if (vs && !vs_p)
 		{
-			if (df_seen && cdf != 5 * 2200 + 88)
+			if (df_seen && cdf != (T.vfp + 1) * ht + T.hfp)
 				tfail("vs front porch", cdf);
 			cvr = 0;
 			hsn = 0;
+			first = true;
 		}
 		if (!vs && vs_p)
 		{
-			if (cvr != 5 * 2200)
+			if (cvr != T.vsy * ht)
 				tfail("vs width", cvr);
 			cvf = 0;
 			vf_seen = true;
 		}
-		//hs : period 2200 , width 44
+		//hs : its period , its width
 		hper++;
 		if (hs)
 			hrun++;
 		if (hs && !hs_p)
 		{
-			if (hs_seen && hper != 2200)
+			if (l0 == 2)
+			{
+				bool ok = false;
+				for (const auto& c : tc_v)
+					ok |= c.first == hper;
+				if (!ok)
+					tfail("the new frame's hs period", hper);
+				ht = hper;
+			}
+			else if (hs_seen && hper != ht)
 				tfail("hs period", hper);
+			l0 = l0 == 1 ? 2 : 0;
 			hs_seen = true;
 			hper = 0;
 		}
-		if (!hs && hs_p && hrun != 44)
+		if (!hs && hs_p && hrun != T.hsy)
 			tfail("hs width", hrun);
 		if (!hs)
 			hrun = 0;
-		//vs rises w/ hs ; a frame is 1080 de lines
+		//vs rises w/ hs ; a frame is va de lines
 		if (vs && !vs_p)
 		{
 			if (!(hs && !hs_p))
 				tfail("vs not w/ hs", 0);
-			if (frame && y != 1080)
+			if (frame && y != T.va)
 				tfail("de lines", y);
 			frame++;
 			y = 0;
@@ -695,12 +965,12 @@ struct vi_bench : bench
 		{
 			if (frame >= f0 && frame <= frames && !(y >= sk0 && y < sk1))
 			{
-				const u8* e = &(frame >= 2 && !exp2.empty() ? exp2 : exp)[(y * 1920 + x) * 3];
+				const u8* e = &(frame >= 2 && !exp2.empty() ? exp2 : exp)[(y * T.ha + x) * 3];
 				u32 d = v->hdmi_d, er = e[0], eg = e[1], eb = e[2];
 				u32 ev = er << 16 | eg << 8 | eb;
 				if (frame == f0)
 				{
-					u8* o = &out[(y * 1920 + x) * 3];
+					u8* o = &out[(y * T.ha + x) * 3];
 					o[0] = (u8)(d >> 16);
 					o[1] = (u8)(d >> 8);
 					o[2] = (u8)d;
@@ -712,17 +982,20 @@ struct vi_bench : bench
 			}
 			for (u32 k = 0; alt[0] && k < 2; k++)
 			{
-				const u8* e = &(*alt[k])[(y * 1920 + x) * 3];
+				const u8* e = &(*alt[k])[(y * T.ha + x) * 3];
 				ab[k] += v->hdmi_d != (u32)(e[0] << 16 | e[1] << 8 | e[2]);
 			}
 			x++;
 		}
 		if (!de && de_p)
 		{
-			if (x != 1920)
+			if (x != T.ha)
 				tfail("de run", x);
 			x = 0;
 			y++;
+			//the first blank line's first clock (the pins are 9 clocks behind the counters)
+			if (y == T.va)
+				lat_at = nh + (l0 ? vm().ht() : ht) - T.ha - 9;
 		}
 		hs_p = hs;
 		vs_p = vs;
@@ -731,6 +1004,8 @@ struct vi_bench : bench
 };
 
 static bool g_band;
+static u32 g_m;//--480p 1 , --576p 2
+static s32 g_th, g_tv;//--trim
 static u32 g_scan;//VI_XFB bits 0-1
 static const u32 BAND_PA = 0x30080000;
 
@@ -738,34 +1013,40 @@ static const u32 BAND_PA = 0x30080000;
 static u32 vi_exp(const std::vector<u8>& g, u32 w, u32 h, u32 stride, bool dbl, std::vector<u8>* e,
                   const std::vector<u8>* bd = 0, u32 sc = 0)
 {
-	u32 wc = w > 640 ? 640 : w & ~1u, oh = dbl ? 4 * h : 2 * h;
-	if (oh > 1080)
-		oh = 1080;
-	u32 x0 = 960 - wc, y0 = (1080 - oh) / 2;
-	e->assign(1920 * 1080 * 3, 0);
+	const vmode& T = VM[g_m];
+	//output pixels a source pixel , output lines a source line
+	const u32 sx = g_m ? 1 : 2, sy = sx * (dbl ? 2 : 1);
+	u32 wc = w > 640 ? 640 : w & ~1u, oh = sy * h;
+	if (oh > T.va)
+		oh = T.va;
+	u32 x0 = (T.ha - sx * wc) / 2, y0 = (T.va - oh) / 2;
+	e->assign(T.px() * 3, 0);
 	for (u32 yy = y0; yy < y0 + oh; yy++)
 	{
-		//a frame line is 2 output lines (4x) or 1 (2x) , every second one the other field's
-		if ((sc & 1) && ((yy - y0) >> (dbl ? 1 : 0) & 1) != sc >> 1)
+		//the first half of a source line's output lines is the upper field's , the second the lower one's (one line : both)
+		if ((sc & 1) && sy > 1 && (yy - y0) / (sy / 2) % 2 != sc >> 1)
 			continue;
-		for (u32 xx = x0; xx < x0 + 2 * wc; xx++)
+		for (u32 xx = x0; xx < x0 + sx * wc; xx++)
 		{
-			u32 sx = (xx - x0) >> 1, sy = (yy - y0) >> (dbl ? 2 : 1);
-			const u8* p = &g[sy * stride + (sx & ~1u) * 2];
-			board_yuv_rgb(sx & 1 ? p[2] : p[0], p[1], p[3], &(*e)[(yy * 1920 + xx) * 3]);
+			u32 px = (xx - x0) / sx;
+			const u8* p = &g[(yy - y0) / sy * stride + (px & ~1u) * 2];
+			board_yuv_rgb(px & 1 ? p[2] : p[0], p[1], p[3], &(*e)[(yy * T.ha + xx) * 3]);
 		}
 	}
+	u32 b0 = (T.ha - sx * 640) / 2;
 	if (bd)
-		for (u32 yy = 0; yy < 60; yy++)
-			for (u32 xx = 0; xx < 1920; xx++)
+		for (u32 yy = 0; yy < 30 * sx; yy++)
+			for (u32 xx = 0; xx < T.ha; xx++)
 			{
-				u8* o = &(*e)[(yy * 1920 + xx) * 3];
-				o[0] = o[1] = o[2] = 0;
-				if (xx < 320 || xx >= 1600)
+				u8* o = &(*e)[(yy * T.ha + xx) * 3];
+				if (xx < b0 || xx >= b0 + sx * 640)
+				{
+					o[0] = o[1] = o[2] = 0;
 					continue;
-				u32 sx = (xx - 320) >> 1, sy = yy >> 1;
-				const u8* p = &(*bd)[sy * 1280 + (sx & ~1u) * 2];
-				board_yuv_rgb(sx & 1 ? p[2] : p[0], p[1], p[3], o);
+				}
+				u32 px = (xx - b0) / sx;
+				const u8* p = &(*bd)[yy / sx * 1280 + (px & ~1u) * 2];
+				board_yuv_rgb(px & 1 ? p[2] : p[0], p[1], p[3], o);
 			}
 	return y0;
 }
@@ -804,7 +1085,11 @@ static void test_vi(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 w, 
 		b.ddr.wr(BAND_PA, bd.data(), (u32)bd.size());
 	//the expected screen
 	vi_exp(g, w, h, stride, dbl, &b.exp, g_band ? &bd : 0, g_scan);
-	b.out.assign(1920 * 1080 * 3, 0);
+	b.out.assign(VM[g_m].px() * 3, 0);
+	if (g_m)
+		b.mode(g_m);
+	if (g_th || g_tv)
+		b.totals(g_th, g_tv);
 	//as the arm : the core's guest translation , then the vi
 	b.wr(0x030, b.gtop);
 	b.wr(0x008, fwd ? 4 : 0);
@@ -814,7 +1099,7 @@ static void test_vi(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 w, 
 	b.wr(0x128, BAND_PA);
 	b.wr(0x100, 1 | (dbl ? 2 : 0) | (g_band ? 4 : 0));
 	b.drain();
-	u64 lim = (u64)(frames + 2) * 2475000 + 100000;
+	u64 lim = b.nh + (u64)(frames + 2) * VM[g_m].frame() + 100000;
 	while (b.frame <= frames && b.nh < lim)
 		b.step();
 	if (b.frame <= frames)
@@ -825,7 +1110,7 @@ static void test_vi(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 w, 
 	if (urun && !b.bad)
 		FAIL("vi : no wrong pixel w/ the slow port\n");
 	//a hole : the lines after it are right again (a lost request steps the offset over its line)
-	if (hole_n && b.bad > (u64)frames * 1920 * 1080 / 20)
+	if (hole_n && b.bad > (u64)frames * VM[g_m].px() / 20)
 		FAIL("vi : %llu wrong pixels : no recovery after the hole\n", (unsigned long long)b.bad);
 	if ((st >> 16 & 1) != urun)
 		FAIL("vi : underrun %u , expected %u (VI_STATUS 0x%08X)\n", st >> 16 & 1, urun, st);
@@ -844,18 +1129,18 @@ static void test_vi(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 w, 
 	{
 		b.wr(0x100, 0);
 		b.drain();
-		u64 t = b.nh + 2475000 + 300000;
+		u64 t = b.nh + VM[g_m].frame() + 300000;
 		while (b.nh < t)
 			b.step();
 		b.rd_now(0x114);
 		if (b.rd_now(0x114) >> 16 & 1)
 			FAIL("vi : underrun not cleared by the read\n");
 	}
-	if ((st & 0x7FF) >= 1125)
+	if ((st & 0x7FF) >= VM[g_m].vt() + g_tv)
 		FAIL("vi : VI_STATUS line %u\n", st & 0x7FF);
-	if (b.px != (u64)frames * 1920 * 1080)
+	if (b.px != (u64)frames * VM[g_m].px())
 		FAIL("vi : %llu pixels checked , expected %llu\n", (unsigned long long)b.px,
-		     (unsigned long long)frames * 1920 * 1080);
+		     (unsigned long long)(frames * VM[g_m].px()));
 	if (!urun)
 		fails += (u32)b.bad;
 	if (dump)
@@ -863,7 +1148,7 @@ static void test_vi(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 w, 
 		FILE* f = fopen(dump, "wb");
 		if (f)
 		{
-			fprintf(f, "P6\n1920 1080\n255\n");
+			fprintf(f, "P6\n%u %u\n255\n", VM[g_m].ha, VM[g_m].va);
 			fwrite(b.out.data(), 1, b.out.size(), f);
 			fclose(f);
 		}
@@ -890,7 +1175,9 @@ static void vi_setup(vi_bench& b, u32 xfb, std::vector<u8>* g)
 }
 static void vi_start(vi_bench& b)
 {
-	b.out.assign(1920 * 1080 * 3, 0);
+	b.out.assign(VM[g_m].px() * 3, 0);
+	if (g_m)
+		b.mode(g_m);
 	b.wr(0x030, b.gtop);
 	b.wr(0x008, 0);
 	b.wr(0x104, b.xfb);
@@ -901,7 +1188,7 @@ static void vi_start(vi_bench& b)
 }
 static void vi_run(vi_bench& b, u32 f)
 {
-	u64 lim = b.nh + (u64)(f - b.frame + 1) * 2475000 + 100000;
+	u64 lim = b.nh + (u64)(f - b.frame + 1) * b.vm().frame() + 100000;
 	while (b.frame < f && b.nh < lim)
 		b.step();
 	if (b.frame < f)
@@ -926,7 +1213,7 @@ static void test_wchg(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb)
 	u32 st = b.rd_now(0x114);
 	if (st >> 16 & 1)
 		FAIL("wchg : underrun (VI_STATUS 0x%08X)\n", st);
-	if (b.px != 2ull * 1920 * 1080)
+	if (b.px != 2 * VM[g_m].px())
 		FAIL("wchg : %llu pixels checked\n", (unsigned long long)b.px);
 	fails += (u32)b.bad;
 	printf("board_sim wchg: %llu pixels , %llu mismatches\n", (unsigned long long)b.px, (unsigned long long)b.bad);
@@ -952,20 +1239,22 @@ static void test_restart(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb)
 	b.frames = 2;
 	b.f0 = 2;
 	b.sk0 = y0;
-	b.sk1 = y0 + 4;
+	//(line 0 and the first of line 1's , w/ the port just back)
+	b.sk1 = y0 + (g_m ? 2 : 4);
 	b.quiet = true;
 	vi_start(b);
 	vi_run(b, 1);
-	while (b.y < 900)
+	static const u32 at[3][3] = { { 900, 950, 101 }, { 400, 425, 36 }, { 440, 470, 92 } };
+	while (b.y < at[g_m][0])
 		b.step();
 	b.wr(0x104, xfb2);
 	b.drain();
-	while (b.y < 950)
+	while (b.y < at[g_m][1])
 		b.step();
 	b.hole0 = b.nclk;
 	b.hole1 = ~0ull;
 	vi_run(b, 2);
-	while (b.hsn < 101)
+	while (b.hsn < at[g_m][2])
 		b.step();
 	b.hole1 = b.nclk;
 	vi_run(b, 3);
@@ -976,7 +1265,7 @@ static void test_restart(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb)
 	u32 st2 = b.rd_now(0x114);
 	if (st2 >> 16 & 1)
 		FAIL("restart : underrun flagged in clean frames (VI_STATUS 0x%08X)\n", st2);
-	if (b.px != 1920ull * (1080 - 4))
+	if (b.px != VM[g_m].px() - VM[g_m].ha * (g_m ? 2 : 4))
 		FAIL("restart : %llu pixels checked\n", (unsigned long long)b.px);
 	if (b.bad)
 		FAIL("restart : %llu mismatches in frame 2 past its line 1\n", (unsigned long long)b.bad);
@@ -997,6 +1286,8 @@ static void test_fields(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb)
 		b.alt[k] = &e[k];
 	}
 	b.f0 = ~0u;
+	if (g_m)
+		b.mode(g_m);
 	b.wr(0x030, b.gtop);
 	b.wr(0x008, 0);
 	b.wr(0x104, pa[0]);
@@ -1006,9 +1297,12 @@ static void test_fields(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb)
 	b.drain();
 	vi_run(b, 1);
 	//a write a frame : after hsn lines from vsync's (1084 ; 41 : line 0) . the first request is line 58's , hsn 99
-	static const u32 at[] = { 0, 20, 60, 97, 98, 101, 102, 600 };
+	//480p : from 489 , 35 : line 524 ; line 0's request is on line 524 , hsn 35 . 576p : from 581 , line 48's on line 47 , 91
+	static const u32 ats[3][8] = { { 0, 20, 60, 97, 98, 101, 102, 600 }, { 0, 10, 20, 33, 34, 36, 37, 300 }, { 0, 10, 60, 89, 90, 92, 93, 300 } };
+	static const u32 first[3] = { 99, 35, 91 };
+	const u32* at = ats[g_m];
 	u32 cur = 0, early = 0, late = 0;
-	const u32 n = sizeof(at) / sizeof(at[0]);
+	const u32 n = 8;
 	for (u32 i = 0; i < n; i++)
 	{
 		u32 f = b.frame;
@@ -1018,7 +1312,7 @@ static void test_fields(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb)
 		b.drain();
 		vi_run(b, f + 1);
 		//this frame : the new field when written before the request , else the old one to its end
-		bool nw = at[i] < 99;
+		bool nw = at[i] < first[g_m];
 		(nw ? early : late)++;
 		const std::array<u64, 2>& r = b.res.back();
 		u32 w = nw ? cur ^ 1 : cur;
@@ -1032,6 +1326,343 @@ static void test_fields(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb)
 	if (st >> 16 & 1)
 		FAIL("fields : underrun (VI_STATUS 0x%08X)\n", st);
 	printf("board_sim fields: %u frames , %u written before the first request , %u after\n", n, early, late);
+}
+
+//--switch n
+static void test_switch(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
+{
+	vi_bench b(c, seed, stall, vb);
+	tb_rng& r = b.r;
+	std::vector<u8> g, e[3], bd(1280 * 30);
+	vi_setup(b, 0x123400, &g);
+	for (u8& x : bd)
+		x = (u8)r.next();
+	b.ddr.wr(BAND_PA, bd.data(), (u32)bd.size());
+	for (g_m = 0; g_m < 3; g_m++)
+		vi_exp(g, 640, 480, 1280, false, &e[g_m], &bd);
+	g_m = 0;
+	b.out.assign(VM[0].px() * 3, 0);
+	b.frames = 0;
+	b.wr(0x128, BAND_PA);
+	vi_start(b);
+	b.wr(0x100, 5);
+	b.drain();
+	vi_run(b, 1);
+	u32 m = 0, mid = 0, full = 0;
+	for (u32 i = 0; i < n; i++)
+	{
+		//somewhere in the frame , or right after the last switch
+		u64 t = b.nclk + (r.pct(70) ? r.u32n(1700000) : r.u32n(3000));
+		while (b.nclk < t)
+			b.step();
+		m = (m + 1 + r.u32n(2)) % 3;
+		if (r.pct(30))
+		{
+			//changed again before it's over
+			for (u32 k = 1 + r.u32n(3); k; k--)
+			{
+				b.mode(m, false);
+				u64 u = b.nclk + (r.pct(50) ? r.u32n(65000) : r.u32n(200));
+				while (b.nclk < u)
+					b.step();
+				m = (m + 1 + r.u32n(2)) % 3;
+				mid++;
+			}
+		}
+		b.mode(m);
+		//the core's window and the board's registers : answered all along (rd_now's drain)
+		b.rd(0x40);
+		b.rd(0x108);
+		b.drain();
+		if (i % 4 && i + 1 < n)
+			continue;
+		full++;
+		b.rd_now(0x114);
+		b.exp = e[m];
+		b.out.assign(VM[m].px() * 3, 0);
+		u64 p0 = b.px;
+		//the next whole one (asked back to the mode that ran : the raster may not have started over)
+		b.f0 = b.frames = b.frame + 1;
+		vi_run(b, b.f0 + 1);
+		b.frames = 0;
+		if (b.px - p0 != VM[m].px())
+			FAIL("switch : %llu pixels checked in mode %u\n", (unsigned long long)(b.px - p0), m);
+		u32 st = b.rd_now(0x114);
+		if (st >> 16 & 1)
+			FAIL("switch : an underrun in mode %u (VI_STATUS 0x%08X)\n", m, st);
+		if ((st & 0x7FF) >= VM[m].vt())
+			FAIL("switch : VI_STATUS line %u in mode %u\n", st & 0x7FF, m);
+	}
+	fails += (u32)b.bad;
+	if (b.nsw < n / 2)
+		FAIL("switch : %u switches\n", b.nsw);
+	printf("board_sim switch: %u asked (%u more in the middle of one) , %u made , %u whole frames , %llu mismatches\n", n, mid,
+	       b.nsw, full, (unsigned long long)b.bad);
+}
+
+//--totals n
+static void test_totals(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
+{
+	vi_bench b(c, seed, stall, vb);
+	tb_rng& r = b.r;
+	std::vector<u8> g, bd(1280 * 30);
+	vi_setup(b, 0x123400, &g);
+	for (u8& x : bd)
+		x = (u8)r.next();
+	b.ddr.wr(BAND_PA, bd.data(), (u32)bd.size());
+	b.frames = 0;
+	b.wr(0x128, BAND_PA);
+	u32 nw = 0, near = 0, nv = 0;
+	for (g_m = 1; g_m < 3; g_m++)
+	{
+		vi_exp(g, 640, 480, 1280, false, &b.exp, &bd);
+		vi_start(b);
+		b.wr(0x100, 5);
+		b.drain();
+		vi_run(b, 2);
+		b.rd_now(0x114);
+		//every frame from the next one on
+		b.f0 = b.frame + 1;
+		b.frames = ~0u;
+		u32 nsw = b.nsw, f0 = b.frame, k0 = b.ntot;
+		u64 t0 = b.nh;
+		for (u32 i = 0; i < n; i++)
+		{
+			u32 k = r.u32n(4);
+			u64 t = b.nh + (k == 0 ? r.u32n(3000) : r.u32n(500000));
+			if (k == 1)
+			{
+				//around the latch : the last line shown , then up to it
+				while (!(b.y == b.vm().va - 1 && b.de_p))
+					b.step();
+				while (b.y == b.vm().va - 1)
+					b.step();
+				t = b.lat_at - 40 + r.u32n(50);
+				near++;
+			}
+			while (b.nh < t)
+				b.step();
+			//(one on its way at a time)
+			while (b.amb)
+				b.step();
+			b.totals((s32)r.u32n(8) - 4, (s32)r.u32n(8) - 4);
+			nw++;
+		}
+		vi_run(b, b.frame + 2);
+		//the frame on its way ends
+		b.frames = b.frame;
+		vi_run(b, b.frame + 1);
+		if (b.nsw != nsw)
+			FAIL("totals : the raster was started over\n");
+		nv += b.frame - f0;
+		//as many frames as the clocks say , at the shortest and the longest
+		u64 lo = (b.nh - t0) / ((u64)(b.vm().ht() + 3) * (b.vm().vt() + 3)), hi = (b.nh - t0) / ((u64)(b.vm().ht() - 4) * (b.vm().vt() - 4)) + 1;
+		if (b.frame - f0 < lo || b.frame - f0 > hi || b.ntot - k0 != b.frame - f0)
+			FAIL("totals : %u frames , %u line 0s\n", b.frame - f0, b.ntot - k0);
+		u32 st = b.rd_now(0x114);
+		if (st >> 16 & 1)
+			FAIL("totals : an underrun (VI_STATUS 0x%08X)\n", st);
+		b.frames = 0;
+		b.totals(0, 0);
+		b.wr(0x100, 0);
+		b.drain();
+		b.mode(0);
+	}
+	g_m = 0;
+	fails += (u32)b.bad;
+	printf("board_sim totals: %u written (%u around the latch) , %u frames , %llu pixels , %llu mismatches\n", nw, near, nv,
+	       (unsigned long long)b.px, (unsigned long long)b.bad);
+}
+
+//--lock n
+struct lock_bench : vi_bench
+{
+	u32 lr_p = 0, n = 0, vs_p = 0, sel_p = 0, ncsw = 0;
+	std::deque<std::pair<u64, u32>> e;//lrclk's last falling edges , the count from each on
+	u64 vs_t = 0, gap = 0;//the last vsync , the end of clk's last stop
+	u64 rc_n = 0;
+	lock_bench(const tb_ddr3::cfg& c, u64 seed, u32 st, bool vb) : vi_bench(c, seed, st, vb)
+	{
+		e.push_back({ 0, n });
+		lr_p = v->i2s_lrclk;
+	}
+	void on_aud() override
+	{
+		if (lr_p && !v->i2s_lrclk)
+		{
+			e.push_back({ ta - PA, ++n });
+			if (e.size() > 8000)
+				e.pop_front();
+		}
+		lr_p = v->i2s_lrclk;
+	}
+	void on_hdmi() override
+	{
+		vi_bench::on_hdmi();
+		u32 vs = v->f2h_irq & 1;
+		if (vs && !vs_p)
+			vs_t = th - vm().ps;
+		vs_p = vs;
+	}
+	void on_mode() override
+	{
+		vi_bench::on_mode();
+		vs_p = 0;
+	}
+	//a clock switch (crl_de10_csw's : the core's reset , clk stopped 24 clocks of 50 MHz , the other clock , the reset off)
+	void on_clk() override
+	{
+		if (v->clk_sel != sel_p)
+		{
+			sel_p = v->clk_sel;
+			v->rst_core = 1;
+			v->clk_busy = 1;
+			rcore = 40;
+			tc += 24 * PV;
+			gap = tc;
+			PC = sel_p ? 7143 : 10000;
+			v->clk_cur = sel_p;
+			ncsw++;
+		}
+		else if (rcore && nclk != rc_n)
+		{
+			//(clocks of clk : on_clk is called at every clock's edge)
+			rc_n = nclk;
+			if (!--rcore)
+			{
+				v->rst_core = 0;
+				v->clk_busy = 0;
+			}
+		}
+	}
+	//the count at time t
+	u32 at(u64 t) const
+	{
+		u32 k = e.front().second;
+		for (const auto& x : e)
+			if (x.first <= t)
+				k = x.second;
+		return k;
+	}
+	void cnt(const char* what)
+	{
+		//(the synchronizer's clocks ; clk stopped : what came meanwhile is counted once it runs)
+		u64 t0 = tc, w = tc < gap + 60000 ? 600000 : 60000;
+		u32 a = rd_now(0x138), lo = at(t0 - w), hi = at(tc);
+		if (a - lo > hi - lo)
+			FAIL("lock : AUD_CNT %08X %s , expected %08X .. %08X\n", a, what, lo, hi);
+		//(a sync just now : either)
+		if (tc - vs_t > 700000)
+		{
+			u64 s0 = vs_t;
+			w = vs_t < gap + 60000 && vs_t + 600000 > gap ? 600000 : 60000;
+			u32 g = rd_now(0x13C), l = at(vs_t - w), h = at(vs_t + w);
+			if (vs_t == s0 && g - l > h - l)
+				FAIL("lock : AUD_VS %08X %s , expected %08X .. %08X\n", g, what, l, h);
+		}
+	}
+};
+
+static void test_lock(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
+{
+	lock_bench b(c, seed, stall, vb);
+	tb_rng& r = b.r;
+	b.frames = 0;
+	b.f0 = ~0u;
+	auto run = [&](u64 k) {
+		u64 t = b.tc + k * 1000;
+		while (b.tc < t)
+			b.step();
+	};
+	//past a few lrclk periods
+	run(100000);
+	b.cnt("after the reset");
+#ifdef BOARD_DSP
+	//the counter's end , a few hundred frames on
+	{
+		const u32 o = 0xFFFFFF00u - b.n;
+		run(3000);
+		b.v->rootp->crl_board__DOT__u_lw__DOT__acnt = 0xFFFFFF00u;
+		b.n += o;
+		for (auto& x : b.e)
+			x.second += o;
+		//(AUD_VS from the next vsync on)
+		u32 f = b.frame;
+		while (b.frame < f + 1)
+			b.step();
+		run(100);
+		b.cnt("before the wrap");
+	}
+#endif
+	u32 m = 0, nm = 0, nt = 0, np = 0;
+	for (u32 i = 0; i < n; i++)
+	{
+		run(r.pct(30) ? r.u32n(3000) : r.u32n(6000000));
+		b.cnt("");
+		u32 k = r.u32n(4);
+		if (k == 0)
+		{
+			m = (m + 1 + r.u32n(2)) % 3;
+			b.mode(m, r.pct(50));
+			nm++;
+			b.cnt("in a mode switch");
+		}
+		else if (k == 1)
+		{
+			while (b.amb)
+				b.step();
+			b.totals((s32)r.u32n(8) - 4, (s32)r.u32n(8) - 4);
+			nt++;
+		}
+		else if (k == 2)
+		{
+			b.wr(0x118, b.m.clk ^ 1);
+			b.drain();
+			b.cnt("in a clock switch");
+		}
+		else
+		{
+			//sound : a few samples , dry again soon
+			for (u32 j = r.u32n(300); j; j--, np++)
+				b.wr(0x110, (u32)r.next());
+			b.drain();
+		}
+	}
+	while (!b.settled() || b.amb || b.rcore)
+		b.step();
+	//frames in samples , AUD_VS's own numbers : 480p and 240p's 526 lines 5 frames , 576p and 288p's 624 2 , 1080p 3
+	static const struct
+	{
+		u32 m;
+		s32 v;
+		u32 f, exp;
+	} t[] = { { 1, 0, 5, 4004 }, { 1, 1, 5, 4012 }, { 2, 0, 2, 1920 }, { 2, -1, 2, 1917 }, { 0, 0, 3, 2400 } };
+	u32 got[5], k = 0;
+	for (const auto& x : t)
+	{
+		b.mode(x.m);
+		b.totals(0, x.v);
+		u32 f = b.frame;
+		while (b.frame < f + 3)
+			b.step();
+		run(1000);
+		u32 a = b.rd_now(0x13C);
+		f = b.frame;
+		while (b.frame < f + x.f)
+			b.step();
+		run(1000);
+		got[k] = b.rd_now(0x13C) - a;
+		if (got[k] + 1 < x.exp || got[k] > x.exp + 1)
+			FAIL("lock : %u frames of mode %u (%d lines) are %u samples , expected %u\n", x.f, x.m, x.v, got[k], x.exp);
+		k++;
+		b.cnt("at the end");
+	}
+#ifdef BOARD_DSP
+	if (b.n > 0x80000000u)
+		FAIL("lock : the counter didn't wrap\n");
+#endif
+	printf("board_sim lock: %u mode switches , %u totals , %u clock switches , %u samples ; samples in frames %u %u %u %u %u\n", nm,
+	       nt, b.ncsw, np, got[0], got[1], got[2], got[3], got[4]);
 }
 
 //--aud
@@ -1168,6 +1799,7 @@ int main(int argc, char** argv)
 	u64 seed = 1;
 	u32 iters = 3000, stall = 25, frames = 1, aud_n = 0, lat0 = 40, lat1 = 80, wt = 0;
 	bool vb = false, lw = false, irq = false, any = false, urun = false, wchg = false, rst = false, flds = false;
+	u32 nswt = 0, ntot = 0, nlock = 0;
 	unsigned long long hole_at = 0, hole_n = 0;
 	const char* dump = 0;
 	const char* xfbf = 0;
@@ -1188,6 +1820,30 @@ int main(int argc, char** argv)
 			urun = true;
 		else if (!strcmp(argv[i], "--band"))
 			g_band = true;
+		else if (!strcmp(argv[i], "--480p"))
+			g_m = 1;
+		else if (!strcmp(argv[i], "--576p"))
+			g_m = 2;
+		else if (i + 1 < argc && !strcmp(argv[i], "--trim"))
+		{
+			if (sscanf(argv[++i], "%d:%d", &g_th, &g_tv) != 2)
+				return fprintf(stderr, "--trim h:v\n"), 2;
+		}
+		else if (i + 1 < argc && !strcmp(argv[i], "--totals"))
+		{
+			ntot = (u32)strtoul(argv[++i], 0, 0);
+			any = true;
+		}
+		else if (i + 1 < argc && !strcmp(argv[i], "--lock"))
+		{
+			nlock = (u32)strtoul(argv[++i], 0, 0);
+			any = true;
+		}
+		else if (i + 1 < argc && !strcmp(argv[i], "--switch"))
+		{
+			nswt = (u32)strtoul(argv[++i], 0, 0);
+			any = true;
+		}
 		else if (!strcmp(argv[i], "--wchg"))
 			wchg = any = true;
 		else if (!strcmp(argv[i], "--restart"))
@@ -1285,6 +1941,21 @@ int main(int argc, char** argv)
 	{
 		test_fields(c, seed, stall, vb);
 		what += " fields";
+	}
+	if (nswt)
+	{
+		test_switch(c, seed, stall, vb, nswt);
+		what += " switch";
+	}
+	if (ntot)
+	{
+		test_totals(c, seed, stall, vb, ntot);
+		what += " totals";
+	}
+	if (nlock)
+	{
+		test_lock(c, seed, stall, vb, nlock);
+		what += " lock";
 	}
 	if (xfbf)
 	{

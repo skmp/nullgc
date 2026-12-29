@@ -12,7 +12,14 @@
 // RW  bit 0 the core clock asked (0 base, 1 overclock); reads bit 1 switching (crl_de10's sequencer busy, the asked
 // and running clocks differ, or crl_core's reset held), bit 4 the clock running 0x11C BOARD_REV  RO  3 0x120 CLK_KHZ0
 // RO  the base clock in kHz (KHZ0) 0x124 CLK_KHZ1   RO  the overclock in kHz (KHZ1) 0x128 VI_BAND    RW  the stats
-// band's phys address (bits 5-31; 640 x 30 YUYV, 1280 bytes a line) 0x12C CAPS RO  bit 0 the audio DSP is there, bit 1 VI_XFB's bits 0-1 (0 up to BOARD_REV 2) 0x130 DSP_KHZ RO  its clock. 0x140-0x1FF
+// band's phys address (bits 5-31; 640 x 30 YUYV, 1280 bytes a line) 0x12C CAPS RO  bit 0 the audio DSP is there, bit 1 VI_XFB's bits 0-1, bit 2 HDMI_MODE, bit 3 its 576p and
+// totals, bit 4 AUD_CNT and AUD_VS (0 up to BOARD_REV 2) 0x130 DSP_KHZ RO  its clock. 0x134 HDMI_MODE RW bits 0 and 2 the output asked (0 1080p, 1 480p, 5 576p; bit 2
+// alone is 1080p); reads bit 1 switching (crl_de10's sequencer busy, or the asked and running ones differ), bits 4 and 6 the one
+// running; bits 8-10 the pixels a line and 12-14 the lines a frame more than the standard's (-4 .. 3, two's complement;
+// 480p and 576p, from the next frame on: crl_board_vi) 0x138 AUD_CNT RO  the 48 kHz frames sent since rst (32 bits, wraps):
+// clk_aud's lrclk through a 2-flop synchronizer, its falling edges counted here: whatever AUDIO_DATA's queue has, the output's mode or
+// the core clock does (a switch stops clk for 0.5 us, a frame's half is 10) 0x13C AUD_VS RO  AUD_CNT at the last vertical
+// sync's start (none comes while the output's mode switches). 0x140-0x1FF
 // the audio DSP's (docs/fpga/DSP.md 9; DSP_KHZ 0: nothing there, as outside): dsp_* goes to crl_dsp_top's h_* and an access waits
 // for its answer, but 0x150 DSP_STAT (RO), its levels, answered here. 0x140 + 4 k its register k, 0x180 + 4 k its counter k. The board's registers live on clk but are reset
 // by rst only (not by a clock switch's crl_core reset). clk_busy / clk_cur come from crl_de10's 50 MHz sequencer
@@ -65,6 +72,14 @@ module crl_board_lw #(
   input  logic        clk_busy,
   input  logic        clk_cur,
   input  logic        rst_core,
+  // the HDMI output's mode (its own sequencer: vid_busy, vid_cur asynchronous)
+  output logic [1:0]  vid_sel,
+  input  logic        vid_busy,
+  input  logic [1:0]  vid_cur,
+  output logic [5:0]  vid_trim,
+  // the sound's frames (clk_aud's lrclk) and the raster's vsync (clk_hdmi), both asynchronous
+  input  logic        aud_lr,
+  input  logic        vsync,
   output logic [31:0] vi_xfb,
   output logic [9:0]  vi_w,
   output logic [9:0]  vi_h,
@@ -92,10 +107,21 @@ module crl_board_lw #(
   logic        f, core, brd, us, wgo, dsp, dst;
   logic [3:0]  bn;
   logic [31:0] br;
-  logic [1:0]  cb, cc;
+  logic [1:0]  cb, cc, mb, mc, mc1;
+  logic [2:0]  al, av;
+  logic [31:0] acnt, avs;
   always_ff @(posedge clk) begin
     cb <= {cb[0], clk_busy};
     cc <= {cc[0], clk_cur};
+    mb <= {mb[0], vid_busy};
+    mc1 <= vid_cur;
+    mc <= mc1;
+    al <= {al[1:0], aud_lr};
+    av <= {av[1:0], vsync};
+    if (rst) acnt <= '0;
+    else if (al[2:1] == 2'b10) acnt <= acnt + 1'b1;
+    if (rst) avs <= '0;
+    else if (av[2:1] == 2'b01) avs <= acnt;
   end
   assign rlast = bn == 4'd0;
   // a write beat issued (S_WISS)
@@ -128,9 +154,11 @@ module crl_board_lw #(
       4'd8: br = KHZ0;
       4'd9: br = KHZ1;
       4'd10: br = vi_band;
-      4'd11: br = {30'b0, 1'b1, DSP_KHZ != '0};
+      4'd11: br = {27'b0, 4'b1111, DSP_KHZ != '0};
       4'd12: br = DSP_KHZ;
-      default: br = '0;
+      4'd13: br = {17'b0, vid_trim[5:3], 1'b0, vid_trim[2:0], 1'b0, mc[1], 1'b0, mc[0], 1'b0, vid_sel[1], mb[1] || mc != vid_sel, vid_sel[0]};
+      4'd14: br = acnt;
+      default: br = avs;
     endcase
 
   always_ff @(posedge clk) begin
@@ -169,6 +197,10 @@ module crl_board_lw #(
             4'd4: aud_wd <= d;
             4'd6: clk_sel <= d[0];
             4'd10: vi_band <= {d[31:5], 5'b0};
+            4'd13: begin
+              vid_sel <= {d[2] && d[0], d[0]};
+              vid_trim <= {d[14:12], d[10:8]};
+            end
             default: ;
           endcase
         if (wgo && bn != 4'd0) begin
@@ -190,7 +222,7 @@ module crl_board_lw #(
     if (rst) begin
       st <= S_IDLE;
       {awready, wready, arready, bvalid, rvalid, rg_rd, rg_wr, aud_wr, us} <= '0;
-      {vi_ctrl, vi_xfb, vi_h, vi_w, vi_stride, vi_band, clk_sel} <= '0;
+      {vi_ctrl, vi_xfb, vi_h, vi_w, vi_stride, vi_band, clk_sel, vid_sel, vid_trim} <= '0;
     end else begin
       {awready, wready, arready, aud_wr} <= '0;
       if (vi_urun) us <= 1'b1;
