@@ -132,7 +132,7 @@ module crl_dsp_alu
   assign w = e.wac ? acp(e.sr, e.sr[0] ? ac[1] : ac[0], e_sxm) : rv;
 
   // E: the sum
-  logic [39:0] xv, yv, zv, sh, res;
+  logic [39:0] xv, yv, zv, sh, vn, res;
   logic [43:0] s;
   logic        yn, pp, zn, tie;
   logic [1:0]  cn;
@@ -159,7 +159,7 @@ module crl_dsp_alu
   // the low 2 bits carry cn into the sum
   assign s  = {2'b00, xv, {2{cn != 0}}} + {2'b00, yv ^ {40{yn}}, cn[1], cn != 0} + {2'b00, zv, cn[1], 1'b0};
   assign tie = s[17:2] == 16'h0;
-  crl_dsp_sh u_sh (.clk, .en(r_go), .n, .vs(r.x[0]), .v0(ac[0]), .v1(ac[1]), .ar(e.ar), .q(sh));
+  crl_dsp_sh u_sh (.clk, .n, .ar(r.ar), .vn, .q(sh));
   always_comb begin
     unique case (e.lg)
       L_AND: lg = xv[31:16] & (yv[31:16] ^ {16{yn}});
@@ -199,6 +199,27 @@ module crl_dsp_alu
     end
   end
   endgenerate
+
+  // what the shifter takes: the accumulator R asks for as E leaves it (g_ac's values). res is late: it comes in last
+  logic        vs, vlz, vh, vm, vl;
+  logic [39:0] vo;
+  assign vs  = r.x[0];
+  assign vlz = lm[vs] && e_sxm;
+  assign vh  = mw[vs] || lh[vs] || vlz;
+  assign vm  = mw[vs] || lm[vs];
+  assign vl  = mw[vs] || ll[vs] || vlz;
+  assign vo[39:32] = vh ? (lh[vs] ? w[7:0] : {8{w[15]}}) & {8{!mw[vs]}} : ac[vs][39:32];
+  assign vo[31:16] = vm ? w & {16{lm[vs]}} : ac[vs][31:16];
+  assign vo[15:0]  = vl ? w & {16{ll[vs] && !vlz}} : ac[vs][15:0];
+  assign vn = vo | (res & {{24{mw[vs]}}, {16{mw[vs] && !vlz}}});
+`ifndef SYNTHESIS
+  logic vq, up = 1'b0;   // up: there was a reset
+  always_ff @(posedge clk) begin
+    if (rst) up <= 1'b1;
+    vq <= r.x[0];
+    if (up && e_v && e.sh && u_sh.v != ac[vq]) $error("crl_dsp_alu: the shifter's operand isn't its accumulator");
+  end
+`endif
   generate
   for (gv_i = 0; gv_i < 4; gv_i++) begin : g_ax
     always_ff @(posedge clk) begin
