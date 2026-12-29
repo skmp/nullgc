@@ -2,6 +2,14 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-pre2
+
+The bitstream and the kernel module are r3's. Nothing new here has run on a board yet, and nobody has listened to it.
+
+- **Audio Stretch** (new option, On): a game that runs too slow has its sound slowed down with it at the same pitch, instead of
+  breaking up. Below a fifth of the speed there are still gaps, and at 20 to 50 % a drum hit can be heard several times. With
+  Speed Limit Off, a game that runs too fast has faster sound. It adds some delay. Off is as before.
+
 ## r4-pre1
 
 The first test build towards r4. The bitstream and the kernel module are r3's. Nothing new here has run on a board yet.
