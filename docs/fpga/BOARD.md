@@ -776,7 +776,8 @@ deterministic modes (`--test`, `--frame-crc`, lockstep, tapes, traces), all is a
 - The counter is read every 10 ms (`AVC_LOOK`), so about 100 bridge reads a second; the A9's global timer fills in between. What a read costs is not measured on the board yet (8.3). The lock adds one read a field (AUD_VS), three with an interlaced
   15 kHz raster (AUD_VS, VI_STATUS, AUD_VS again).
 - The A9's time is steered, never set: while it is inside the counter's 20.8 us step nothing is done, outside it runs a little faster or slower (0.2 % at most), and its rate is learned. It never jumps or goes back. Simulated with the A9 up to 200 ppm off
-  and a thread that is away for up to 2 ms in a read: off by 4.3 us at most without an error of its own, below 40 us in all cases.
+  and a thread that is away for up to 2 ms in a read: off by 4.3 us at most without an error of its own, below 40 us in all cases. A read that takes long (the bus held) steers
+  it too, as closely as the read was long.
 - The wrap (24.9 h) and mode and core clock switches need nothing: the counter goes on, the difference is taken in 32 bits.
 - Three looks in a row (30 ms) more than 2 ms and 1/64 away from what the A9 says: the counter stands still or jumped. One line in the log, then the A9 alone at the rate it had, and no lock.
 
@@ -794,7 +795,7 @@ All whole numbers, and 32 kHz becomes 48 kHz in exact thirds (`ai_stream.cpp`), 
 field rate in mHz and whole us: 20 ppm fast in 480i, one 48 kHz frame a second too many. It is still used where there is no counter.) The emulated machine's sample rate is exactly 48,000; whether a console's is, is not looked at here.
 
 **The lock** (`--av-lock on`, the default), where the game's field has the raster's nominal length: Match Guest, Match Guest (15 kHz), and the fixed modes when they agree (480p and 480i with 480i / 480p games, 576p and 576i with 576i games). Not 1080p: 60.000 Hz
-is no game's rate and it has no trims; there, and where the rates differ, fields are shown again or left out as before. It needs Prefer Audio or the 100 % limit.
+is no game's rate and it has no trims; there, and where the rates differ, fields are shown again or left out as before. It needs Prefer Audio or the 100 % limit. A game whose lines are a pixel or more off 858 / 864 isn't locked either: the driver's range has no room for two pixels both ways there.
 
 - **The phase**: a field is due (VI_XFB and the rest are written) **3 ms before the raster takes the registers**, at the first blank line. The vsync that shows it is 3.29 ms after the due time in 480p and 480i, 3.32 in 240p, 3.16 in 576p and 576i, 3.13 in 288p; its first line 1.14 ms later
   (576: 1.4), so 4.4 ms in all. Unlocked it is anything up to a field, 8 ms more or less. The 3 ms are for the host: a field may be that late and is still shown in its turn. It is a guess until it's measured on a board.
@@ -802,7 +803,7 @@ is no game's rate and it has no trims; there, and where the rates differ, fields
 - **To get there** (start, a new mode): two pixels a line more or less, 1.87 sound frames a picture, the shorter way: 3.6 s at most (576: 4.3; twice that where the fields count), after 0.8 s at full speed. Then single pictures of one pixel a line to within 1.5 sound frames.
 - **To stay there**: the mean of 16 fields (AUD_VS is in whole sound frames). Under 4 sound frames off (83 us) nothing is done; over, **one picture with one pixel a line** more or less (0.933 frames, 1.11 in 576). At -1.686 ppb that is a trim every 3.2 hours, the first after 9 to 19.
 - **A slow game**: time that can't be made up is given up by whole fields (two where the fields count), in Prefer Audio and in the limit, and the JIT's compiling is made up as other stalls are. So the phase is where it was when full speed returns: no search, locked again after 0.8 s. No trims meanwhile.
-- **The sound** is never changed for the picture. With Audio Stretch, a stall up to 8 ms is made up without a repeat; what a longer one left too much in the queue is played off 2 to 15 % faster (it held the game before, which moves the game against the picture). With it off the queue starts with 10 ms.
+- **The sound** is never changed for the picture. With Audio Stretch, a stall up to 8 ms is made up without a repeat; what a longer one left too much in the queue is played off 2 to 15 % faster (it held the game before, which moves the game against the picture). With it off the queue starts with 10 ms. What a stall left too much there is left out above 32 ms.
 
 **Only pixels are trimmed**, 858 +- 2 or 864 +- 2, never lines, so a 15 kHz raster stays one and an interlaced one keeps its half line. Is it harmless? One pixel is 0.12 % of a line, for one picture; two for some seconds at the start are 0.23 %, and CEA-861 allows the pixel clock 0.5 %.
 The picture's clocks and the syncs' widths don't change, the back porch does: on a CRT behind an adapter the picture moves by at most a pixel or two (74 ns each) meanwhile, and its line oscillator follows far larger errors. A TV that measures the totals strictly could still blink [U]: `--av-lock off` then.

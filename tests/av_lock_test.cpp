@@ -373,6 +373,19 @@ static void g_video(u32 v)
 	vi_write(VI_BFBL, g_il ? g_reg(g_n) : 0, 4);
 }
 
+static void g_hook(u32 f)
+{
+	//(when it is due : by what the clock said of it)
+	u64 o = 0;
+	vo_due_off(&o);
+	const bool away = B->away;
+	B->away = false;
+	const s64 late = avc_on ? (s64)(avc_cyc() - o - sched_now()) : 0;
+	g_at[g_n] = B->t - late / 486e6;
+	B->away = away;
+	g_field(f);
+}
+
 static bool g_str = true;//--audio-stretch
 static bool lk_start(lk_board* b, u32 mode, bool audio, u32 v)
 {
@@ -392,17 +405,7 @@ static bool lk_start(lk_board* b, u32 mode, bool audio, u32 v)
 	vo_set_pacing(!audio);
 	g_n = 0;
 	g_video(v);
-	vi_set_field_hook([](u32 f) {
-		//(when it is due : by what the clock said of it)
-		u64 o = 0;
-		vo_due_off(&o);
-		const bool away = B->away;
-		B->away = false;
-		const s64 late = avc_on ? (s64)(avc_cyc() - o - sched_now()) : 0;
-		g_at[g_n] = B->t - late / 486e6;
-		B->away = away;
-		g_field(f);
-	});
+	vi_set_field_hook(g_hook);
 	sched_add(1, a_block, 0);
 	return true;
 }
@@ -500,6 +503,21 @@ static void t_clock()
 		CHECK(fabs(avc_at(&c, host(t + 20000)) / 65536. - 1e6 - (t + 20000) * 1e6) < 150000);
 		if (k == 0)
 			printf("av_clock : 1200 s , off by %.1f us at most\n", worst);
+	}
+	//every look a long one (the bus is held) : it's steered all the same
+	{
+		avc_clk c;
+		f64 t = 0, worst = 0;
+		auto host = [&](f64 at) { return (u64)(1e6 + at * 1e6 * (1 - 150e-6)); };
+		avc_start(&c, host(0), 7);
+		for (u32 i = 0; i < 30000; i++)
+		{
+			t += 0.01;
+			avc_read(&c, host(t), 7 + (u32)((t + rnd(100) * 1e-6) * 48000), host(t + 100e-6));
+			if (i > 3000)
+				worst = fmax(worst, fabs(avc_at(&c, host(t)) / 65536. - 1e6 - t * 1e6));
+		}
+		CHECK(!c.dead && worst < 150);
 	}
 	//one look w/ nonsense in it doesn't end it , a counter that stands still or is another one does ; the time goes on
 	for (u32 k = 0; k < 3; k++)
@@ -719,9 +737,58 @@ static void t_slow()
 		lk_run(LONG(60, 5), 0.5);
 		printf("av_lock : %s , --audio-stretch off : sound queue %u - %u , dry %u , left out %u\n", audio ? "audio" : "limit", b->aq_lo, b->aq_hi, b->n_dry, b->n_over);
 		CHECK(!b->n_dry && b->aq_hi < 2040 && b->aq_lo > 100 && cb_sy.st == CB_SYNC_LOCK && !cb_sy.n_lost);
+		//a stall : what the empty queue repeated is left out once it's back , the picture stays where it is
+		const u32 mv = cb_sy.n_move;
+		b->t += 0.12;
+		lk_run(2, 0.5);
+		lk_zero();
+		lk_run(3, 0.5);
+		CHECK(!b->n_rep && !b->n_drop && !b->n_dry && b->aq_hi <= 1536 && cb_sy.st == CB_SYNC_LOCK && cb_sy.n_move == mv);
 		lk_stop();
 		delete b;
 		g_str = true;
+	}
+	//no limit : no trims . then the limit , a reset of the guest in the middle of a trim's way : there again , nothing hangs
+	for (bool audio : { true, false })
+	{
+		lk_board* b = new lk_board;
+		CHECK(lk_start(b, HDMI_GUEST15, audio, V480I));
+		if (!audio)
+		{
+			vo_set_pacing(false);
+			lk_run(3, 0.5);
+			u64 o;
+			CHECK(!vo_due_off(&o) && cb_sy.st == CB_SYNC_OFF && !cb_sy.n_move && !cb_sy.n_trim && !avc_q);
+			vo_set_pacing(true);
+		}
+		for (u32 i = 0; i < 200 && cb_sy.st != CB_SYNC_MOVE; i++)
+			lk_run(0.02, 0.5);
+		CHECK(cb_sy.st == CB_SYNC_MOVE);
+		gc_reset(0x80003100);
+		vi_set_field_hook(g_hook);
+		g_video(V480I);
+		b->id = -1;
+		sched_add(1, a_block, 0);
+		lk_run(0.2, 0.5);
+		CHECK(!(b->reg >> 8 & 7) && lk_lock(12, 0.5) < 9.5);
+		lk_run(1, 0.5);
+		lk_zero();
+		lk_run(3, 0.5);
+		CHECK(!b->n_rep && !b->n_drop && !b->n_dry && !b->n_over && cb_sy.st == CB_SYNC_LOCK);
+		lk_stop();
+		delete b;
+	}
+	//a game a pixel a line off the standard : there are no trims on one side of it , not locked , nothing trimmed
+	{
+		lk_board* b = new lk_board;
+		CHECK(lk_start(b, HDMI_GUEST, true, V480I));
+		vi_write(VI_HTR0, 0x476901AE, 4);
+		lk_run(4, 0.5);
+		lk_zero();
+		lk_run(1, 0.5);
+		CHECK((b->reg >> 8 & 7) == 2 && cb_sy.st == CB_SYNC_OFF && !cb_sy.n_move && !cb_sy.n_trim && !avc_q);
+		lk_stop();
+		delete b;
 	}
 	//no counter : as before ; --av-lock off : its clock , no trims ; 1080p : its clock
 	for (u32 k = 0; k < 3; k++)
