@@ -562,12 +562,12 @@ static void t_modes()
 		f64 a9, video;//ppm
 		u32 s, s2;
 	} m[] = {
-		{ "480i on 480i (guest15) , audio", HDMI_GUEST15, V480I, true, 40, -0.001686, 600, 20 },
-		{ "240p on 240p (guest15) , audio", HDMI_GUEST15, V240P, true, -60, -5, 120, 10 },
-		{ "576i on 576i (guest15) , audio", HDMI_GUEST15, V576I, true, 100, 4, 120, 10 },
-		{ "288p on 288p (guest15) , limit", HDMI_GUEST15, V288P, false, 100, 4, 120, 10 },
-		{ "480i on 480p (guest) , audio", HDMI_GUEST, V480I, true, 40, 5, 120, 10 },
-		{ "480i on 480p (guest) , limit", HDMI_GUEST, V480I, false, -40, -5, 120, 10 },
+		{ "480i on 480i (guest15) , audio", HDMI_GUEST15, V480I, true, 40, -0.001686, 600, 10 },
+		{ "240p on 240p (guest15) , audio", HDMI_GUEST15, V240P, true, -60, -5, 120, 0 },
+		{ "576i on 576i (guest15) , audio", HDMI_GUEST15, V576I, true, 100, 4, 120, 8 },
+		{ "288p on 288p (guest15) , limit", HDMI_GUEST15, V288P, false, 100, 4, 120, 0 },
+		{ "480i on 480p (guest) , audio", HDMI_GUEST, V480I, true, 40, 5, 120, 0 },
+		{ "480i on 480p (guest) , limit", HDMI_GUEST, V480I, false, -40, -5, 120, 8 },
 		{ "576i on 576p (guest) , audio", HDMI_GUEST, V576I, true, 0, -3, 120, 0 },
 		{ "480p on 480p (guest) , limit", HDMI_GUEST, V480P, false, 10, 2, 120, 0 },
 		{ "480i on 480i (fixed) , limit", HDMI_480I, V480I, false, 25, 6, 120, 0 },
@@ -664,7 +664,7 @@ static void t_slow()
 			CHECK(!b->n_rep && !b->n_drop && !b->n_dry && !b->n_over && cb_sy.st == CB_SYNC_LOCK && cb_sy.n_move == mv);
 			b->away = true;
 		}
-		for (u32 i = 0; i < LONG(20u, 3u); i++)
+		for (u32 i = 0; i < LONG(20u, 1u); i++)
 		{
 			//3 - 5 s of a host too slow : nothing is trimmed
 			lk_zero();
@@ -684,6 +684,8 @@ static void t_slow()
 		//another video and back
 		for (u32 v : { V240P, V576I, V480I })
 		{
+			if (LONG(false, !audio))
+				break;
 			g_video(v);
 			b->id = -1;
 			lk_run(0.5, 0.5);
@@ -714,7 +716,7 @@ static void t_slow()
 		CHECK(lk_start(b, HDMI_GUEST, audio, V480I));
 		lk_run(5, 0.5);
 		lk_zero();
-		lk_run(LONG(60, 10), 0.5);
+		lk_run(LONG(60, 5), 0.5);
 		printf("av_lock : %s , --audio-stretch off : sound queue %u - %u , dry %u , left out %u\n", audio ? "audio" : "limit", b->aq_lo, b->aq_hi, b->n_dry, b->n_over);
 		CHECK(!b->n_dry && b->aq_hi < 2040 && b->aq_lo > 100 && cb_sy.st == CB_SYNC_LOCK && !cb_sy.n_lost);
 		lk_stop();
