@@ -125,6 +125,7 @@ struct clipper_drv
 	u32 wp, rp;//the ring's pointers as the ARM knows them
 	bool pend;//commands queued since the last idle
 	bool stop;//an error or a hang : the ARM stopped
+	void (*waits)();//called now and then in the waits , 0 : nothing
 };
 
 //the state's defaults (the memory map of clipper_regs.h , GUEST_FWD 0)

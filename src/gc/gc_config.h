@@ -76,6 +76,7 @@ struct gc_config
 
 	//audio (host/audio_out)
 	const char* wav_file;//--wav file : also write the audio sink stream
+	bool audio_stretch;//--audio-stretch on|off : the played sound follows the guest's speed (host/audio_stretch.h)
 
 	//boot
 	const char* dol_file;//dol to boot , 0 = boot the disc

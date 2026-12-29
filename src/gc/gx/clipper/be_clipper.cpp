@@ -35,6 +35,7 @@
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/host/video_out.h"
+#include "gc/host/audio_out.h"
 #include "gc/host/fpga_irq.h"
 #include "platform/plat.h"
 #ifdef NGC_CLIPPER_DRV
@@ -72,6 +73,10 @@ struct cb_io
 	virtual bool busy() = 0;
 	//every command retired
 	virtual void idle() = 0;
+	//the next waits are the cpu thread's : the sound goes on in them (audio_out.h)
+	virtual void cpu_waits(bool)
+	{
+	}
 	//async : the last fence that retired (any thread , no lock) , fence v waited for , an error the core stopped w/
 	virtual u32 fence_done()
 	{
@@ -406,6 +411,10 @@ struct drv_io : cb_io
 		if (t && clipper_ns() - t > st_wmax)
 			st_wmax = clipper_ns() - t;
 		check();
+	}
+	void cpu_waits(bool on) override
+	{
+		d.waits = on ? audio_wait : 0;
 	}
 	u32 fence_done() override
 	{
@@ -1133,6 +1142,7 @@ static bool cb_init()
 	if (gc_cfg.scan_fields && io->board() && !vi_fields)
 		printf("gx: clipper : --scanlines fields : not in this bitstream , off (--deinterlace %s)\n", gc_cfg.no_weave ? "off" : "auto");
 #ifdef NGC_CLIPPER_DRV
+	io->cpu_waits(gc_cfg.gx_inline);
 	if (io->board())
 		cb_audio_open((clipper_io*)io->drv());
 #endif
@@ -1279,7 +1289,7 @@ static void cb_pend()
 	plat_mutex_unlock(mx);
 }
 
-static void efb_idle();
+static void efb_idle(bool cpu);
 static void cb_op(const gx_snap* st, u32 reg)
 {
 	plat_mutex_lock(mx);
@@ -1298,7 +1308,7 @@ static void cb_op(const gx_snap* st, u32 reg)
 		if (xfb)
 			crl_enc_mark_eof(n_xfb++);
 		if (ow_n >= OW_MAX)
-			efb_idle();
+			efb_idle(false);
 	}
 	else if (reg == BP_PRELOAD || reg == BP_TLUT_LOAD)
 	{
@@ -1394,12 +1404,14 @@ static void cb_fence_watch()
 }
 
 //peek / poke : the efb idle (a FENCE when the last command wasn't one) , the copies read back
-static void efb_idle()
+static void efb_idle(bool cpu)
 {
 	crl_enc_close(0);
 	if (crl_enc_unfenced())
 		crl_enc_fence();
+	io->cpu_waits(cpu || gc_cfg.gx_inline);
 	io->idle();
+	io->cpu_waits(gc_cfg.gx_inline);
 	readback();
 }
 
@@ -1408,7 +1420,7 @@ static u32 cb_peek(u32 x, u32 y, bool z)
 	if (x >= SW_EFB_W || y >= SW_EFB_H)
 		return 0;
 	plat_mutex_lock(mx);
-	efb_idle();
+	efb_idle(true);
 	u32 r = io->aper_rd(x | y << 10 | (z ? 1u << 20 : 0)) & 0xFFFFFF;
 	plat_mutex_unlock(mx);
 	if (z)
@@ -1432,7 +1444,7 @@ static void cb_poke(u32 x, u32 y, bool z, u32 v)
 		e = sw_efb_enc(sw_fmt(&gx_bp), c);
 	}
 	plat_mutex_lock(mx);
-	efb_idle();
+	efb_idle(true);
 	io->aper_wr(x | y << 10 | (z ? 1u << 20 : 0), e);
 	plat_mutex_unlock(mx);
 }

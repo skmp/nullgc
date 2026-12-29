@@ -3,6 +3,7 @@
 #include "gc/cpu_if.h"
 #include "gc/sched.h"
 #include "gc/host/time_rec.h"
+#include "gc/host/audio_out.h"
 
 bool check_interrupts();//exceptions.h
 
@@ -15,6 +16,8 @@ static INLINE void cpu_events()
 	if (trec_on)
 		trec_look();
 	sched_run_due();
+	if (sched_now() >= audio_pump_at)
+		audio_pump();
 	if (check_interrupts())
 		trec_irq = true;
 }
