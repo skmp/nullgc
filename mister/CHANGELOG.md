@@ -2,6 +2,25 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-pre4
+
+A new bitstream: video for CRTs, and one clock for sound, game and picture. It meets its timing in all four conditions checked
+(r4-pre3's missed it by 0.05 ns in one). The kernel module is r3's. Nothing new here has run on a board or a display yet. Should
+you see wrong pixels or hangs that r4-pre3 doesn't have, please report them and go back to it.
+
+- **HDMI Mode** has three new choices for a CRT TV, a PVM or SCART behind an HDMI to VGA adapter: 480i (15 kHz), 576i (15 kHz) and
+  Match Guest (15 kHz), which sends what the game's own video is, a real 240p too. The adapter must pass 15 kHz on; the README
+  says which ones do. While nullGC runs, such a display gets no other signal. Before and after the game the picture is MiSTer's own.
+- **Interlaced Games** (new option, for Match Guest (15 kHz)): Native, or Convert to 480p / 576p. **Convert sends 31 kHz, which can
+  damage a display made for 15 kHz only.** The launcher asks first.
+- **15 kHz Sync** (new option): Separate, or Composite for SCART and RGBS.
+- **One clock:** with Speed Limit 100% or Prefer Audio, the game runs by the clock its sound is played with, in every HDMI Mode.
+- **Picture Lock** (new option, On): in Match Guest, and in the 480 and 576 line modes with a game of that rate, each field of the
+  game is shown once, not twice or left out now and then. For that some lines are a pixel or two longer or shorter in the first
+  seconds. If your display goes black or jumps then, set it to Off, and please tell us which display it is.
+- **Sound:** with Audio Stretch On a short stall no longer repeats sound. With it Off a long stall can leave out a bit, with a click.
+- **Screenshots** have the status text above the picture when Show Stats is On.
+
 ## r4-pre3
 
 A new bitstream, for the HDMI modes and the start of locking sound and picture together. The kernel module is r3's. Nothing new
