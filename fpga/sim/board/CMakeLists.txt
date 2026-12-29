@@ -26,7 +26,9 @@ function(board_vsw name)
 endfunction()
 #(crl_de10's u_vcsw)
 set(VCSW_ARGS -GN_RST=32 -GN_OFF=16 -GN_SEL=16 -GN_ON=40 -GW=3)
-crl_bench(board_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1)
+#(nullGC's lock , --avlock)
+set(AV_LOCK ${CMAKE_SOURCE_DIR}/src/gc/gx/clipper/cb_sync.cpp)
+crl_bench(board_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h ${AV_LOCK} VARGS -GCORE_STUB=1)
 board_vsw(board_sim)
 add_test(NAME board_lw COMMAND board_sim --lw --iters 20000 --stall 40)
 add_test(NAME board_lw_nostall COMMAND board_sim --lw --iters 5000 --stall 0 --seed 2)
@@ -75,7 +77,7 @@ set_tests_properties(board_lw board_lw_nostall board_irq board_vi_640_f0 board_v
 	board_vi_320_f1 board_vi_f1_dbl board_vi_f0_crop board_aud PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
 	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 #random initial registers and inputs
-crl_bench(board_xr TOP crl_board LINT board_xr_lint RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h
+crl_bench(board_xr TOP crl_board LINT board_xr_lint RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h ${AV_LOCK}
 	VARGS -GCORE_STUB=1 --x-initial unique)
 board_vsw(board_xr)
 add_test(NAME board_xr COMMAND board_xr --lw --irq --vi 320:240:0:1 --aud 300 --iters 3000 --seed 5 --lat 200:200
@@ -147,9 +149,10 @@ endforeach()
 #bitstream's load to its unload
 add_test(NAME board_15k_fields COMMAND board_sim --k15fields 80 --lat 100:200 --wait 30 --seed 1)
 add_test(NAME board_15k_totals COMMAND board_sim --k15totals 24 --lat 200:200 --wait 30 --seed 1)
+add_test(NAME board_15k_avlock COMMAND board_sim --avlock 90 --lat 40:80 --seed 1)
 add_test(NAME board_15k_safe COMMAND board_sim --k15safe 14 --lat 40:80 --seed 1)
 add_test(NAME board_15k_safe_xr COMMAND board_xr --k15safe 5 --lat 40:80 --seed 3 +verilator+rand+reset+2 +verilator+seed+9)
-list(APPEND b480 board_15k_fields board_15k_totals board_15k_safe board_15k_safe_xr)
+list(APPEND b480 board_15k_fields board_15k_totals board_15k_avlock board_15k_safe board_15k_safe_xr)
 #the output's mode switched while it runs
 add_test(NAME board_switch COMMAND board_sim --switch 48 --lat 200:200 --wait 30 --seed 1)
 add_test(NAME board_switch_s2 COMMAND board_sim --switch 48 --lat 40:300 --wait 10 --seed 2)
@@ -200,7 +203,7 @@ target_compile_definitions(term64_sim PRIVATE TERM_64=1)
 add_test(NAME de10_term64 COMMAND term64_sim --iters 300000 --stall 30 --seed 3)
 set_tests_properties(de10_term64 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
 #crl_board w/ the audio dsp's registers : each access crosses once , in order , bursts too
-crl_bench(board_dsp_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h VARGS -GCORE_STUB=1 -GDSP_KHZ=90000 --public-flat-rw)
+crl_bench(board_dsp_sim TOP crl_board RTL ${BOARD_RTL} SRCS board_tb.cpp board_vi.h ${AV_LOCK} VARGS -GCORE_STUB=1 -GDSP_KHZ=90000 --public-flat-rw)
 board_vsw(board_dsp_sim)
 target_compile_definitions(board_dsp_sim PRIVATE BOARD_DSP=1)
 add_test(NAME board_dsp_lw COMMAND board_dsp_sim --lw --iters 20000 --stall 30)

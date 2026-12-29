@@ -45,6 +45,7 @@
 //         right of the middle ; --two the two fields in two buffers , else lines of one ; --csync composite sync ; --band ; every pin
 //         at every clock against CEA-861's figures , VI_STATUS's field
 //  --k15fields n , --k15safe n , --k15totals n  the two fields' addresses ; nothing but 15 kHz from load to unload ; 480i <-> 240p , rates
+//  --avlock n  nullGC's lock of the picture to the game's fields (cb_sync.cpp) by the registers , n fields
 //clk_hdmi is always behind that switch here , whatever the test
 //the summary line : board_sim: <tests> : n failures
 #include "Vcrl_board.h"
@@ -54,6 +55,7 @@
 #include "Vcrl_de10_adv.h"
 #include "Vcrl_de10_csw.h"
 #include "board_vi.h"
+#include "gc/gx/clipper/cb_sync.h"
 #include "gold_read.h"
 #include "tb.h"
 #include "tb_ddr3.h"
@@ -2043,6 +2045,98 @@ static void test_k15_totals(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb,
 	       (unsigned long long)b.px, (unsigned long long)b.bad);
 }
 
+//--avlock n : nullGC's lock (gc/gx/clipper/cb_sync.cpp) on the registers : a game of 480i whose fields are due by AUD_CNT , 20 samples off
+//where they should be , n fields : it moves the raster there , a pixel or two a line , every line and pin right on the way , then holds it ; the
+//upper field's vsync is the one after the game's upper field
+static void test_avlock(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
+{
+	k15_bench b(c, seed, stall, vb);
+	b.wr(0x134, 9);
+	b.drain();
+	while (!b.settled() || !b.on)
+		b.step();
+	b.run(3);
+	b.chk = true;
+	const u64 p = 8108100, sf = CB_SYNC_SF;
+	cb_sync s = {};
+	cb_sync_mode(&s, 858, 525, 525 - 480 - 36, true);
+	const s64 want = (s64)cb_sync_want(&s);
+	//(from the next upper field's vsync : a game's upper field so long before it , 20 samples too early)
+	u32 vp = 1;
+	auto vsync = [&](bool* low) {
+		for (;;)
+		{
+			b.step();
+			const u32 v = b.v->hdmi_vs;
+			const bool f = vp && !v;
+			vp = v;
+			if (f)
+				break;
+		}
+		*low = b.nfl;
+		//(AUD_VS there)
+		for (u32 k = 0; k < 60; k++)
+			b.step();
+		return (u64)b.rd_now(0x13C) * sf + sf / 2;
+	};
+	bool low;
+	u64 vs = vsync(&low);
+	while (low)
+		vs = vsync(&low);
+	//(the bench's clocks aren't 1125 : 1024 to the last digit : what they are off is a few trims an hour)
+	const u64 at0 = vs + 4 * p - (u64)want - 20 * sf;
+	s32 trim = 0;
+	u32 moved = 0, lock = 0;
+	s64 far = 0;
+	s.ok = CB_SYNC_OK;
+	for (u32 i = 0; i < n; i++)
+	{
+		cb_sync_in in = {};
+		in.due = in.il = true;
+		in.at = i * p;
+		in.off = at0;
+		in.ht = 858;
+		in.vt = 525;
+		in.low = i & 1;
+		do
+		{
+			for (u32 k = 0; k < 400; k++)
+				b.step();
+			in.now = (u64)b.rd_now(0x138) * sf + sf / 2;
+		}
+		while (in.now < at0 + in.at);
+		if (!i)
+		{
+			s.q = 2 * p;
+			s.off = at0;
+			s.skip = 0;
+		}
+		vp = b.v->hdmi_vs;
+		const u32 a = b.rd_now(0x13C), l = b.rd_now(0x114);
+		cb_sync_vs(&s, &in, (u64)a * sf + sf / 2, l, b.rd_now(0x13C) == a);
+		const s32 t = cb_sync_field(&s, &in);
+		if (t != trim)
+			b.cfg(t, 0, false);
+		trim = t;
+		moved += t != 0;
+		vs = vsync(&low);
+		const s64 e = (s64)(vs - at0 - in.at) - want;
+		if (s.st == CB_SYNC_LOCK)
+		{
+			lock = lock ? lock : i;
+			far = e > far ? e : -e > far ? -e
+			                             : far;
+			if (low != (in.low != 0))
+				FAIL("avlock : field %u : the vsync after it is the %s one's\n", i, low ? "lower" : "upper");
+		}
+	}
+	fails += (u32)b.bad;
+	if (s.st != CB_SYNC_LOCK || far > 3 * (s64)sf || moved < 8 || moved > 16)
+		FAIL("avlock : %s , off by %.1f samples , %u fields trimmed\n", cb_sync_name(&s), (double)far / sf, moved);
+	printf("board_sim avlock: %u fields , locked after %u , %u trimmed , then off by %.1f samples at most , %llu clocks w/ every pin right\n", n, lock, moved,
+	       (double)far / sf, (unsigned long long)b.clks);
+}
+
 //--totals n
 static void test_totals(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n)
 {
@@ -2445,7 +2539,7 @@ int main(int argc, char** argv)
 	u64 seed = 1;
 	u32 iters = 3000, stall = 25, frames = 1, aud_n = 0, lat0 = 40, lat1 = 80, wt = 0;
 	bool vb = false, lw = false, irq = false, any = false, urun = false, wchg = false, rst = false, flds = false;
-	u32 nswt = 0, ntot = 0, nlock = 0, nkf = 0, nks = 0, nkt = 0;
+	u32 nswt = 0, ntot = 0, nlock = 0, nkf = 0, nks = 0, nkt = 0, nav = 0;
 	bool k15 = false;
 	unsigned long long hole_at = 0, hole_n = 0;
 	const char* dump = 0;
@@ -2488,6 +2582,8 @@ int main(int argc, char** argv)
 			nks = (u32)strtoul(argv[++i], 0, 0), any = true;
 		else if (i + 1 < argc && !strcmp(argv[i], "--k15totals"))
 			nkt = (u32)strtoul(argv[++i], 0, 0), any = true;
+		else if (i + 1 < argc && !strcmp(argv[i], "--avlock"))
+			nav = (u32)strtoul(argv[++i], 0, 0), any = true;
 		else if (i + 1 < argc && !strcmp(argv[i], "--totals"))
 		{
 			ntot = (u32)strtoul(argv[++i], 0, 0);
@@ -2603,6 +2699,11 @@ int main(int argc, char** argv)
 	{
 		test_k15_totals(c, seed, stall, vb, nkt);
 		what += " k15totals";
+	}
+	if (nav)
+	{
+		test_avlock(c, seed, stall, vb, nav);
+		what += " avlock";
 	}
 	if (wchg)
 	{
