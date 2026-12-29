@@ -16,7 +16,8 @@ SIGTERM / SIGHUP (turned into SystemExit so the finally runs), a dead tty
 the way back has timeouts.
 
 Writes only STORE_PATH (through STORE_PATH.tmp), SAVES_DIR, TMP_DIR and
-/tmp/CORENAME (plus the cpufreq knobs while Overclock is on, put back).
+/tmp/CORENAME (plus the cpufreq knobs while Overclock is on, put back);
+nullGC itself writes the screenshots, in SHOT_DIR.
 """
 
 # NOTE: despite the ".sh" extension this file is Python 3 (as DreamSTer.sh).
@@ -52,6 +53,8 @@ UPTIME_PATH = "/proc/uptime"
 STORE_PATH = "/media/fat/config/nullGC.CFG"
 GLOBAL_SECTION = "global"
 SAVES_DIR = "/media/fat/saves/nullGC"
+# nullGC makes it at the first screenshot
+SHOT_DIR = "/media/fat/screenshots/GameCube"
 TMP_DIR = "/tmp/nullGC"
 CORENAME_PATH = "/tmp/CORENAME"
 
@@ -331,6 +334,10 @@ FPS_OPT = FpsOption("FPS Target", "FpsTarget",
 # no faster than the console, or as fast as it goes (nullGC --throttle)
 LIMIT_OPT = Option("Speed Limit", "SpeedLimit",
                    [("on", "100%"), ("off", "Off")], "on")
+# the sound as slow as the game is (as fast too, w/o the limit), the pitch
+# stays (nullGC --audio-stretch)
+STRETCH_OPT = Option("Audio Stretch", "AudioStretch",
+                     [("on", "On"), ("off", "Off")], "on")
 # interlaced games : each field's lines at their own places, the other field's
 # black (nullGC --scanlines)
 class ScanOption(Option):
@@ -365,7 +372,7 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                CLIPPER_CLOCK_OPT, HDMI_OPT, ILACE_OPT, SYNC_OPT, SCAN_OPT,
                WEAVE_OPT, STATS_OPT, VERTS_OPT,
                DSP_OPT,
-               TIMEREC_OPT, FPS_OPT, LIMIT_OPT]
+               TIMEREC_OPT, FPS_OPT, LIMIT_OPT, STRETCH_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -798,6 +805,9 @@ def scan_games(game_dirs):
 # after DreamSTer Scripts/DreamSTer.sh: raw ioctls, stdlib only (32-bit ARM)
 
 CAPTURE_SECONDS = 5
+# a captured key waits that long for an axis of the same pull: some triggers
+# report both, the key first
+CAPTURE_AXIS_WAIT = 0.5
 EV_KEY = 0x01
 EV_ABS = 0x03
 EVENT_FMT = "llHHi"  # struct input_event, native long timeval
@@ -1018,6 +1028,8 @@ TARGETS = [
     ("CStickX", "C-Stick X (right +)"),
     ("CStickY", "C-Stick Y (up +)"),
     ("ButtonExit", "Exit Emulator"),
+    # (a keyboard's Print Screen does it w/o a mapping: nullGC's own)
+    ("ButtonScreenshot", "Screenshot"),
 ]
 TARGET_KEYS = [k for k, _ in TARGETS]
 AXES = ("StickX", "StickY", "CStickX", "CStickY")
@@ -1285,10 +1297,13 @@ def axis_capture(target, capture):
 
 
 class InputDetector:
-    """The first significant input (axis noise ignored)."""
+    """The first significant input (axis noise ignored), an axis before a
+    key."""
 
     def __init__(self, fd, dev):
         self.fd = fd
+        self.key = None         # the first key, and until when it waits
+        self.key_until = 0
         self.abs_info = {}
         self.abs_base = {}
         for code in dev.abs_codes:
@@ -1318,6 +1333,19 @@ class InputDetector:
                         "min": info[1], "max": info[2]}
         return None
 
+    def feed(self, evs, now):
+        """The events read (none: only the time) -> mapping or None yet."""
+        for etype, code, value in evs:
+            m = self.check(etype, code, value)
+            if m is None:
+                continue
+            if m["kind"] == "abs":
+                return m
+            if self.key is None:
+                self.key = m
+                self.key_until = now + CAPTURE_AXIS_WAIT
+        return self.key if now >= self.key_until else None
+
 
 def capture_mapping(scr, dev, render, prompt="Waiting"):
     """Up to CAPTURE_SECONDS for an input on dev -> mapping or None."""
@@ -1336,20 +1364,17 @@ def capture_mapping(scr, dev, render, prompt="Waiting"):
         while True:
             now = time.monotonic()
             if now >= deadline:
-                return None
+                return det.key
             render("[%s ... %d]" % (prompt, int(deadline - now) + 1))
             scr.refresh()
             scr.getch()  # the tty drained, captured keys don't reach menus
             r, _, _ = select.select([fd], [], [], 0.05)
-            if not r:
-                continue
-            evs = read_events(fd)
+            evs = read_events(fd) if r else []
             if evs is None:
                 return None
-            for etype, code, value in evs:
-                m = det.check(etype, code, value)
-                if m:
-                    return m
+            m = det.feed(evs, time.monotonic())
+            if m:
+                return m
     finally:
         scr.nodelay(False)
         os.close(fd)
@@ -2076,6 +2101,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", WEAVE_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
              ("opt", TIMEREC_OPT), ("opt", FPS_OPT), ("opt", LIMIT_OPT),
+             ("opt", STRETCH_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -2502,6 +2528,7 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd += ["--gx-verts", VERTS_OPT.current(view)]
         if LIMIT_OPT.current(view) == "on":
             cmd.append("--throttle")
+        cmd += ["--audio-stretch", STRETCH_OPT.current(view)]
         if DSP_OPT.current(view) == "fpga":
             # (launch() doesn't come here without the images: dsp_error)
             rom, coef = find_dsp_roms(view)[0]
@@ -2511,6 +2538,7 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if pad_map:
         cmd += ["--pad-map", pads_cfg_path()]
     cmd += ["--pads", str(pads), "--sram", sram_path()]
+    cmd += ["--screenshot-dir", SHOT_DIR]
     if GX_OPT.current(view) == "inline":
         cmd.append("--gx-inline")
     # interp is nullGC's default, no --cpu for it

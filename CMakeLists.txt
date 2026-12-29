@@ -247,7 +247,7 @@ endif()
 
 #a number option w/ no number (or out of range) prints the usage , a good one gets to the (missing) dol
 if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING)
-	add_test(NAME cli_numbers COMMAND sh -c "for o in '--disc-speed abc' '--disc-speed 0' '--disc-speed 1001' '--speed-log abc' '--speed-log 5x' '--scanlines on' '--deinterlace on' ; do \"$0\" $o /nonexistent.dol | grep -q '^usage' || { echo \"$o : taken\" ; exit 1 ; } ; done ; ! \"$0\" --disc-speed 16 --speed-log 5 --scanlines fields --deinterlace off /nonexistent.dol | grep -q '^usage'" $<TARGET_FILE:nullGC_headless>)
+	add_test(NAME cli_numbers COMMAND sh -c "for o in '--disc-speed abc' '--disc-speed 0' '--disc-speed 1001' '--speed-log abc' '--speed-log 5x' '--scanlines on' '--deinterlace on' '--audio-stretch 1' ; do \"$0\" $o /nonexistent.dol | grep -q '^usage' || { echo \"$o : taken\" ; exit 1 ; } ; done ; ! \"$0\" --disc-speed 16 --speed-log 5 --scanlines fields --deinterlace off --audio-stretch off /nonexistent.dol | grep -q '^usage'" $<TARGET_FILE:nullGC_headless>)
 	set_tests_properties(cli_numbers PROPERTIES LABELS smoke)
 	#the audio dsp's : a rom image of the wrong size , a trace that can't be written , options that do nothing are said
 	add_test(NAME cli_dsp COMMAND sh -c "f=cli_dsp.rom ; e=\"$0 --dsp lle --dsp-rom $f\" ; dd if=/dev/zero of=$f bs=8193 count=1 2>/dev/null ; $e /nonexistent.dol | grep -q \"^dsp: $f isn't a 8192\" || { echo 'a long rom : taken' ; exit 1 ; } ; dd if=/dev/zero of=$f bs=8192 count=1 2>/dev/null ; ! $e /nonexistent.dol | grep -q \"isn't\" || { echo 'a rom : not taken' ; exit 1 ; } ; $e --dsp-trace /nonexistent/t /nonexistent.dol | grep -q '^dsp: /nonexistent/t can' || { echo 'the trace : not said' ; exit 1 ; } ; \"$0\" --dsp-stats /nonexistent.dol | grep -q 'do nothing w/o --dsp'" $<TARGET_FILE:nullGC_headless>)
@@ -445,6 +445,12 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			set_tests_properties(hb_${t}_iso PROPERTIES LABELS full TIMEOUT 300
 				PASS_REGULAR_EXPRESSION "iso: the dol frames" FAIL_REGULAR_EXPRESSION "iso: fail")
 		endforeach()
+	endif()
+	#a screenshot in a run (tests/shot_run.py) : the png has the field's lines , the run's crcs are those w/o it
+	if(Python3_Interpreter_FOUND AND EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
+		add_test(NAME hb_shot COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/shot_run.py ${NGC_HB}/opengx/cube_tex/cube_tex.dol 30
+			${CMAKE_CURRENT_BINARY_DIR}/hb_shot ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --xf-exact --fp exact)
+		set_tests_properties(hb_shot PROPERTIES LABELS full TIMEOUT 600)
 	endif()
 	set(NGC_HB_240p 240p/240pSuite-1.10b.dol 32000000 "mmio: w32 0xCC006430 = 0xF60280\n.*\nmmio: w16 0xCC002034 = 0x1001\nmmio: r16 0xCC002038 = 0x0\nmmio: r16 0xCC00203C = 0x0\nmmio: r16 0xCC00203C = 0x0")
 	foreach(t 240p)

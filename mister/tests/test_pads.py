@@ -33,6 +33,7 @@ StickY = abs:1:-1
 CStickX = abs:3:1
 CStickY = abs:4:-1
 ButtonExit = key:316
+ButtonScreenshot =
 """
 
 DE10_MD = Path(__file__).resolve().parents[2] / "docs" / "de10" / "DE10.md"
@@ -127,6 +128,30 @@ class PadsCfgTests(Sandbox):
                          "key:310")
         self.assertEqual(L.PADS.config["cleared"], {})
         self.assertEqual(L.PADS.effective(dev("cleared")), {})
+
+    def test_screenshot_target(self):
+        """Beside Exit Emulator, off unless mapped; a store from before it
+        loads as it was."""
+        self.assertEqual(L.TARGET_KEYS[-2:], ["ButtonExit",
+                                              "ButtonScreenshot"])
+        for kind in ("gamepad", "keyboard"):
+            self.assertNotIn("ButtonScreenshot", L.default_mappings(kind))
+        old = "\n".join(l for l in GOLDEN_GAMEPAD.splitlines()
+                        if not l.startswith("ButtonScreenshot")
+                        and not l.endswith("="))
+        cfg = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+        cfg.optionxform = str
+        cfg.read_string(old)
+        pads = L.PadMap()
+        L.load_input_config(cfg, pads)
+        self.assertEqual(L.pads_cfg_text(pads.entries()), GOLDEN_GAMEPAD)
+        pads.config[PAD]["ButtonScreenshot"] = L.decode_mapping("key:314")
+        L.store_input_config(cfg, pads)
+        pads = L.PadMap()
+        L.load_input_config(cfg, pads)
+        self.assertEqual(L.pads_cfg_text(pads.entries()),
+                         GOLDEN_GAMEPAD.replace("ButtonScreenshot =",
+                                                "ButtonScreenshot = key:314"))
 
     def test_bad_port_and_deadzone_fall_back(self):
         g = L.global_view(L.open_store())
@@ -226,6 +251,37 @@ class CaptureTests(unittest.TestCase):
     def test_timeout(self):
         cap, _ = self.fake(None)
         self.assertIsNone(L.axis_capture("StickX", cap))
+
+    def detector(self):
+        d = dev(PAD)
+        d.abs_codes = ()
+        det = L.InputDetector(-1, d)
+        det.abs_info = {2: (0, 0, 255)}
+        det.abs_base = {2: 0}
+        return det
+
+    def test_axis_before_the_key_of_the_same_pull(self):
+        # the key first, the axis past its noise a little later
+        det = self.detector()
+        self.assertIsNone(det.feed([(L.EV_KEY, 0x138, 1),
+                                    (L.EV_ABS, 2, 10)], 1.0))
+        self.assertIsNone(det.feed([], 1.1))
+        m = det.feed([(L.EV_ABS, 2, 90)], 1.2)
+        self.assertEqual(L.encode_mapping(m), "abs:2:1:0:255")
+        # both in one read
+        m = self.detector().feed([(L.EV_KEY, 0x138, 1),
+                                  (L.EV_ABS, 2, 200)], 1.0)
+        self.assertEqual(m["kind"], "abs")
+
+    def test_key_alone(self):
+        det = self.detector()
+        self.assertIsNone(det.feed([], 1.0))
+        self.assertIsNone(det.feed([(L.EV_KEY, 0x130, 1)], 1.0))
+        # released, another one: the first counts
+        self.assertIsNone(det.feed([(L.EV_KEY, 0x130, 0),
+                                    (L.EV_KEY, 0x131, 1)], 1.2))
+        m = det.feed([], 1.0 + L.CAPTURE_AXIS_WAIT)
+        self.assertEqual(L.encode_mapping(m), "key:304")
 
 
 class PadStateTests(unittest.TestCase):

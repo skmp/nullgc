@@ -16,6 +16,10 @@ static pad_ev* pad_evs;
 static u32 pad_ev_cnt;
 static u32 pad_ev_pos;
 static bool pad_scripted[PAD_PORTS];
+#define PAD_SHOTS 16
+static u32 pad_shot_f[PAD_SHOTS];
+static u32 pad_shot_cnt;
+u32 pad_shots;
 static pad_state pad_scr[PAD_PORTS];
 
 static void pad_neutral(pad_state* s)
@@ -55,6 +59,14 @@ void pad_get(u32 port, pad_state* s)
 	plat_mutex_lock(pad_lock);
 	*s = pad_live[port];
 	plat_mutex_unlock(pad_lock);
+}
+
+bool pad_script_shot(u32 field)
+{
+	if (!pad_shots || pad_shot_f[pad_shot_cnt - pad_shots] > field)
+		return false;
+	pad_shots--;
+	return true;
 }
 
 bool pad_connected(u32 port)
@@ -155,6 +167,11 @@ bool pad_script_load(const char* file)
 		u32 i = 1;
 		if (*end || e.field < last)
 			ok = false;
+		if (ok && nt == 2 && strcmp(tok[1], "shot") == 0 && pad_shot_cnt < PAD_SHOTS)
+		{
+			last = pad_shot_f[pad_shot_cnt++] = e.field;
+			continue;
+		}
 		if (ok && i < nt && (tok[i][0] == 'p' || tok[i][0] == 'P'))
 		{
 			e.port = (u32)strtoul(tok[i] + 1, &end, 10) - 1;
@@ -200,6 +217,7 @@ bool pad_in_init()
 void pad_in_reset()
 {
 	pad_ev_pos = 0;
+	pad_shots = pad_shot_cnt;
 	for (u32 i = 0; i < PAD_PORTS; i++)
 	{
 		pad_scripted[i] = false;
@@ -212,6 +230,7 @@ void pad_in_term()
 	free(pad_evs);
 	pad_evs = 0;
 	pad_ev_cnt = 0;
+	pad_shot_cnt = pad_shots = 0;
 	if (pad_lock)
 		plat_mutex_destroy(pad_lock);
 	pad_lock = 0;

@@ -126,6 +126,7 @@ struct clipper_drv
 	bool pend;//commands queued since the last idle
 	bool stop;//an error or a hang : the ARM stopped
 	bool csync;//clipper_ask_hdmi : 15 kHz w/ composite sync
+	void (*waits)();//called now and then in the waits , 0 : nothing
 };
 
 //the state's defaults (the memory map of clipper_regs.h , GUEST_FWD 0)

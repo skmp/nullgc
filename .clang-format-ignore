@@ -2,3 +2,5 @@ src/gc/gekko/gekko_ops.inc
 src/gc/gekko/gekko_decode.inc
 hw-tests/test.h
 hw-tests/gx.h
+#third party , as it came
+src/deps/**

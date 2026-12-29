@@ -202,6 +202,8 @@ void trec_look()
 		u64 w = (u64)-T.lag / CYC_US + 1;
 		trec_sleep(w < 1000 ? (u32)w : 1000);
 #endif
+		//(it may be the sound's queue it waits for)
+		audio_wait();
 		step();
 	}
 	wait_us += T.us - t0;

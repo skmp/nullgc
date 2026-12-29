@@ -1,12 +1,16 @@
 //the board's sound , cb_audio.h
 #include "cb_audio.h"
 #include "clipper_drv.h"
+#include "gc/gc_config.h"
 #include "gc/host/audio_out.h"
+#include "gc/host/audio_stretch.h"
 
 #define AUD_FIFO 2048
 #define AUD_RATE 48000
 #define AUD_HIGH 1536//32 ms : --time-rec audio stops its clock there
 #define AUD_SPARE 8//never full : a write to a full queue holds the bus
+#define AUD_LOW 288//6 ms : --audio-stretch looks every 2 ms or so
+static_assert(AUD_LOW + AST_FILL <= AUD_HIGH, "the stretched sound fits");
 
 static clipper_io* io;
 static s16 pl, pr;//the input frame before
@@ -18,9 +22,18 @@ static u32 n_out, n_drop, n_dry, peak;
 
 static void aud_line()
 {
-	printf("audio : %u ms sent , %u ms dropped (queue full) , ran dry %u times , peak %u%s\n", n_out / (AUD_RATE / 1000),
+	printf("audio : %u ms sent , %u ms dropped (queue full) , ran dry %u times , peak %u%s", n_out / (AUD_RATE / 1000),
 	       n_drop / (AUD_RATE / 1000), n_dry, peak, peak ? "" : " (silence)");
+	u32 lo, hi;
+	if (gc_cfg.audio_stretch && ast_range(&lo, &hi))
+		printf(" , tempo %u-%u%%", lo, hi);
+	printf("\n");
 	n_out = n_drop = n_dry = peak = 0;
+}
+
+static u32 aud_level()
+{
+	return io->rd(CLIPPER_AUDIO_DATA) & 0xFFF;
 }
 
 void cb_audio_push(const s16* lr, u32 frames, u32 rate)
@@ -32,7 +45,7 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 		cur_rate = rate;
 		pos = 0;
 	}
-	u32 lvl = io->rd(CLIPPER_AUDIO_DATA) & 0xFFF;
+	u32 lvl = aud_level();
 	n_dry += !lvl;
 	u32 room = lvl + AUD_SPARE < AUD_FIFO ? AUD_FIFO - AUD_SPARE - lvl : 0;
 	u32 step = (u32)(((u64)rate << 16) / AUD_RATE);
@@ -64,7 +77,7 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 
 static bool aud_full()
 {
-	return (io->rd(CLIPPER_AUDIO_DATA) & 0xFFF) > AUD_HIGH;
+	return aud_level() > AUD_HIGH;
 }
 
 void cb_audio_open(clipper_io* i)
@@ -73,7 +86,7 @@ void cb_audio_open(clipper_io* i)
 	pl = pr = 0;
 	pos = cur_rate = 0;
 	n_out = n_drop = n_dry = peak = 0;
-	audio_sink_set(cb_audio_push, aud_full);
+	audio_sink_set(cb_audio_push, aud_full, aud_level, AUD_LOW);
 }
 
 void cb_audio_close()
@@ -84,7 +97,7 @@ void cb_audio_close()
 	if (n_out + n_drop)
 		aud_line();
 	//an empty queue repeats its last sample : silence
-	if ((io->rd(CLIPPER_AUDIO_DATA) & 0xFFF) < AUD_FIFO - AUD_SPARE)
+	if (aud_level() < AUD_FIFO - AUD_SPARE)
 		io->wr(CLIPPER_AUDIO_DATA, 0);
 	io = 0;
 }

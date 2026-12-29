@@ -184,6 +184,8 @@ u32 clipper_wait_idle(clipper_drv* d)
 			return s;
 		}
 		io->wait(256);
+		if (d->waits)
+			d->waits();
 		if (io->clk() - t0 > 200000000ull || io->clk() > d->max_clk)
 		{
 			char b[96];
@@ -222,6 +224,8 @@ bool clipper_wait_fence(clipper_drv* d, u32 v)
 			return false;
 		}
 		io->wait(256);
+		if (d->waits)
+			d->waits();
 	}
 }
 

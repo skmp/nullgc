@@ -2,6 +2,7 @@
 //64 bit off_t on 32 bit hosts (disc images)
 #define _FILE_OFFSET_BITS 64
 #include "plat.h"
+#include "plat_a9_timer.h"
 #include <stdlib.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -14,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 
 //threads
 struct plat_thread
@@ -70,6 +72,13 @@ bool plat_thread_urgent()
 	sched_param sp = {};
 	sp.sched_priority = 1;
 	return pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;
+}
+void plat_thread_background()
+{
+#ifdef __linux__
+	//(linux : 0 is this thread , posix says the process)
+	setpriority(PRIO_PROCESS, 0, 10);
+#endif
 }
 
 //mutex
@@ -229,6 +238,9 @@ u32 plat_cpu_count()
 }
 u64 plat_time_us()
 {
+	u64 us;
+	if (plat_a9_time_us(&us))
+		return us;
 	timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (u64)ts.tv_sec * 1000000 + (u64)ts.tv_nsec / 1000;
@@ -309,6 +321,42 @@ u32 plat_file_write(plat_file* f, u64 ofs, const void* src, u32 len)
 		done += (u32)r;
 	}
 	return done;
+}
+bool plat_file_sync(plat_file* f)
+{
+	return fsync(f->fd) == 0;
+}
+bool plat_file_exists(const char* path)
+{
+	struct stat st;
+	return lstat(path, &st) == 0;
+}
+bool plat_file_rename(const char* from, const char* to)
+{
+	return rename(from, to) == 0;
+}
+bool plat_file_delete(const char* path)
+{
+	return unlink(path) == 0;
+}
+bool plat_dir_make(const char* path)
+{
+	char d[1024];
+	size_t n = strlen(path);
+	if (!n || n >= sizeof(d))
+		return false;
+	memcpy(d, path, n + 1);
+	for (size_t i = 1; i <= n; i++)
+	{
+		if (d[i] != '/' && d[i])
+			continue;
+		char c = d[i];
+		d[i] = 0;
+		mkdir(d, 0777);
+		d[i] = c;
+	}
+	struct stat st;
+	return stat(d, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 //host pages

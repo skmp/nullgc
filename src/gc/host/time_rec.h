@@ -18,7 +18,8 @@
 //with nothing earned time is the executed cycles , as w/ video , where the same guest gets along . the slowest host that
 //keeps up runs 1 / (TREC_X + 1) of the console's cycles , below that the sound is late too
 #define TREC_X 7
-//looked at after that many cycles : the clock is a system call on the a9 (~1 us)
+//looked at after that many cycles : the clock is a system call (~1 us on the a9) where its
+//timer can't be mapped (plat_a9_timer.h)
 #define TREC_LOOK 8192
 //that far ahead it waits , till it's even
 #define TREC_AHEAD 48600//100 us

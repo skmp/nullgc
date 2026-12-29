@@ -2,6 +2,42 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-pre3
+
+A new bitstream, for the HDMI modes and the start of locking sound and picture together. The kernel module is r3's. Nothing new
+here has run on a board yet. The bitstream misses its timing by 0.05 ns of 10 in one of the four conditions checked (the slowest
+chip, at 0 degrees C); it meets it in the other three. Should you see wrong pixels or hangs that r4-pre2 doesn't have, please
+report them and go back to it.
+
+- **HDMI Mode** (new option, 1080p): 480p at 59.94 Hz, 576p at 50 Hz, or Match Guest: 480p or 576p, at exactly the rate of the
+  game's own video. Not every TV takes them: if the screen stays black, set it back to 1080p.
+- **Sound and picture** now run from the same clock input in the FPGA, so they don't drift apart. The game's own time doesn't
+  follow it yet.
+- **Screenshots:** Print Screen on a keyboard, or a pad button you map to Screenshot in Pad Mapping, saves the game's picture as a
+  PNG in `/media/fat/screenshots/GameCube`. The log has the file's name. The file can take some seconds to appear, and a press
+  before that is ignored.
+
+## r4-pre2
+
+The bitstream and the kernel module are r3's. Nothing new here has run on a board yet, and nobody has listened to it.
+
+- **Audio Stretch** (new option, On): a game that runs too slow has its sound slowed down with it at the same pitch, instead of
+  breaking up. Below a fifth of the speed there are still gaps, and at 20 to 50 % a drum hit can be heard several times. With
+  Speed Limit Off, a game that runs too fast has faster sound. It adds some delay. Off is as before.
+
+## r4-pre1
+
+The first test build towards r4. The bitstream and the kernel module are r3's. Nothing new here has run on a board yet.
+
+- **JIT Regions, a bug fixed:** a value could be overwritten in a register while it was still needed, which gave wrong results in
+  a game, its graphics for one.
+- **Pad Mapping:** a trigger that reports both a button and an axis is mapped by its axis. Before, it could end up as an on / off
+  button. Map such triggers again: saved mappings are not changed. Pull them at a normal speed, a very slow pull still takes the
+  button.
+- **Time:** nullGC reads the time from the ARM's own timer instead of asking Linux each time, for Prefer Audio, the waits between
+  the threads and the frame pacing. It follows a CPU overclock. The log should say `time : the a9's global timer , 200 MHz` near
+  its start (250 MHz with the CPU at 1 GHz). If the speed or the sound is off, please send the log with that line.
+
 ## r3
 
 r3-pre31 and one fix: with FPGA Completion on Interrupts, a renderer that hung could freeze the game for good when the CPU was

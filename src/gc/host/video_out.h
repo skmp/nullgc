@@ -81,6 +81,7 @@ void vo_enable(bool en);
 const vo_frame* vo_take();
 //realtime pacing to the field rate , on for windowed frontends unless --unthrottled
 void vo_set_pacing(bool on);
+bool vo_paced();
 
 //bt.601 limited range yuyv -> host u32 0xFFRRGGBB , w even , src packed (w*2 per line)
 void vo_yuyv_to_xrgb(u32* dst, const u8* src, u32 w, u32 h);

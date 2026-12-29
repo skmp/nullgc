@@ -4,6 +4,7 @@
 #include "gc/gc.h"
 #include "gc/gc_config.h"
 #include "gc/host/video_out.h"
+#include "gc/host/shot.h"
 #include "gc/host/fpga_irq.h"
 #include "gc/host/time_rec.h"
 #include "gc/mmio.h"
@@ -12,6 +13,7 @@
 #include "gc/gx/backend.h"
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
+#include "platform/plat_a9_timer.h"
 #include "gc/host/pad_evdev.h"
 #include "gc/jit/idle.h"
 #include "gc/jit/rt.h"
@@ -80,6 +82,7 @@ static void usage()
 	printf("  --trace-mmio        print every hw register access\n");
 	printf("  --frames N          stop after N vi fields\n");
 	printf("  --dump-frame N f    write vi field N (0 based) to f as a ppm\n");
+	printf("  --screenshot-dir d  Print Screen (F12 too in the window , a pad's ButtonScreenshot) saves the picture there as a png\n");
 	printf("  --frame-crc         print a crc32 of every presented vi field\n");
 	printf("  --unthrottled       no realtime pacing in the window\n");
 	printf("  --throttle          realtime pacing without a window too\n");
@@ -158,6 +161,9 @@ static void usage()
 	printf("  --dsp-trace file    lle : every instruction w/ the registers (large)\n");
 	printf("  --dsp-dump prefix   lle : writes the images loaded into iram\n");
 	printf("  --wav file          write the audio output there\n");
+	printf("  --audio-stretch m   on (default) or off : the sound played is as slow as the guest is (1/5 at least) , the pitch\n");
+	printf("                      stays , w/o a speed limit as fast too (3 times at most) ; off : gaps , or what is too much\n");
+	printf("                      dropped (always w/ the deterministic modes ; --wav is never stretched)\n");
 }
 
 static bool in_list(u32* list, u32 cnt, u32 v)
@@ -240,6 +246,11 @@ static bool num_arg(const char* a, u64* v)
 	return *a && *e == 0;
 }
 
+static void on_shot()
+{
+	shot_request();
+}
+
 int main(int argc, char* argv[])
 {
 	bool headless = false;
@@ -262,7 +273,7 @@ int main(int argc, char* argv[])
 	s32 fpf = -1;
 	s32 gxs = -1;
 	s32 fiq = -1;
-	bool tr_audio = false, exact_ev = false;
+	bool tr_audio = false, exact_ev = false, a_str = true;
 	u32 fps = 0;
 
 #ifndef NGC_FRONTEND_SDL
@@ -460,6 +471,8 @@ int main(int argc, char* argv[])
 			cfg->dump_file = argv[i + 2];
 			i += 2;
 		}
+		else if (strcmp(a, "--screenshot-dir") == 0 && more && argv[i + 1][0])
+			cfg->shot_dir = argv[++i];
 		else if (strcmp(a, "--pads") == 0 && more && num_arg(argv[i + 1], &n) && n <= 4)
 		{
 			cfg->pads = (u32)n;
@@ -484,6 +497,8 @@ int main(int argc, char* argv[])
 			cfg->disc_file = argv[++i];
 		else if (strcmp(a, "--wav") == 0 && more)
 			cfg->wav_file = argv[++i];
+		else if (strcmp(a, "--audio-stretch") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
+			a_str = strcmp(argv[++i], "on") == 0;
 		else if (strcmp(a, "--dsp") == 0 && more && (strcmp(argv[i + 1], "hle") == 0 || strcmp(argv[i + 1], "lle") == 0 || strcmp(argv[i + 1], "fpga") == 0))
 		{
 			cfg->dsp_lle = strcmp(argv[++i], "lle") == 0;
@@ -558,7 +573,9 @@ int main(int argc, char* argv[])
 		if (why)
 			printf("--fpga-irq async : %s ; sync\n", why);
 		bool tape = cfg->clipper_io && !strncmp(cfg->clipper_io, "tape:", 5);
-		trec_mode(cfg, tr_audio, fps, test || jit_lockstep || cfg->frame_crc || exact_ev || tape || cfg->gx_trace || cfg->gx_golden || cfg->gx_profile, &why);
+		bool det = test || jit_lockstep || cfg->frame_crc || exact_ev || tape || cfg->gx_trace || cfg->gx_golden || cfg->gx_profile;
+		cfg->audio_stretch = a_str && !det;
+		trec_mode(cfg, tr_audio, fps, det, &why);
 		if (why)
 			printf("time : %s\n", why);
 	}
@@ -598,6 +615,7 @@ int main(int argc, char* argv[])
 	cfg->cpu_name = core == GC_CPU_JIT ? "jit" : core == GC_CPU_IRINT ? "irint"
 	                                                                  : "interp";
 
+	plat_a9_timer_init();
 	if (!gc_init())
 	{
 		gc_term();
@@ -648,7 +666,7 @@ int main(int argc, char* argv[])
 	//emulation on its own thread , the window (if any) on this one
 	gc_start();
 
-	if (evdev && !pad_evdev_start(gc_stop))
+	if (evdev && !pad_evdev_start(gc_stop, on_shot))
 		printf("pad: can't start the evdev reader\n");
 #ifdef NGC_FRONTEND_SDL
 	if (sdl)

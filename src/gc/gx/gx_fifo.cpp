@@ -25,6 +25,7 @@
 #include "gc/cpu_if.h"
 #include "gc/host/fpga_irq.h"
 #include "gc/host/time_rec.h"
+#include "gc/host/audio_out.h"
 #include "platform/plat.h"
 #include "prof/prf.h"
 
@@ -619,16 +620,29 @@ static bool gx_drain()
 		} \
 	} while (0)
 
-//NO_SLEEP : until cond is false , the core offered now and then (every time w/ one cpu : spin_us 0)
-#define WAIT_WHILE(cond) \
+//NO_SLEEP : until cond is false , the core offered now and then (every time w/ one cpu : spin_us 0) ; then : done there
+#define WAIT_WHILE(cond, then) \
 	do \
 	{ \
 		for (u32 i_ = 1; (cond); i_++) \
 		{ \
 			plat_cpu_relax(); \
 			if (!spin_us || !(i_ & 4095)) \
+			{ \
 				plat_thread_yield(); \
+				then; \
+			} \
 		} \
+	} while (0)
+
+//the cpu thread , w/ the lock : till cpu_cv , w/ --audio-stretch for 5 ms , the sound goes on . the caller looks again
+#define CPU_SLEEP() \
+	do \
+	{ \
+		if (audio_pump_at == ~0ull) \
+			plat_cond_wait(cpu_cv, gx_mtx); \
+		else if (!plat_cond_wait_ms(cpu_cv, gx_mtx, 5)) \
+			audio_wait(); \
 	} while (0)
 
 //gx thread
@@ -652,7 +666,7 @@ static u32 gx_thread(void* param)
 			if (!ld(&sh.stop) && (ld(&sh.park) || !can_run()))
 			{
 				plat_mutex_unlock(gx_mtx);
-				WAIT_WHILE(ld(&sh.wptr) == d && ld(&sh.kick) == k && !ld(&sh.park) && !ld(&sh.stop));
+				WAIT_WHILE(ld(&sh.wptr) == d && ld(&sh.kick) == k && !ld(&sh.park) && !ld(&sh.stop), );
 				plat_mutex_lock(gx_mtx);
 				if (!ld(&sh.stop))
 					continue;
@@ -766,7 +780,7 @@ void gx_fifo_reserve()
 			//(cpu_waiting : it publishes after every command)
 			st_sc(&sh.cpu_waiting, CPUW_ROOM);
 			gx_act_set(&gx_act.cpu, ACTC_ROOM);
-			WAIT_WHILE(!ring_room() && can_run());
+			WAIT_WHILE(!ring_room() && can_run(), audio_wait());
 			gx_act_set(&gx_act.cpu, 0);
 			st(&sh.cpu_waiting, 0);
 			continue;
@@ -776,7 +790,7 @@ void gx_fifo_reserve()
 		plat_mutex_lock(gx_mtx);
 		st_sc(&sh.cpu_waiting, CPUW_ROOM);
 		if (!ring_room() && can_run())
-			plat_cond_wait(cpu_cv, gx_mtx);
+			CPU_SLEEP();
 		st(&sh.cpu_waiting, 0);
 		gx_act_set(&gx_act.cpu, 0);
 		plat_mutex_unlock(gx_mtx);
@@ -801,7 +815,7 @@ static void hi_wait()
 	if (NO_SLEEP)
 	{
 		gx_act_set(&gx_act.cpu, ACTC_ROOM);
-		WAIT_WHILE(HI_OVER());
+		WAIT_WHILE(HI_OVER(), audio_wait());
 		gx_act_set(&gx_act.cpu, 0);
 		return;
 	}
@@ -952,7 +966,7 @@ static void idle_wait_run()
 {
 	while (NO_SLEEP)
 	{
-		WAIT_WHILE(gx_active());
+		WAIT_WHILE(gx_active(), audio_wait());
 		plat_mutex_lock(gx_mtx);
 		if (!gx_active())
 			return;
@@ -963,7 +977,7 @@ static void idle_wait_run()
 	while (gx_active())
 	{
 		st_sc(&sh.cpu_waiting, CPUW_IDLE);
-		plat_cond_wait(cpu_cv, gx_mtx);
+		CPU_SLEEP();
 	}
 	st(&sh.cpu_waiting, 0);
 }
@@ -1137,12 +1151,19 @@ bool gx_idle_wait()
 		{
 			plat_cpu_relax();
 			if (!spin_us || !(i & 255))
+			{
 				plat_thread_yield();
+				audio_wait();
+			}
 		}
-		else if (!fpga_irq_wait(lines, fq_irq_first() ? 1000000 : 50000))
+		else
 		{
-			look = true;
-			gx_be->fence_watch();
+			if (!fpga_irq_wait(lines, fq_irq_first() ? 1000000 : 50000))
+			{
+				look = true;
+				gx_be->fence_watch();
+			}
+			audio_wait();
 		}
 	}
 	if (t0)

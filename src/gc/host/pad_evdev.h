@@ -10,7 +10,7 @@
 //  Deadzone = 12                       ; sticks , percent of the half range
 //  <target> = key:<code> | abs:<code>:<dir>[:<min>:<max>] | keys:<neg>:<pos> (-1 unset) | empty (unmapped)
 //targets : DpadUp DpadDown DpadLeft DpadRight ButtonA ButtonB ButtonX ButtonY ButtonZ ButtonStart ButtonL ButtonR
-//TriggerL TriggerR StickX StickY CStickX CStickY ButtonExit ; keys case insensitive , unknown keys , bad values
+//TriggerL TriggerR StickX StickY CStickX CStickY ButtonExit ButtonScreenshot ; keys case insensitive , unknown keys , bad values
 //and extra fields (from the first non numeric one) ignored , ';' / '#' comments (line start , or inline after a blank)
 
 //the pure part (any host , tests)
@@ -36,6 +36,7 @@ enum pe_target
 	PE_CX,
 	PE_CY,
 	PE_EXIT,
+	PE_SHOT,
 	PE_TARGETS
 };
 
@@ -102,8 +103,9 @@ struct pe_dev
 
 void pe_dev_init(pe_dev* d, const pe_section* s);
 void pe_dev_absinfo(pe_dev* d, u32 code, s32 min, s32 max);
-//one event (EV_KEY / EV_ABS , others ignored) , true if a value changed ; *exit set on a ButtonExit press
-bool pe_dev_event(pe_dev* d, u32 type, u32 code, s32 value, bool* exit);
+//one event (EV_KEY / EV_ABS , others ignored) , true if a value changed ; *exit set on a ButtonExit press , *shot on
+//a ButtonScreenshot one or Print Screen's (KEY_SYSRQ , unless the map has it for something else) , not while it's held
+bool pe_dev_event(pe_dev* d, u32 type, u32 code, s32 value, bool* exit, bool* shot = 0);
 //the key / keys targets from a EVIOCGKEY bitmap (a resync , a device opened w/ keys held) , no exit ; true if a
 //value changed
 bool pe_dev_keys(pe_dev* d, const u8* bits, u32 bytes);
@@ -123,7 +125,7 @@ u32 pad_evdev_ports();
 u32 pad_evdev_fed();
 //tests : a readable fd of struct input_event (a pipe) as device id , before pad_evdev_start ; false if no section
 bool pad_evdev_attach(int fd, const char* id);
-//the reader thread , on_exit runs on it at a ButtonExit press
-bool pad_evdev_start(void (*on_exit)());
+//the reader thread , on_exit runs on it at a ButtonExit press , on_shot at a screenshot's
+bool pad_evdev_start(void (*on_exit)(), void (*on_shot)() = 0);
 //stops it , closes the devices , the ports it fed neutral
 void pad_evdev_stop();

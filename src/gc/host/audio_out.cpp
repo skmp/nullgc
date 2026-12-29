@@ -1,9 +1,18 @@
 #include "audio_out.h"
+#include "audio_stretch.h"
+#include "time_rec.h"
+#include "video_out.h"
+#include "gc/cpu_if.h"
 #include "gc/gc_config.h"
+#include "gc/sched.h"
 #include "platform/plat.h"
 
 static audio_sink_fn* sink;
 static audio_full_fn* sink_full;
+static bool stretch;
+static u64 pump_us;
+u64 audio_pump_at = ~0ull;
+u64 (*audio_time)() = plat_time_us;
 static plat_file* wav;
 static u64 wav_bytes;
 static u32 wav_rate;
@@ -32,6 +41,12 @@ static void wav_header()
 	memcpy(h + 36, "data", 4);
 	wr_le32(h + 40, len);
 	plat_file_write(wav, 0, h, 44);
+}
+
+//the guest is held at real time
+static bool limited()
+{
+	return trec_on || vo_paced();
 }
 
 void audio_sink_push(const s16* lr, u32 frames, u32 rate)
@@ -63,19 +78,41 @@ void audio_sink_push(const s16* lr, u32 frames, u32 rate)
 			wav_bytes += plat_file_write(wav, 44 + wav_bytes, buf, k);
 		}
 	}
-	if (sink)
+	if (stretch)
+	{
+		pump_us = audio_time();
+		ast_push(lr, frames, rate, pump_us, sched_now(), limited());
+	}
+	else if (sink)
 		sink(lr, frames, rate);
 }
 
-void audio_sink_set(audio_sink_fn* fn, audio_full_fn* full)
+void audio_pump()
+{
+	u64 us = audio_time();
+	//(the waits come by more often , the speed may have been guessed too high)
+	if (us - pump_us >= AUDIO_LOOK_US / 2)
+	{
+		pump_us = us;
+		ast_pump(us, sched_now(), limited());
+	}
+	u64 d = (u64)ast_speed() * (AUDIO_LOOK_US * (GEKKO_CLOCK / 1000000)) >> 16;
+	audio_pump_at = sched_now() + (d < 16384 ? 16384 : d);
+}
+
+void audio_sink_set(audio_sink_fn* fn, audio_full_fn* full, audio_level_fn* level, u32 lo)
 {
 	sink = fn;
 	sink_full = full;
+	stretch = fn && level && gc_cfg.audio_stretch;
+	audio_pump_at = stretch ? 0 : ~0ull;
+	if (stretch)
+		ast_open(fn, level, lo);
 }
 
 bool audio_sink_full()
 {
-	return sink_full && sink_full();
+	return stretch ? ast_full() : sink_full && sink_full();
 }
 
 bool audio_out_init()
@@ -90,6 +127,12 @@ bool audio_out_init()
 
 void audio_out_reset()
 {
+	//(the guest's clock starts again)
+	if (stretch)
+	{
+		ast_reset();
+		audio_pump_at = 0;
+	}
 }
 
 void audio_out_term()

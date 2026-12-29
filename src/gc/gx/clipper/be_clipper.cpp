@@ -35,6 +35,8 @@
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/host/video_out.h"
+#include "gc/host/shot.h"
+#include "gc/host/audio_out.h"
 #include "gc/host/fpga_irq.h"
 #include "platform/plat.h"
 #ifdef NGC_CLIPPER_DRV
@@ -57,6 +59,11 @@ struct cb_io
 	virtual void seginfo(const u32*)
 	{
 	}
+	//down , elsewhere : guest ram [pa , pa + n) as the window has it now , the host bytes as they are ; false : no window
+	virtual bool look(u32, u8*, u32)
+	{
+		return false;
+	}
 	virtual void ddr(u32 phys, const u32* w, u32 n) = 0;
 	virtual void cmd(const u32* w, u32 n) = 0;
 	//crl_sink's map , mapped
@@ -73,6 +80,10 @@ struct cb_io
 	virtual bool busy() = 0;
 	//every command retired
 	virtual void idle() = 0;
+	//the next waits are the cpu thread's : the sound goes on in them (audio_out.h)
+	virtual void cpu_waits(bool)
+	{
+	}
 	//async : the last fence that retired (any thread , no lock) , fence v waited for , an error the core stopped w/
 	virtual u32 fence_done()
 	{
@@ -390,6 +401,13 @@ struct drv_io : cb_io
 		if (!dead)
 			c()->mrd(win(pa, n), gptr(pa, n), n);
 	}
+	bool look(u32 pa, u8* d, u32 n) override
+	{
+		if (dead)
+			return false;
+		c()->mrd(win(pa, n), d, n);
+		return true;
+	}
 	void ddr(u32 phys, const u32* w, u32 n) override
 	{
 		if (!dead)
@@ -428,6 +446,10 @@ struct drv_io : cb_io
 		if (t && clipper_ns() - t > st_wmax)
 			st_wmax = clipper_ns() - t;
 		check();
+	}
+	void cpu_waits(bool on) override
+	{
+		d.waits = on ? audio_wait : 0;
 	}
 	u32 fence_done() override
 	{
@@ -931,6 +953,51 @@ static void readback()
 	ow_n = 0;
 }
 
+//a screenshot (host/shot.h) , the cpu thread . window mode : gmem has it , no lock . mirror : the lines the core copied that
+//aren't read back yet are only in the window (as they are : the core isn't waited for , nothing counts as read back) , gmem
+//has the others . the lock once for the picture (a row each , the gx thread at the core in between : a wait a row , and a
+//readback in the middle of the picture)
+static bool cb_shot_lock(bool on)
+{
+	if (win || !io)
+		return false;
+	if (on)
+		plat_mutex_lock(mx);
+	else
+		plat_mutex_unlock(mx);
+	return true;
+}
+
+//locked
+static bool cb_shot_row(u8* d, u32 pa, u32 n)
+{
+	bool any = false, all = false, ok = false;
+	for (u32 i = 0; i < ow_n && !all; i++)
+	{
+		const cb_own* o = &ow[i];
+		if (o->lo >= pa + n || pa >= o->hi)
+			continue;
+		any = true;
+		all = pa >= o->lo && pa + n <= o->hi && (!o->stride || o->stride == o->rb || (pa - o->lo) % o->stride + n <= o->rb);
+	}
+	if (all)
+		ok = io->look(pa, d, n);
+	else if (any)
+	{
+		//(copies narrower than the picture) : line by line
+		for (u32 o = 0, k; o < n; o += k)
+		{
+			k = 32 - ((pa + o) & 31);
+			k = k > n - o ? n - o : k;
+			u8* p = HOST_BIG_ENDIAN ? d + o : d + n - o - k;
+			if (!owned(pa + o) || !io->look(pa + o, p, k))
+				memcpy(p, gptr(pa + o, k), k);
+		}
+		ok = true;
+	}
+	return ok;
+}
+
 //the encoder's sink : arenas after STATUS.IDLE (the core may still read the set before last : one wait a segment)
 static void k_seginfo(u32 id, u32 flags, u32 nprim, u32 ndraw, u32 nref, u32 nstate)
 {
@@ -1041,6 +1108,7 @@ static void stats_field(const vo_field* f)
 		cb_stats_lines(&s, l0, l1, l2, sizeof(l0));
 		cb_stats_band(l0, l1, l2, b);
 		io->band(b);
+		shot_band = b;
 		return;
 	}
 	//PERF 0 cleared (SOFT_RESET after an error) or wrapped : the busy count from here
@@ -1266,10 +1334,13 @@ static bool cb_init()
 	sb = {};
 	bb_warn = false;
 	vo_post_hook = cb_vi;
+	shot_lock_hook = cb_shot_lock;
+	shot_row_hook = cb_shot_row;
 	vi_fields = gc_cfg.scan_fields && io->board() && io->vi_lit();
 	if (gc_cfg.scan_fields && io->board() && !vi_fields && gc_cfg.hdmi_mode < HDMI_480I)
 		printf("gx: clipper : --scanlines fields : not in this bitstream , off (--deinterlace %s)\n", gc_cfg.no_weave ? "off" : "auto");
 #ifdef NGC_CLIPPER_DRV
+	io->cpu_waits(gc_cfg.gx_inline);
 	if (io->board())
 		cb_audio_open((clipper_io*)io->drv());
 #endif
@@ -1297,6 +1368,9 @@ static void cb_reset()
 static void cb_term()
 {
 	vo_post_hook = 0;
+	shot_lock_hook = 0;
+	shot_row_hook = 0;
+	shot_band = 0;
 #ifdef NGC_CLIPPER_DRV
 	cb_audio_close();
 #endif
@@ -1416,7 +1490,7 @@ static void cb_pend()
 	plat_mutex_unlock(mx);
 }
 
-static void efb_idle();
+static void efb_idle(bool cpu);
 static void cb_op(const gx_snap* st, u32 reg)
 {
 	plat_mutex_lock(mx);
@@ -1435,7 +1509,7 @@ static void cb_op(const gx_snap* st, u32 reg)
 		if (xfb)
 			crl_enc_mark_eof(n_xfb++);
 		if (ow_n >= OW_MAX)
-			efb_idle();
+			efb_idle(false);
 	}
 	else if (reg == BP_PRELOAD || reg == BP_TLUT_LOAD)
 	{
@@ -1531,12 +1605,14 @@ static void cb_fence_watch()
 }
 
 //peek / poke : the efb idle (a FENCE when the last command wasn't one) , the copies read back
-static void efb_idle()
+static void efb_idle(bool cpu)
 {
 	crl_enc_close(0);
 	if (crl_enc_unfenced())
 		crl_enc_fence();
+	io->cpu_waits(cpu || gc_cfg.gx_inline);
 	io->idle();
+	io->cpu_waits(gc_cfg.gx_inline);
 	readback();
 }
 
@@ -1545,7 +1621,7 @@ static u32 cb_peek(u32 x, u32 y, bool z)
 	if (x >= SW_EFB_W || y >= SW_EFB_H)
 		return 0;
 	plat_mutex_lock(mx);
-	efb_idle();
+	efb_idle(true);
 	u32 r = io->aper_rd(x | y << 10 | (z ? 1u << 20 : 0)) & 0xFFFFFF;
 	plat_mutex_unlock(mx);
 	if (z)
@@ -1569,7 +1645,7 @@ static void cb_poke(u32 x, u32 y, bool z, u32 v)
 		e = sw_efb_enc(sw_fmt(&gx_bp), c);
 	}
 	plat_mutex_lock(mx);
-	efb_idle();
+	efb_idle(true);
 	io->aper_wr(x | y << 10 | (z ? 1u << 20 : 0), e);
 	plat_mutex_unlock(mx);
 }

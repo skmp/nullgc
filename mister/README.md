@@ -54,11 +54,14 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Time Reconciliation | Prefer Video (default) / Prefer Audio | `--time-rec video` / `audio`: Prefer Video: the console's clock counts what the CPU ran, a game that is too slow runs in slow motion, its sound with it. Prefer Audio: the console's clock is the real time, the sound keeps its speed and the game drops frames. Safe: Prefer Video |
 | FPS Target | Auto (default) / 60 / 50 / 30 / 25 FPS | `--fps-target`, Prefer Video only: the game hears that a frame is drawn no earlier than this rate allows, so it goes for that vblank instead of an earlier one it often misses (60 / 30 for NTSC, 50 / 25 for PAL). A game tied to its frame rate gets slower. A game that takes no such interrupts (Crash Bandicoot) is not affected. Auto: as soon as the frame is drawn |
 | Speed Limit | 100% (default) / Off | `--throttle`: no faster than the console (the sound needs it; Prefer Audio always does); Off, or the Null GX Backend: as fast as it goes |
+| Audio Stretch | On (default) / Off | `--audio-stretch`: a game that is too slow has its sound slowed down with it, at the same pitch, down to a fifth of the speed (slower: gaps, faded); with Speed Limit Off a game that is too fast has faster sound, up to 3 times. At full speed nothing is changed. About 20 to 40 ms later than Off at full speed (simulated), more after slow parts, up to 0.1 s after a slow part. Off: gaps, or what is too much is dropped |
 | Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target
-(the d-pad, A B X Y Z Start, digital L R, the analog triggers, both sticks, and Exit Emulator). Sticks are mapped by
-moving them right / up (an axis), or by two keys (right / up first). A gamepad without a mapping uses the defaults:
+(the d-pad, A B X Y Z Start, digital L R, the analog triggers, both sticks, Exit Emulator, and Screenshot,
+which is off until mapped). Sticks are mapped by
+moving them right / up (an axis), or by two keys (right / up first). An input that reports both a button and an axis, as
+some triggers do, is mapped by its axis. A gamepad without a mapping uses the defaults:
 hat d-pad, BTN_SOUTH A, BTN_EAST B, BTN_NORTH X, BTN_WEST Y, BTN_TR Z, BTN_START, ABS_Z / ABS_RZ triggers,
 ABS_X / ABS_Y stick, ABS_RX / ABS_RY C-stick, BTN_MODE (the guide button) exits. In the menus the mapped d-pad
 moves and A confirms; a gamepad also takes BTN_DPAD_*, the hat and BTN_SOUTH / BTN_TRIGGER / BTN_THUMB (confirm)
@@ -81,6 +84,16 @@ HDMI Mode's 480i, 576i and Match Guest (15 kHz) send the console's own video ove
   can't do it isn't used: the game doesn't start and the log says so. **Before and after nullGC the picture is MiSTer's own**: its `MiSTer.ini` must be set up for the same display (`direct_video=1`, its menu at 15 kHz), or keep the display off then.
 - **Interlaced Games: Convert** leaves that rule: it is 31 kHz.
 
+**Screenshots**: Print Screen on a keyboard, or the button mapped to Screenshot, saves the picture as
+`/media/fat/screenshots/GameCube/<date>_<time>-<game id>.png`, one a press; `-2` and so on is added when the name is
+taken. The log has a line with the file's name, or why there is none (a full or read only card: nothing is left behind). It is
+the game's frame buffer at the game's own size, 640x480 for most, not what the TV gets: no black lines from
+Scanlines. With Show Stats on, the band with the status text is added above it (30 lines more). An interlaced game that keeps both fields in one frame buffer gives the whole frame; with 480i to
+480p Off, or from other interlaced games, it is one field with every line twice. The file is written in the background, which can
+take some 10 seconds (an estimate) while a game keeps both CPUs busy; a press before it is done is ignored. A keyboard
+whose configuration was removed, or one the launcher has not seen before the launch, isn't read; Print Screen mapped to
+something else is only that.
+
 ## What it does to the box
 
 1. Before anything: the payload (`/media/fat/nullGC/{nullGC_headless,clipper.rbf,clipper.mhz,clipper-load}`,
@@ -94,11 +107,12 @@ HDMI Mode's 480i, 576i and Match Guest (15 kHz) send the console's own video ove
        nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc --hdmi-mode 1080p|480p|576p|guest|480i|576i|guest15
          [--interlaced native|progressive] [--hdmi-sync separate|composite]
          --scanlines off|fields --deinterlace auto|off [--stats-band]
-         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline]
+         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin
+         --screenshot-dir /media/fat/screenshots/GameCube [--gx-inline]
          [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off
          --cycle-checks reduced|full --jit-irq-regs drop|keep]
          --disc-speed 16|1 --time-rec video|audio [--fps-target auto|60|50|30|25] [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
-         [--dsp fpga --dsp-stats [--dsp-rom <file> --dsp-coef <file>]] --speed-log 5 --disc <image>
+         [--throttle] --audio-stretch on|off [--dsp fpga --dsp-stats [--dsp-rom <file> --dsp-coef <file>]] --speed-log 5 --disc <image>
 
    (`--pad-map` only when a device is mapped; `--interlaced` with guest15, `--hdmi-sync` with the 15 kHz modes; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread, `--fpga-irq` with a relaxed one, `--fps-target` with Prefer Video;
    `--speed-log 5`: a speed line every 5 s, in the log and Last Run) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
@@ -113,6 +127,7 @@ HDMI Mode's 480i, 576i and Match Guest (15 kHz) send the console's own video ove
    `clipper-load --post` 20 s).
 
 It writes only `/media/fat/config/nullGC.CFG` (the settings and mappings, through `nullGC.CFG.tmp`), `/media/fat/saves/nullGC/` (the sram),
+`/media/fat/screenshots/GameCube/` (screenshots, made at the first one),
 `/tmp/nullGC/` (pads.cfg, the log, the status) and `/tmp/CORENAME`. Memory cards are not emulated.
 
 ## The loader

@@ -7,13 +7,15 @@
 
 static const char* const pe_names[PE_TARGETS] = {
 	"DpadUp", "DpadDown", "DpadLeft", "DpadRight", "ButtonA", "ButtonB", "ButtonX", "ButtonY", "ButtonZ", "ButtonStart", "ButtonL", "ButtonR",
-	"TriggerL", "TriggerR", "StickX", "StickY", "CStickX", "CStickY", "ButtonExit"
+	"TriggerL", "TriggerR", "StickX", "StickY", "CStickX", "CStickY", "ButtonExit", "ButtonScreenshot"
 };
 static const u16 pe_bits[PE_TRIG_L] = { PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_A, PAD_B, PAD_X, PAD_Y, PAD_Z, PAD_START, PAD_L, PAD_R };
 
+#define PE_KEY_SYSRQ 99//Print Screen
+
 static bool pe_is_button(u32 t)
 {
-	return t < PE_TRIG_L || t == PE_EXIT;
+	return t < PE_TRIG_L || t == PE_EXIT || t == PE_SHOT;
 }
 static bool pe_is_trig(u32 t)
 {
@@ -288,11 +290,11 @@ static s32 pe_stick(float n, u32 dz)
 	return n < 0 ? -v : v;
 }
 
-bool pe_dev_event(pe_dev* d, u32 type, u32 code, s32 value, bool* exit)
+bool pe_dev_event(pe_dev* d, u32 type, u32 code, s32 value, bool* exit, bool* shot)
 {
 	if (!d->s || (type != 1 && type != 3))
 		return false;
-	bool changed = false;
+	bool changed = false, sysrq = type == 1 && code == PE_KEY_SYSRQ && value == 1;
 	for (u32 t = 0; t < PE_TARGETS; t++)
 	{
 		const pe_bind* b = &d->s->b[t];
@@ -329,13 +331,18 @@ bool pe_dev_event(pe_dev* d, u32 type, u32 code, s32 value, bool* exit)
 		}
 		else
 			continue;
+		sysrq = false;
 		if (nv == d->v[t])
 			continue;
 		if (t == PE_EXIT && nv && exit)
 			*exit = true;
+		if (t == PE_SHOT && nv && shot)
+			*shot = true;
 		d->v[t] = nv;
 		changed = true;
 	}
+	if (sysrq && shot)
+		*shot = true;
 	return changed;
 }
 
@@ -467,6 +474,7 @@ static u8 pe_denied[PE_NODES / 8];//an open failure printed
 static int pe_wake[2] = { -1, -1 };
 static plat_thread* pe_thr;
 static void (*pe_on_exit)();
+static void (*pe_on_shot)();
 
 u32 pad_evdev_ports()
 {
@@ -849,14 +857,14 @@ static u32 pe_thread(void*)
 				dirty = true;
 				continue;
 			}
-			bool exit = false;
+			bool exit = false, shot = false;
 			for (u32 k = 0; k < (u32)got / sizeof(ev[0]); k++)
 			{
 				const struct input_event* e = &ev[k];
 				if (e->type == EV_SYN && e->code == SYN_DROPPED)
 					sl->drop = true;
 				else if (!sl->drop)
-					dirty |= pe_dev_event(&sl->d, e->type, e->code, e->value, &exit);
+					dirty |= pe_dev_event(&sl->d, e->type, e->code, e->value, &exit, &shot);
 				else if (e->type == EV_SYN && e->code == SYN_REPORT)
 				{
 					sl->drop = false;
@@ -865,18 +873,21 @@ static u32 pe_thread(void*)
 			}
 			if (exit && pe_on_exit)
 				pe_on_exit();
+			if (shot && pe_on_shot)
+				pe_on_shot();
 		}
 	}
 	return 0;
 }
 
-bool pad_evdev_start(void (*on_exit)())
+bool pad_evdev_start(void (*on_exit)(), void (*on_shot)())
 {
 	if (!pe_cfg || pe_thr)
 		return false;
 	if (pipe(pe_wake) < 0)
 		return false;
 	pe_on_exit = on_exit;
+	pe_on_shot = on_shot;
 	pe_thr = plat_thread_create(pe_thread, 0);
 	return pe_thr != 0;
 }
@@ -932,7 +943,7 @@ bool pad_evdev_attach(int, const char*)
 {
 	return false;
 }
-bool pad_evdev_start(void (*)())
+bool pad_evdev_start(void (*)(), void (*)())
 {
 	return false;
 }
