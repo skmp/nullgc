@@ -360,6 +360,11 @@ void vo_set_pacing(bool on)
 	vo_pace_t = 0;
 }
 
+bool vo_paced()
+{
+	return vo_pace;
+}
+
 void vo_init()
 {
 	for (u32 i = 0; i < 256; i++)

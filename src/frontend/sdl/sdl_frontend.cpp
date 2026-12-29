@@ -19,6 +19,7 @@ static u32* frame;
 //audio , opened on the first push (emulation thread) at its rate
 static SDL_AudioDeviceID audio_dev;
 static u32 audio_rate;
+#define SDL_CHUNK 512//--audio-stretch : what the device takes at a time
 
 //pads : keyboard + the first controller on port 1 , more controllers on 2..4
 static SDL_GameController* ctrl[PAD_PORTS];
@@ -34,7 +35,7 @@ static void sdl_audio_push(const s16* lr, u32 frames, u32 rate)
 		want.freq = (int)rate;
 		want.format = AUDIO_S16SYS;
 		want.channels = 2;
-		want.samples = 1024;
+		want.samples = gc_cfg.audio_stretch ? SDL_CHUNK : 1024;
 		audio_dev = SDL_OpenAudioDevice(0, 0, &want, &have, 0);
 		audio_rate = rate;
 		if (audio_dev)
@@ -46,6 +47,11 @@ static void sdl_audio_push(const s16* lr, u32 frames, u32 rate)
 	if (SDL_GetQueuedAudioSize(audio_dev) > rate * 4 / 5)
 		return;
 	SDL_QueueAudio(audio_dev, lr, frames * 4);
+}
+
+static u32 sdl_audio_level()
+{
+	return audio_dev ? SDL_GetQueuedAudioSize(audio_dev) / 4 : 0;
 }
 
 static u8 axis8(s16 v, bool flip)
@@ -215,7 +221,7 @@ bool sdl_frontend_init()
 	frame = (u32*)calloc(VO_MAX_W * VO_MAX_H, 4);
 	vo_enable(true);
 	vo_set_pacing(!gc_cfg.unthrottled);
-	audio_sink_set(sdl_audio_push);
+	audio_sink_set(sdl_audio_push, 0, sdl_audio_level, SDL_CHUNK + 288);
 	return true;
 }
 

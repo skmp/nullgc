@@ -11,6 +11,7 @@
 #ifdef __linux__
 #include "gc/gc.h"
 #include "gc/gc_config.h"
+#include "gc/cpu_if.h"
 #include "gc/sched.h"
 #include "gc/gx/gx.h"
 #include "gc/host/fpga_irq.h"
@@ -19,6 +20,7 @@
 #include "gc/gx/clipper/cb_stats.h"
 #include "gc/gx/clipper/cb_audio.h"
 #include "gc/host/audio_out.h"
+#include "gc/host/audio_stretch.h"
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/tex/tex_int.h"
 #include "gc/host/video_out.h"
@@ -1333,8 +1335,10 @@ struct aud_io : clipper_io
 {
 	std::vector<u32> q;
 	u32 lvl = 0, nover = 0;
+	u32 n_rd = 0, top = 0;
 	u32 rd(u32 r) override
 	{
+		n_rd++;
 		return r == CLIPPER_AUDIO_DATA ? lvl : 0;
 	}
 	void wr(u32 r, u32 v) override
@@ -1344,6 +1348,7 @@ struct aud_io : clipper_io
 		if (lvl >= 2048)
 			nover++;
 		lvl++;
+		top = lvl > top ? lvl : top;
 		q.push_back(v);
 	}
 	void mwr(u32, const void*, u32) override
@@ -1415,4 +1420,69 @@ static int gx_clipper_audio_tests()
 	return fails;
 }
 UNIT_TEST(gx_clipper_audio, gx_clipper_audio_tests);
+
+//--audio-stretch on the board : the guest at 'pct' % of the console , a second . the frames that came out
+static u64 as_us;
+static u64 as_time()
+{
+	return as_us;
+}
+static u32 as_second(aud_io* a, u32 pct)
+{
+	s16 in[2 * 160];
+	for (u32 i = 0; i < 160; i++)
+		in[i * 2] = in[i * 2 + 1] = (s16)(i < 80 ? 9000 : -9000);
+	a->q.clear();
+	a->n_rd = a->top = 0;
+	u32 dry = 0;
+	static u64 at;
+	for (u32 i = 0; i < 48000; i++)
+	{
+		as_us += i % 6 ? 21 : 20;
+		a->lvl ? a->lvl-- : dry++;
+		sched_cyc += (u64)GEKKO_CLOCK / 48000 * pct / 100;
+		if (sched_now() - at >= GEKKO_CLOCK / 300)
+		{
+			at = sched_now();
+			audio_sink_push(in, 160, 48000);
+		}
+		if (sched_now() >= audio_pump_at)
+			audio_pump();
+	}
+	return 48000 - dry;
+}
+
+static int gx_clipper_audio_stretch_tests()
+{
+	fails = 0;
+	aud_io a;
+	u32 lo, hi;
+	u64 cyc = sched_cyc;
+	as_us = 1000000;
+	audio_time = as_time;
+	gc_cfg.audio_stretch = true;
+	cb_audio_open(&a);
+	CHECK(audio_pump_at != ~0ull);
+	//limited , 30% , then 100% , then faster than it should be
+	vo_set_pacing(true);
+	as_second(&a, 30);
+	ast_range(&lo, &hi);
+	CHECK(as_second(&a, 30) == 48000 && ast_range(&lo, &hi) && lo >= 27 && hi <= 34);
+	CHECK(a.n_rd < 1200 && a.top <= 1536 && !a.nover);
+	CHECK(as_second(&a, 100) == 48000);
+	CHECK(as_second(&a, 150) == 48000 && ast_range(&lo, &hi) && hi == 100);
+	//no limit
+	vo_set_pacing(false);
+	as_second(&a, 200);
+	ast_range(&lo, &hi);
+	CHECK(as_second(&a, 200) == 48000 && ast_range(&lo, &hi) && lo > 190 && hi < 210);
+	CHECK(a.top <= 1536 && !a.nover);
+	cb_audio_close();
+	CHECK(audio_pump_at == ~0ull && !a.q.back());
+	gc_cfg.audio_stretch = false;
+	audio_time = plat_time_us;
+	sched_cyc = cyc;
+	return fails;
+}
+UNIT_TEST(gx_clipper_audio_stretch, gx_clipper_audio_stretch_tests);
 #endif

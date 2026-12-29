@@ -9,10 +9,13 @@
 #include "gc/pe/pe_gate.h"
 #include "gc/host/time_rec.h"
 #include "gc/host/audio_out.h"
+#include "gc/host/audio_stretch.h"
 #include "gc/gekko/bits.h"
 #include "gc/gekko/exceptions.h"
 #include "gc/mem/mem.h"
 #include "platform/plat.h"
+#include <math.h>
+#include <initializer_list>
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d : %s\n",__FILE__,__LINE__,#c); } } while(0)
@@ -173,6 +176,102 @@ static void t_sched()
 	CHECK(!trec_on);
 }
 
+//---- w/ --audio-stretch ----
+//a clock that goes on by itself (nothing sleeps on arm) , the host's queue at 'snd' frames a second
+static f64 snd, s_lvl;
+static u64 s_us;
+static u32 s_dry, s_max;
+static u64 s_time()
+{
+	f_us += 4;
+	f64 l = s_lvl - (f_us - s_us) * snd / 1e6;
+	s_us = f_us;
+	s_dry += l < 0 && ast_ws()->play;
+	s_lvl = l < 0 ? 0 : l;
+	return f_us;
+}
+static u32 s_level()
+{
+	return (u32)s_lvl;
+}
+static void s_sink(const s16*, u32 n, u32)
+{
+	s_lvl += n;
+	s_max = (u32)s_lvl > s_max ? (u32)s_lvl : s_max;
+}
+static void s_block(u32, u32 late)
+{
+	static const s16 z[240 * 2] = {};
+	audio_sink_push(z, 240, 48000);
+	sched_add(sched_now() - late + 5000 * US, s_block, 0);
+}
+//s seconds , the host needs 'slow' times the console's time for what it executes . the guest's speed
+static f64 s_run(f64 slow, u32 s)
+{
+	u64 u = f_us, g = sched_now();
+	while (f_us - u < s * 1000000ull)
+	{
+		f_us += (u64)(30 * slow);
+		run(30 * US);
+		if (sched_now() >= audio_pump_at)
+			audio_pump();
+	}
+	return (sched_now() - g) / (f64)((f_us - u) * US);
+}
+
+static void t_sound()
+{
+	gc_cfg.time_rec_audio = gc_cfg.audio_stretch = true;
+	trec_time = audio_time = s_time;
+#if !defined(__arm__)
+	trec_sleep = f_sleep;
+#endif
+	f_us = s_us = 1000000;
+	s_lvl = 0;
+	audio_sink_set(s_sink, 0, s_level, 288);
+	u32 lo, hi;
+	//a fast host , a slow one that keeps up : the clock does it , the sound is left as it is . the host's sound a little
+	//slower than its clock : the guest is held now and then , faster : 5% slower for a moment , now and then
+	for (f64 slow : { 0.3, 3. })
+		for (f64 hz : { 48000., 47900., 48100. })
+		{
+			snd = hz;
+			gc_reset(0x80003100);
+			sched_add(1, s_block, 0);
+			s_run(slow, 15);
+			ast_range(&lo, &hi);
+			s_dry = s_max = 0;
+			u32 c = ast_ws()->n_cut, g = ast_ws()->n_gap;
+			f64 v = s_run(slow, 10);
+			CHECK(fabs(v - (hz < 48000 ? hz / 48000 : 1)) < 0.001);
+			CHECK(ast_range(&lo, &hi) && hi == 100 && lo == (hz > 48000 ? 95 : 100));
+			CHECK(!s_dry && ast_ws()->n_gap == g && ast_ws()->n_cut == c && s_max < 2048);
+		}
+	//it can't keep up (14 times slower , 8 times is what can be made up) : the sound goes w/ what the guest gets
+	snd = 48000;
+	gc_reset(0x80003100);
+	sched_add(1, s_block, 0);
+	s_run(14, 2);
+	ast_range(&lo, &hi);
+	s_dry = 0;
+	f64 v = s_run(14, 5) * 100;
+	CHECK(v > 40 && v < 70 && ast_range(&lo, &hi) && lo > v - 8 && hi < v + 8 && !s_dry);
+	//...and the guest gets as much w/o it
+	audio_sink_set(0);
+	gc_cfg.audio_stretch = false;
+	audio_sink_set(s_sink, 0, s_level, 288);
+	gc_reset(0x80003100);
+	sched_add(1, s_block, 0);
+	s_run(14, 2);
+	f64 v2 = s_run(14, 5) * 100;
+	CHECK(fabs(v2 - v) < 1);
+	audio_sink_set(0);
+	trec_time = audio_time = plat_time_us;
+	trec_sleep = plat_sleep_us;
+	gc_cfg.time_rec_audio = false;
+	gc_reset(0x80003100);
+}
+
 //a timer interrupt whose handler takes longer than its period in real time (30% of it on the console , a host 10 times
 //slower) : the game still runs
 static void t_livelock()
@@ -330,6 +429,7 @@ static int time_rec()
 	t_livelock();
 	t_mode();
 	t_sched();
+	t_sound();
 	t_gate(60, 1);
 	t_gate(30, 2);
 	return fails;
