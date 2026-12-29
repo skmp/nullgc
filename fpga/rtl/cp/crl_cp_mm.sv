@@ -101,11 +101,12 @@ module crl_cp_mm #(
   end
 
   always_ff @(posedge clk) begin
+    // (a write's loaded whether it is taken (wq_rdy : m_wr) or not : the port's ready is late , m_wd wide)
     if (fr) begin
       if (cv) begin
         ma  <= ca[27:4];
         m_n <= {2'd0, nc};
-      end else if (wq_rdy) begin
+      end else begin
         ma   <= wq_a[27:4];
         m_n  <= {2'd0, wq_n};
         m_wd <= wq_d;

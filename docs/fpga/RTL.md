@@ -1026,7 +1026,8 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     read through `ts_*`) and the last decision that reads the slot's old row (the slot is written once that
     decision passed the walker's S0). The writer merges each pixel `(w & ~CMASK) | (CVAL & CMASK)` with its tile's
     CPEND, ZVAL with ZPEND (`mdl_efb_rd`); the row file is 4 slots x 9 pairs x 48 bits (MLAB, 3 async read ports).
-    Reads go into a 32 beat FIFO (`crl_copy_fq`, MLAB) and are issued only with room for all their beats.
+    Reads go into a 32 beat FIFO (`crl_copy_fq`, MLAB) and are issued only with room for all their beats. A request goes to the port's
+    registers when no command stands there, else into a holding register; its ack never waits for the port's ready.
   - **Memories.** M10K: the ring (2) and the gamma ROM (1). Async read MLABs: the read FIFO, the row file and the
     filter tables (`crl_copy_ar`, a copy a read port), the line buffer, each w/ ramstyle `MLAB`. Quartus 25.1
     leaves an async read memory in registers w/o that style, in a generate loop, or w/ more than 2 read ports:
