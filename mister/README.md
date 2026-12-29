@@ -55,7 +55,8 @@ MiSTer, and the games. Picking a game opens its settings (each one
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target
 (the d-pad, A B X Y Z Start, digital L R, the analog triggers, both sticks, and Exit Emulator). Sticks are mapped by
-moving them right / up (an axis), or by two keys (right / up first). A gamepad without a mapping uses the defaults:
+moving them right / up (an axis), or by two keys (right / up first). An input that reports both a button and an axis, as
+some triggers do, is mapped by its axis. A gamepad without a mapping uses the defaults:
 hat d-pad, BTN_SOUTH A, BTN_EAST B, BTN_NORTH X, BTN_WEST Y, BTN_TR Z, BTN_START, ABS_Z / ABS_RZ triggers,
 ABS_X / ABS_Y stick, ABS_RX / ABS_RY C-stick, BTN_MODE (the guide button) exits. In the menus the mapped d-pad
 moves and A confirms; a gamepad also takes BTN_DPAD_*, the hat and BTN_SOUTH / BTN_TRIGGER / BTN_THUMB (confirm)
