@@ -70,8 +70,8 @@ left), except over ssh.
 **Screenshots**: Print Screen on a keyboard, or the button mapped to Screenshot, saves the picture as
 `/media/fat/screenshots/GameCube/<date>_<time>-<game id>.png`, one a press; `-2` and so on is added when the name is
 taken. The log has a line with the file's name, or why there is none (a full or read only card: nothing is left behind). It is
-the game's frame buffer at the game's own size, 640x480 for most, not what the TV gets: no stats band, no black lines from
-Scanlines. An interlaced game that keeps both fields in one frame buffer gives the whole frame; with 480i to
+the game's frame buffer at the game's own size, 640x480 for most, not what the TV gets: no black lines from
+Scanlines. With Show Stats on, the band with the status text is added above it (30 lines more). An interlaced game that keeps both fields in one frame buffer gives the whole frame; with 480i to
 480p Off, or from other interlaced games, it is one field with every line twice. The file is written in the background, which can
 take some 10 seconds (an estimate) while a game keeps both CPUs busy; a press before it is done is ignored. A keyboard
 whose configuration was removed, or one the launcher has not seen before the launch, isn't read; Print Screen mapped to

@@ -5,7 +5,8 @@
 //screenshots (--screenshot-dir) : what the vi scans out at the next field start as a png , <dir>/<date>_<time>-<id>.png (id :
 //the disc's game id , or the dol's name ; -2 , -3 .. behind it when the name is taken) . the picture is the xfb , at the
 //game's own size : both fields' lines when they are in one frame buffer (not w/ --deinterlace off) , else the field's lines
-//twice , as a progressive picture of at most 288 lines . no stats band , no --scanlines black lines
+//twice , as a progressive picture of at most 288 lines . no --scanlines black lines . the stats band , when it's shown , is put
+//above it (30 lines more ; a picture less than 640 wide gets black sides)
 //a request makes a thread , low priority , for the one picture : it gets the memory , the emulation thread copies the xfb's
 //bytes (at its next field , no wait for the core ; for the gx thread's lock once , only w/ the clipper's mirror) , the thread converts , packs and writes them (.tmp , then the
 //name) . one at a time , a request before that's done is dropped . the guest's cycles don't change
@@ -26,6 +27,8 @@ void shot_field(const vo_field* f, u32 n);
 //for and no unlock comes . row , locked : guest ram [pa , pa + n) into d , the host's byte order (gptr's) , false : it is
 extern bool (*shot_lock_hook)(bool on);
 extern bool (*shot_row_hook)(u8* d, u32 pa, u32 n);
+//the stats band on the screen now (cb_stats_band's yuyv) , 0 : none ; the emulation thread's
+extern const u8* shot_band;
 
 //the picture for a field , pure : lines of width pixels from xfb on , each rep times ; lines 0 : the video is off .
 //false : the two fields aren't in one frame buffer now , look at the next field (the other one's address may be a frame
