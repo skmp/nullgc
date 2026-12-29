@@ -2,6 +2,21 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-pre3
+
+A new bitstream, for the HDMI modes and the start of locking sound and picture together. The kernel module is r3's. Nothing new
+here has run on a board yet. The bitstream misses its timing by 0.05 ns of 10 in one of the four conditions checked (the slowest
+chip, at 0 degrees C); it meets it in the other three. Should you see wrong pixels or hangs that r4-pre2 doesn't have, please
+report them and go back to it.
+
+- **HDMI Mode** (new option, 1080p): 480p at 59.94 Hz, 576p at 50 Hz, or Match Guest: 480p or 576p, at exactly the rate of the
+  game's own video. Not every TV takes them: if the screen stays black, set it back to 1080p.
+- **Sound and picture** now run from the same clock input in the FPGA, so they don't drift apart. The game's own time doesn't
+  follow it yet.
+- **Screenshots:** Print Screen on a keyboard, or a pad button you map to Screenshot in Pad Mapping, saves the game's picture as a
+  PNG in `/media/fat/screenshots/GameCube`. The log has the file's name. The file can take some seconds to appear, and a press
+  before that is ignored.
+
 ## r4-pre2
 
 The bitstream and the kernel module are r3's. Nothing new here has run on a board yet, and nobody has listened to it.
