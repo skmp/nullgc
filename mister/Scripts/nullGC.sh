@@ -282,6 +282,10 @@ FPS_OPT = FpsOption("FPS Target", "FpsTarget",
 # no faster than the console, or as fast as it goes (nullGC --throttle)
 LIMIT_OPT = Option("Speed Limit", "SpeedLimit",
                    [("on", "100%"), ("off", "Off")], "on")
+# the sound as slow as the game is (as fast too, w/o the limit), the pitch
+# stays (nullGC --audio-stretch)
+STRETCH_OPT = Option("Audio Stretch", "AudioStretch",
+                     [("on", "On"), ("off", "Off")], "on")
 # interlaced games : each field's lines at their own places, the other field's
 # black (nullGC --scanlines)
 SCAN_OPT = Option("Scanlines", "Scanlines",
@@ -307,7 +311,7 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, SCAN_OPT, WEAVE_OPT, STATS_OPT, VERTS_OPT,
                DSP_OPT,
-               TIMEREC_OPT, FPS_OPT, LIMIT_OPT]
+               TIMEREC_OPT, FPS_OPT, LIMIT_OPT, STRETCH_OPT]
 
 
 # -------------------------------------------------------- config storage ---
@@ -2024,6 +2028,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", WEAVE_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
              ("opt", TIMEREC_OPT), ("opt", FPS_OPT), ("opt", LIMIT_OPT),
+             ("opt", STRETCH_OPT),
              ("header", "Danger Zone"), ("restore",)]
     state = {"sel": 0}
 
@@ -2441,6 +2446,7 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd += ["--gx-verts", VERTS_OPT.current(view)]
         if LIMIT_OPT.current(view) == "on":
             cmd.append("--throttle")
+        cmd += ["--audio-stretch", STRETCH_OPT.current(view)]
         if DSP_OPT.current(view) == "fpga":
             # (launch() doesn't come here without the images: dsp_error)
             rom, coef = find_dsp_roms(view)[0]

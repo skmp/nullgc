@@ -29,7 +29,7 @@ class CommandLineTests(Sandbox):
             os.path.join(n, "nullGC_headless"), "--gx-backend", "clipper",
             "--clipper-io", "hw", "--clipper-clock", "base",
             "--scanlines", "off", "--deinterlace", "auto",
-            "--gx-verts", "fast", "--throttle",
+            "--gx-verts", "fast", "--throttle", "--audio-stretch", "on",
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
@@ -81,6 +81,21 @@ class CommandLineTests(Sandbox):
         self.assertEqual(c[c.index("--time-rec") + 1], "audio")
         self.assertNotIn("--fps-target", c)
         self.assertFalse(L.FPS_OPT.enabled(self.view(TIMEREC_OPT="audio")))
+
+    def test_audio_stretch(self):
+        def cmd(**o):
+            return L.nullgc_command(self.view(**o), GAME, "75", 1)
+        c = cmd(STRETCH_OPT="off", LIMIT_OPT="off")
+        self.assertEqual(c[c.index("--audio-stretch") + 1], "off")
+        # no core, no sound
+        self.assertNotIn("--audio-stretch", cmd(GXB_OPT="null"))
+        store = L.open_store()
+        g, v = L.global_view(store), L.game_view(store, GAME)
+        L.set_option_value(v, L.STRETCH_OPT, "off")
+        L.save_cfg(v)
+        self.assertEqual(L.STRETCH_OPT.display(L.game_view(store, GAME)),
+                         "Off")
+        self.assertEqual(L.STRETCH_OPT.current(g), "on")
 
     def test_time_rec_per_game(self):
         store = L.open_store()
