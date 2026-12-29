@@ -1313,8 +1313,8 @@ tile state, TMEM loads, the registers.
     RAM apart; the power-on / SOFT_RESET pass sets every tile pending as EFB_RESET. The copy's reads and the cp's
     own share the port; the cp keeps its own read's word (`tsx`).
   - **FENCE's IRQ_STATUS bit 0** needs IRQ_EN (COMMANDS.md 7.6: "if FLAGS bit 0 and IRQ_EN"), as built.
-  - **COPY** waits for `wr_idle` and `pipe_idle` (no tex_l1 idle input). PERF 31 counts mem's `beat` (every
-    beat on the port).
+  - **COPY** waits for `wr_idle` (taken a clock old) and `pipe_idle` (no tex_l1 idle input). PERF 31
+    counts mem's `beat` (every beat on the port).
     A PERF read waits 2 clocks (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
   - **Prim records** (VERSION 1, up to `821f23d`): `crl_cp_rec` read a record twice and unpacked it, a beat a clock. The core of the
     bitstreams of VERSION 1; this one takes compact prims only.

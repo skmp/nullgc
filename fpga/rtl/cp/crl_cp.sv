@@ -168,11 +168,18 @@ module crl_cp
   logic [8:0] sr_n;
   (* preserve, dont_merge, dont_retime *) logic ir;  // the units' reset , a flop (a clock after) left alone (crl_core)
   logic       mm_idle, hold;
+  logic       all_q;      // mm_idle && mem_idle , a clock old (hold stands 256 clocks by then : they don't fall any more)
+  always_ff @(posedge clk) all_q <= mm_idle && mem_idle;
   always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;
   always_ff @(posedge clk) srst <= !rst && sr_s == 2'd2;
-  assign sgate = hold;
   // hold : sr_s != 0 a flop (set w/ the request , cleared a clock after sr_s)
-  always_ff @(posedge clk) hold <= !rst && (sr_s != 2'd0 || sr_w);
+  // sgate : hold again , a flop of its own (the arbiter and tex_l1's fill behind it are far from the cp)
+  (* dont_merge *) logic sg;
+  assign sgate = sg;
+  always_ff @(posedge clk) begin
+    hold <= !rst && (sr_s != 2'd0 || sr_w);
+    sg   <= !rst && (sr_s != 2'd0 || sr_w);
+  end
   always_ff @(posedge clk) begin
     sr_clr <= 1'b0;
     if (rst) begin
@@ -187,7 +194,7 @@ module crl_cp
           end
         2'd1: begin
           if (!sr_n[8]) sr_n <= sr_n + 9'd1;
-          if (sr_n[8] && mm_idle && mem_idle) begin
+          if (sr_n[8] && all_q) begin
             sr_s <= 2'd2;
             sr_n <= '0;
           end
@@ -604,7 +611,20 @@ module crl_cp
   assign aa = {efb_base[27:22], az, at, ay[4:0], ax[4:0], 2'd0};
   assign dtg  = dbg[31:28];
   assign a_w  = dq_od[32*ax[1:0]+:32];
-  assign wdone = mm_idle && wr_idle && wq_q == 0;
+  // wr_idle a clock old : it falls a clock after the beat is taken (wq_q 3) , wr_iq two
+  logic         wr_iq;
+  always_ff @(posedge clk) wr_iq <= !ir && wr_idle;
+  assign wdone = mm_idle && wr_iq && wq_q == 0;
+`ifndef SYNTHESIS
+  logic w_own;  // a beat of the cp's taken , mem not idle since
+  logic seen_w;
+  initial seen_w = 1'b0;
+  always_ff @(posedge clk) begin
+    if (ir) seen_w <= 1'b1;
+    w_own <= !ir && ((m_wr && !m_wait) || (w_own && !wr_idle));
+    if (seen_w && !ir && wdone && w_own) $error("crl_cp: wdone w/ the cp's write in mem");
+  end
+`endif
   // pipe_idle a clock old , for a COPY : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE)
   logic        pidle;
   always_ff @(posedge clk) pidle <= !ir && pipe_idle;
