@@ -34,15 +34,26 @@ package crl_copy_pkg;
     endcase
   endfunction
 
-  // rgb_yuv: constant products as shifts, 16-bit sums (none wraps), the high bytes
+  // rgb_yuv: constant products as shifts, 16-bit sums (none wraps), the high bytes. Two levels of three-term sums (an
+  // ALM's adder takes three), the subtractions as ones' complements w/ their + 1s in the constant: y 4224, u 32896 + 7,
+  // v 32896 + 4 (left to right the 9 terms are 5 carry chains, 7 ns of cells)
   function automatic logic [23:0] rgb_yuv(input logic [23:0] c);
-    logic [15:0] r, g, b, y, u, v;
+    logic [15:0] r, g, b, y, u, v, y0, y1, y2, u0, u1, u2, v0, v1, v2;
     r = 16'(c[7:0]);
     g = 16'(c[15:8]);
     b = 16'(c[23:16]);
-    y = (r << 6) + (r << 1) + (g << 7) + g + (b << 4) + (b << 3) + b + 16'd4224;
-    u = (b << 7) - (b << 4) - (r << 5) - (r << 2) - (r << 1) - (g << 6) - (g << 3) - (g << 1) + 16'd32896;
-    v = (r << 7) - (r << 4) - (g << 7) + (g << 5) + (g << 1) - (b << 4) - (b << 1) + 16'd32896;
+    y0 = (r << 6) + (r << 1) + (g << 7);
+    y1 = g + (b << 4) + (b << 3);
+    y2 = b + 16'd4224;
+    u0 = (b << 7) + ~(b << 4) + ~(r << 5);
+    u1 = ~(r << 2) + ~(r << 1) + ~(g << 6);
+    u2 = ~(g << 3) + ~(g << 1) + 16'd32903;
+    v0 = (r << 7) + ~(r << 4) + ~(g << 7);
+    v1 = (g << 5) + (g << 1) + ~(b << 4);
+    v2 = ~(b << 1) + 16'd32900;
+    y = y0 + y1 + y2;
+    u = u0 + u1 + u2;
+    v = v0 + v1 + v2;
     return {v[15:8], u[15:8], y[15:8]};
   endfunction
 

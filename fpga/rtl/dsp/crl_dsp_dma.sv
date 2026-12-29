@@ -54,7 +54,7 @@ module crl_dsp_dma (
   logic [13:0] left;
   logic [8:0]  p, pn, lp, e /*verilator public_flat_rd*/;   // places in the buffer (words): the DSP side's, from the end
                                // down, the end
-  logic [7:0]  k, kn;          // the port's (beats)
+  logic [7:0]  k, k1, kw;      // the port's (beats), the one after it, the one of a write to read
   logic        dir, im, pv, lw, mv, ov, ovq, big, fin, rs;
   logic [31:0] bh, bl;
   assign busy = s != M_IDLE && !ar;
@@ -66,9 +66,10 @@ module crl_dsp_dma (
   assign rd   = s == M_REQ;
   assign wr   = s == M_WR;
   assign last = k == n - 8'd1;
-  assign kn   = k + 8'(rv || (wr && rdy));
+  // rdy and rv come from the port late: they pick or enable, nothing is added up behind them
+  assign k1   = k + 8'd1;
+  assign kw   = wr && rdy ? k1 : k;
   assign mv   = dm_v && dm_rdy;
-  assign rs   = s == M_REQ && rdy;
   assign pn   = p - 9'(mv || rs);
   assign fin  = p == (s == M_LOAD ? {8'h0, x[2]} : {9{!x[2]}});
 
@@ -78,8 +79,8 @@ module crl_dsp_dma (
   assign be     = ar ? 8'h03 << {aw_a, 1'b0} : {{4{!(last && e[0]) && !ov}}, {4{!(k == '0 && x[2]) && !ov}}};
   crl_dsp_ram #(.W(33), .D(256)) u_rh (.clk, .we(rv), .wa(k), .wd({ov, rq[63:32]}), .re(1'b1), .ra(pn[8:1]), .rd({ovq, bh}));
   crl_dsp_ram #(.W(32), .D(256)) u_rl (.clk, .we(rv), .wa(k), .wd(rq[31:0]), .re(1'b1), .ra(pn[8:1]), .rd(bl));
-  crl_dsp_ram #(.W(32), .D(256)) u_wh (.clk, .we(s == M_AW || (lw && lp[0])), .wa(lp[8:1]), .wd(ar ? {as, as} : dm_q), .re(1'b1), .ra(kn), .rd(wd[63:32]));
-  crl_dsp_ram #(.W(32), .D(256)) u_wl (.clk, .we(s == M_AW || (lw && !lp[0])), .wa(lp[8:1]), .wd(ar ? {as, as} : dm_q), .re(1'b1), .ra(kn), .rd(wd[31:0]));
+  crl_dsp_ram #(.W(32), .D(256)) u_wh (.clk, .we(s == M_AW || (lw && lp[0])), .wa(lp[8:1]), .wd(ar ? {as, as} : dm_q), .re(1'b1), .ra(kw), .rd(wd[63:32]));
+  crl_dsp_ram #(.W(32), .D(256)) u_wl (.clk, .we(s == M_AW || (lw && !lp[0])), .wa(lp[8:1]), .wd(ar ? {as, as} : dm_q), .re(1'b1), .ra(kw), .rd(wd[31:0]));
   logic act, lz;
   assign lz   = left == '0;
   assign dp_v = act && !lz;
@@ -97,7 +98,8 @@ module crl_dsp_dma (
     if (mv) at <= at + 1'b1;
     if (mv) left <= left - 1'b1;
     p  <= pn;
-    k  <= kn;
+    if (rv || (wr && rdy)) k <= k1;
+    rs <= s == M_REQ && rdy;   // in M_RD's first clock: p is looked at from M_MOVE on
     pv <= s == M_MOVE && pn != {9{!x[2]}};
     lw <= mv && dir;
     if (mv) lp <= pn;
@@ -159,6 +161,10 @@ module crl_dsp_dma (
       act <= 1'b0;
       lw  <= 1'b0;
       dir <= 1'b0;
+      rs  <= 1'b0;
     end
   end
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) if (!rst && rs && s != M_RD) $error("crl_dsp_dma: the buffer's place moves outside of M_RD");
+`endif
 endmodule

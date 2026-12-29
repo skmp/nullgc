@@ -46,6 +46,7 @@ module crl_de10_term #(
   logic        prd, pwr;
   logic [7:0]  wc;       // write beats left in the burst
   logic [11:0] rc;       // read beats due
+  logic        idle;     // nothing kept up, nothing due
   logic        tk;
   logic [7:0]  wcn;
   logic [11:0] rcn;
@@ -72,6 +73,9 @@ module crl_de10_term #(
   assign wcn = tk && m_wr ? (wc != 8'd0 ? wc - 1'b1 : m_n - 1'b1) : wc;
   assign rcn = rc + (tk && m_rd ? 12'(m_n) : 12'd0) - (m_rv ? 12'd1 : 12'd0);
 
+  // from the counts' registers, not wcn and rcn (m_wait is late): the drain is over a clock or two after its last beat
+  assign idle = !pc && wc == 8'd0 && rc == 12'd0;
+
   always_ff @(posedge clk) begin
     if (!own) begin
       u <= (s_rd || s_wr) && m_wait;
@@ -79,11 +83,11 @@ module crl_de10_term #(
     end else begin
       u <= 1'b0;
       pend <= pc && !tk;
-      dr <= rst || (pc && !tk) || wcn != 8'd0 || rcn != 12'd0;
+      dr <= rst || !idle;
     end
     wc <= wcn;
     rc <= rcn;
-    quiet <= !pc && wc == 8'd0 && rc == 12'd0;
+    quiet <= idle;
   end
   // power up: idle (the FPGA's registers come up 0)
   initial begin

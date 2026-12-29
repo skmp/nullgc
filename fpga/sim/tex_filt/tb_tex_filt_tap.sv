@@ -19,11 +19,15 @@ module tb_tex_filt_tap
   logic [15:0] v, v2, w, w2;
   logic [1:0]  cix, cix2;
   logic        cg, cg2;
+  logic [7:0]  ix2;
+  logic [3:0]  bs;
   logic [26:0] cs, cs2;
 
-  crl_tex_filt_dec u_a (.fmt, .tm, .rv, .g, .n, .v, .v2, .cix, .cg, .cs);
-  crl_tex_filt_dec u_b (.fmt, .tm, .rv, .g(g2), .n, .v(w), .v2(w2), .cix(cix2), .cg(cg2), .cs(cs2));
-  assign ix = v[7:0];
+  assign bs = bsel(fmt, tm, rv, n);
+  crl_tex_filt_dec u_a (.fmt, .tm, .rv, .g, .n, .bs_i(bs[2:0]), .bs_h(bs[3]), .c4(fmt == TF_CI4), .ix, .v, .v2,
+    .cix, .cg, .cs);
+  crl_tex_filt_dec u_b (.fmt, .tm, .rv, .g(g2), .n, .bs_i(bs[2:0]), .bs_h(bs[3]), .c4(1'b0), .ix(ix2), .v(w), .v2(w2),
+    .cix(cix2), .cg(cg2), .cs(cs2));
   crl_tex_filt_dec2 u_c (.fmt, .tf, .ok, .v(fmt == TF_RGBA8 ? w : v), .v2, .ar(v), .cix, .cg, .cs, .e,
     .p({n[0], n[3]}), .o);
 endmodule

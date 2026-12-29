@@ -101,21 +101,23 @@ module crl_cp_mm #(
   end
 
   always_ff @(posedge clk) begin
+    // (a write's loaded whether it is taken (wq_rdy : m_wr) or not : the port's ready is late , m_wd wide)
     if (fr) begin
       if (cv) begin
         ma  <= ca[27:4];
         m_n <= {2'd0, nc};
-      end else if (wq_rdy) begin
+      end else begin
         ma   <= wq_a[27:4];
         m_n  <= {2'd0, wq_n};
         m_wd <= wq_d;
         m_be <= wq_be;
       end
     end
-    if (tkr) begin
+    // the turn's request loaded whenever none is being cut , taken (tkr : cv) or not : nobody looks at ca , cn w/o cv
+    if (!cv) begin
       ca <= rqa[sel];
       cn <= rqn[sel];
-    end else if (cv && fr) begin
+    end else if (fr) begin
       ca[27:4] <= ca[27:4] + 24'(nc);
       cn <= cn - nc;
     end

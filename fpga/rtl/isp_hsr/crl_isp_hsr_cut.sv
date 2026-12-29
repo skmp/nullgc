@@ -46,7 +46,7 @@ module crl_isp_hsr_cut #(
   // span queue
   input  logic            room,
   output logic            push,
-  output logic [150+TW:0] sd,
+  output logic [158+TW:0] sd,
   output logic            busy   // a buffer or marker in k0 .. k3
 );
   // ------------------------------------------------------------------------------------------------ k0
@@ -166,10 +166,11 @@ module crl_isp_hsr_cut #(
   logic [TW-1:0] tile3;
   logic [3:0]  r3;
   logic [63:0] mt3, fm3;
-  logic [6:0]  px;
+  logic [4:0]  px0, px1, px2;
   logic [3:0]  g [8], g3 [8];
 
-  // the pixel count: 8 pixel groups in k2, their sum in k3
+  // the pixel count: 8 pixel groups in k2, in k3 their sum as three terms (the queue's RAM takes them w/o a register in
+  // front of it: one adder there, the queue adds the three)
   always_comb
     for (int j = 0; j < 8; j++) begin
       g[j] = '0;
@@ -191,11 +192,17 @@ module crl_isp_hsr_cut #(
     fm3   <= fm;
     g3    <= g;
   end
-  always_comb begin
-    px = '0;
-    for (int j = 0; j < 8; j++) px = px + {3'd0, g3[j]};
-  end
+  assign px0 = 5'(g3[0]) + 5'(g3[1]) + 5'(g3[2]);
+  assign px1 = 5'(g3[3]) + 5'(g3[4]) + 5'(g3[5]);
+  assign px2 = 5'(g3[6]) + 5'(g3[7]);
   assign push = v3 && (mt3 != '0 || eot3);
-  assign sd   = {px, fm3, lp3, eot3, lb3, pez3, mt3, r3, tile3, sl3, pr3};
+  assign sd   = {px0, px1, px2, fm3, lp3, eot3, lb3, pez3, mt3, r3, tile3, sl3, pr3};
   assign busy = act || v1 || v2 || v3;
+`ifndef SYNTHESIS
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && v3 && 7'(px0) + 7'(px1) + 7'(px2) != 7'($countones(mt3))) $error("crl_isp_hsr_cut: the pixel count");
+`endif
 endmodule

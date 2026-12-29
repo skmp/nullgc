@@ -29,7 +29,8 @@ and `tex_filter.sv` (sub, product, add in stages of their own).
 - **In** (texel groups, RTL.md 4.7): tex_l1's output word, a word a clock, `i_rdy` a flop. Per tap (pipe p, tap
   j at `4p + j`; taps in the order (x0, y0), (x1, y0), (x0, y1), (x1, y1), nearest: tap 0 only) `i_g`, the 8-byte
   group of the texel's line as tex_l1 returns it (byte j in bits 8j..8j+7; a guest RAM group with `guest_fwd` 0
-  has its bytes reversed, tex_filt swaps them back; TMEM groups are in guest order), and `i_n`, the texel's index
+  has its bytes reversed, tex_filt swaps them back; TMEM groups are in guest order; the byte select of each tap with
+  that swap in it, `s0_bs`, is registered with the word), and `i_n`, the texel's index
   in its block (bx, by, CMPR's sub-block place and the palette parity come from it). `i_fmt`, `i_tm` (a TMEM map:
   line_4b for I4, CI4, CMPR), `i_hi` (RGBA8 comes as two words with the same payload: 0 the AR groups, 1 the GB
   groups; the AR word's halfwords wait in S1). The payload (tex_l1's `pl`, 45 bits at 2 pipes): `i_slot`, `i_map`,

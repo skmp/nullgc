@@ -86,8 +86,10 @@ module crl_mem_te #(
   assign re    = (!hv || pop) && wp != rp;
   assign lst   = bot ? wb[1:0] == 2'd3 : wb == 3'd7;
 
+  // the op's fields load in every clock w/o an op , te_v only sets busy (it comes late , over a hundred enables behind
+  // it) : nothing below moves w/o busy
   always_ff @(posedge clk) begin
-    if (te_v && te_rdy) begin
+    if (!busy) begin
       logic c, z;
       c   = te_c && (te_op != 2'd1 || tb_cw);
       z   = te_z && (te_op != 2'd1 || tb_zw);
@@ -147,10 +149,8 @@ module crl_mem_te #(
       wact <= 1'b0;
       tbs  <= 1'b0;
     end else begin
-      if (te_v && te_rdy) begin
-        busy <= 1'b1;
-        tbs  <= 1'b0;
-      end
+      if (te_v && te_rdy) busy <= 1'b1;
+      if (!busy) tbs <= 1'b0;
       if (m_rd && !m_wait) m_rd <= 1'b0;
       if (rdgo) m_rd <= 1'b1;
       if (wgo) wact <= 1'b1;
@@ -199,7 +199,7 @@ module crl_mem_te #(
   always_ff @(posedge clk) begin
     if (mg_ff) fm[wp[SW-1:0]] <= mg_d;
     if (re) fq <= fm[rp[SW-1:0]];
-    if (rst || (te_v && te_rdy)) begin
+    if (rst || !busy) begin
       occ <= '0;
       wc  <= '0;
       wp  <= '0;
@@ -216,6 +216,16 @@ module crl_mem_te #(
       else if (pop) hv <= 1'b0;
     end
   end
+
+`ifndef SYNTHESIS
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && !busy && (m_rd || wact || m_rv || hv || popd || mg_ff || mg_tb ||
+        spush || pv != '0 || te_tbf || te_done))
+      $error("crl_mem_te: something moves w/o an op");
+`endif
 
   // done: S, R, W walked, nothing in the pipe or the FIFO, the last write beat taken by the port
   logic dn;
