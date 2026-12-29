@@ -191,7 +191,7 @@ module crl_board_vi (
   logic [1:0]  bv;
   logic        have, bhave, d1, d2, d3, ok, rq, brq, cf, dk;
   assign ok = db ? bv[1] && bl1 == {bv2, dsrc} : bv[0] && bl0 == {bv2, dsrc};
-  assign cf = bv2 && db == lb;
+  always_ff @(posedge clk) cf <= bv2 && db == lb;   // (lb stands from hc 3: there for hc 4)
   assign dk = done_line[0] ^ (done_band && kb);
   assign rq = hc == (cf ? 12'(HA) : 12'd4) && lin3 && (!have || lsrc != last);
   assign brq = hc == 12'd4 && bl3 && (!bhave || lsrc != blast);

@@ -624,7 +624,8 @@ own resolution. Without line double there's no other line to blank, so the bits 
 
 `vi_raster` (`gc/vi/vi.cpp`) works them out from the emulated registers; the test `vi` checks each against the field's length in CPU cycles, to the
 cycle. The raster takes new totals at the first blank line, with the other settings, and runs with them from the next line 0 on, so a
-frame has one pair from its first line to its last. The active size, the sync widths and the front porches stay; the back porches take the
+frame has one pair from its first line to its last. Their bits may be seen a clock apart: a stability filter takes no mix of the old and the new
+(`board_vi_skew` moves each bit by itself around the latch). The active size, the sync widths and the front porches stay; the back porches take the
 difference. A change of the totals alone switches nothing: no reset, no black, the ADV7513 not written. The driver takes 480p 856-860 x 524-528 and 576p
 862-866 x 623-627 (`clipper_hdmi_total`), all else is the standard's. Whether a given TV holds its picture over a change of a line or two is the TV's
 matter [U]: the mode the infoframe names stays.
@@ -681,7 +682,8 @@ pixel a line less is 0.93 of a sound frame shorter in 480p (1.11 in 576p). A ful
 raster has to close at 148.5 MHz only. Quartus' synthesis (25.1, no fit) of the whole chip, before the modes / with 480p / with 576p, the totals and
 the sound's counters: 37,694 / 37,842 / 37,828 ALMs (its estimate), 45,721 / 45,758 / 45,905 registers, the same memory bits, DSP blocks and 4 PLLs. The raster's worst
 148.5 MHz path before placement is the same one in all three (the displayed buffer into a request's registers), -2.197 / -2.088 / -2.280 ns: nothing new is on it, the
-differences are how its functions were packed. build.sh writes `paths_to_hdmi_480.txt` (27 MHz) next to `paths_to_hdmi.txt`.
+differences are how its functions were packed. With that comparison (`cf`) in a register of its own, settled for the clock it is used at, the worst one is -0.072 ns, and 1080p's
+pins are the same clock for clock. build.sh writes `paths_to_hdmi_480.txt` (27 MHz) next to `paths_to_hdmi.txt`.
 
 **On the board, to check:** a TV and a monitor show all three modes and say 720 x 480 at 59.94 Hz and 720 x 576 at 50 Hz, 4:3; every way while a picture is on; the picture held over
 a change of the totals (a 240p game in guest mode); the sound after a switch
