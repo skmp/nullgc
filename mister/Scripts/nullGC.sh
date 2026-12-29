@@ -740,6 +740,9 @@ def scan_games(game_dirs):
 # after DreamSTer Scripts/DreamSTer.sh: raw ioctls, stdlib only (32-bit ARM)
 
 CAPTURE_SECONDS = 5
+# a captured key waits that long for an axis of the same pull: some triggers
+# report both, the key first
+CAPTURE_AXIS_WAIT = 0.5
 EV_KEY = 0x01
 EV_ABS = 0x03
 EVENT_FMT = "llHHi"  # struct input_event, native long timeval
@@ -1227,10 +1230,13 @@ def axis_capture(target, capture):
 
 
 class InputDetector:
-    """The first significant input (axis noise ignored)."""
+    """The first significant input (axis noise ignored), an axis before a
+    key."""
 
     def __init__(self, fd, dev):
         self.fd = fd
+        self.key = None         # the first key, and until when it waits
+        self.key_until = 0
         self.abs_info = {}
         self.abs_base = {}
         for code in dev.abs_codes:
@@ -1260,6 +1266,19 @@ class InputDetector:
                         "min": info[1], "max": info[2]}
         return None
 
+    def feed(self, evs, now):
+        """The events read (none: only the time) -> mapping or None yet."""
+        for etype, code, value in evs:
+            m = self.check(etype, code, value)
+            if m is None:
+                continue
+            if m["kind"] == "abs":
+                return m
+            if self.key is None:
+                self.key = m
+                self.key_until = now + CAPTURE_AXIS_WAIT
+        return self.key if now >= self.key_until else None
+
 
 def capture_mapping(scr, dev, render, prompt="Waiting"):
     """Up to CAPTURE_SECONDS for an input on dev -> mapping or None."""
@@ -1278,20 +1297,17 @@ def capture_mapping(scr, dev, render, prompt="Waiting"):
         while True:
             now = time.monotonic()
             if now >= deadline:
-                return None
+                return det.key
             render("[%s ... %d]" % (prompt, int(deadline - now) + 1))
             scr.refresh()
             scr.getch()  # the tty drained, captured keys don't reach menus
             r, _, _ = select.select([fd], [], [], 0.05)
-            if not r:
-                continue
-            evs = read_events(fd)
+            evs = read_events(fd) if r else []
             if evs is None:
                 return None
-            for etype, code, value in evs:
-                m = det.check(etype, code, value)
-                if m:
-                    return m
+            m = det.feed(evs, time.monotonic())
+            if m:
+                return m
     finally:
         scr.nodelay(False)
         os.close(fd)
