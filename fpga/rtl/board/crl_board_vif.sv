@@ -11,7 +11,9 @@
 // agree); the line's offset is the stride added once a line, a clock each, from the last line fetched (requests come
 // in order; a line that never came, after an underrun, is stepped over, not lost). A request that comes while a line
 // is fetched waits (the newest one; the buffer is the request's, req_buf). Also the VI's status crossings: the raster's
-// line (stability filter) and the underrun toggle.
+// line (stability filter; 480p's raster counts half lines: halved here) and the underrun toggle.
+// A switch of the output's mode resets the raster alone: a line being fetched ends as always, the request toggle's fall is
+// one request more (a line nobody shows), and the raster drops what it was told so far at its first frame's latch.
 // VI_XFB's bits 0-1 (alternating fields: on, the lower field) are sampled w/ the address: scan, crl_board_vi's.
 // A band request (req_band, crl_board_vi's stats band) fetches its line at band + line * 1280 phys, 80 beats forward
 // (no guest translation, no stride stepping: the XFB's offset is left as it was), done w/ done_band.
@@ -30,6 +32,7 @@ module crl_board_vif (
   output logic         done_band,
   input  logic         urun_t,
   input  logic [10:0]  line_h,
+  input  logic         mode,     // 480p (static but while the raster is in reset)
   output logic         urun,     // a pulse: an underrun
   output logic [10:0]  line,
   output logic [1:0]   scan,     // the frame's (xfb bits 0-1)
@@ -59,12 +62,14 @@ module crl_board_vif (
   logic       r1, r2, r3, u1, u2, u3, pend, pf, pb, pk;
   logic [9:0] pl;
   logic [10:0] l1, l2, l3;
+  logic [1:0]  md;
   assign urun = u2 ^ u3;
   always_ff @(posedge clk) begin
     l1 <= line_h;
     l2 <= l1;
     l3 <= l2;
-    if (l2 == l3) line <= l3;
+    md <= {md[0], mode};
+    if (l2 == l3) line <= md[1] ? {1'b0, l3[10:1]} : l3;
     if (r2 ^ r3) begin
       pl <= req_line;
       pb <= req_band;

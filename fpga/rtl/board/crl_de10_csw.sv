@@ -9,6 +9,10 @@
 // back in CLK. The select and the quiet bit come through 2-flop synchronizers; the power up state is the base clock,
 // running (the clkena's enable register powers up high). After polly2-rtl polly2-de10nano/rtl/sys_top.v's
 // clk_switch_cnt (the reset window around the flip) and polly2-de10nano/plls/switch (the clkselect + clkena pair).
+// The HDMI output's clock (1080p's 148.5 MHz, 480p's 27: two outputs of its PLL, a control block of their own) has a second
+// one (BOARD.md 9.9): HDMI_MODE's select, the raster's reset, and quiet_a says the ADV7513 is powered down (crl_de10_adv,
+// on this clock). The clock it leaves or goes to may be slower than this one: N_RST, N_OFF and N_ON are long enough for a
+// few of its clocks.
 module crl_de10_csw #(
   parameter int N_RST = 16,
   parameter int N_OFF = 8,

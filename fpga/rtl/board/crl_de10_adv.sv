@@ -2,19 +2,29 @@
 // (100 kHz off the board's 50 MHz, open drain: scl_lo / sda_lo pull the line low) that writes the table below to
 // device 0x39 (address byte 0x72) after reset and again every 2^26 clocks (1.3 s), so a monitor plugged in later (the
 // part powers down w/ HPD low) is set up again within that. No ACK is checked (the next pass writes it all again).
+// The output's mode (mode: 0 1080p, 1 480p): the picture's aspect (16:9; 4:3 in 480p) in the input's description, from
+// which and the raster the part tells the VIC it sends (16; 2), and in the AVI infoframe. The syncs' polarity goes
+// through as it comes (0x17 bits 5-6 0), N is the same at 27 MHz, the fixed registers don't know the clock.
+// A mode switch (sw, crl_de10_csw's reset request): the write under way ends, the part is powered down (no TMDS, so no
+// sink sees the clock change), off says so and lets the clock switch; when it is over (sw low, mode the new one, static
+// since) the whole table is written, the power up first, and the passes count from there.
 // The table: power up, the fixed registers the part needs, HPD forced high, 24-bit RGB 4:4:4 in w/ separate syncs,
-// RGB out, HDMI mode, 16:9, audio I2S 16-bit 48 kHz (N 6144, CTS measured by the part).
+// RGB out, HDMI mode, the aspect, audio I2S 16-bit 48 kHz (N 6144, CTS measured by the part).
 // polly2-rtl's sys_top left this to the ARM over the HPS I2C (minicast's setup_hdmi); this board does it in the FPGA
 // so that no Linux side tool is needed. Register values from the ADV7513 programming guide.
 module crl_de10_adv (
   input  logic clk,       // 50 MHz
   input  logic rst,
+  input  logic mode,      // 480p; moves only while sw is high
+  input  logic sw,        // a mode switch runs
+  output logic off,       // the part is powered down for it
   output logic scl_lo,
   output logic sda_lo,
   output logic busy
 );
-  localparam int N = 21;
-  function automatic logic [15:0] tab(input logic [4:0] i);
+  localparam int N = 22;
+  localparam logic [4:0] PD = 5'd31;   // the entry that powers down
+  function automatic logic [15:0] tab(input logic [4:0] i, input logic m);
     case (i)
       5'd0: tab = 16'h41_10;    // power up (bit 6 0)
       5'd1: tab = 16'hD6_C0;    // HPD always high
@@ -28,7 +38,7 @@ module crl_de10_adv (
       5'd9: tab = 16'hF9_00;
       5'd10: tab = 16'h15_20;   // 48 kHz, input id 0: 24-bit RGB 4:4:4, separate syncs
       5'd11: tab = 16'h16_30;   // 4:4:4 out, 8 bits a component, RGB
-      5'd12: tab = 16'h17_02;   // syncs high, 16:9
+      5'd12: tab = m ? 16'h17_00 : 16'h17_02;   // syncs as they come, 4:3 or 16:9
       5'd13: tab = 16'h18_46;   // colour space converter off
       5'd14: tab = 16'hAF_06;   // HDMI mode
       5'd15: tab = 16'h55_00;   // AVI: RGB
@@ -37,6 +47,8 @@ module crl_de10_adv (
       5'd18: tab = 16'h03_00;
       5'd19: tab = 16'h0A_00;   // I2S, CTS automatic
       5'd20: tab = 16'h14_02;   // 16-bit words
+      5'd21: tab = m ? 16'h56_18 : 16'h56_00;   // AVI: the picture 4:3; 1080p: not said (the reset value: VIC 16 is 16:9)
+      PD: tab = 16'h41_50;      // power down
       default: tab = 16'h41_10;
     endcase
   endfunction
@@ -51,31 +63,41 @@ module crl_de10_adv (
   logic [25:0] t;          // the next pass
   logic        nd;         // the pass ends w/ this quarter
   logic        v;
-  wire  [15:0] e = tab(i);
+  wire  [15:0] e = tab(i, mode);
   wire  [26:0] sh = {8'h72, 1'b1, e[15:8], 1'b1, e[7:0], 1'b1};
 
   always_comb begin
     nph = ph + 1'b1;
     nb = ph == 2'd3 ? (b == 5'd28 ? 5'd0 : b + 1'b1) : b;
-    nd = ph == 2'd3 && b == 5'd28 && i == 5'(N - 1);
+    nd = ph == 2'd3 && b == 5'd28 && (i == 5'(N - 1) || i == PD);
     v = nb == 5'd0 || nb == 5'd28 ? 1'b0 : sh[5'd27 - nb];
   end
 
   always_ff @(posedge clk) begin
     t <= t + 1'b1;
     if (rst) begin
-      {q, ph, b, i, t, busy, scl_lo, sda_lo} <= '0;
+      {q, ph, b, i, t, busy, scl_lo, sda_lo, off} <= '0;
     end else if (!busy) begin
       {scl_lo, sda_lo} <= '0;
       {q, ph, b, i} <= '0;
-      if (t == 26'd0) busy <= 1'b1;
+      if (sw) begin
+        if (!off) begin
+          i <= PD;
+          busy <= 1'b1;
+        end
+      end else if (off || t == 26'd0) begin
+        off <= 1'b0;
+        busy <= 1'b1;
+        t <= 26'd1;
+      end
     end else begin
       q <= q == 7'd124 ? 7'd0 : q + 1'b1;
       if (q == 7'd124) begin
         ph <= nph;
         b <= nb;
-        if (ph == 2'd3 && b == 5'd28) i <= i + 1'b1;
+        if (ph == 2'd3 && b == 5'd28) i <= sw ? PD : i + 1'b1;
         if (nd) busy <= 1'b0;
+        if (nd && i == PD) off <= 1'b1;
         if (nb == 5'd0) begin
           scl_lo <= nph == 2'd3;
           sda_lo <= nph != 2'd0;

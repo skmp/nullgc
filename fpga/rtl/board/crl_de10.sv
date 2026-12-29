@@ -3,12 +3,14 @@
 // synthesized by the yosys flow; linted against stub atoms (fpga/rtl/board/stub/, de10_lint).
 //   clocks: clk CLK_FREQ or CLK_OC (a PLL off FPGA_CLK2_50, two outputs of one VCO, through the hard clock control
 //   block's clkselect and clkena, switched by crl_de10_csw on FPGA_CLK2_50: crl_core, the bridge, the F2SDRAM port),
-//   clk_hdmi 148.5 MHz off FPGA_CLK1_50 (1080p60), clk_aud 24.576 MHz off FPGA_CLK3_50 (also the ADV7513's MCLK),
+//   clk_hdmi 148.5 MHz (1080p60) or 27 (480p, 59.94 Hz) off FPGA_CLK1_50 (one fractional PLL, two outputs of its 1188 MHz
+//   VCO, a clock control block and a crl_de10_csw of their own on FPGA_CLK1_50: HDMI_MODE, BOARD.md 9.9), clk_aud 24.576 MHz off FPGA_CLK3_50 (also the ADV7513's MCLK),
 //   FPGA_CLK1_50 itself for the ADV7513's I2C (crl_de10_adv), clk_dsp 90 MHz off FPGA_CLK3_50 (the audio DSP and its F2SDRAM
 //   port: never switched).
 //   resets: the loader's handshake on the HPS gp register (gp_out[31:30]: 01 asserts, 00 -> 10 releases), the HPS
 //   h2f reset, a 2^21-clock power-on hold and the PLLs' lock, through crl_board_rsync into each domain; crl_core's
-//   (rst_core: crl_core, the VI fetch, the F2SDRAM terminator) also while a clock switch runs.
+//   (rst_core: crl_core, the VI fetch, the F2SDRAM terminator) also while a clock switch runs, the raster's (rst_hdmi) while
+//   the output's mode switches.
 //   HPS: the lightweight bridge (0xFF200000: crl_board's AXI-3 slave), the FPGA-to-SDRAM port 0 (128 bits:
 //   crl_board's av_*, through crl_de10_term so that a reset never cuts a burst; port 1 (64 bits, on clk_dsp): the audio
 //   DSP's, crl_de10_dsp; port 2 configured as polly2's and idle), f2h interrupts 0-2 (GIC 72-74). The ADV7513's I2C is the FPGA's (crl_de10_adv), not the
@@ -107,9 +109,11 @@ module crl_de10 #(
   assign {LED_USER, LED_HDD, LED_POWER} = 3'bz;
 
   // clocks: four PLLs (polly2's: one per 50 MHz input, fractional for the video and audio rates; the DSP's); the core's two
-  // outputs into the clock control block (clkselect then clkena: one global clock), crl_de10_csw sequencing it
+  // outputs into the clock control block (clkselect then clkena: one global clock), crl_de10_csw sequencing it; the video
+  // PLL's two the same way
   logic clk, clk_hdmi, clk_aud, clk_dsp, lk, lk_hdmi, lk_aud, lk_dsp, locked, clk_m, csel, cena, cena_o, crq, cbusy, tq, clk_sel;
-  logic [1:0] clk_pll;
+  logic [1:0] clk_pll, clk_vpll;
+  logic       clk_vm, vid_sel, vid_busy, vcsel, vcena, vcena_o, vrq, adv_off;
   altera_pll #(
     .fractional_vco_multiplier("false"), .reference_clock_frequency("50.0 MHz"), .operation_mode("direct"),
     .number_of_clocks(2), .output_clock_frequency0(CLK_FREQ), .phase_shift0("0 ps"), .duty_cycle0(50),
@@ -126,10 +130,18 @@ module crl_de10 #(
   );
   altera_pll #(
     .fractional_vco_multiplier("true"), .reference_clock_frequency("50.0 MHz"), .operation_mode("direct"),
-    .number_of_clocks(1), .output_clock_frequency0("148.500000 MHz"), .phase_shift0("0 ps"), .duty_cycle0(50),
-    .pll_type("General"), .pll_subtype("General")
+    .number_of_clocks(2), .output_clock_frequency0("148.500000 MHz"), .phase_shift0("0 ps"), .duty_cycle0(50),
+    .output_clock_frequency1("27.000000 MHz"), .phase_shift1("0 ps"), .duty_cycle1(50), .pll_type("General"),
+    .pll_subtype("General")
   ) u_pll_hdmi (
-    .rst(1'b0), .outclk(clk_hdmi), .locked(lk_hdmi), .fbclk(1'b0), .refclk(FPGA_CLK1_50)
+    .rst(1'b0), .outclk(clk_vpll), .locked(lk_hdmi), .fbclk(1'b0), .refclk(FPGA_CLK1_50)
+  );
+  cyclonev_clkselect u_vsel (.inclk({clk_vpll, 2'b00}), .clkselect({1'b1, vcsel}), .outclk(clk_vm));
+  cyclonev_clkena #(
+    .clock_type("Global Clock"), .ena_register_mode("falling edge"), .lpm_type("cyclonev_clkena")
+  ) u_vena (.inclk(clk_vm), .ena(vcena), .enaout(vcena_o), .outclk(clk_hdmi));
+  crl_de10_csw #(.N_RST(32), .N_OFF(16), .N_SEL(16), .N_ON(40)) u_vcsw (
+    .clk(FPGA_CLK1_50), .sel_a(vid_sel), .quiet_a(adv_off), .sel(vcsel), .ena(vcena), .rq(vrq), .busy(vid_busy)
   );
   altera_pll #(
     .fractional_vco_multiplier("true"), .reference_clock_frequency("50.0 MHz"), .operation_mode("direct"),
@@ -160,7 +172,7 @@ module crl_de10 #(
   assign ra = rq || !h2f_rst_n || !por[21] || !locked;
   crl_board_rsync u_rs (.clk(clk), .a(ra), .r(rst));
   crl_board_rsync u_rsc (.clk(clk), .a(ra || crq), .r(rst_core));
-  crl_board_rsync u_rsh (.clk(clk_hdmi), .a(ra), .r(rst_hdmi));
+  crl_board_rsync u_rsh (.clk(clk_hdmi), .a(ra || vrq), .r(rst_hdmi));
   crl_board_rsync u_rsa (.clk(clk_aud), .a(ra), .r(rst_aud));
   crl_board_rsync u_rsd (.clk(clk_dsp), .a(ra), .r(rst_dsp));
 
@@ -196,7 +208,8 @@ module crl_de10 #(
   logic         hs, vs, de;
   logic         sclk, lrclk, sd;
   crl_board #(.CORE_STUB(CORE_STUB), .KHZ0(KHZ0), .KHZ1(KHZ1), .DSP_KHZ(KHZ_DSP)) u_board (
-    .clk(clk), .rst(rst), .rst_core(rst_core), .clk_sel(clk_sel), .clk_busy(cbusy), .clk_cur(csel), .clk_hdmi(clk_hdmi),
+    .clk(clk), .rst(rst), .rst_core(rst_core), .clk_sel(clk_sel), .clk_busy(cbusy), .clk_cur(csel),
+    .vid_sel(vid_sel), .vid_busy(vid_busy), .vid_cur(vcsel), .clk_hdmi(clk_hdmi),
     .rst_hdmi(rst_hdmi), .clk_aud(clk_aud), .rst_aud(rst_aud),
     .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready), .wdata(wdata),
     .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bid(bid), .bvalid(bvalid), .bready(bready), .arid(arid),
@@ -275,7 +288,9 @@ module crl_de10 #(
   logic       scl_lo, sda_lo, adv_busy;
   always_ff @(posedge FPGA_CLK1_50)
     if (ar != 4'hF) ar <= ar + 1'b1;
-  crl_de10_adv u_adv (.clk(FPGA_CLK1_50), .rst(ar != 4'hF), .scl_lo(scl_lo), .sda_lo(sda_lo), .busy(adv_busy));
+  crl_de10_adv u_adv (
+    .clk(FPGA_CLK1_50), .rst(ar != 4'hF), .mode(vcsel), .sw(vrq), .off(adv_off), .scl_lo(scl_lo), .sda_lo(sda_lo), .busy(adv_busy)
+  );
   assign HDMI_I2C_SCL = scl_lo ? 1'b0 : 1'bz;
   assign HDMI_I2C_SDA = sda_lo ? 1'b0 : 1'bz;
 
@@ -303,8 +318,8 @@ module crl_de10 #(
   assign HDMI_I2S = sd;
 
   // LEDs: a heartbeat, the lock, the reset, the ADV7513 setup running, crl_core's irq, the overclock running,
-  // the DSP running
+  // the DSP running, 480p
   logic [25:0] hb;
   always_ff @(posedge clk) hb <= hb + 1'b1;
-  assign LED = {1'b0, d_st[7], csel, f2h_irq[1], adv_busy, rst, !locked, hb[25]};
+  assign LED = {vcsel, d_st[7], csel, f2h_irq[1], adv_busy, rst, !locked, hb[25]};
 endmodule
