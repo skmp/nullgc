@@ -258,7 +258,7 @@ static void check_png(u32 pa, u32 stride, u32 w, u32 lines, u32 rep, bool brd)
 	if (v.size() != 1)
 		return;
 	CHECK(v[0].size() > 4 && v[0].compare(v[0].size() - 4, 4, ".png") == 0);
-	u32 pw, ph;
+	u32 pw = 0, ph = 0;
 	std::vector<u8> rgb;
 	bool ok = png_read(v[0], &pw, &ph, rgb);
 	CHECK(ok);
