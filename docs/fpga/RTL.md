@@ -1037,7 +1037,8 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     as RGB8); the filter's 3 x 3 products as nibble tables (a 16 x 12 table a tap of `wp`, `wc`, `wn` times the
     nibble, filled at setup in 16 clocks: lo + 16 hi), the sum cut to 15 bits, `>> 6`, 255; gamma (2 x 256 x 8
     ROM, 1 M10K, one read port: an item's 3 PX lookups take 3 PX clocks); y u v (`rgb_yuv` as shifts and adds,
-    16-bit sums). XFB: chroma `(left + 2 even + odd) >> 2` with left the pixel before the pair; for a strip's
+    16-bit sums, two levels of three-term adders). XFB: chroma `(left + 2 even + odd) >> 2` with left the pixel before
+    the pair; for a strip's
     first pair the walker runs pair 0 (the previous strip's last column, from the row's 2 extra pixels) through
     the pipe w/o writing it, in place of a column buffer. Texture: `tex_c`, the box
     filter's 4-pixel averages a byte, the format's bytes (`copy_tex`'s switch, every format 0-7 and the z ones,
