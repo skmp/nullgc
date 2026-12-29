@@ -252,6 +252,9 @@ u32 ws_out(wsola* w, s16* out, u32 n, u32 tempo, bool dry, bool stop)
 //slower
 #define NEAR (WS_ONE * 3 / 100)
 #define REFILL (WS_ONE * 95 / 100)
+//a paced guest's sleep at one end of the SPD_N steps looks like that much less speed : not believed while enough waits (each
+//time a little slower for nothing , and w/ a limit what then waits more stays)
+#define ASLEEP (WS_ONE * 8 / 100)
 //more than that waits here : the oldest goes , down to KEEP (at tempos over 1.0 : that many times as much)
 #define CAP (80 * MS)
 #define KEEP (30 * MS)
@@ -368,7 +371,7 @@ static void control(u64 us, u64 cyc, bool limit)
 		f = A.flr[i] < f ? A.flr[i] : f;
 	s32 t = (s32)A.speed, want = (s32)(A.lo + WS_OV + SPARE);
 	s32 e = f == ~0u ? 0 : (s32)f - want;
-	if (t > WS_ONE - NEAR && (limit || (t < WS_ONE + NEAR * 2 && e < 20 * MS)))
+	if (t > WS_ONE - (e < 0 ? NEAR : ASLEEP) && (limit || (t < WS_ONE + NEAR * 2 && e < 20 * MS)))
 	{
 		A.refill = e < (A.refill ? 0 : -(s32)(SPARE / 2));
 		t = A.refill ? REFILL : WS_ONE;

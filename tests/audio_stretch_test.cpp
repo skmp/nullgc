@@ -291,6 +291,50 @@ static void t_same()
 		}
 }
 
+//paced , ntsc and pal , nothing looks while the guest sleeps and it wakes up to 8 ms late : nothing is stretched once it
+//has settled , what waits stays small (a sleep isn't taken for a slow guest : each time that added to it)
+static void t_paced()
+{
+	for (f64 hz : { 59.94, 50. })
+	{
+		sim_start(440, 240, true);
+		f64 end = 0, wait = 0;
+		u32 n = 0, r = 1;
+		for (u32 f = 1; f <= hz * 40; f++)
+		{
+			r = r * 1103515245 + 12345;
+			f64 to = 1000000 + f * 1e6 / hz + (r >> 16) % 8000;
+			for (end += GEKKO_CLOCK / hz; us < to || cyc < end;)
+			{
+				us += TICK;
+				drain(TICK);
+				if (cyc < end)
+				{
+					cyc = fmin(cyc + TICK * 486. * 1.5, end);
+					for (; cyc >= push_at; push_at += 240. * GEKKO_CLOCK / WS_RATE)
+					{
+						s16 b[240 * 2];
+						for (u32 i = 0; i < 240; i++)
+							frame(n_in++, b + i * 2);
+						ast_push(b, 240, WS_RATE, us, (u64)cyc, true);
+					}
+					if (us >= look)
+						pump();
+				}
+				tempo_seen();
+				wait += lvl() + ws_avail(ast_ws());
+				n++;
+			}
+			if (f == (u32)(hz * 10))
+			{
+				t_clear();
+				wait = n = 0;
+			}
+		}
+		CHECK(!n_dry && t_lo == 100 && wait / n < 40 * 48);
+	}
+}
+
 //32 khz comes out right , at 1.0 and slower , and a change on the way
 static void t_rate()
 {
@@ -417,6 +461,7 @@ static int audio_stretch_tests()
 	t_tones();
 	t_mix();
 	t_same();
+	t_paced();
 	t_rate();
 	t_stall();
 	t_steps();
