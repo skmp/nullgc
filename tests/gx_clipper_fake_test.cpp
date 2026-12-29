@@ -1547,7 +1547,8 @@ static int hdmi_follow(u32 w)
 		set(ntsc);
 		fields(20);
 		CHECK_EQ(now(), ntsc.reg[w]);
-		CHECK_EQ(io->nhdw, 1u);
+		//(15 kHz : no signal first)
+		CHECK_EQ(io->nhdw, w ? 2u : 1u);
 		//what runs , what comes : each way ; a change of the totals alone is no switch
 		const tim* seq[] = { &ntsc, &pal, &ntsc, &n240, &prog, &p288, &pal, &n240, &p288, &n240, &ntsc };
 		for (u32 i = 1; i < sizeof(seq) / sizeof(seq[0]); i++)
