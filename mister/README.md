@@ -44,9 +44,11 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Overclock | off / 1 GHz | DreamSTer's cpufreq boost, restored after |
 | Guest RAM | Window / Mirror | Window (default): guest RAM in the core's DDR3 through `mem_wc.ko`'s two views, nothing copied (nullGC mirrors and says why in the log when the module can't); Mirror: `--clipper-mem mirror`, the uploads / read backs (DE10.md 3.1) |
 | Clipper Clock | Normal / Overclock | `--clipper-clock base` / `oc`: the core's PLL overclock (about 1.4x, not timing closed: a warning to confirm; a relaunch brings the base back) |
-| HDMI Mode | 1080p (default) / 480p / 576p / Match Guest | `--hdmi-mode`: 1080p at 60 Hz; 480p at 59.94 Hz, for 60 Hz games; 576p at 50 Hz, for PAL games; Match Guest: 480p or 576p as the game's own video runs, at exactly its rate (a 240p game's 59.83 Hz too). When a game changes between 50 and 60 Hz the TV loses the picture for a moment. In 480p and 576p a line of the picture is a line on the wire (240 and 288 line games: two), a TV shows it as a 4:3 picture and scales it itself. 480p shows 480 lines: PAL games with 576 lose 48 at the top and 48 at the bottom there, 576p shows them all. Not every TV or monitor takes 576p, or 480p: if the screen stays black, go back to 1080p. Needs a bitstream that has them (else a line in the log, and 1080p). The screen is 1080p again after the game. Greyed out with the Null GX Backend |
-| Scanlines | Off (default) / Alternating Fields | `--scanlines`: interlaced games only: each field's lines at their own places, the other field's black, as a CRT draws them. Needs a bitstream that has it (else a line in the log, and Off) |
-| 480i to 480p | On (default) / Off | `--deinterlace`: interlaced games that keep both fields in one frame buffer are shown as the whole 480 line frame, steady; the others as before. Off if moving things show combed edges. PAL games with 576 lines lose 18 at the top and 18 at the bottom (none in 576p, 48 and 48 in 480p). Greyed out unless Scanlines is Off (its value is still used when the bitstream has no Scanlines) |
+| HDMI Mode | 1080p (default) / 480p / 576p / Match Guest / 480i (15 kHz) / 576i (15 kHz) / Match Guest (15 kHz) | `--hdmi-mode`: 1080p at 60 Hz; 480p at 59.94 Hz, for 60 Hz games; 576p at 50 Hz, for PAL games; Match Guest: 480p or 576p as the game's own video runs, at exactly its rate (a 240p game's 59.83 Hz too). When a game changes between 50 and 60 Hz the TV loses the picture for a moment. In 480p and 576p a line of the picture is a line on the wire (240 and 288 line games: two), a TV shows it as a 4:3 picture and scales it itself. 480p shows 480 lines: PAL games with 576 lose 48 at the top and 48 at the bottom there, 576p shows them all. Not every TV or monitor takes 576p, or 480p: if the screen stays black, go back to 1080p. Needs a bitstream that has them (else a line in the log, and 1080p). The screen is 1080p again after the game. The last three are for a CRT: "15 kHz" below. Greyed out with the Null GX Backend |
+| Interlaced Games | Native 480i / 576i (default) / Convert to 480p / 576p | `--interlaced`, Match Guest (15 kHz) only: Convert sends interlaced (and 480p) games at 31 kHz, 240p and 288p games still at 15 kHz, and changes by itself. **Only for a monitor that takes both: 31 kHz can damage a TV or monitor made for 15 kHz only** (a warning to confirm) |
+| 15 kHz Sync | Separate (default) / Composite | `--hdmi-sync`, the 15 kHz modes only: Composite puts both syncs on the adapter's hsync pin, for SCART and RGBS |
+| Scanlines | Off (default) / Alternating Fields | `--scanlines`: interlaced games only: each field's lines at their own places, the other field's black, as a CRT draws them. Greyed out in the 15 kHz modes, where the CRT does it. Needs a bitstream that has it (else a line in the log, and Off) |
+| 480i to 480p | On (default) / Off | `--deinterlace`: interlaced games that keep both fields in one frame buffer are shown as the whole frame, 480i as 480p and 576i as 576p, steady; the others as before. Off if moving things show combed edges. PAL games with 576 lines lose 18 at the top and 18 at the bottom (none in 576p and Match Guest, 48 and 48 in 480p). Greyed out in the 15 kHz modes (Interlaced Games is theirs) and unless Scanlines is Off (its value is still used when the bitstream has no Scanlines) |
 | Vertex Code | Fast / Old | `--gx-verts`: the NEON path for the core's triangles, or the one before it (to compare) |
 | Audio DSP | Off (HLE) / FPGA | `--dsp fpga --dsp-stats`: the core's DSP, with your own ROM images `dsp_rom.bin` (8192 bytes) and `dsp_coef.bin` (4096 bytes), in `/media/fat/nullGC`, `/media/fat/games/GameCube` or the game dir in use (USB, `ContentPath`); needs Guest RAM Window. When one is missing or has another size, or Guest RAM is Mirror, the launch stops with an error that says so |
 | Time Reconciliation | Prefer Video (default) / Prefer Audio | `--time-rec video` / `audio`: Prefer Video: the console's clock counts what the CPU ran, a game that is too slow runs in slow motion, its sound with it. Prefer Audio: the console's clock is the real time, the sound keeps its speed and the game drops frames. Safe: Prefer Video |
@@ -64,6 +66,21 @@ when its map leaves them free, so a pad w/o a hat or a DirectInput one (no BTN_M
 Mapping w/o a keyboard. Launch refuses when no connected device has Exit Emulator mapped (the game could not be
 left), except over ssh.
 
+## 15 kHz: a CRT TV, a PVM, SCART
+
+HDMI Mode's 480i, 576i and Match Guest (15 kHz) send the console's own video over HDMI, for a cheap HDMI to VGA adapter (a DAC) and a display that takes 15 kHz RGB, as MiSTer's
+"direct video" does. Not tried on a board or a display yet.
+
+- **480i (15 kHz)**: always 480i, 59.94 fields a second. **576i (15 kHz)**: always 576i, 50. **Match Guest (15 kHz)**: what the game's own video is: 480i, a real 240p, 576i or 288p, at its rate. A 480p game goes out as 480i.
+- **The adapter** must pass 15 kHz on. MiSTer's documentation ([Direct Video](https://mister-devel.github.io/MkDocs_MiSTer/advanced/directvideo/), its
+  [wiki page](https://github.com/MiSTer-devel/Wiki_MiSTer/wiki/Direct-Video)) says those with an AG6200 or AG6201 chip are proven to work, and lists as working the ISY IAD-1007 and the HAMA HDMI to VGA socket adapter (0.15 m), as not working the
+  Rankie H001, "HDMI till VGA 1080P" (Amazon.se) and "HDMI auf VGA Kabeladapter" (Amazon.de). It also says that many AG6200 ones expect a limited colour range (16-255): nullGC sends the full range, so the
+  darkest shades may be lost on those. And it advises a 470 ohm resistor in the sync line to SCART, and not to plug the adapter while it runs.
+- **A TV's HDMI input** may take 480i and 576i and refuse 240p and 288p. **A VGA monitor** shows nothing: it starts at 31 kHz.
+- **A 15 kHz only display is not sent anything else** by nullGC: there is no signal from the bitstream's load to the first 15 kHz picture, and none after the game, until MiSTer is back. A bitstream that
+  can't do it isn't used: the game doesn't start and the log says so. **Before and after nullGC the picture is MiSTer's own**: its `MiSTer.ini` must be set up for the same display (`direct_video=1`, its menu at 15 kHz), or keep the display off then.
+- **Interlaced Games: Convert** leaves that rule: it is 31 kHz.
+
 ## What it does to the box
 
 1. Before anything: the payload (`/media/fat/nullGC/{nullGC_headless,clipper.rbf,clipper.mhz,clipper-load}`,
@@ -74,7 +91,8 @@ left), except over ssh.
 3. The menu. Launch: `clipper-load nullGC/clipper.rbf`, `clipper-load --post` (stops when it fails: not
    the clipper bitstream, or the core does not answer), then
 
-       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc --hdmi-mode 1080p|480p|576p|guest
+       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc --hdmi-mode 1080p|480p|576p|guest|480i|576i|guest15
+         [--interlaced native|progressive] [--hdmi-sync separate|composite]
          --scanlines off|fields --deinterlace auto|off [--stats-band]
          [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline]
          [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off
@@ -82,7 +100,7 @@ left), except over ssh.
          --disc-speed 16|1 --time-rec video|audio [--fps-target auto|60|50|30|25] [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
          [--dsp fpga --dsp-stats [--dsp-rom <file> --dsp-coef <file>]] --speed-log 5 --disc <image>
 
-   (`--pad-map` only when a device is mapped; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread, `--fpga-irq` with a relaxed one, `--fps-target` with Prefer Video;
+   (`--pad-map` only when a device is mapped; `--interlaced` with guest15, `--hdmi-sync` with the 15 kHz modes; `--smc` to `--jit-irq-regs` with the JIT, `--gx-sync` with the GX thread, `--fpga-irq` with a relaxed one, `--fps-target` with Prefer Video;
    `--speed-log 5`: a speed line every 5 s, in the log and Last Run) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
    it and it is not loaded (a `mem_wc` of another build, mister-utils', another core's or an older nullGC's, is
