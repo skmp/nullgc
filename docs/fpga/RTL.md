@@ -1300,6 +1300,9 @@ tile state, TMEM loads, the registers.
     list's entry FIFOs, dq's free count, mem's route FIFO room): the ring asks for a burst at most every 2 clocks
     with room for 4 beats, the list for table entries every 3 clocks. The PE's and tsp_att's slots and
     `batch_only` are taken a clock late, the units' reset (`ir`) and mem's `hold` are flops.
+  - **Registers loaded while nobody looks** (the late ready only sets the valid bit): cp_mm's cut address and count
+    follow the turn's request whenever nothing is being cut, its write word whenever the port is free; a vertex
+    request's address (`ra`) is a register, a clock after its ref is the queue's head.
   - **`PRIM_OUT` 8:** 8 prims (a beat each) in flight, more would hold up a header's read behind them; `PRIM_LG` 8: 256 taken and not dispatched. The setup unit's vertex requests wait for room in dq. dq (256 beats) is
     shared by the state loads, the vertices and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
   - **Tile state:** 4 RAMs of 512 words, a field each ({ZPEND, CPEND}, CMASK, CVAL, ZVAL) w/ its own write enable

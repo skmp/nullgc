@@ -232,7 +232,12 @@ module crl_cp
   // taken meanwhile fit)
   logic [5:0]   dq_an;
   logic         dq_pq;    // a pop , counted a clock late (the free count only ever low)
-  always_ff @(posedge clk) dq_free <= dq_fr >= 10'd128 ? 9'(dq_fr - 10'd128) : 9'd0;
+  logic         dq_fr1, dq_fr2;  // dq_free >= 1 , >= 2 (the executor's reads)
+  always_ff @(posedge clk) begin
+    dq_free <= dq_fr >= 10'd128 ? 9'(dq_fr - 10'd128) : 9'd0;
+    dq_fr1  <= dq_fr >= 10'd129;
+    dq_fr2  <= dq_fr >= 10'd130;
+  end
   crl_cp_bfifo #(.W(130), .LG(8)) u_dq (.clk, .rst(ir), .clr(1'b0), .push(rv_v && rv_c >= 3'd2 && rv_c <= 3'd4),
     .d({2'(rv_c - 3'd2), rv_d}), .o_v(dq_ov), .o_d(dq_od), .pop(dq_pop), .cnt(dq_cnt));
   always_ff @(posedge clk) begin
@@ -596,10 +601,11 @@ module crl_cp
 
   // executor read client 4 : TMEM lines , the aperture's beat
   logic        a_rq;
-  assign x_rq  = es == E_TM && rs == 2'd2 && r_ok && !li_full && dq_free >= 9'd2 && go;
-  assign a_rq  = es == E_SLR && xrc == 2'd0 && !sl_wr && !sl_dbg && dq_free >= 9'd1 && go;
-  assign x_rqa = a_rq ? {aa[27:4], 4'd0} : {ga[27:4], 4'd0};
-  assign x_rqn = a_rq ? 6'd1 : 6'd2;
+  assign x_rq  = es == E_TM && rs == 2'd2 && r_ok && !li_full && dq_fr2 && go;
+  assign a_rq  = es == E_SLR && xrc == 2'd0 && !sl_wr && !sl_dbg && dq_fr1 && go;
+  // (by the state alone : looked at only w/ x_rq or a_rq)
+  assign x_rqa = es == E_SLR ? {aa[27:4], 4'd0} : {ga[27:4], 4'd0};
+  assign x_rqn = es == E_SLR ? 6'd1 : 6'd2;
   assign rq_v[4] = x_rq || a_rq;
   assign rq_a[4] = x_rqa;
   assign rq_n[4] = x_rqn;

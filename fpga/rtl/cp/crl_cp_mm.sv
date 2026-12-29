@@ -112,10 +112,11 @@ module crl_cp_mm #(
         m_be <= wq_be;
       end
     end
-    if (tkr) begin
+    // the turn's request loaded whenever none is being cut , taken (tkr : cv) or not : nobody looks at ca , cn w/o cv
+    if (!cv) begin
       ca <= rqa[sel];
       cn <= rqn[sel];
-    end else if (cv && fr) begin
+    end else if (fr) begin
       ca[27:4] <= ca[27:4] + 24'(nc);
       cn <= cn - nc;
     end

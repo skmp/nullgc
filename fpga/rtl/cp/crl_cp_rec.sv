@@ -90,21 +90,33 @@ module crl_cp_rec #(
   end
   endgenerate
   // ============================================================ phase 1 : the prims , read ahead
-  logic [27:0] ra;
+  logic [27:0] ra;        // the head ref's prim , registered : ra_v once it is the head's (a clock after the head moves ; a
+  logic        ra_v;      // client's turn at crl_cp_mm comes every 6)
   logic [PRIM_LG:0] pres; // refs taken , not dispatched yet
   logic        pi_v, rs_v, pop;
   logic [48:0] pi_q;      // ref , k , xy , lr , lt
   logic [117:0] rs_q;     // the prim : vertices 63 , state header 15 , y1 x1 y0 x0 10 each
-  assign ra     = prim_base[27:0] + {r_ref[25:0], 2'd0};
+  always_ff @(posedge clk) begin
+    ra   <= prim_base[27:0] + {r_ref[25:0], 2'd0};
+    ra_v <= !rst && r_v && !r_rdy;
+  end
   logic        hrq, hw, hrv;      // a header asked for , waited for , its beat
   logic [3:0]  po, hl;            // prim beats on their way , those ahead of the header's
   logic [27:0] hra;
-  assign p_rq_v = go && (hrq || r_v && !pres[PRIM_LG] && 5'(po) < 5'(PRIM_OUT));
+  assign p_rq_v = go && (hrq || ra_v && !pres[PRIM_LG] && 5'(po) < 5'(PRIM_OUT));
   assign r_rdy  = !hrq && p_rq_v && p_rq_rdy;
   assign p_rq_a = hrq ? hra : {ra[27:4], 4'd0};
   assign hrv    = p_rv_v && hw && hl == 0;
   assign p_rq_n = 6'd1;
   logic [PRIM_LG+1:0] pi_n, rs_n;
+`ifndef SYNTHESIS
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && ra_v && (!r_v || ra != prim_base[27:0] + {r_ref[25:0], 2'd0}))
+      $error("crl_cp_rec: ra isn't the head ref's");
+`endif
   crl_cp_bfifo #(.W(49), .LG(PRIM_LG)) u_pi (.clk, .rst, .clr(1'b0), .push(r_rdy), .d({r_ref, r_k, r_xy, r_lr, r_lt}),
     .o_v(pi_v), .o_d(pi_q), .pop, .cnt(pi_n));
   crl_cp_bfifo #(.W(118), .LG(PRIM_LG)) u_rs (.clk, .rst, .clr(1'b0), .push(p_rv_v && !hrv), .d({rv_d[126:64], rv_d[54:0]}),
