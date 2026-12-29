@@ -40,7 +40,8 @@ set clk_dsp [get_clocks {u_pll_dsp|*}]
 # the crossings between clk and clk_hdmi / clk_aud (crl_board: docs/fpga/RTL.md 6.14) are all synchronized:
 #   clk -> clk_hdmi: the line buffers (a dual clock M10K: the read side reads a line only after its done toggle),
 #     the done and request toggles (2-flop synchronizers) and the payloads they carry (stable from a clock before
-#     the toggle till the next one), the VI config, the picture's place, the sync's kind and the totals' trim (2-flop synchronizer and a stability filter),
+#     the toggle till the next one), the VI config, the picture's place, the sync's kind and the totals' trim (2-flop synchronizer and a stability filter), a signal
+#     wanted and its mode running (ven, vrn: 2 flops each),
 #     the frame's alternating fields bits (2-flop synchronizers: they move w/ the frame's first request, two lines before
 #     its window);
 #   clk_hdmi -> clk: the request toggle and its payload (the source line, first), the underrun toggle, the raster's

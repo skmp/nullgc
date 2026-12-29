@@ -81,6 +81,7 @@ module crl_board_lw #(
   input  logic        vid_busy,
   input  logic [2:0]  vid_cur,
   output logic        vid_en,
+  output logic        vid_on,   // bit 15 as it is: a signal wanted, in whatever mode
   output logic [5:0]  vid_trim,
   output logic        vid_csync,
   // the sound's frames (clk_aud's lrclk) and the raster's vsync (clk_hdmi), both asynchronous
@@ -135,6 +136,7 @@ module crl_board_lw #(
     if (rst) avs <= '0;
     else if (av[2:1] == 2'b01) avs <= acnt;
   end
+  assign vid_on = von;
   assign vsw = mb[1] || mc != vid_sel;
   assign rlast = bn == 4'd0;
   // a write beat issued (S_WISS)

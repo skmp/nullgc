@@ -653,6 +653,9 @@ static cb_io* drv_open(clipper_io* io)
 		delete r;
 		return 0;
 	}
+	//(what a killed run left on goes off now , not after the core's start , or when it doesn't)
+	if (k15 && io->board)
+		clipper_hdmi_off(&r->d);
 	//the core clock (--clipper-clock , CLK : a switch resets crl_core , before the start) , its MHz from CLK_KHZ unless
 	//--clipper-mhz
 	int cur = clipper_get_clock(&r->d);

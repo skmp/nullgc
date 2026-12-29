@@ -14,7 +14,9 @@
 // sink, the VIC 6 / 8 (480i, 240p) or 21 / 23 (576i, 288p; prog_a, the raster's own bit, asynchronous here: when it moves the
 // table is written again at once), and the infoframe says full range RGB (0x57), which is what goes through in every mode.
 // No signal (en_a low, asynchronous here): powered down as for a switch, from the first write after the FPGA's
-// configuration on (the raster is in its power-on reset 20 ms longer) and again every 2^26 clocks, till it's wanted.
+// configuration on (the raster is in its power-on reset 20 ms longer) and again every 2^26 clocks, till it's wanted. The
+// VIC, the repetition, the aspect and the range are then put back to their reset values (np: the table's last four in
+// 1080p's form, the part still down): what comes next (an older bitstream, MiSTer) may not write them.
 // The table: power up, the fixed registers the part needs, HPD forced high, 24-bit RGB 4:4:4 in w/ separate syncs,
 // RGB out, HDMI mode, the aspect, audio I2S 16-bit 48 kHz (N 6144, CTS measured by the part).
 // polly2-rtl's sys_top left this to the ARM over the HPS I2C (minicast's setup_hdmi); this board does it in the FPGA
@@ -33,6 +35,7 @@ module crl_de10_adv (
 );
   localparam int N = 25;
   localparam logic [4:0] PD = 5'd31;   // the entry that powers down
+  localparam logic [4:0] NP = 5'd21;   // np's first
   function automatic logic [15:0] tab(input logic [4:0] i, input logic m, input logic m5, input logic k, input logic pr);
     case (i)
       5'd0: tab = 16'h41_10;    // power up (bit 6 0)
@@ -74,9 +77,9 @@ module crl_de10_adv (
   logic [4:0]  i;          // table entry
   logic [25:0] t;          // the next pass
   logic        nd;         // the pass ends w/ this quarter
-  logic        v, stop, po;
+  logic        v, stop, po, np, nw;    // np: the reset values' pass runs, nw: it's due
   logic [1:0]  es, ps;
-  wire  [15:0] e = tab(i, mode[0], mode[1], mode[2], ps[1]);
+  wire  [15:0] e = tab(i, mode[0] && !np, mode[1], mode[2] && !np, ps[1]);
   assign stop = sw || !es[1];
   wire  [26:0] sh = {8'h72, 1'b1, e[15:8], 1'b1, e[7:0], 1'b1};
 
@@ -92,14 +95,19 @@ module crl_de10_adv (
     es <= {es[0], en_a};
     ps <= {ps[0], prog_a};
     if (rst) begin
-      {q, ph, b, i, t, busy, scl_lo, sda_lo, off, po} <= '0;
+      {q, ph, b, i, t, busy, scl_lo, sda_lo, off, po, np, nw} <= '0;
     end else if (!busy) begin
       {scl_lo, sda_lo} <= '0;
-      {q, ph, b, i} <= '0;
+      {q, ph, b, i, np} <= '0;
       if (stop) begin
         if (!off || t == 26'd0) begin
           i <= PD;
           busy <= 1'b1;
+        end else if (nw && !sw) begin
+          i <= NP;
+          busy <= 1'b1;
+          np <= 1'b1;
+          nw <= 1'b0;
         end
       end else if (off || t == 26'd0 || mode[2] && po != ps[1]) begin
         po <= ps[1];
@@ -112,9 +120,9 @@ module crl_de10_adv (
       if (q == 7'd124) begin
         ph <= nph;
         b <= nb;
-        if (ph == 2'd3 && b == 5'd28) i <= stop ? PD : i + 1'b1;
+        if (ph == 2'd3 && b == 5'd28) i <= stop && !np ? PD : i + 1'b1;
         if (nd) busy <= 1'b0;
-        if (nd && i == PD) off <= 1'b1;
+        if (nd && i == PD) {off, nw} <= 2'b11;
         if (nb == 5'd0) begin
           scl_lo <= nph == 2'd3;
           sda_lo <= nph != 2'd0;

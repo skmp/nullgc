@@ -5,7 +5,8 @@
 //a pass or between them : the write under way ends , the next one is the power down (0x41 0x50) , nothing after it till sw is
 //down , then the whole table of the new mode at once ; the passes 2^26 clocks apart from there
 //no signal (en_a low) : the power down first after the reset , before anything else , and again every 2^26 clocks ; taken away and
-//given back at random places (sw or not) as a switch ; 15 kHz's vic when prog_a moves : a pass w/ it at once
+//given back at random places (sw or not) as a switch ; w/o a signal and w/o a switch the power down is followed by the four registers
+//that 15 kHz (480p , 576p) leaves unlike their reset values , at once , all four (np_v) , the part down ; 15 kHz's vic when prog_a moves : a pass w/ it at once
 //  adv_sim [-v]
 #include "Vcrl_de10_adv.h"
 #include "tb.h"
@@ -36,6 +37,7 @@ static u16 entry(u32 i, u32 m, u32 p)
 		}
 	return tab[i];
 }
+static const u16 np_v[] = { 0x5600, 0x3B00, 0x3C00, 0x5700 };
 static const u32 n_tab = sizeof(tab) / sizeof(tab[0]);
 
 int main(int argc, char** argv)
@@ -56,6 +58,8 @@ int main(int argc, char** argv)
 	u32 pr = 0, npr = 0, ens = 0, dn = 0;//prog_a , as the table under way has it
 	u64 dn_at[3] = {};
 	bool boot = true;
+	u32 np = 4, npn = 0;//the reset values : the next one , whole rounds
+	bool npw = false;//the write under way began w/ the part down
 	u32 bits = 0, nb = 0, w = 0, nw = 0, passes = 0;
 	u64 edge = 0, pass_at[3] = { 0, 0, 0 };
 	std::vector<u8> by;
@@ -74,6 +78,8 @@ int main(int argc, char** argv)
 	{
 		if (c == b0)
 		{
+			if (np != 4 || npn != 3)
+				fail("the reset values not written after each power down");
 			if (dn != 3 || dn_at[0] > 20000 || dn_at[1] - dn_at[0] < (1ull << 26) - 100 || dn_at[2] - dn_at[1] != 1ull << 26 || !v->off)
 				fail("not powered down at once and every 2^26 clocks w/o a signal");
 			v->en_a = 1;
@@ -97,7 +103,7 @@ int main(int argc, char** argv)
 				st = 2;
 				if (t.clk - asked > 2 * 29 * 500 + 10)
 					fail("not powered down within two writes");
-				if (in || w)
+				if ((in && !npw) || w)
 					fail("off in the middle of something");
 				off_at = t.clk + 40 + r.u32n(200);
 				if (!v->sw)
@@ -138,13 +144,15 @@ int main(int argc, char** argv)
 				in = true;
 				by.clear();
 				bits = nb = 0;
-				if (st == 2)
-					fail("a write while powered down");
+				npw = v->off;
+				//(one that was starting when it was asked goes on , all four)
+				if (v->sw && npw && (!np || np > 3) && t.clk - asked > 135)
+					fail("a write while powered down for a switch");
 				if (w % n_tab == 0)
 					pr = npr;
-				if (late && t.clk - last > 135)
+				if (late && !npw && t.clk - last > 135)
 					fail("the table not written right after a switch");
-				if (sws == nsw && !st && w == 0)
+				if (sws == nsw && !st && w == 0 && !npw)
 				{
 					if (late)
 						late = false;
@@ -153,8 +161,9 @@ int main(int argc, char** argv)
 					else
 						two = true;
 				}
-				late = false;
-				if (w % n_tab == 0 && !boot && !st)
+				if (!npw)
+					late = false;
+				if (w % n_tab == 0 && !boot && !st && !npw)
 				{
 					if (passes < 3)
 						pass_at[passes] = t.clk;
@@ -169,7 +178,11 @@ int main(int argc, char** argv)
 				in = false;
 				//(the write under way when sw came is the table's still)
 				bool pd = (st == 1 || boot) && by.size() == 3 && by[1] == 0x41 && by[2] == 0x50;
-				u16 e = pd ? 0x4150 : entry(w % n_tab, m, pr);
+				const bool z = npw && !pd;
+				u16 e = pd ? 0x4150 : z ? np_v[np & 3]
+				                        : entry(w % n_tab, m, pr);
+				if (z && np > 3)
+					fail("a write while powered down");
 				if (by.size() != 3 || by[0] != 0x72 || by[1] != e >> 8 || by[2] != (e & 0xFF))
 					fail("write not the table's");
 				if (a.verbose)
@@ -177,9 +190,17 @@ int main(int argc, char** argv)
 					       by.size() > 2 ? by[2] : 0);
 				if (boot && pd && dn < 3)
 					dn_at[dn++] = t.clk;
-				else if (boot)
+				else if (boot && !z)
 					fail("a write but the power down w/o a signal");
-				w = pd ? 0 : w + 1;
+				if (pd)
+					np = 0;
+				else if (z && ++np == 4)
+					npn++;
+				//(the signal back in the middle of them : the table right after the last)
+				if (z && late)
+					last = t.clk + 250;//(the stop's second half)
+				w = pd ? 0 : z ? w
+				               : w + 1;
 				nw++;
 				if (w == n_tab)
 					w = 0;
@@ -203,6 +224,8 @@ int main(int argc, char** argv)
 	}
 	if (sws != nsw || !two)
 		fail("the switches not done , or no pass 2^26 clocks after the last");
+	if (npn < 10)
+		fail("the reset values hardly ever written");
 	if (passes < 3 || nw < 2 * n_tab)
 		fail("fewer than two passes");
 	else if (pass_at[1] - pass_at[0] != 1ull << 26 || pass_at[2] - pass_at[1] != 1ull << 26)

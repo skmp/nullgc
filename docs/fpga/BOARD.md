@@ -742,10 +742,12 @@ Nor is limited range, which some adapters want (MiSTer's `hdmi_limited`).
 **No signal until a mode is set.** A 15 kHz only CRT must not get 31 or 67 kHz, not shortly either. With CAPS bit 5:
 
 1. `crl_de10_adv` powers the ADV7513 down with its first write after the FPGA is configured, and again every 1.3 s while no signal is wanted. The raster is in its power-on reset for 20 ms more, so no sync has gone out.
+   The I2C has no ACK check, so a power down can be missed: `crl_board` also holds the hsync, vsync and DE pins at rest while no signal is wanted and until its mode runs (`vgo`), and no line of 1080p's raster is on them.
+   After the power down 0x3B, 0x3C, 0x56 and 0x57 get their 1080p values (the reset ones), the part still down: what is loaded next (an older bitstream, the menu core) may not write them, and would send its picture with 15 kHz's repetition and VIC.
 2. HDMI_MODE **bit 15** is "no signal", and the board's reset sets it. A write of HDMI_MODE without it, or of VI_CTRL with any of its three bits, ends that: the
    ADV7513 gets its table. The second is for a program from before CAPS bit 5: it sees 1080p in HDMI_MODE, writes nothing there, turns the VI on and has its 1080p.
 3. The ADV7513 is also down whenever the mode asked isn't the one running, so on the wire is what was asked or nothing (9.9's sequence, the same between two 15 kHz modes).
-4. A 15 kHz run ends with 0x8000: no signal, 1080p behind it. The loader's reset before the next bitstream is a board reset, so again no signal.
+4. A 15 kHz run ends with 0x8000: no signal, 1080p behind it. It starts with it too, before the core's start: a killed run's 1080p goes off at once, and stays off if the core doesn't start. The loader's reset before the next bitstream is a board reset, so again no signal.
 5. nullGC and `clipper-dumpload` refuse a 15 kHz mode on a bitstream without CAPS bit 5: the backend does not start, no HDMI_MODE is written, the log says to switch the display off (that
    bitstream sends 1080p from its load on, no program can help it).
 

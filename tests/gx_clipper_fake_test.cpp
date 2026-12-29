@@ -52,6 +52,7 @@ struct fk_io : clipper_io
 	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0, vi_band = 0, vi_stride = 0, caps = 0;
 	u32 ver = GV_VERSION_RECORDS;//VERSION : a segment w/ the other kind of prims is a fault
 	u32 rev = 0, clk_ask = 0, clk_cur = 0, clk_sw = 0, nclkw = 0;//crl_board's CLK (BOARD_REV 2) : reads switching a while
+	u32 hd_1st = 0;//the first write of it
 	u32 hd_ask = 0, hd_cur = 0, hd_sw = 0, nhdw = 0;//its HDMI_MODE (CAPS bits 2 , 3)
 	u32 hd_tot = 0, nhds = 0;//the totals' bits , mode switches
 	bool hd_on = false;//a signal (CAPS_15K : from the first mode , or VI_CTRL's first bits)
@@ -222,7 +223,8 @@ struct fk_io : clipper_io
 			vi_band = v;
 		else if (r == CLIPPER_HDMI_MODE)
 		{
-			nhdw++;
+			if (!nhdw++)
+				hd_1st = v;
 			if (rev < 3 || (caps & CLIPPER_CAPS_HDMI) != CLIPPER_CAPS_HDMI)
 				fault("HDMI_MODE written on a board w/o it");
 			u32 a = v & 1 ? v & (k15() ? 13 : 5) : 0;
@@ -1690,6 +1692,8 @@ static int t_hdmi_15k()
 			CHECK_EQ(io->hd_ask | io->hd_tot, pal ? 13u : k == 2 ? 0x809u
 			                                                     : 9u);
 			CHECK_EQ(io->hd_cur, pal ? 13u : 9u);
+			//(a killed run's 1080p : off before anything else)
+			CHECK_EQ(io->hd_1st, CLIPPER_HDMI_OFF);
 			const u32 max = pal ? 288 : 240;
 			for (auto& x : hd_t)
 				for (u32 il = 0; il < 2; il++)

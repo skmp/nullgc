@@ -109,7 +109,9 @@ module crl_board #(
   logic [31:0] vi_xfb, vi_band;
   logic [31:5] vi_xfl;
   logic [5:0]  vi_dx;
-  logic        vi_field, field_h, vid_csync;
+  logic        vi_field, field_h, vid_csync, vid_on, v_hs, v_vs, v_de;
+  logic [1:0]  ven, vrn;
+  logic        vgo;
   logic [9:0]  vi_w, vi_h;
   logic [15:0] vi_stride;
   logic [10:0] vi_line, line_h;
@@ -127,7 +129,7 @@ module crl_board #(
     .rready(rready), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait), .rg_rdv(rg_rdv),
     .rg_rd_d(rg_rd_d), .vi_ctrl(vi_ctrl), .vi_band(vi_band), .clk_sel(clk_sel), .clk_busy(clk_busy),
     .clk_cur(clk_cur), .rst_core(rst_core), .vid_sel(vid_sel), .vid_busy(vid_busy), .vid_cur(vid_cur),
-    .vid_en(vid_en), .vid_csync(vid_csync), .vi_xfl(vi_xfl), .vi_dx(vi_dx), .vi_field(vi_field), .vid_trim(vid_trim), .aud_lr(i2s_lrclk), .vsync(vsync), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
+    .vid_en(vid_en), .vid_on(vid_on), .vid_csync(vid_csync), .vi_xfl(vi_xfl), .vi_dx(vi_dx), .vi_field(vi_field), .vid_trim(vid_trim), .aud_lr(i2s_lrclk), .vsync(vsync), .vi_xfb(vi_xfb), .vi_w(vi_w), .vi_h(vi_h), .vi_stride(vi_stride),
     .vi_line(vi_line), .vi_urun(vi_urun), .aud_wr(aud_wr), .aud_wd(aud_wd), .aud_full(aud_full),
     .aud_level(aud_level), .dsp_v(dsp_v), .dsp_we(dsp_we), .dsp_a(dsp_a), .dsp_d(dsp_d), .dsp_ack(dsp_ack), .dsp_q(dsp_q),
     .dsp_st(dsp_st)
@@ -180,8 +182,17 @@ module crl_board #(
     .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band), .req_buf(req_buf), .done_t(done_t),
     .done_line(done_line), .done_band(done_band), .w_frm(w_frm), .scan(vi_scan), .urun_t(urun_t),
     .line(line_h), .lb_ra(lb_ra),
-    .lb_rd(lb_rd), .hd(hdmi_d), .hs(hdmi_hs), .vs(hdmi_vs), .de(hdmi_de), .vsync(vsync)
+    .lb_rd(lb_rd), .hd(hdmi_d), .hs(v_hs), .vs(v_vs), .de(v_de), .vsync(vsync)
   );
+  // no sync leaves the chip w/o a signal wanted (vid_on; the syncs at rest: high in all modes but 1080p): a power down the
+  // ADV7513 missed (its I2C has no ACK check) shows nothing
+  // (they open once the mode asked runs, and shut w/ vid_on alone: a switch ends in the raster's reset as before)
+  always_ff @(posedge ch) begin
+    ven <= {ven[0], vid_on};
+    vrn <= {vrn[0], vid_en};
+    vgo <= ven[1] && (vrn[1] || vgo);
+  end
+  assign {hdmi_hs, hdmi_vs, hdmi_de} = vgo ? {v_hs, v_vs, v_de} : {vid_cur[0], vid_cur[0], 1'b0};
 
   // audio
   crl_board_aud u_aud (

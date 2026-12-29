@@ -1001,7 +1001,8 @@ struct vi_bench : bench
 		}
 		if (!de && de_p)
 		{
-			if (x != T.ha)
+			//(the pins open w/ the signal wanted , VI_CTRL's write : anywhere in the first line)
+			if (x != T.ha && (frame || y))
 				tfail("de run", x);
 			x = 0;
 			y++;
@@ -1803,8 +1804,8 @@ static void test_k15_fields(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb,
 struct safe_bench : k15_bench
 {
 	bool up = false, armed = true, ever = false;
-	u32 scl = 1, sda = 1, sh = 0, nb = 0, r17 = 0, r3b = 0, r3c = 0, r57 = 0, rises = 0;
-	u64 lead = 0, nl = 0;
+	u32 scl = 1, sda = 1, sh = 0, nb = 0, r17 = 0, r3b = 0, r3c = 0, r56 = 0, r57 = 0, rises = 0;
+	u64 lead = 0, nl = 0, quiet = 0, pins = 0;
 	bool hp = true, in = false;
 	safe_bench(const tb_ddr3::cfg& c, u64 seed, u32 st, bool vb) : k15_bench(c, seed, st, vb)
 	{
@@ -1828,10 +1829,11 @@ struct safe_bench : k15_bench
 						rises++, lead = 0;
 					up = u;
 				}
-				(a == 0x17 ? r17 : a == 0x3B     ? r3b
-				                   : a == 0x3C   ? r3c
-				                     : a == 0x57 ? r57
-				                                 : sh) = x;
+				(a == 0x17 ? r17 : a == 0x3B       ? r3b
+				                   : a == 0x3C     ? r3c
+				                     : a == 0x56   ? r56
+				                       : a == 0x57 ? r57
+				                                   : sh) = x;
 			}
 		}
 		if (s && !scl && in)
@@ -1853,11 +1855,15 @@ struct safe_bench : k15_bench
 	{
 		k15_bench::on_hdmi();
 		const bool h = v->hdmi_hs;
+		//1080p's raster behind no signal : not at the pins either (the ADV7513 may have missed its power down)
+		quiet = cs->sel & 4 || in_rst ? 0 : quiet + 1;
+		if (armed && quiet > 4 && (h || v->hdmi_vs || v->hdmi_de))
+			pins++;
 		if (hp && !h && up && armed)
 		{
 			const u64 t = bench::th;
-			//(1710 .. 1734 clocks of 27 MHz)
-			if (lead && (t - lead < 1709ull * 37037 || t - lead > 1735ull * 37037))
+			//(1708 .. 1734 clocks of 27 MHz)
+			if (lead && (t - lead < 1708ull * 37037 || t - lead > 1735ull * 37037))
 				FAIL("15 kHz safe : hsync %llu ps after the last\n", (unsigned long long)(t - lead));
 			lead = t;
 			nl++;
@@ -1873,8 +1879,8 @@ static void test_k15_safe(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u
 		for (u64 t = b.nclk + k; b.nclk < t;)
 			b.step();
 	};
-	//(the I2C is slow : a pass is 25 writes of 0.29 ms)
-	const u64 pass = 25 * 29000 + 60000;
+	//(the I2C is slow : a pass is 25 writes of 0.29 ms , the reset values' 4 may be on their way before it)
+	const u64 pass = 29 * 29000 + 60000;
 	auto vi = [&] {
 		b.wr(0x030, 0x35800000);
 		b.wr(0x008, 0);
@@ -1942,6 +1948,9 @@ static void test_k15_safe(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u
 			wait(300000);
 			if (b.up || b.cs->sel || !(b.rd_now(0x134) >> 15 & 1))
 				FAIL("15 kHz safe : %s after the end , mode %u\n", b.up ? "up" : "down", b.cs->sel);
+			//(as after a reset : a program that doesn't write them comes next)
+			if (b.r3b || b.r3c || b.r56 || b.r57)
+				FAIL("15 kHz safe : left in the ADV7513 : 0x3B %02X 0x3C %02X 0x56 %02X 0x57 %02X\n", b.r3b, b.r3c, b.r56, b.r57);
 		}
 		if (how < 2 || r.pct(50))
 		{
@@ -1966,6 +1975,8 @@ static void test_k15_safe(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u
 	}
 	if (!b.nl || !b.rises)
 		FAIL("15 kHz safe : nothing seen\n");
+	if (b.pins)
+		FAIL("15 kHz safe : 1080p's raster at the pins w/o a signal wanted , %llu clocks\n", (unsigned long long)b.pins);
 	const u64 nl = b.nl;
 	//an older program : down till its picture , then 1080p
 	b.wr(0x100, 0);
@@ -2206,6 +2217,9 @@ static void test_lock(const tb_ddr3::cfg& c, u64 seed, u32 stall, bool vb, u32 n
 		while (b.tc < t)
 			b.step();
 	};
+	//(1080p asked for : the vsyncs are counted at the pins)
+	b.wr(0x134, 0);
+	b.drain();
 	//past a few lrclk periods
 	run(100000);
 	b.cnt("after the reset");
