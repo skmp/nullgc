@@ -17,6 +17,7 @@
 #define SHOT_PREP 1
 #define SHOT_TAKEN 3
 u32 shot_st;
+bool (*shot_lock_hook)(bool on);
 bool (*shot_row_hook)(u8* d, u32 pa, u32 n);
 
 static plat_mutex* sm;//the requests' , never the emulation thread's (but for the script's)
@@ -109,14 +110,17 @@ void shot_field(const vo_field* f, u32 n)
 		gmem_cm_flush();
 	u32 nb = pic.width * 2;
 	u8* d = raw;
+	bool hk = pic.lines && shot_lock_hook && shot_lock_hook(true);
 	for (u32 y = 0; y < pic.lines; y++, d += nb)
 	{
 		u32 pa = pic.xfb + y * pic.stride;
 		if (pa >= RAM_SIZE || nb > RAM_SIZE - pa)
 			memset(d, 0, nb);
-		else if (!shot_row_hook || !shot_row_hook(d, pa, nb))
+		else if (!hk || !shot_row_hook(d, pa, nb))
 			shot_copy(d, gptr_uc(pa, nb), nb);
 	}
+	if (hk)
+		shot_lock_hook(false);
 	for (u32 i = 0; i < 6; i++)
 		disc_id[i] = g_r8(OSG_DISC_ID + i);
 	//(a scan out of its own : the clipper's)

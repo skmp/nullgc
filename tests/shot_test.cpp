@@ -333,6 +333,53 @@ static void hook0(const vo_field*)
 {
 }
 
+//a backend w/ rows elsewhere : one lock a picture , no row outside it
+static bool hk_has;
+static u32 hk_lock, hk_unlock, hk_rows, hk_out;
+static bool hook_lock(bool on)
+{
+	if (on)
+		hk_lock++;
+	else
+		hk_unlock++;
+	return hk_has;
+}
+static bool hook_row(u8* d, u32 pa, u32 n)
+{
+	hk_rows++;
+	hk_out += hk_lock != hk_unlock + 1;
+	if (pa >= XFB + 1280 * 100)
+		return false;
+	memcpy(d, gptr(pa + 0x100000, n), n);
+	return true;
+}
+
+static void t_hook()
+{
+	fill(XFB, 1280, 640, 480);
+	memcpy(gptr(XFB + 0x100000, 1280 * 100), gptr(XFB, 1280 * 100), 1280 * 100);
+	vo_field f = field(XFB, 1280, 640, 480, 0, false);
+	shot_lock_hook = hook_lock;
+	shot_row_hook = hook_row;
+	for (u32 i = 0; i < 2; i++)
+	{
+		//the first 100 lines are only elsewhere ; then all of it is in gmem
+		hk_has = !i;
+		hk_lock = hk_unlock = hk_rows = hk_out = 0;
+		if (!i)
+			memset(gptr(XFB, 1280 * 100), 0x55, 1280 * 100);
+		CHECK(shot_request());
+		armed();
+		vo_post(&f);
+		shot_wait();
+		fill(XFB, 1280, 640, 480);
+		check_png(XFB, 1280, 640, 480, 1, false);
+		CHECK(hk_lock == 1 && hk_unlock == (i ? 0u : 1u) && hk_rows == (i ? 0u : 480u) && !hk_out);
+	}
+	shot_lock_hook = 0;
+	shot_row_hook = 0;
+}
+
 static void t_png()
 {
 	//nothing asked : nothing happens
@@ -573,6 +620,7 @@ static int shot_tests()
 	t_pick();
 	t_conv();
 	t_png();
+	t_hook();
 	t_names();
 	t_bad();
 	fill(XFB, 1280, 640, 500);

@@ -836,13 +836,24 @@ static void readback()
 	ow_n = 0;
 }
 
-//a screenshot's row (host/shot.h) , the cpu thread . window mode : gmem has it . mirror : the lines the core copied that
-//aren't read back yet are only in the window (as they are : no wait , nothing counts as read back) , gmem has the others
-static bool cb_shot_row(u8* d, u32 pa, u32 n)
+//a screenshot (host/shot.h) , the cpu thread . window mode : gmem has it , no lock . mirror : the lines the core copied that
+//aren't read back yet are only in the window (as they are : the core isn't waited for , nothing counts as read back) , gmem
+//has the others . the lock once for the picture (a row each , the gx thread at the core in between : a wait a row , and a
+//readback in the middle of the picture)
+static bool cb_shot_lock(bool on)
 {
 	if (win || !io)
 		return false;
-	plat_mutex_lock(mx);
+	if (on)
+		plat_mutex_lock(mx);
+	else
+		plat_mutex_unlock(mx);
+	return true;
+}
+
+//locked
+static bool cb_shot_row(u8* d, u32 pa, u32 n)
+{
 	bool any = false, all = false, ok = false;
 	for (u32 i = 0; i < ow_n && !all; i++)
 	{
@@ -867,7 +878,6 @@ static bool cb_shot_row(u8* d, u32 pa, u32 n)
 		}
 		ok = true;
 	}
-	plat_mutex_unlock(mx);
 	return ok;
 }
 
@@ -1186,6 +1196,7 @@ static bool cb_init()
 	sb = {};
 	bb_warn = false;
 	vo_post_hook = cb_vi;
+	shot_lock_hook = cb_shot_lock;
 	shot_row_hook = cb_shot_row;
 	vi_fields = gc_cfg.scan_fields && io->board() && io->vi_lit();
 	if (gc_cfg.scan_fields && io->board() && !vi_fields)
@@ -1219,6 +1230,7 @@ static void cb_reset()
 static void cb_term()
 {
 	vo_post_hook = 0;
+	shot_lock_hook = 0;
 	shot_row_hook = 0;
 #ifdef NGC_CLIPPER_DRV
 	cb_audio_close();
