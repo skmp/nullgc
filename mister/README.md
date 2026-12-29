@@ -169,12 +169,13 @@ mapped before anything else can take the addresses. So the zip has glibc's licen
 `LGPL_TEXT`, default `/usr/share/common-licenses/LGPL-2.1`) and `SOURCE.txt` says which glibc it is and how to relink.
 `clipper-load` links the MiSTer image's glibc dynamically; make-dist checks its loader (`/lib/ld-linux-armhf.so.3`) and
 that only glibc's libraries are needed. `SOURCE.txt` has nullGC's repository and commit and the toolchain too, and
-`SHA256SUMS` the sums of the other files. NOTICE's font licenses ship too.
+`SHA256SUMS` the sums of the other files. `nullGC-source.tar.gz` is the source tree of that commit
+(`git archive`; the test images, submodules, are not in it, SOURCE.txt has their commits). NOTICE's font licenses ship too.
 
     Scripts/nullGC.sh
     nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
     nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
-    nullGC/COPYING.LIB  nullGC/SOURCE.txt  nullGC/SHA256SUMS  nullGC/CHANGELOG.md  [nullGC/mem_wc.ko]
+    nullGC/COPYING.LIB  nullGC/SOURCE.txt  nullGC/SHA256SUMS  nullGC/CHANGELOG.md  nullGC/nullGC-source.tar.gz  [nullGC/mem_wc.ko]
 
 ## Tests
 
