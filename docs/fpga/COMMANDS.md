@@ -111,8 +111,9 @@ the audio DSP at 0x130-0x1FC (DSP.md 9), and since BOARD_REV 2:
 | 0x118 | CLK | RW | bit 0 the core clock asked: 0 the base (timing closed), 1 the overclock (the same PLL's second output, never timing closed); reads bit 1 switching, bit 4 the clock running. Writing a new value resets crl_core (as SOFT_RESET and more: every register of this section back to its reset value, the ring empty) for a few microseconds while the clock is gated, switched and restarted; the board's registers keep theirs. The ARM polls until switching is 0 and the running bit is the one asked, then writes the start registers again (12.1) |
 | 0x120 | CLK_KHZ0 | RO | the base clock in kHz (100000 in the current build) |
 | 0x124 | CLK_KHZ1 | RO | the overclock in kHz (140000) |
-| 0x128 | VI_BAND | RW | phys of the stats band, 640 x 30 YUYV (1280 bytes a line, 32-byte aligned), shown over the output's top 60 lines |
-| 0x12C | CAPS | RO | bit 0 the audio DSP, bit 1 VI_XFB's bits 0-1 (0 up to BOARD_REV 2) |
+| 0x128 | VI_BAND | RW | phys of the stats band, 640 x 30 YUYV (1280 bytes a line, 32-byte aligned), shown over the output's top 60 lines (30 in 480p) |
+| 0x12C | CAPS | RO | bit 0 the audio DSP, bit 1 VI_XFB's bits 0-1, bit 2 HDMI_MODE (0 up to BOARD_REV 2) |
+| 0x134 | HDMI_MODE | RW | with CAPS bit 2 (else it reads 0): bit 0 the HDMI out asked, 0 1080p60, 1 480p59.94; reads bit 1 switching, bit 4 the one running. A write of another mode stops the raster and the HDMI transmitter for up to 0.6 ms, nothing else (BOARD.md 9.9). The ARM polls until switching is 0. In 480p a source line is one output line (two with line double) and the first 480 (240) are shown |
 
 ---------------------------------------------------------------------------------------------------------------
 

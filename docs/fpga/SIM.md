@@ -226,7 +226,7 @@ reset benches and `glue_lint` it is 112, all passing (Verilator 5.032, gcc 15, `
 | copy | `copy_fuzz_f0` `_f1`, `_dir_f0` `_f1`, `_nostall`, `_px2`, `_xr_s1` `_s2`, `copy_gold_unit`, `_cube_tex`, `_fbo` (+ 3 lint) | `mdl_copy` on random tiles, every format, clears, both guest byte orders |
 | cp | `cp_unit`, `cp_rand_*`, `cp_directed`, `_lat`, `cp_s8_*`, `cp_xr`, `_directed`, `cp_cube_tex`, `_fbo`, `_3D_Light1`, `cp_240pSuite-1.10b` (+ 3 lint) | the ring, segments and the tile sequence against the golden vectors' tables (BEGIN / LOAD / SWAP / STORE order, a SWAP or BEGIN while a STORE reads fails) |
 | mem | `mem_fuzz_s1`-`s5`, `mem_deep_*`, `mem_stray`, `mem_rate`, `mem_xr_*` (+ 2 lint) | the arbiter and the tile engine against a DDR3 model |
-| board | `board_lw`, `board_irq`, `board_vi_*`, `board_aud`, `board_xr`, `board_xfb_*` (+ 2 lint) | crl_board w/ its core stub: the bridge, the VI, audio, irq |
+| board | `board_lw`, `board_irq`, `board_vi_*`, `board_480p_*`, `board_switch*`, `board_aud`, `board_xr`, `board_xfb_*` (+ 2 lint) | crl_board w/ its core stub: the bridge, the VI in both HDMI modes and switched between them, audio, irq |
 | core | `core_unit`, `_slow`, `_fwd`, `core_xr`, `core_sr_wr`, `_rd`, `_any` (SOFT_RESET mid run, then the vector again), `core_cut`, `core_cube_tex`, `core_fbo`, `core_3D_Light1`, `core_240p_menu`, `core_lint`, `core_board_lint`, `core_xr_lint` | crl_core against the golden vectors, every check bit for bit (RTL.md 7.5, 14); planted bugs `plant.py` |
 | glue | `glue_lint` | tsp_att -> tev -> pe wired port to port at the defaults (`fpga/sim/glue`), lint only: a stream field whose width one unit changes alone is a warning (crl_fit sets the units side by side and would not see it) |
 
