@@ -20,6 +20,7 @@ struct vo_field
 	u32 rate_mhz;//field rate in millihertz (59940 ntsc , 50000 pal) , pacing
 	u32 xfb2;//interlaced : the other field's xfb as the registers are now , 0 none
 	u32 low;//interlaced : this field's lines lie below the other's (the bottom field's , as VTO / VTE place them)
+	u32 ht, vt;//the vi's field as a progressive picture at 27 mhz (vi_raster) : pixels a line , lines (0 : not whole) ; ht 0 : the vi is off
 };
 
 //what a scan out of its own shows for a field (the clipper backend's board VI) : the field , or the whole frame
@@ -32,7 +33,7 @@ struct vo_scan
 #define VO_LIT_ALL 0
 #define VO_LIT_UP 1//alternating fields : the lines on the frame's even places , black between them
 #define VO_LIT_LOW 3//the odd ones (crl_board's VI_XFB bits 0-1)
-//more frame lines than this : their middle (1080p shows 540 lines 2x)
+//more frame lines than vo_scan_out's max : their middle (1080p shows 540 lines 2x)
 #define VO_SCAN_H 540
 //a frame's lines on again after it went off : this many fields in one frame buffer first , twice as many each time it
 //goes off again , up to _MAX (8.5 s) , from the start after _MAX fields on : an uneven flip rate can't keep it switching
@@ -40,7 +41,7 @@ struct vo_scan
 #define VO_WEAVE_BACK_MAX 512
 //f's scan out , once per field (it keeps state from field to field , vo_reset clears it) . fields : alternating fields
 //(the scan out can) , weave : 480i to 480p : two fields one line apart in one frame buffer are shown as the frame
-void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave);
+void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave, u32 max = VO_SCAN_H);
 
 //emulation thread , once per field (also when the vi is blanked : width/height 0)
 //also does --frame-crc / --dump-frame / --frames and the realtime pacing

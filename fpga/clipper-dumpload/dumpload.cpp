@@ -187,7 +187,7 @@ static int usage()
 	                "  --mhz f            the core's clock (clocks from the wall clock , timeouts ; default : CLK_KHZ\n"
 	                "                     of the clock running , else 75 : build.sh)\n"
 	                "  --clock base|oc    switch the core clock first (CLK : the overclock isn't timing closed)\n"
-	                "  --hdmi-mode m      1080p or 480p (HDMI_MODE , a bitstream that has it ; default : as it is)\n"
+	                "  --hdmi-mode m      1080p , 480p or 576p (HDMI_MODE , a bitstream that has it ; default : as it is)\n"
 	                "  --max-clk n        stop after n clocks\n"
 	                "  --irq dev          /dev/uioN , /dev/mem_wc or /dev/polly2 : the core's interrupt (default : IRQ_STATUS polled)\n"
 	                "  --no-vi            leave the VI alone (default : each xfb copy scanned out)\n"
@@ -231,8 +231,12 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 		}
 		else if (i + 1 < argc && !strcmp(argv[i], "--clock") && (!strcmp(argv[i + 1], "base") || !strcmp(argv[i + 1], "oc")))
 			clk = !strcmp(argv[++i], "oc");
-		else if (i + 1 < argc && !strcmp(argv[i], "--hdmi-mode") && (!strcmp(argv[i + 1], "1080p") || !strcmp(argv[i + 1], "480p")))
-			hdmi = !strcmp(argv[++i], "480p");
+		else if (i + 1 < argc && !strcmp(argv[i], "--hdmi-mode") && (!strcmp(argv[i + 1], "1080p") || !strcmp(argv[i + 1], "480p") || !strcmp(argv[i + 1], "576p")))
+		{
+			i++;
+			hdmi = !strcmp(argv[i], "480p") ? CLIPPER_480P : !strcmp(argv[i], "576p") ? CLIPPER_576P
+			                                                                          : CLIPPER_1080P;
+		}
 		else if (i + 1 < argc && !strcmp(argv[i], "--max-clk"))
 			max_clk = strtoull(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--irq"))
@@ -288,13 +292,14 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 	//the output , before the first picture
 	if (hdmi >= 0 && !clipper_set_hdmi(&r, (u32)hdmi) && (hdmi || clipper_get_hdmi(&r) >= 0))
 	{
-		printf("clipper-dumpload: --hdmi-mode : %s\n", clipper_get_hdmi(&r) < 0 ? "no 480p in this bitstream (CAPS bit 2)"
+		printf("clipper-dumpload: --hdmi-mode : %s\n", clipper_get_hdmi(&r) < 0 ? "1080p only in this bitstream (CAPS bits 2 , 3)"
 		                                                                        : "the switch never finished");
 		return 3;
 	}
-	r.p480 = clipper_get_hdmi(&r) == 1;
-	if (r.p480)
-		printf("clipper-dumpload: HDMI out 480p\n");
+	int hc = clipper_get_hdmi(&r);
+	r.hdmi = hc > 0 ? (u32)hc : CLIPPER_1080P;
+	if (r.hdmi)
+		printf("clipper-dumpload: HDMI out %s\n", clipper_hdmi_name(r.hdmi));
 	if (st)
 		return selftest(&r);
 	int rc = 0;

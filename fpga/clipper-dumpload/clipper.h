@@ -76,7 +76,7 @@ struct clipper_run : clipper_drv
 	bool frame_wait;//idle at each end of frame MARK : PERF 0 and the wall clock a frame
 	bool frame_q;//w/o frame_wait : frames counts the end of frame MARKs queued (core_sim counts them retired)
 	bool vi;//scan out each xfb copy (crl_board's VI)
-	bool p480;//the HDMI out is 480p
+	u32 hdmi;//the HDMI out (CLIPPER_1080P ..)
 	//state
 	u32 nchk, n_xfb, perf0, n_rec;
 	u64 frames, run_ns, frame_ns, run_clk;

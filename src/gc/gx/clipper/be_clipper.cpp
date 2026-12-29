@@ -40,6 +40,7 @@
 #ifdef NGC_CLIPPER_DRV
 #include "clipper_drv.h"
 #include "cb_audio.h"
+#include "cb_hdmi.h"
 #endif
 
 void* (*gx_clipper_sim_open)();
@@ -108,6 +109,15 @@ struct cb_io
 	}
 	virtual void vi(const vo_scan*)
 	{
+	}
+	//a field of the game's , before its vi() : the HDMI out follows its rate (--hdmi-mode guest)
+	virtual void field(const vo_field*)
+	{
+	}
+	//a frame's lines on the screen
+	virtual u32 vi_lines()
+	{
+		return VO_SCAN_H;
 	}
 	//it has alternating fields (CAPS)
 	virtual bool vi_lit()
@@ -303,7 +313,9 @@ struct drv_io : cb_io
 	bool dead = false;
 	f64 mhz = 75;
 	bool oc = false;
-	bool p480 = false;//the HDMI out runs in 480p
+	u32 hdmi = CLIPPER_1080P;//the HDMI out as asked last
+	bool guest = false;//as the game's vi
+	cb_hdmi hg;
 	bool cp = false;//VERSION : compact prims
 	u32 vc = 0, bnd = 0;//VI_CTRL's scan out bits , the band's
 	bool compact() override
@@ -454,8 +466,8 @@ struct drv_io : cb_io
 	{
 		return c()->board && !dead;
 	}
-	//as the driver's xfb_vi : 640 x 576 at most , lines doubled up to 270 (1080p shows 540 source lines) , 480p : every
-	//field's , and the middle of more than it shows (clipper_vi_fit) . VI_XFB 32
+	//as the driver's xfb_vi : 640 x 576 at most , lines doubled up to 270 (1080p shows 540 source lines) , 480p and 576p :
+	//every field's , 480p the middle of more than it shows (clipper_vi_fit) . VI_XFB 32
 	//byte aligned (RTL.md 6.14) : an xfb that isn't (XOF , a base w/o the shift) starts at the 32 byte boundary before
 	//it , the width grown by the pixels in front ; its bits 0-1 the lit lines (an older bitstream drops them)
 	void vi(const vo_scan* s) override
@@ -472,12 +484,31 @@ struct drv_io : cb_io
 		w = w > 640 ? 640 : (w + 1) & ~1u;
 		nl = nl > 576 ? 576 : nl;
 		bool dbl;
-		pa += clipper_vi_fit(p480, s->frame, &nl, &dbl) * s->stride;
+		pa += clipper_vi_fit(hdmi, s->frame, &nl, &dbl) * s->stride;
 		c()->wr(CLIPPER_VI_XFB, pa | s->lit);
 		c()->wr(CLIPPER_VI_SIZE, w | nl << 16);
 		c()->wr(CLIPPER_VI_STRIDE, s->stride);
 		vc = 1 | (dbl ? 2 : 0);
 		c()->wr(CLIPPER_VI_CTRL, vc | bnd);
+	}
+	void field(const vo_field* f) override
+	{
+		if (!guest || !cb_hdmi_field(&hg, f->ht, f->vt, f->rate_mhz))
+			return;
+		if (hg.odd)
+			printf("gx: clipper : HDMI out : the game's video is %u x %u at 27 MHz (%.2f Hz) , not near a standard : %s's own\n",
+			       f->ht, f->vt, f->rate_mhz * 1e-3, clipper_hdmi_name(hg.mode));
+		if (!hg.change)
+			return;
+		//not waited for : what the vi gets from here on is the new mode's , and it shows black till that runs
+		hdmi = hg.mode;
+		clipper_ask_hdmi(&d, hg.mode, hg.ht, hg.vt);
+		printf("gx: clipper : HDMI out %s , %u x %u (%.2f Hz) , as the game\n", clipper_hdmi_name(hg.mode), hg.ht, hg.vt,
+		       27e6 / (hg.ht * hg.vt));
+	}
+	u32 vi_lines() override
+	{
+		return hdmi == CLIPPER_576P ? VO_MAX_H : VO_SCAN_H;
 	}
 	bool vi_lit() override
 	{
@@ -522,9 +553,10 @@ struct drv_io : cb_io
 			c()->wr(CLIPPER_CTRL, clipper_ctrl(&d));
 		}
 		//what comes next finds 1080p
-		if (p480)
-			c()->wr(CLIPPER_HDMI_MODE, 0);
-		p480 = false;
+		if (hdmi != CLIPPER_1080P)
+			clipper_ask_hdmi(&d, CLIPPER_1080P, 0, 0);
+		hdmi = CLIPPER_1080P;
+		guest = false;
 	}
 	//guest ram's part of the window : GUEST_FWD 0 reversed below gtop , 1 forward from it (gmem's layout either way)
 	u8* gram(u8* lo, u32 n, char* why, u32 nwhy) override
@@ -605,18 +637,22 @@ static cb_io* drv_open(clipper_io* io)
 		delete r;
 		return 0;
 	}
-	//the HDMI out (--hdmi-mode) , before the first picture : 1080p too (a run that was killed may have left 480p)
-	int hm = clipper_get_hdmi(&r->d);
-	if (hm < 0 && gc_cfg.hdmi_480p)
-		printf("gx: clipper : --hdmi-mode 480p : not in this bitstream (CAPS bit 2) , the HDMI out stays at 1080p\n");
-	else if (hm >= 0)
+	//the HDMI out (--hdmi-mode) , before the first picture : 1080p too (a run that was killed may have left another) . guest :
+	//480p till the game says otherwise , as the console's vi starts
+	u32 want = gc_cfg.hdmi_mode;
+	if (clipper_get_hdmi(&r->d) < 0)
 	{
-		if (!clipper_set_hdmi(&r->d, gc_cfg.hdmi_480p))
-			printf("gx: clipper : the HDMI mode switch never finished (HDMI_MODE %08X)\n", io->rd(CLIPPER_HDMI_MODE));
-		r->p480 = clipper_get_hdmi(&r->d) == 1;
-		if (r->p480)
-			printf("gx: clipper : HDMI out 480p\n");
+		if (want != HDMI_1080P)
+			printf("gx: clipper : --hdmi-mode : 1080p only in this bitstream (CAPS bits 2 , 3) , the HDMI out stays at 1080p\n");
+		return r;
 	}
+	r->guest = want == HDMI_GUEST;
+	r->hdmi = r->guest ? CLIPPER_480P : want;
+	if (!clipper_set_hdmi(&r->d, r->hdmi))
+		printf("gx: clipper : the HDMI mode switch never finished (HDMI_MODE %08X)\n", io->rd(CLIPPER_HDMI_MODE));
+	cb_hdmi_init(&r->hg, r->hdmi);
+	if (r->hdmi != CLIPPER_1080P)
+		printf("gx: clipper : HDMI out %s%s\n", clipper_hdmi_name(r->hdmi), r->guest ? " , then as the game's video" : "");
 	return r;
 }
 
@@ -998,7 +1034,8 @@ static void cb_vi(const vo_field* f)
 		gx_act_set(&gx_act.cpu, 0);
 	}
 	vo_scan s;
-	vo_scan_out(&s, f, vi_fields, !gc_cfg.no_weave);
+	io->field(f);
+	vo_scan_out(&s, f, vi_fields, !gc_cfg.no_weave, io->vi_lines());
 	if (s.height)
 	{
 		//a cpu drawn xfb : uploaded , or flushed by the guest (window)

@@ -151,15 +151,25 @@ int clipper_get_clock(clipper_drv* d);
 //CLK written , the switch awaited (crl_board_lw's switching bit : crl_core was reset , so the start registers again ,
 //the ring empty , RUN off) , the io's clock moved . false : no switch , or it never finished (50 ms)
 bool clipper_set_clock(clipper_drv* d, u32 sel);
-//the board's HDMI output (HDMI_MODE , CAPS_HDMI , BOARD.md 9.9) : 0 1080p , 1 480p , -1 : this bitstream has 1080p only
+//the board's HDMI output (HDMI_MODE , CAPS_HDMI , BOARD.md 9.9) : CLIPPER_1080P .. , -1 : this bitstream has 1080p only
+#define CLIPPER_1080P 0
+#define CLIPPER_480P 1
+#define CLIPPER_576P 2
 int clipper_get_hdmi(clipper_drv* d);
-//HDMI_MODE written , the switch awaited (under a ms : the picture goes away , nothing else notices) ; any time . false : it
-//can't , or it never finished (50 ms)
-bool clipper_set_hdmi(clipper_drv* d, u32 p480);
+const char* clipper_hdmi_name(u32 mode);
+//a mode's totals (pixels a line , lines a frame) that the board can have instead of the standard's (858 x 525 , 864 x 625) :
+//480p 856 - 860 x 524 - 528 , 576p 862 - 866 x 623 - 627 . 1080p has the standard's only
+bool clipper_hdmi_total(u32 mode, u32 ht, u32 vt);
+//HDMI_MODE written , nothing waited for : another mode switches (under a ms w/o a picture) , other totals of the one that runs
+//are the next frame's , nothing else happens . ht 0 , or totals it can't have : the standard's
+void clipper_ask_hdmi(clipper_drv* d, u32 mode, u32 ht, u32 vt);
+//as well , the standard's totals , the switch awaited ; any time . false : it can't , or it never finished (50 ms)
+bool clipper_set_hdmi(clipper_drv* d, u32 mode);
 //how nl lines (576 at most) go on the screen : line double or not , and how many of the first ones to skip so that the
 //middle is shown (*nl then what's left) . frame : both fields' lines , never doubled . 1080p : doubled up to 270 , all of
-//them given to the vi (it shows the first 540) ; 480p : a line is a line , a field's (up to 288) two , 480 / 240 shown
-u32 clipper_vi_fit(bool p480, bool frame, u32* nl, bool* dbl);
+//them given to the vi (it shows the first 540) ; 480p , 576p : a line is a line , a field's (up to 288) two , 480 / 240 shown ,
+//576p : all
+u32 clipper_vi_fit(u32 mode, bool frame, u32* nl, bool* dbl);
 u64 clipper_ns();
 
 //the board : the lightweight bridge and the ddr3 window through /dev/mem (uncached : O_SYNC) or /dev/mem_wc (mister-utils'
