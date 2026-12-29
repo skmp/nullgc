@@ -15,7 +15,8 @@ module crl_dsp_step (
   input  logic [15:0] hot,
   input  logic [15:0] tc,
   input  logic [15:0] ar,
-  output logic [15:0] nx
+  output logic [15:0] nx,
+  output logic        nf      // nx is 0xFFxx: a hardware register's
 );
   logic        dn;
   logic [16:0] pt;
@@ -37,5 +38,9 @@ module crl_dsp_step (
   assign b  = {1'b0, ar} + {1'b0, t} + 17'(c);
   assign ca = |({a[16], a[15:1] ^ ar[15:1] ^ s[15:1]} & hot);
   assign cb = |({b[16], b[15:1] ^ ar[15:1] ^ t[15:1]} & hot);
-  assign nx = (s[15] ? !(ca && cb && (tc & hot) != 0) : ca) ? b[15:0] : a[15:0];
+  // up is late: both sums are looked at before it picks one
+  logic        up;
+  assign up = s[15] ? !(ca && cb && (tc & hot) != 0) : ca;
+  assign nx = up ? b[15:0] : a[15:0];
+  assign nf = up ? b[15:8] == 8'hFF : a[15:8] == 8'hFF;
 endmodule
