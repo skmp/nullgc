@@ -17,6 +17,8 @@ u32 plat_thread_join(plat_thread* t);
 void plat_thread_yield();
 //the calling thread runs as soon as it wakes , before the normal ones (short work only) . false : not allowed
 bool plat_thread_urgent();
+//the calling thread mostly runs in what the others leave over (nice 10) , for good
+void plat_thread_background();
 
 //mutex
 struct plat_mutex;
@@ -77,6 +79,14 @@ u64 plat_file_size(plat_file* f);
 //bytes transferred , short at eof/error
 u32 plat_file_read(plat_file* f, u64 ofs, void* dst, u32 len);
 u32 plat_file_write(plat_file* f, u64 ofs, const void* src, u32 len);
+//on the disk , false : it didn't get there (full , pulled)
+bool plat_file_sync(plat_file* f);
+//anything has that name
+bool plat_file_exists(const char* path);
+bool plat_file_rename(const char* from, const char* to);
+bool plat_file_delete(const char* path);
+//w/ the ones above it , true if it's there after
+bool plat_dir_make(const char* path);
 
 //host pages
 size_t plat_page_size();

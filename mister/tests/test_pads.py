@@ -33,6 +33,7 @@ StickY = abs:1:-1
 CStickX = abs:3:1
 CStickY = abs:4:-1
 ButtonExit = key:316
+ButtonScreenshot =
 """
 
 DE10_MD = Path(__file__).resolve().parents[2] / "docs" / "de10" / "DE10.md"
@@ -127,6 +128,30 @@ class PadsCfgTests(Sandbox):
                          "key:310")
         self.assertEqual(L.PADS.config["cleared"], {})
         self.assertEqual(L.PADS.effective(dev("cleared")), {})
+
+    def test_screenshot_target(self):
+        """Beside Exit Emulator, off unless mapped; a store from before it
+        loads as it was."""
+        self.assertEqual(L.TARGET_KEYS[-2:], ["ButtonExit",
+                                              "ButtonScreenshot"])
+        for kind in ("gamepad", "keyboard"):
+            self.assertNotIn("ButtonScreenshot", L.default_mappings(kind))
+        old = "\n".join(l for l in GOLDEN_GAMEPAD.splitlines()
+                        if not l.startswith("ButtonScreenshot")
+                        and not l.endswith("="))
+        cfg = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+        cfg.optionxform = str
+        cfg.read_string(old)
+        pads = L.PadMap()
+        L.load_input_config(cfg, pads)
+        self.assertEqual(L.pads_cfg_text(pads.entries()), GOLDEN_GAMEPAD)
+        pads.config[PAD]["ButtonScreenshot"] = L.decode_mapping("key:314")
+        L.store_input_config(cfg, pads)
+        pads = L.PadMap()
+        L.load_input_config(cfg, pads)
+        self.assertEqual(L.pads_cfg_text(pads.entries()),
+                         GOLDEN_GAMEPAD.replace("ButtonScreenshot =",
+                                                "ButtonScreenshot = key:314"))
 
     def test_bad_port_and_deadzone_fall_back(self):
         g = L.global_view(L.open_store())

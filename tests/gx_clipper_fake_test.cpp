@@ -24,6 +24,7 @@
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/tex/tex_int.h"
 #include "gc/host/video_out.h"
+#include "gc/host/shot.h"
 #include "gc/vi/vi.h"
 #include "gc/mem/mem.h"
 #include "gc/mem/gmem.h"
@@ -526,6 +527,44 @@ static int t_fake_v(u32 ver)
 	CHECK_EQ(io->nwatch, 0);
 	gx_be_clipper.sync();
 	CHECK(same(CPY, 4096));
+
+	//a screenshot's rows (shot.h) : what the core copied , not read back , from the window , the rest from gmem ; no wait for
+	//the core , the lines still owned after
+	{
+		u8 d[256];
+		pattern(CPY, 4096, 0x31);
+		for (u32 a = CPY - 64; a < CPY + 4096 + 64; a += 4)
+			g_w32(a, 0x01020304);
+		CHECK(shot_row_hook && shot_lock_hook);
+		CHECK(shot_lock_hook(true));
+		CHECK(!shot_row_hook(d, CPY - 64, 64));
+		shot_lock_hook(false);
+		CHECK(!same(CPY, 4096));
+		tex_copy(CPY);
+		pattern(CPY, 4096, 0x31);
+		CHECK(shot_lock_hook(true));
+		u32 nb = io->nbusy, nf = io->nfault, ow = gx_clipper_owned();
+		CHECK(shot_row_hook(d, CPY + 128, 256) && !memcmp(d, win(CPY + 128, 256), 256));
+		CHECK(shot_row_hook(d, CPY - 32, 64) && !memcmp(d + (HOST_BIG_ENDIAN ? 32 : 0), win(CPY, 32), 32) && !memcmp(d + (HOST_BIG_ENDIAN ? 0 : 32), gptr(CPY - 32, 32), 32));
+		CHECK(!shot_row_hook(d, CPY + 4096, 64));
+		CHECK_EQ(io->nbusy, nb);
+		CHECK_EQ(gx_clipper_owned(), ow);
+		//(this fake calls a read w/ commands queued a fault)
+		io->nfault = nf;
+		//the gx thread's readback doesn't come between two rows
+		u32 done = 0;
+		std::thread gx([&] { gx_be_clipper.sync(); __atomic_store_n(&done, 1, __ATOMIC_RELEASE); });
+		plat_sleep_ms(30);
+		CHECK(!__atomic_load_n(&done, __ATOMIC_ACQUIRE));
+		CHECK_EQ(gx_clipper_owned(), ow);
+		CHECK(shot_row_hook(d, CPY + 128, 256));
+		shot_lock_hook(false);
+		gx.join();
+		io->nfault = nf;
+		CHECK(same(CPY, 4096));
+		CHECK(shot_lock_hook(true) && !shot_row_hook(d, CPY + 128, 256));
+		shot_lock_hook(false);
+	}
 
 	//no sync (a game w/o DRAW_DONE or tokens) : the same xfb copy each frame is one owned entry ; past OW_MAX
 	//destinations the copies are read back w/o a sync
