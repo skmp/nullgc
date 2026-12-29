@@ -158,15 +158,6 @@ module crl_tex_addr
     rcw  <= rec_v;
   end
 
-  // the coordinates of a request by tag (M10K, the read registered: its address is the tag E holds next)
-  logic [3:0]            sq_ra;
-  logic [3:0][1:0][24:0] sq_d;
-  (* ramstyle = "M10K" *) logic [3:0][1:0][24:0] sq [16];
-  always_ff @(posedge clk) begin
-    if (acc) sq[tg_w] <= rq_st;
-    sq_d <= sq[sq_ra];
-  end
-
   // the request along R
   typedef struct packed {
     logic [1:0] slot;
@@ -352,7 +343,15 @@ module crl_tex_addr
   assign e_go   = e_v && pen;
   assign e_take = v5 && (!e_v || (e_go && wlast));
   assign ren    = !v5 || e_take;
-  assign sq_ra  = e_take ? q5.tag : e_tag;
+
+  // the coordinates of a request by tag (M10K), read as E takes it and held: tex_l1's ready , in e_take , is late , so it
+  // is the read's enable and not in the address
+  logic [3:0][1:0][24:0] sq_d;
+  (* ramstyle = "M10K" *) logic [3:0][1:0][24:0] sq [16];
+  always_ff @(posedge clk) begin
+    if (acc) sq[tg_w] <= rq_st;
+    if (e_take) sq_d <= sq[q5.tag];
+  end
 
   always_ff @(posedge clk) begin
     e_rem <= n_rem;
@@ -375,6 +374,15 @@ module crl_tex_addr
     else if (e_go && wlast) e_v <= 1'b0;
     if (rst) e_v <= 1'b0;
   end
+
+`ifndef SYNTHESIS
+  // the tag's coordinates stand as long as E holds it
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && e_v && sq_d != sq[e_tag]) $error("crl_tex_addr: E's coordinates changed");
+`endif
 
   // what the pixel stages read of a request, by tag (written as it enters E): both levels (0: l0, 1: l0 + 1)
   typedef struct packed {

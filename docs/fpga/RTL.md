@@ -678,7 +678,8 @@ from DDR3. Not GameCube exact (CACHES.md 6); the data it returns must equal memo
   Guest byte order (COMMANDS.md 3.3, GUEST_FWD): the line is stored as in DDR3; the RTL's byte swap, if any, is
   in tex_filt.
 - **Params:** `KB` 32, `WAYS` 2, `BANKS` 8, `NFILL` 8 (at least 4: a round can miss 4 lines; 8 since the hit
-  credits come back 2 clocks after a round issues), `QD` 32. **Latency:** hits 9 clocks; a full rate of 2 pixels
+  credits come back 2 clocks after a round issues, counted in the same clock), `QD` 32. **Latency:** hits 9
+  clocks; a full rate of 2 pixels
   (8 taps) a clock without bank conflicts (4 tag banks, a hashed bank of the set: 1.3 rounds a 2 x 2 footprint
   over pitches 1-256; `tex_l1 --rate`).
 - **As built** (the neighbours take these): RGBA8 words come out as two words (`o_hi` 0: the `a` groups, 1: the
