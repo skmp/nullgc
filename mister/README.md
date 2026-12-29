@@ -44,6 +44,7 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Overclock | off / 1 GHz | DreamSTer's cpufreq boost, restored after |
 | Guest RAM | Window / Mirror | Window (default): guest RAM in the core's DDR3 through `mem_wc.ko`'s two views, nothing copied (nullGC mirrors and says why in the log when the module can't); Mirror: `--clipper-mem mirror`, the uploads / read backs (DE10.md 3.1) |
 | Clipper Clock | Normal / Overclock | `--clipper-clock base` / `oc`: the core's PLL overclock (about 1.4x, not timing closed: a warning to confirm; a relaunch brings the base back) |
+| HDMI Mode | 1080p (default) / 480p | `--hdmi-mode`: 1080p60, or 480p at 59.94 Hz, what the console itself puts out in progressive mode: a line of the picture is a line on the wire (240 line games: two), a TV shows it as a 4:3 picture and scales it itself. PAL games with more than 480 lines lose the ones at the top and the bottom (576: 48 each). Needs a bitstream that has it (else a line in the log, and 1080p). The screen is 1080p again after the game. Greyed out with the Null GX Backend |
 | Scanlines | Off (default) / Alternating Fields | `--scanlines`: interlaced games only: each field's lines at their own places, the other field's black, as a CRT draws them. Needs a bitstream that has it (else a line in the log, and Off) |
 | 480i to 480p | On (default) / Off | `--deinterlace`: interlaced games that keep both fields in one frame buffer are shown as the whole 480 line frame, steady; the others as before. Off if moving things show combed edges. PAL games with 576 lines lose 18 at the top and 18 at the bottom. Greyed out unless Scanlines is Off (its value is still used when the bitstream has no Scanlines) |
 | Vertex Code | Fast / Old | `--gx-verts`: the NEON path for the core's triangles, or the one before it (to compare) |
@@ -73,7 +74,7 @@ left), except over ssh.
 3. The menu. Launch: `clipper-load nullGC/clipper.rbf`, `clipper-load --post` (stops when it fails: not
    the clipper bitstream, or the core does not answer), then
 
-       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc
+       nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc --hdmi-mode 1080p|480p
          --scanlines off|fields --deinterlace auto|off [--stats-band]
          [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline]
          [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off
