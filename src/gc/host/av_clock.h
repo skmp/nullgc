@@ -22,7 +22,7 @@ struct avc_clk
 	u64 n, n0, b0, hn;//frames counted (64 bits) , the first and our time there , the host's us at the last good look
 	u32 bad;//looks in a row that don't fit
 	bool dead;
-	u64 looks, late;//(late : the host was away in the middle of one , it only counts the frames)
+	u64 looks, late;//(late : long ones , the host was away or the bus held)
 };
 void avc_start(avc_clk* k, u64 h, u32 cnt);
 //our time at host us h , us / 65536

@@ -74,22 +74,16 @@ void avc_read(avc_clk* k, u64 h1, u32 cnt, u64 h2)
 		k->bad = 0;
 		k->n += d;
 		k->hn = h2;
-		if (h2 - h1 > LATE)
-		{
-			k->late++;
-			k->slope = k->rate;
-		}
-		else
-		{
-			//where it is : from the counter's step to the next , and the look's own length
-			const u64 lo = when(k, k->n), hi = when(k, k->n + 1), a = avc_at(k, h1);
-			const s64 e = now < lo ? (s64)(lo - now) : a > hi ? -(s64)(a - hi)
-			                                                  : 0;
-			//(e / 65536 us of AVC_LOOK)
-			const s64 r = lim(e, 65536 * 200) * 65536 / AVC_LOOK;
-			k->rate = ONE + lim(k->rate - ONE + r / 32, R_MAX);
-			k->slope = k->rate + lim(e * (65536 / 2) / AVC_LOOK, S_MAX);
-		}
+		k->late += h2 - h1 > LATE;
+		//where it is : from the counter's step to the next , and the look's own length (a long one : sure to be off all the same ,
+		//where every read is one the clock would be nobody's otherwise)
+		const u64 lo = when(k, k->n), hi = when(k, k->n + 1), a = avc_at(k, h1);
+		const s64 e = now < lo ? (s64)(lo - now) : a > hi ? -(s64)(a - hi)
+		                                                  : 0;
+		//(e / 65536 us of AVC_LOOK)
+		const s64 r = lim(e, 65536 * 200) * 65536 / AVC_LOOK;
+		k->rate = ONE + lim(k->rate - ONE + r / 32, R_MAX);
+		k->slope = k->rate + lim(e * (65536 / 2) / AVC_LOOK, S_MAX);
 	}
 	k->t0 = now;
 	k->h0 = h2;
