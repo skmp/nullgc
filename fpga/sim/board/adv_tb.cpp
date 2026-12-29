@@ -1,6 +1,9 @@
 //adv_sim : crl_de10_adv (docs/fpga/BOARD.md 9) : its I2C lines decoded (start , stop , a bit on scl's rising edge)
 //over two passes : every write 3 bytes (0x72 , register , value) in the table's order , sda moving only while scl is
 //low but in a start or stop , scl high and low each >= 4.7 us (50 MHz) , the passes 2^26 clocks apart
+//then mode switches (the clock's sequencer the bench's : sw up , off awaited , the mode moved , sw down) at random places of
+//a pass or between them : the write under way ends , the next one is the power down (0x41 0x50) , nothing after it till sw is
+//down , then the whole table of the new mode at once ; the passes 2^26 clocks apart from there
 //  adv_sim [-v]
 #include "Vcrl_de10_adv.h"
 #include "tb.h"
@@ -9,7 +12,24 @@
 typedef Vcrl_de10_adv V;
 
 static const u16 tab[] = { 0x4110, 0xD6C0, 0x9803, 0x9AE0, 0x9C30, 0x9D61, 0xA2A4, 0xA3A4, 0xE0D0, 0xF900, 0x1520,
-                           0x1630, 0x1702, 0x1846, 0xAF06, 0x5500, 0x0100, 0x0218, 0x0300, 0x0A00, 0x1402 };
+                           0x1630, 0x1702, 0x1846, 0xAF06, 0x5500, 0x0100, 0x0218, 0x0300, 0x0A00, 0x1402, 0x5600, 0x3B00, 0x3C00 };
+//480p's and 576p's (m 1 , 2) : 4:3 , the vic given : 2 , 17
+static u16 entry(u32 i, u32 m)
+{
+	if (m)
+		switch (tab[i])
+		{
+		case 0x1702:
+			return 0x1700;
+		case 0x5600:
+			return 0x5618;
+		case 0x3B00:
+			return 0x3B40;
+		case 0x3C00:
+			return m == 2 ? 0x3C11 : 0x3C02;
+		}
+	return tab[i];
+}
 static const u32 n_tab = sizeof(tab) / sizeof(tab[0]);
 
 int main(int argc, char** argv)
@@ -26,12 +46,49 @@ int main(int argc, char** argv)
 	};
 	int scl = 1, sda = 1;
 	bool in = false;
-	u32 bits = 0, nb = 0, w = 0, passes = 0;
+	u32 bits = 0, nb = 0, w = 0, nw = 0, passes = 0;
 	u64 edge = 0, pass_at[3] = { 0, 0, 0 };
 	std::vector<u8> by;
 	u64 n = (2ull << 26) + 400000;
+	//the switches , from the third pass on : 0 none , 1 asked , 2 powered down (a while more)
+	tb_rng r(a.seed);
+	const u32 nsw = 60;
+	u32 m = 0, st = 0, sws = 0;
+	u64 at = n, asked = 0, off_at = 0, last = 0;
+	bool late = false, two = false;
+	n += 45000000 + (1ull << 26) + 400000;
 	for (u64 c = 0; c < n; c++)
 	{
+		if (sws < nsw || st)
+		{
+			if (!st && t.clk >= at)
+			{
+				v->sw = 1;
+				st = 1;
+				asked = t.clk;
+			}
+			else if (st == 1 && v->off)
+			{
+				st = 2;
+				if (t.clk - asked > 2 * 29 * 500 + 10)
+					fail("not powered down within two writes");
+				if (in || w)
+					fail("off in the middle of something");
+				off_at = t.clk + 40 + r.u32n(200);
+				m = r.pct(80) ? (m + 1 + r.u32n(2)) % 3 : m;
+				v->mode = m == 2 ? 3 : m;
+			}
+			else if (st == 2 && t.clk >= off_at)
+			{
+				v->sw = 0;
+				st = 0;
+				sws++;
+				late = true;
+				last = t.clk;
+				//in the next pass , or after it (a pass : 24 writes of 14500 clocks)
+				at = t.clk + (r.pct(20) ? r.u32n(4) : r.u32n(600000));
+			}
+		}
 		t.tick();
 		int s = !v->scl_lo, d = !v->sda_lo;
 		if (s != scl)
@@ -50,6 +107,20 @@ int main(int argc, char** argv)
 				in = true;
 				by.clear();
 				bits = nb = 0;
+				if (st == 2)
+					fail("a write while powered down");
+				if (late && t.clk - last > 130)
+					fail("the table not written right after a switch");
+				if (sws == nsw && !st && w == 0)
+				{
+					if (late)
+						late = false;
+					else if (t.clk - last > (1ull << 26) + 130 || t.clk - last < (1ull << 26) - 10)
+						fail("the pass after a switch not 2^26 clocks from it");
+					else
+						two = true;
+				}
+				late = false;
 				if (w % n_tab == 0)
 				{
 					if (passes < 3)
@@ -63,13 +134,18 @@ int main(int argc, char** argv)
 				if (!in)
 					fail("stop outside a write");
 				in = false;
-				u16 e = tab[w % n_tab];
+				//(the write under way when sw came is the table's still)
+				bool pd = st == 1 && by.size() == 3 && by[1] == 0x41 && by[2] == 0x50;
+				u16 e = pd ? 0x4150 : entry(w % n_tab, m);
 				if (by.size() != 3 || by[0] != 0x72 || by[1] != e >> 8 || by[2] != (e & 0xFF))
 					fail("write not the table's");
 				if (a.verbose)
 					printf("%02X %02X %02X\n", by.size() > 0 ? by[0] : 0, by.size() > 1 ? by[1] : 0,
 					       by.size() > 2 ? by[2] : 0);
-				w++;
+				w = pd ? 0 : w + 1;
+				nw++;
+				if (w == n_tab)
+					w = 0;
 			}
 		}
 		else if (d != sda && s && !scl)
@@ -88,10 +164,12 @@ int main(int argc, char** argv)
 		scl = s;
 		sda = d;
 	}
-	if (passes < 3 || w < 2 * n_tab)
+	if (sws != nsw || !two)
+		fail("the switches not done , or no pass 2^26 clocks after the last");
+	if (passes < 3 || nw < 2 * n_tab)
 		fail("fewer than two passes");
 	else if (pass_at[1] - pass_at[0] != 1ull << 26 || pass_at[2] - pass_at[1] != 1ull << 26)
 		fail("passes not 2^26 clocks apart");
-	printf("adv_sim: %u writes , %u passes : %u failures\n", w, passes, fails);
+	printf("adv_sim: %u writes , %u passes , %u switches : %u failures\n", nw, passes, sws, fails);
 	return fails != 0;
 }

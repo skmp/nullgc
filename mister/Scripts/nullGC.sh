@@ -164,6 +164,7 @@ GxThread = threaded
 IdleSkip = normal
 Overclock = off
 ClipperClock = base
+HdmiMode = 1080p
 Scanlines = off
 Deinterlace = auto
 Stats = off
@@ -258,6 +259,19 @@ GRAM_OPT = Option("Guest RAM", "GuestRam",
                   [("window", "Window"), ("mirror", "Mirror")], "window")
 CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
                            [("base", "Normal"), ("oc", "Overclock")], "base")
+
+
+# what goes out over hdmi (nullGC --hdmi-mode ; guest : 480p or 576p, at the
+# rate of the game's own video)
+class HdmiOption(Option):
+    """The core's output: nothing to choose w/o the core."""
+    def enabled(self, cfg):
+        return GXB_OPT.current(cfg) == "fpga"
+
+
+HDMI_OPT = HdmiOption("HDMI Mode", "HdmiMode",
+                      [("1080p", "1080p"), ("480p", "480p"), ("576p", "576p"),
+                       ("guest", "Match Guest")], "1080p")
 # compact triangles : the neon code or the one before it (nullGC --gx-verts)
 VERTS_OPT = Option("Vertex Code", "GxVerts",
                    [("fast", "Fast"), ("old", "Old")], "fast")
@@ -312,7 +326,7 @@ ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, FIQ_OPT, PADS_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
-               CLIPPER_CLOCK_OPT, SCAN_OPT, WEAVE_OPT, STATS_OPT, VERTS_OPT,
+               CLIPPER_CLOCK_OPT, HDMI_OPT, SCAN_OPT, WEAVE_OPT, STATS_OPT, VERTS_OPT,
                DSP_OPT,
                TIMEREC_OPT, FPS_OPT, LIMIT_OPT, STRETCH_OPT]
 
@@ -2029,7 +2043,8 @@ def configure_screen(scr, cfg, subtitle, launch=False):
         rows += [("inputsrc",)]
     rows += [("inputmap",), ("header", "DE10-Nano"), ("opt", OVERCLOCK_OPT),
              ("opt", GRAM_OPT),
-             ("opt", CLIPPER_CLOCK_OPT), ("opt", SCAN_OPT),
+             ("opt", CLIPPER_CLOCK_OPT), ("opt", HDMI_OPT),
+             ("opt", SCAN_OPT),
              ("opt", WEAVE_OPT), ("opt", STATS_OPT),
              ("opt", VERTS_OPT), ("opt", DSP_OPT),
              ("opt", TIMEREC_OPT), ("opt", FPS_OPT), ("opt", LIMIT_OPT),
@@ -2441,7 +2456,8 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
            "clipper" if fpga else "nodraw"]
     if fpga:
         cmd += ["--clipper-io", "hw",
-                "--clipper-clock", CLIPPER_CLOCK_OPT.current(view)]
+                "--clipper-clock", CLIPPER_CLOCK_OPT.current(view),
+                "--hdmi-mode", HDMI_OPT.current(view)]
         # --deinterlace w/ scanlines too: a bitstream without them falls back
         # to it
         cmd += ["--scanlines", SCAN_OPT.current(view),

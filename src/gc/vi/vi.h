@@ -63,6 +63,10 @@ struct vi_timing
 	u64 frame_cyc;
 };
 bool vi_calc_timing(const u16* reg, vi_timing* t);
+//a field of it as a progressive picture at 27 mhz , pure : its pixels a line and its lines , together exactly the field's
+//time (two fields that differ : their mean) . 525i / 480p : 858 x 525 , 240p : 858 x 526 , 625i : 864 x 625 , 288p : 864 x 624 .
+//vt 0 : no whole number of lines
+void vi_raster(const vi_timing* t, u32* ht, u32* vt);
 
 //gc_init / gc_reset (state is zeroed before vi_reset) / gc_term
 bool vi_init();

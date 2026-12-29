@@ -28,6 +28,7 @@ class CommandLineTests(Sandbox):
         self.assertEqual(L.nullgc_command(self.view(), GAME, "75", 1), [
             os.path.join(n, "nullGC_headless"), "--gx-backend", "clipper",
             "--clipper-io", "hw", "--clipper-clock", "base",
+            "--hdmi-mode", "1080p",
             "--scanlines", "off", "--deinterlace", "auto",
             "--gx-verts", "fast", "--throttle", "--audio-stretch", "on",
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
@@ -154,6 +155,23 @@ class CommandLineTests(Sandbox):
         cmd = of(SCAN_OPT="crt")
         self.assertEqual(cmd[cmd.index("--scanlines") + 1], "off")
 
+    def test_hdmi_mode(self):
+        def of(**o):
+            return L.nullgc_command(self.view(**o), GAME, "75", 1)
+        self.assertEqual(L.HDMI_OPT.choices,
+                         [("1080p", "1080p"), ("480p", "480p"),
+                          ("576p", "576p"), ("guest", "Match Guest")])
+        for m, _ in L.HDMI_OPT.choices:
+            cmd = of(HDMI_OPT=m)
+            self.assertEqual(cmd[cmd.index("--hdmi-mode") + 1], m)
+        # an unknown value in the store is the default
+        cmd = of(HDMI_OPT="720p")
+        self.assertEqual(cmd[cmd.index("--hdmi-mode") + 1], "1080p")
+        # no core, no picture: nothing to choose
+        self.assertNotIn("--hdmi-mode", of(HDMI_OPT="480p", GXB_OPT="null"))
+        self.assertTrue(L.HDMI_OPT.enabled(self.view()))
+        self.assertFalse(L.HDMI_OPT.enabled(self.view(GXB_OPT="null")))
+
     def test_clipper_clock_and_stats(self):
         cmd = L.nullgc_command(self.view(CLIPPER_CLOCK_OPT="oc",
                                          STATS_OPT="on"), GAME, "75", 1)
@@ -267,7 +285,8 @@ class CommandLineTests(Sandbox):
         cmd = L.nullgc_command(self.view(GXB_OPT="null", STATS_OPT="on",
                                          GRAM_OPT="mirror"), GAME, "75", 1)
         self.assertEqual(cmd[1:3], ["--gx-backend", "nodraw"])
-        for a in ("--clipper-io", "--clipper-clock", "--clipper-mem",
+        for a in ("--clipper-io", "--clipper-clock", "--hdmi-mode",
+                  "--clipper-mem",
                   "--stats-band", "--scanlines", "--deinterlace"):
             self.assertNotIn(a, cmd)
         self.assertEqual(cmd[cmd.index("--speed-log") + 1], "5")

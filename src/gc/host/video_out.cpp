@@ -250,7 +250,7 @@ static bool vo_weave(const vo_field* f, u32* base)
 	return wv.on;
 }
 
-void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave)
+void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave, u32 max)
 {
 	memset(s, 0, sizeof(*s));
 	if (!f->width || !f->height)
@@ -275,10 +275,10 @@ void vo_scan_out(vo_scan* s, const vo_field* f, bool fields, bool weave)
 	s->stride = f->stride / 2;
 	s->height = f->height * 2;
 	s->xfb = base;
-	if (s->height > VO_SCAN_H)
+	if (s->height > max)
 	{
-		s->xfb += (s->height - VO_SCAN_H) / 2 * s->stride;
-		s->height = VO_SCAN_H;
+		s->xfb += (s->height - max) / 2 * s->stride;
+		s->height = max;
 	}
 }
 

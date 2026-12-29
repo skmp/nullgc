@@ -43,6 +43,14 @@ static void regs(u16* r, u16 vtr, u32 htr0, u32 vto, u32 vte, u16 clk, u16 dcr)
 	r[VI_DCR >> 1] = dcr;
 }
 
+//vi_raster : the field's time to the cycle , and its numbers
+static bool raster(const vi_timing& t, u32 ht, u32 vt)
+{
+	u32 h, v;
+	vi_raster(&t, &h, &v);
+	return h == ht && v == vt && (u64)h * v * VI_CYC_27 * (t.hl_even ? 2 : 1) == t.frame_cyc;
+}
+
 static void t_math()
 {
 	u16 r[0x40];
@@ -54,19 +62,37 @@ static void t_math()
 	CHECK(t.hl_odd == 525 && t.hl_even == 525);
 	CHECK(t.frame_cyc == 1050ull * NTSC_HL);
 	CHECK(GEKKO_CLOCK * 1000ull / (t.hl_odd * t.hl_cyc) == 59940);
+	CHECK(raster(t, 858, 525));
 	//pal 576i : 625 half lines of 432 samples , exactly 50 fields/s
 	regs(r, 0x11F5, 0x4B6A01B0, 0x00010023, 0x00000024, 0, 0x101);
 	CHECK(vi_calc_timing(r, &t));
 	CHECK(t.hl_odd == 625 && t.hl_even == 625);
 	CHECK(t.hl_odd * (u64)t.hl_cyc * 50 == GEKKO_CLOCK);
+	CHECK(raster(t, 864, 625));
+	//288p : 624 half lines
+	regs(r, 0x1205, 0x4B6A01B0, 0x00000021, 0x00000021, 0, 0x105);
+	CHECK(vi_calc_timing(r, &t));
+	CHECK(t.hl_odd == 624 && raster(t, 864, 624));
+	//a field a half line longer than the other : no whole number of lines
+	regs(r, 0x0F06, 0x476901AD, 0x00040018, 0x00020019, 0, 1);
+	u32 h, v;
+	CHECK(vi_calc_timing(r, &t));
+	vi_raster(&t, &h, &v);
+	CHECK(h == 858 && v == 0);
+	//two : their mean
+	regs(r, 0x0F06, 0x476901AD, 0x00050018, 0x00020019, 0, 1);
+	CHECK(vi_calc_timing(r, &t));
+	CHECK(raster(t, 858, 526));
 	//240p : progressive , one 526 half line field per frame
 	regs(r, 0x0F06, 0x476901AD, 0x00040018, 0x00040018, 0, 5);
 	CHECK(vi_calc_timing(r, &t));
 	CHECK(t.hl_odd == 526 && t.hl_even == 0 && t.frame_cyc == 526ull * NTSC_HL);
+	CHECK(raster(t, 858, 526));
 	//480p : 54 mhz , 1050 half lines at twice the sample rate
 	regs(r, 0x1E0C, 0x476901AD, 0x00060030, 0x00060030, 1, 5);
 	CHECK(vi_calc_timing(r, &t));
 	CHECK(t.spc == 18 && t.hl_odd == 1050 && t.frame_cyc == 1050ull * 429 * 18);
+	CHECK(raster(t, 858, 525));
 	//off , in reset , no half line width
 	regs(r, 0x0F06, 0x476901AD, 0x00030018, 0x00020019, 0, 0);
 	CHECK(!vi_calc_timing(r, &t));

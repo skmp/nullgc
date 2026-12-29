@@ -1,5 +1,6 @@
 // crl_board_vi: the VI's scan out side (docs/fpga/RTL.md 6.14), all on clk_hdmi: a 1080p raster (CEA-861: 2200 x
-// 1125, syncs positive; 148.5 MHz is 60 Hz), the XFB 2x nearest (4x vertically w/ line double) in a window centred
+// 1125, syncs positive; 148.5 MHz is 60 Hz) or a 480p / 576p one (mode, below), the XFB 2x nearest (4x vertically w/ line
+// double) in a window centred
 // on the screen (x 960 - w .. 960 + w; the lines past 1080 output lines cropped), black elsewhere. A source line is
 // requested two output lines ahead of its first output line (a toggle w/ its payload, the source line and whether
 // it is the frame's first request, to the fetch, crl_board_vif) and read from the line buffers as YUYV, a 16-byte
@@ -22,16 +23,31 @@
 // shows, so the two can't split): each line of the field on its own place of the frame, the other field's lines black:
 // 2 output lines lit, 2 black w/ line double (the lower field 2 lines lower), 1 and 1 without. Only the pixels are
 // gated: the window, the requests, the underrun check and the band are the same.
+// 480p and 576p (mode, from crl_de10's clock switch: it moves only w/ this module in reset and its clock gated): CEA-861's
+// 720 x 480 (858 x 525; 27 MHz is 59.94 Hz) and 720 x 576 (864 x 625; 50 Hz), syncs negative, the XFB 1:1 (each line twice
+// w/ line double), x 360 - w / 2 .. 360 + w / 2, the lines past 480 / 576 output lines cropped. It is the same machine at half the scale: vc counts half lines (two
+// a line: 1050 a frame, 960 shown; 576p 1250, 1152), and the window's x is taken from 2 hc, so everything between the counters and the
+// line buffers is in 1080p's units: a source line is 2 (4 w/ line double) units high, and the lookahead of 2 units is one
+// output line, 31.8 us (1080p's two are 29.6): what is shown and what is fetched are always different buffers, a line's
+// source is the line before's plus one at most. The band is 640 x 30 there, x 40-679 on output lines 0-29. Alternating
+// fields want line double (1 line lit, 1 black); a source line of one output line has no place for the other field: lit.
+// The totals of the two (cfg_trim: pixels a line, bits 0-2, and lines, bits 3-5, more than the standard's, -4 .. 3; for the
+// game's own rate) come w/ the rest at the frame's latch and are the raster's from the next line 0 on: a frame has one
+// pair from its line 0 to its last. The back porches take the difference: what is shown, the syncs and the front porches
+// don't know. The last clock and the last line are found a clock ahead (he, ve): the counters' ends are one register.
+// vsync is the vertical sync active high in every mode (the interrupt).
 // After polly2-rtl polly2-de10nano/rtl/spg.sv (the raster, the two-line lookahead, the request toggle, the underrun).
 module crl_board_vi (
   input  logic         clk,      // clk_hdmi
   input  logic         rst,
+  input  logic [1:0]   mode,     // 0 1080p, 1 480p, 3 576p: static but in reset
   // config (clk's registers, quasi-static)
   input  logic         cfg_on,
   input  logic         cfg_dbl,
   input  logic [9:0]   cfg_w,
   input  logic [9:0]   cfg_h,
   input  logic         cfg_band,
+  input  logic [5:0]   cfg_trim,
   // the fetch (crl_board_vif)
   output logic         req_t,
   output logic [9:0]   req_line,
@@ -52,62 +68,100 @@ module crl_board_vi (
   output logic [23:0]  hd,
   output logic         hs,
   output logic         vs,
-  output logic         de
+  output logic         de,
+  output logic         vsync
 );
   localparam int HA = 1920, HFP = 88, HSY = 44, HBP = 148, VA = 1080, VFP = 4, VSY = 5, VBP = 36;
-  localparam logic [11:0] HT = 12'(HA + HFP + HSY + HBP), HS0 = 12'(HA + HFP), HS1 = 12'(HA + HFP + HSY);
-  localparam logic [10:0] VT = 11'(VA + VFP + VSY + VBP), VS0 = 11'(VA + VFP), VS1 = 11'(VA + VFP + VSY);
+  // 480p, the vertical ones in half lines
+  localparam int HA4 = 720, HFP4 = 16, HSY4 = 62, HBP4 = 60, VA4 = 960, VFP4 = 18, VSY4 = 12, VBP4 = 60;
+  // 576p, as well
+  localparam int HFP5 = 12, HSY5 = 64, HBP5 = 68, VA5 = 1152, VFP5 = 10, VSY5 = 10, VBP5 = 78;
+  localparam int HT4 = HA4 + HFP4 + HSY4 + HBP4, HT5 = HA4 + HFP5 + HSY5 + HBP5;
+  localparam int VT4 = VA4 + VFP4 + VSY4 + VBP4, VT5 = VA5 + VFP5 + VSY5 + VBP5;
   localparam int BW = 640, BH = 30;
 
   logic [11:0] hc;
   logic [10:0] vc;
   assign line = vc;
-  always_ff @(posedge clk)
+
+  // the mode and its numbers (registers that stand still while the raster runs): the clock before a line's last (the
+  // totals': from the frame's line 0 on), the last line, the active ones, the syncs' edges
+  logic        m, m5, he, ve;
+  logic [2:0]  th, tv;
+  logic [11:0] hl, hln, ha, hs0, hs1;
+  logic [10:0] vl, vln, va, vs0, vs1;
+  always_ff @(posedge clk) begin
+    m <= mode[0];
+    m5 <= &mode;
+    hln <= m ? 12'(m5 ? HT5 - 2 : HT4 - 2) + {{9{th[2]}}, th} : 12'(HA + HFP + HSY + HBP - 2);
+    vln <= m ? 11'(m5 ? VT5 - 2 : VT4 - 2) + {{7{tv[2]}}, tv, 1'b0} : 11'(VA + VFP + VSY + VBP - 1);
+    if (vc == 11'd0) begin
+      hl <= hln;
+      vl <= vln;
+    end
+    ha <= m ? 12'(HA4) : 12'(HA);
+    hs0 <= m ? 12'(m5 ? HA4 + HFP5 : HA4 + HFP4) : 12'(HA + HFP);
+    hs1 <= m ? 12'(m5 ? HA4 + HFP5 + HSY5 : HA4 + HFP4 + HSY4) : 12'(HA + HFP + HSY);
+    va <= m ? 11'(m5 ? VA5 : VA4) : 11'(VA);
+    vs0 <= m ? 11'(m5 ? VA5 + VFP5 : VA4 + VFP4) : 11'(VA + VFP);
+    vs1 <= m ? 11'(m5 ? VA5 + VFP5 + VSY5 : VA4 + VFP4 + VSY4) : 11'(VA + VFP + VSY);
+  end
+  always_ff @(posedge clk) begin
+    ve <= vc == vl;
     if (rst) begin
       hc <= '0;
       vc <= '0;
-    end else if (hc == HT - 1'b1) begin
-      hc <= '0;
-      vc <= vc == VT - 1'b1 ? 11'd0 : vc + 1'b1;
-    end else hc <= hc + 1'b1;
+      he <= 1'b0;
+    end else begin
+      he <= hc == hl;
+      hc <= he ? 12'd0 : hc + 1'b1;
+      if (he) vc <= ve ? 11'd0 : vc + {9'd0, m, !m};
+    end
+  end
+
+  // the frame's latch: the first blank line's first clock
+  logic lat;
+  assign lat = vc == va && hc == 12'd0;
 
   // config: synchronizer, stability filter, the frame latch and what follows from it (settled in 6 clocks)
-  logic [22:0] c1, c2, c3, cs;
+  logic [28:0] c1, c2, c3, cs;
   logic        on_f, dbl_f, band_f, kb;
   logic [9:0]  w_f, h_f;
   logic [11:0] oh, ohc, y0, y1, x0, w2, l60;
   always_ff @(posedge clk) begin
-    c1 <= {cfg_band, cfg_on, cfg_dbl, cfg_w, cfg_h};
+    c1 <= {cfg_trim, cfg_band, cfg_on, cfg_dbl, cfg_w, cfg_h};
     c2 <= c1;
     c3 <= c2;
     if (c2 == c3) cs <= c3;
-    if (vc == 11'(VA) && hc == 12'd0) begin
+    if (lat) begin
       dbl_f <= cs[20];
       w_f <= cs[19:10] > 10'd640 ? 10'd640 : {cs[19:11], 1'b0};
       h_f <= cs[9:0];
     end
+    if (lat || rst) {tv, th} <= cs[28:23];
     if (rst) {band_f, on_f} <= '0;
-    else if (vc == 11'(VA) && hc == 12'd0) {band_f, on_f} <= cs[22:21];
+    else if (lat) {band_f, on_f} <= cs[22:21];
     oh <= dbl_f ? {h_f, 2'b0} : {1'b0, h_f, 1'b0};
-    ohc <= oh > 12'(VA) ? 12'(VA) : oh;
-    y0 <= (12'(VA) - ohc) >> 1;
+    ohc <= oh > 12'(va) ? 12'(va) : oh;
+    y0 <= {1'b0, 10'((12'(va) - ohc) >> 2), !m && ohc[1]};
     y1 <= y0 + ohc;
     l60 <= 12'd60 - y0;
     kb <= y0 <= 12'd60 && (dbl_f ? l60[2] : l60[1]);
-    x0 <= 12'd960 - 12'(w_f);
+    x0 <= (m ? 12'(HA4) : 12'(HA / 2)) - 12'(w_f);
     w2 <= {1'b0, w_f, 1'b0};
   end
 
   // line constants (vc moves at hc 0; settled from hc 3): the lookahead line (vc + 2) and the displayed one; the band's
   // lines (bl, bv*) take the place of the XFB's
   logic [11:0] yl, lrel, vrel, xs, ws;
-  logic        lin, lin3, vin, vin2, vlit, dfirst, bl, bl3, bv1, bv2, db, lb;
+  logic        lin, lin3, vin, vin2, vlit, dfirst, bl, bl3, bv1, bv2, db, lb, all;
   logic [9:0]  lsrc, dsrc;
   logic [1:0]  sc1, sc2;
   always_ff @(posedge clk) begin
     sc1 <= scan;
     sc2 <= sc1;
-    yl <= vc >= VT - 11'd2 ? 12'(vc) + 12'd2 - 12'(VT) : 12'(vc) + 12'd2;
+    // (the last two lines, 480p's last one: past the frame's end)
+    yl <= vc == vl || !m && vc == 11'(VA + VFP + VSY + VBP - 2) ? {11'd0, !m && vc == vl} : 12'(vc) + 12'd2;
     vrel <= 12'(vc) - y0;
     bv1 <= band_f && vc < 11'(2 * BH);
     vin <= on_f && 12'(vc) >= y0 && 12'(vc) < y1 || band_f && vc < 11'(2 * BH);
@@ -118,9 +172,10 @@ module crl_board_vi (
     db <= bv1 ? vc[1] ^ kb : dbl_f ? vrel[2] : vrel[1];
     dfirst <= bv1 ? !vc[0] : dbl_f ? vrel[1:0] == 2'd0 : !vrel[0];
     vin2 <= vin;
-    vlit <= vin && (bv1 || !sc2[0] || (dbl_f ? vrel[1] : vrel[0]) == sc2[1]);
+    all <= !sc2[0] || m && !dbl_f;
+    vlit <= vin && (bv1 || all || (dbl_f ? vrel[1] : vrel[0]) == sc2[1]);
     bv2 <= bv1;
-    xs <= bv1 ? 12'(960 - BW) : x0;
+    xs <= bv1 ? (m ? 12'(HA4 - BW) : 12'(HA / 2 - BW)) : x0;
     ws <= bv1 ? 12'(2 * BW) : w2;
     lsrc <= bl ? 10'(yl[11:1]) : dbl_f ? lrel[11:2] : lrel[10:1];
     lb <= bl ? yl[1] ^ kb : dbl_f ? lrel[2] : lrel[1];
@@ -136,7 +191,7 @@ module crl_board_vi (
   logic [1:0]  bv;
   logic        have, bhave, d1, d2, d3, ok, rq, brq, cf, dk;
   assign ok = db ? bv[1] && bl1 == {bv2, dsrc} : bv[0] && bl0 == {bv2, dsrc};
-  assign cf = bv2 && db == lb;
+  always_ff @(posedge clk) cf <= bv2 && db == lb;   // (lb stands from hc 3: there for hc 4)
   assign dk = done_line[0] ^ (done_band && kb);
   assign rq = hc == (cf ? 12'(HA) : 12'd4) && lin3 && (!have || lsrc != last);
   assign brq = hc == 12'd4 && bl3 && (!bhave || lsrc != blast);
@@ -167,7 +222,7 @@ module crl_board_vi (
       d2 <= 1'b0;
       d3 <= 1'b0;
     end else begin
-      if (vc == 11'(VA) && hc == 12'd0) begin
+      if (lat) begin
         have <= 1'b0;
         bhave <= 1'b0;
         bv <= '0;
@@ -182,16 +237,18 @@ module crl_board_vi (
     end
   end
 
-  // the read: s1 the window x, s2 the beat address, s3 the buffer word, s4 y u v, s5-s9 the conversion
+  // the read: s1 the window x (480p: twice the pixel's), s2 the beat address, s3 the buffer word, s4 y u v, s5-s9 the
+  // conversion; de and the syncs' terms a clock ahead of their pipe
   logic [11:0] xr;
   logic        m2, m3, m4;
   logic [2:0]  sl2, sl3;
   logic [31:0] w32;
   logic [7:0]  y4, u4, v4, rr, gg, bb;
-  logic [7:0][2:0] sp;
+  logic [6:0][2:0] sp;
+  logic        dh, dv, hg, hn, ve0, vm, ve1;
   assign w32 = lb_rd[32 * sl3[2:1] +: 32];
   always_ff @(posedge clk) begin
-    xr <= hc - xs;
+    xr <= (m ? {hc[10:0], 1'b0} : hc) - xs;
     lb_ra <= {db, xr[10:4]};
     sl2 <= xr[3:1];
     sl3 <= sl2;
@@ -203,15 +260,25 @@ module crl_board_vi (
       m3 <= 1'b0;
       m4 <= 1'b0;
       sp <= '0;
+      {dh, dv, hg, hn, ve0, vm, ve1} <= '0;
     end else begin
       m2 <= vlit && xr < ws;
       m3 <= m2;
       m4 <= m3;
-      sp <= {sp[6:0], hc < 12'(HA) && vc < 11'(VA), hc >= HS0 && hc < HS1,
-             vc == VS0 && hc >= HS0 || vc > VS0 && vc < VS1 || vc == VS1 && hc < HS0};
+      dh <= hc < ha;
+      dv <= vc < va;
+      hg <= hc >= hs0;
+      hn <= hc < hs1;
+      ve0 <= vc == vs0;
+      vm <= vc > vs0 && vc < vs1;
+      ve1 <= vc == vs1;
+      sp <= {sp[5:0], dh && dv, hg && hn, ve0 && hg || vm || ve1 && !hg};
     end
   end
   crl_board_yuv u_yuv (.clk(clk), .rst(rst), .m(m4), .y(y4), .u(u4), .v(v4), .r(rr), .g(gg), .b(bb));
   assign hd = {rr, gg, bb};
-  always_ff @(posedge clk) {de, hs, vs} <= sp[7];
+  always_ff @(posedge clk) begin
+    {de, hs, vs} <= sp[6] ^ {1'b0, m, m};
+    vsync <= sp[6][0];
+  end
 endmodule

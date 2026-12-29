@@ -47,6 +47,15 @@ bool vi_calc_timing(const u16* reg, vi_timing* t)
 	return true;
 }
 
+//hl half lines of hlw samples of spc / 18 27 mhz pixels each : at 13.5 mhz a half line is a line of 2 * hlw pixels , at 27
+//two are
+void vi_raster(const vi_timing* t, u32* ht, u32* vt)
+{
+	u32 n = (t->hl_odd + t->hl_even) * (t->spc / VI_CYC_27), d = t->hl_even ? 4 : 2;
+	*ht = t->hlw * 2;
+	*vt = n % d ? 0 : n / d;
+}
+
 static void vi_irq_update()
 {
 	bool on = false;
@@ -175,6 +184,8 @@ static void vi_field_desc(vo_field* f, u32 field)
 	f->field = f->interlaced ? field : 0;
 	u32 hl = field ? vi.hl_even : vi.hl_odd;
 	f->rate_mhz = (u32)((u64)GEKKO_CLOCK * 1000 / ((u64)hl * vi.hl_cyc));
+	vi_timing t = { vi.hlw, vi.spc, vi.hl_cyc, vi.hl_odd, vi.hl_even, vi.frame_cyc };
+	vi_raster(&t, &f->ht, &f->vt);
 	u32 top = R32(VI_TFBL);
 	u32 base = (f->field ? R32(VI_BFBL) : top) & 0xFFFFFF;
 	u32 other = !f->interlaced ? 0 : (f->field ? top : R32(VI_BFBL)) & 0xFFFFFF;
