@@ -258,7 +258,8 @@ CLIPPER_CLOCK_OPT = Option("Clipper Clock", "ClipperClock",
                            [("base", "Normal"), ("oc", "Overclock")], "base")
 
 
-# what goes out over hdmi (nullGC --hdmi-mode)
+# what goes out over hdmi (nullGC --hdmi-mode ; guest : 480p or 576p, at the
+# rate of the game's own video)
 class HdmiOption(Option):
     """The core's output: nothing to choose w/o the core."""
     def enabled(self, cfg):
@@ -266,7 +267,8 @@ class HdmiOption(Option):
 
 
 HDMI_OPT = HdmiOption("HDMI Mode", "HdmiMode",
-                      [("1080p", "1080p"), ("480p", "480p")], "1080p")
+                      [("1080p", "1080p"), ("480p", "480p"), ("576p", "576p"),
+                       ("guest", "Match Guest")], "1080p")
 # compact triangles : the neon code or the one before it (nullGC --gx-verts)
 VERTS_OPT = Option("Vertex Code", "GxVerts",
                    [("fast", "Fast"), ("old", "Old")], "fast")

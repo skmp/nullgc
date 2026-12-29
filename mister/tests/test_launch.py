@@ -142,8 +142,12 @@ class CommandLineTests(Sandbox):
     def test_hdmi_mode(self):
         def of(**o):
             return L.nullgc_command(self.view(**o), GAME, "75", 1)
-        cmd = of(HDMI_OPT="480p")
-        self.assertEqual(cmd[cmd.index("--hdmi-mode") + 1], "480p")
+        self.assertEqual(L.HDMI_OPT.choices,
+                         [("1080p", "1080p"), ("480p", "480p"),
+                          ("576p", "576p"), ("guest", "Match Guest")])
+        for m, _ in L.HDMI_OPT.choices:
+            cmd = of(HDMI_OPT=m)
+            self.assertEqual(cmd[cmd.index("--hdmi-mode") + 1], m)
         # an unknown value in the store is the default
         cmd = of(HDMI_OPT="720p")
         self.assertEqual(cmd[cmd.index("--hdmi-mode") + 1], "1080p")
