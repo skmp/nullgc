@@ -260,6 +260,7 @@ module crl_cp
   } es_t;
   es_t         es;
   logic        go, errs;
+  (* dont_merge *) logic go_r, go_s;  // go again , for the list and the prims , for the sequencer (long nets to the tile engine)
   logic        rgo;
   assign errs = err != 0;
 
@@ -291,7 +292,7 @@ module crl_cp
   logic [27:0] lr_ref;
   logic [8:0]  lr_k;
   logic [9:0]  lr_xy;
-  crl_cp_list u_list (.clk, .rst(ir), .go, .start(seg_go), .tt_i(s_tt), .nt_i(s_nt), .pre_ok(l_pre_ok),
+  crl_cp_list u_list (.clk, .rst(ir), .go(go_r), .start(seg_go), .tt_i(s_tt), .nt_i(s_nt), .pre_ok(l_pre_ok),
     .err_v(l_err_v), .err_c(l_err_c), .err_d(l_err_d), .rq_v(rq_v[0]), .rq_rdy(rq_rdy[0]), .rq_a(rq_a[0]),
     .rq_n(rq_n[0]), .rv_v(rv_v && rv_c == 3'd0), .rv_d, .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .r_v(lr_v),
     .r_rdy(lr_rdy),
@@ -309,7 +310,8 @@ module crl_cp
   logic [7:0]  wr_cnt;
   logic [3:0]  r_err_c;
   logic [31:0] r_err_d;
-  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go, .seg(seg_go), .state_base(s_sb), .loading, .sr_go, .tx(st_tx),
+  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go(go_r),
+    .seg(seg_go), .state_base(s_sb), .loading, .sr_go, .tx(st_tx),
     .prim_base(s_pb), .prim_size(s_ps), .r_v(lr_v), .r_rdy(lr_rdy), .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy),
     .r_lr(lr_lr), .r_lt(lr_lt), .p_rq_v(rq_v[1]), .p_rq_rdy(rq_rdy[1]), .p_rq_a(rq_a[1]), .p_rq_n(rq_n[1]),
     .p_rv_v(rv_v && rv_c == 3'd1), .rv_d, .b_rq_v(rq_v[3]), .b_rq_rdy(rq_rdy[3]), .b_rq_a(rq_a[3]),
@@ -337,7 +339,7 @@ module crl_cp
   logic [8:0]  q_ts_ra, q_ts_wa, q_te_t;
   logic [73:0] ts_q, tsx;
   logic [1:0]  q_ts_wd, q_te_op;
-  crl_cp_seq u_seq (.clk, .rst(ir), .go, .start(seg_go), .zdead(s_zd), .zx0(s_zx0), .zy0(s_zy0), .zx1(s_zx1),
+  crl_cp_seq u_seq (.clk, .rst(ir), .go(go_s), .start(seg_go), .zdead(s_zd), .zx0(s_zx0), .zy0(s_zy0), .zx1(s_zx1),
     .zy1(s_zy1), .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .ts_re(q_ts_re), .ts_ra(q_ts_ra), .ts_rd(tsx), .ts_we(q_ts_we),
     .ts_wa(q_ts_wa), .ts_wd(q_ts_wd), .tc_v, .tc_rdy, .tc_swap, .tc_cc, .tc_zc, .tc_cv, .tc_zv, .busy, .te_v(q_te_v),
     .te_rdy, .te_op(q_te_op), .te_t(q_te_t), .te_c(q_te_c), .te_z(q_te_z), .te_tbf, .te_done, .te_sc, .te_sz, .ld_cnt,
@@ -492,7 +494,11 @@ module crl_cp
   end
 
   // go registered : low from the clock after an error is seen (as err != 0) or a soft reset starts
-  always_ff @(posedge clk) go <= !ir && !errs && !hold && !e_v && !sr_w;
+  always_ff @(posedge clk) begin
+    go   <= !ir && !errs && !hold && !e_v && !sr_w;
+    go_r <= !ir && !errs && !hold && !e_v && !sr_w;
+    go_s <= !ir && !errs && !hold && !e_v && !sr_w;
+  end
 
   // ------------------------------------------------------------ TMEM line copies (PRELOAD , TLUT_LOAD)
   // lines : PRELOAD type 3 : 2 cnt (even / odd lines from 64 byte steps , each its own RAM check) , else cnt from pa ;
