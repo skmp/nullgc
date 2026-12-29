@@ -208,6 +208,10 @@ add_test(NAME de10_vcsw COMMAND vcsw_sim --iters 60)
 add_test(NAME de10_vcsw_s2 COMMAND vcsw_sim --iters 60 --seed 2)
 set_tests_properties(de10_vcsw de10_vcsw_s2 PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300
 	PASS_REGULAR_EXPRESSION "csw_sim: .* : 0 failures")
+#the raster alone : its config's bits a clock apart around the frame's latch
+crl_bench(vi_sim TOP crl_board_vi RTL board/crl_board_vi.sv board/crl_board_yuv.sv SRCS vi_tb.cpp)
+add_test(NAME board_vi_skew COMMAND vi_sim --iters 80)
+set_tests_properties(board_vi_skew PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "vi_sim: .* : 0 failures")
 crl_bench(adv_sim TOP crl_de10_adv RTL board/crl_de10_adv.sv SRCS adv_tb.cpp)
 add_test(NAME de10_adv COMMAND adv_sim)
 set_tests_properties(de10_adv PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "adv_sim: .* : 0 failures")
