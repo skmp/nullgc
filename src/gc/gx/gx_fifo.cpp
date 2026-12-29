@@ -635,11 +635,13 @@ static bool gx_drain()
 		} \
 	} while (0)
 
-//the cpu thread , w/ the lock : till cpu_cv or for 5 ms , the sound goes on . the caller looks again
+//the cpu thread , w/ the lock : till cpu_cv , w/ --audio-stretch for 5 ms , the sound goes on . the caller looks again
 #define CPU_SLEEP() \
 	do \
 	{ \
-		if (!plat_cond_wait_ms(cpu_cv, gx_mtx, 5)) \
+		if (audio_pump_at == ~0ull) \
+			plat_cond_wait(cpu_cv, gx_mtx); \
+		else if (!plat_cond_wait_ms(cpu_cv, gx_mtx, 5)) \
 			audio_wait(); \
 	} while (0)
 
