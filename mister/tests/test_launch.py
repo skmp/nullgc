@@ -33,6 +33,7 @@ class CommandLineTests(Sandbox):
             "--pad-map", os.path.join(self.paths["TMP_DIR"], "pads.cfg"),
             "--pads", "1",
             "--sram", os.path.join(self.paths["SAVES_DIR"], "sram.bin"),
+            "--screenshot-dir", self.paths["SHOT_DIR"],
             "--cpu", "jit", "--idle-skip", "normal", "--fp", "fast",
             "--smc", "flush", "--jit-regions", "on",
             "--cycle-checks", "reduced",

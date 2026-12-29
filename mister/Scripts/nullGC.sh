@@ -16,7 +16,8 @@ SIGTERM / SIGHUP (turned into SystemExit so the finally runs), a dead tty
 the way back has timeouts.
 
 Writes only STORE_PATH (through STORE_PATH.tmp), SAVES_DIR, TMP_DIR and
-/tmp/CORENAME (plus the cpufreq knobs while Overclock is on, put back).
+/tmp/CORENAME (plus the cpufreq knobs while Overclock is on, put back);
+nullGC itself writes the screenshots, in SHOT_DIR.
 """
 
 # NOTE: despite the ".sh" extension this file is Python 3 (as DreamSTer.sh).
@@ -52,6 +53,8 @@ UPTIME_PATH = "/proc/uptime"
 STORE_PATH = "/media/fat/config/nullGC.CFG"
 GLOBAL_SECTION = "global"
 SAVES_DIR = "/media/fat/saves/nullGC"
+# nullGC makes it at the first screenshot
+SHOT_DIR = "/media/fat/screenshots/GameCube"
 TMP_DIR = "/tmp/nullGC"
 CORENAME_PATH = "/tmp/CORENAME"
 
@@ -967,6 +970,8 @@ TARGETS = [
     ("CStickX", "C-Stick X (right +)"),
     ("CStickY", "C-Stick Y (up +)"),
     ("ButtonExit", "Exit Emulator"),
+    # (a keyboard's Print Screen does it w/o a mapping: nullGC's own)
+    ("ButtonScreenshot", "Screenshot"),
 ]
 TARGET_KEYS = [k for k, _ in TARGETS]
 AXES = ("StickX", "StickY", "CStickX", "CStickY")
@@ -2456,6 +2461,7 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if pad_map:
         cmd += ["--pad-map", pads_cfg_path()]
     cmd += ["--pads", str(pads), "--sram", sram_path()]
+    cmd += ["--screenshot-dir", SHOT_DIR]
     if GX_OPT.current(view) == "inline":
         cmd.append("--gx-inline")
     # interp is nullGC's default, no --cpu for it

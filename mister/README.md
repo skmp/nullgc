@@ -55,7 +55,8 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target
-(the d-pad, A B X Y Z Start, digital L R, the analog triggers, both sticks, and Exit Emulator). Sticks are mapped by
+(the d-pad, A B X Y Z Start, digital L R, the analog triggers, both sticks, Exit Emulator, and Screenshot,
+which is off until mapped). Sticks are mapped by
 moving them right / up (an axis), or by two keys (right / up first). An input that reports both a button and an axis, as
 some triggers do, is mapped by its axis. A gamepad without a mapping uses the defaults:
 hat d-pad, BTN_SOUTH A, BTN_EAST B, BTN_NORTH X, BTN_WEST Y, BTN_TR Z, BTN_START, ABS_Z / ABS_RZ triggers,
@@ -64,6 +65,16 @@ moves and A confirms; a gamepad also takes BTN_DPAD_*, the hat and BTN_SOUTH / B
 when its map leaves them free, so a pad w/o a hat or a DirectInput one (no BTN_MODE: map its Exit) gets to Pad
 Mapping w/o a keyboard. Launch refuses when no connected device has Exit Emulator mapped (the game could not be
 left), except over ssh.
+
+**Screenshots**: Print Screen on a keyboard, or the button mapped to Screenshot, saves the picture as
+`/media/fat/screenshots/GameCube/<date>_<time>-<game id>.png`, one a press; `-2` and so on is added when the name is
+taken. The log has a line with the file's name, or why there is none (a full or read only card: nothing is left behind). It is
+the game's frame buffer at the game's own size, 640x480 for most, not what the TV gets: no stats band, no black lines from
+Scanlines. An interlaced game that keeps both fields in one frame buffer gives the whole frame; with 480i to
+480p Off, or from other interlaced games, it is one field with every line twice. The file is written in the background, which can
+take some 10 seconds (an estimate) while a game keeps both CPUs busy; a press before it is done is ignored. A keyboard
+whose configuration was removed, or one the launcher has not seen before the launch, isn't read; Print Screen mapped to
+something else is only that.
 
 ## What it does to the box
 
@@ -77,7 +88,8 @@ left), except over ssh.
 
        nullGC_headless --gx-backend clipper --clipper-io hw --clipper-clock base|oc
          --scanlines off|fields --deinterlace auto|off [--stats-band]
-         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin [--gx-inline]
+         [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin
+         --screenshot-dir /media/fat/screenshots/GameCube [--gx-inline]
          [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off
          --cycle-checks reduced|full --jit-irq-regs drop|keep]
          --disc-speed 16|1 --time-rec video|audio [--fps-target auto|60|50|30|25] [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
@@ -96,6 +108,7 @@ left), except over ssh.
    `clipper-load --post` 20 s).
 
 It writes only `/media/fat/config/nullGC.CFG` (the settings and mappings, through `nullGC.CFG.tmp`), `/media/fat/saves/nullGC/` (the sram),
+`/media/fat/screenshots/GameCube/` (screenshots, made at the first one),
 `/tmp/nullGC/` (pads.cfg, the log, the status) and `/tmp/CORENAME`. Memory cards are not emulated.
 
 ## The loader
