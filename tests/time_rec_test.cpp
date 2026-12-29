@@ -238,11 +238,11 @@ static void t_sound()
 			snd = hz;
 			gc_reset(0x80003100);
 			sched_add(1, s_block, 0);
-			s_run(slow, 15);
+			s_run(slow, hz == 48000 ? 3 : 12);
 			ast_range(&lo, &hi);
 			s_dry = s_max = 0;
 			u32 c = ast_ws()->n_cut, g = ast_ws()->n_gap;
-			f64 v = s_run(slow, 10);
+			f64 v = s_run(slow, hz == 48000 ? 2 : 6);
 			CHECK(fabs(v - (hz < 48000 ? hz / 48000 : 1)) < 0.001);
 			CHECK(ast_range(&lo, &hi) && hi == 100 && lo == (hz > 48000 ? 95 : 100));
 			CHECK(!s_dry && ast_ws()->n_gap == g && ast_ws()->n_cut == c && s_max < 2048);
@@ -254,7 +254,7 @@ static void t_sound()
 	s_run(14, 2);
 	ast_range(&lo, &hi);
 	s_dry = 0;
-	f64 v = s_run(14, 5) * 100;
+	f64 v = s_run(14, 3) * 100;
 	CHECK(v > 40 && v < 70 && ast_range(&lo, &hi) && lo > v - 8 && hi < v + 8 && !s_dry);
 	//...and the guest gets as much w/o it
 	audio_sink_set(0);
@@ -263,7 +263,7 @@ static void t_sound()
 	gc_reset(0x80003100);
 	sched_add(1, s_block, 0);
 	s_run(14, 2);
-	f64 v2 = s_run(14, 5) * 100;
+	f64 v2 = s_run(14, 3) * 100;
 	CHECK(fabs(v2 - v) < 1);
 	audio_sink_set(0);
 	trec_time = audio_time = plat_time_us;

@@ -635,6 +635,14 @@ static bool gx_drain()
 		} \
 	} while (0)
 
+//the cpu thread , w/ the lock : till cpu_cv or for 5 ms , the sound goes on . the caller looks again
+#define CPU_SLEEP() \
+	do \
+	{ \
+		if (!plat_cond_wait_ms(cpu_cv, gx_mtx, 5)) \
+			audio_wait(); \
+	} while (0)
+
 //gx thread
 static u32 gx_thread(void* param)
 {
@@ -780,7 +788,7 @@ void gx_fifo_reserve()
 		plat_mutex_lock(gx_mtx);
 		st_sc(&sh.cpu_waiting, CPUW_ROOM);
 		if (!ring_room() && can_run())
-			plat_cond_wait(cpu_cv, gx_mtx);
+			CPU_SLEEP();
 		st(&sh.cpu_waiting, 0);
 		gx_act_set(&gx_act.cpu, 0);
 		plat_mutex_unlock(gx_mtx);
@@ -967,7 +975,7 @@ static void idle_wait_run()
 	while (gx_active())
 	{
 		st_sc(&sh.cpu_waiting, CPUW_IDLE);
-		plat_cond_wait(cpu_cv, gx_mtx);
+		CPU_SLEEP();
 	}
 	st(&sh.cpu_waiting, 0);
 }
