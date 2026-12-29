@@ -2165,6 +2165,29 @@ ns short (2.20 to 2.76 at `LANES` 2, whose seed 1 misses hold on one path, a set
 What fails hold from one seed to another at `LANES` 2 is one kind of path: a register placed right by the MLAB whose write address it is (crl_su_pl's `u_sd`,
 the cp's small `crl_fifo`s), 0.02 to 0.08 ns short at the slow corners. The fitter's margin (0.1, then 0.15 ns) does not cure it: a build tries more than one seed.
 
+**The slow paths by hand** (`skmp/timing-paths`; **no full fit yet**, so no slack on the chip is known). Synthesis' timing
+before placement (it charges a flat 5 ns for a net of about 200 loads or more: good for comparing, not a slack), 10 ns:
+
+| path | what changed | before | after |
+|---|---|---|---|
+| the lists' entry FIFO into cp_mm's cut address | loaded while nothing is cut; the prim's address a register | -4.20 | 0.03 |
+| copy_walk's `f4` into y5 | `rgb_yuv` in two levels of three-term adders | -2.86 | 1.05 |
+| the port's ready into the copy | a request goes to an idle port or is held; the write data's select from registers | -8.28 | -2.49 |
+| the port's ready into copy_fetch | the ack doesn't wait for it | -7.14 | none |
+| tex_l1's `t2_nh` to its `t_rdy` | the credits as a one-hot sum of products | 5.2 ns | 2.3 ns |
+| tex_filt's S0 into the TLUT's address | the byte select registered with the word | -2.83 | 3.79 |
+| the cp's `tm_ty` into cp_mm's write data | the type's flags set as the load starts | -1.57 | 1.48 |
+| tsp_att's task counter into its RAMs, its entry FIFO into the span queue | a slot's flags and the FIFO's room registered | -6.38, -6.65 | 2.22, 4.37 |
+| the cp's state into the tile engine | the op's fields load whenever it is free | -1.58 | 3.60 |
+| the arbiter's grant into `lm` | loaded outside a write burst, taken or not | 0.94 | 4.39 |
+
+Still long: the port's ready into cp_mm's write data (-4.83 before, -4.70 now), and tex_l1's ready through tex_addr's
+`pen`, `ren` and `rq_take`, three wide nets in a row (a register stage there costs the tap word's width). The delay
+lines are no longer merged between units (`clipper.qsf`). Whole chip, synthesis: 37,988 -> 38,012 ALMs, 46,080 -> 46,569
+registers. `core_sim` over five vectors at two DDR3 speeds: +0.02% clocks in sum. Simulation assertions compare
+the registered forms with the old ones (the prim's address, the type's flags, the slot's flags, the FIFO's room, the
+credits, `wr_idle`, tex_addr's coordinates).
+
 ## 10. What comes from polly2-rtl
 
 | r0 module | polly2-rtl source (branch) | Taken |

@@ -19,6 +19,9 @@ set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
 set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA
 set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
 set_global_assignment -name FINAL_PLACEMENT_OPTIMIZATION ALWAYS
+# a unit's delay lines in RAMs of its own: merged by length over the hierarchy, one M10K held lines of pe, tsp_att, isp_hsr
+# and the cp's setup, another of te, copy, pe, tex_filt and more: single nets of 8.5 ns between units far apart
+set_global_assignment -name ALLOW_SHIFT_REGISTER_MERGING_ACROSS_HIERARCHIES OFF
 set_global_assignment -name SYNCHRONIZER_IDENTIFICATION AUTO
 set_global_assignment -name RESERVE_ALL_UNUSED_PINS_WEAK_PULLUP "AS INPUT TRI-STATED WITH WEAK PULL-UP"
 
