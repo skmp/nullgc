@@ -1320,7 +1320,9 @@ tile state, TMEM loads, the registers.
     bitstreams of VERSION 1; this one takes compact prims only.
   - **Rate:** the dispatcher takes 8 clocks a ref whose state slot is loaded, less than the setup unit's 12; a state slot resolved in 2
     clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` wait often.
-- **Tests** (`fpga/sim/cp/cp_tb.cpp`, ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
+- **Tests**: `cp_mm_rand_*` (`cp_mm_tb.cpp`), the memory master alone: 20,000 random requests of 6 clients (1-63 beats, over 4 KB
+  edges, some gone before their turn) and write bursts with gaps over the same bytes, hold, waitrequest 0-90 %; a read's
+  beats are the bytes as they were when it was taken. `cp_tb.cpp` (ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
   refs, 1,518 checks); `cp_rand_s1` / `_long` / `_lat` / `_fwd` / `_big` (random segments: 1-340 random tiles,
   shared and fresh compact prims, vertices of ncol 0-2, ntex 0-8 w/ and w/o a q, shared by a draw's prims, other ones at the
   same place in the next segment, the last one ending at PRIM_SIZE, random refs' upper bits, 1-9 states from shared
@@ -2181,12 +2183,18 @@ before placement (it charges a flat 5 ns for a net of about 200 loads or more: g
 | the cp's state into the tile engine | the op's fields load whenever it is free | -1.58 | 3.60 |
 | the arbiter's grant into `lm` | loaded outside a write burst, taken or not | 0.94 | 4.39 |
 
+| isp_hsr's pixel groups into the span queue | the queue's RAM holds the count as three terms, added behind it | 3.61 | 4.95 |
+| tex_l1's ready into tex_addr's take | a `pen` of its own for the take and the next word, no adder in the payload's room | -9.16 | -4.09 |
+
 Still long: the port's ready into cp_mm's write data (-4.83 before, -4.70 now), and tex_l1's ready through tex_addr's
-`pen`, `ren` and `rq_take`, three wide nets in a row (a register stage there costs the tap word's width). The delay
-lines are no longer merged between units (`clipper.qsf`). Whole chip, synthesis: 37,988 -> 38,012 ALMs, 46,080 -> 46,569
-registers. `core_sim` over five vectors at two DDR3 speeds: +0.02% clocks in sum. Simulation assertions compare
-the registered forms with the old ones (the prim's address, the type's flags, the slot's flags, the FIFO's room, the
-credits, `wr_idle`, tex_addr's coordinates).
+`pen` and `ren` into the R stages' registers (-10.21 before, -8.88 now), two wide nets in a row (a register stage there costs the
+tap word's width). The delay lines are no longer merged between units (`clipper.qsf`). Whole chip, synthesis, with the DSP's changes
+(DSP.md): 37,988 -> 38,059 ALMs, 46,080 -> 46,624 registers, 38 DSP blocks as before, 2,188,955 -> 2,190,619 memory bits (the
+span queue is 169 bits wide, still 5 M10K). `core_sim` over
+five vectors at two DDR3 speeds: +0.02% clocks in sum. isp_hsr alone, fitted (seeds 1 / 2 / 3, worst setup slack): 1.75 / 1.35 / 1.62 ns
+before, 2.69 / 2.49 / 2.83 now, 1,880 -> 1,865 ALMs. Simulation assertions compare the
+registered forms with the old ones (the prim's address, the type's flags, the slot's flags, the FIFO's room, the credits,
+`wr_idle`, tex_addr's coordinates and take, the payload's room, the span's pixel count).
 
 ## 10. What comes from polly2-rtl
 
@@ -2271,7 +2279,7 @@ keep their branch's numbers; where they differ, these are the merged ones.
 | Module | ALM / budget | whole LABs | M10K / budget | DSP | LUT levels | fmax median (seeds) | Defaults that differ from the plan |
 |---|---|---|---|---|---|---|---|
 | isp_raster | 1,461 / 1,500 | 1,486 | 0 / 0 | 5 / 5 | 8.7 | 63.9 (63.9, 60.8, 66.3) * | first block `PR_LAT` + 14 clocks (12 planned) |
-| isp_hsr | 1,602 / 2,600 | 1,608 | 23 / 36 | 0 / 0 | 7.0 | 97.8 (73.0, 97.8, 97.8) | `TYW` 5 (161-bit span queue: 23 M10K, was 22) |
+| isp_hsr | 1,602 / 2,600 | 1,608 | 23 / 36 | 0 / 0 | 7.0 | 97.8 (73.0, 97.8, 97.8) | `TYW` 5 (161-bit span queue, 169 since: 23 M10K, was 22) |
 | tsp_att | 4,023 / 4,200 | 4,038 | 71 / 72 | 13 / 13 | 8.0 | 62.9 (58.5, 62.9, 67.4) * | `DIV` 2, `NCOL` 1 |
 | tex_addr | 3,248 / 2,800 | 3,292 | 30 / 30 | 0 / 0 | 9.0 | 70.9 (45.7, 70.9, 72.6) | indirect chain 9 clocks a step (4 planned), latency 12 |
 | tex_l1 | 3,567 / 2,600 | 3,567 | 48 / 52 | 0 / 0 | 10.0 | 55.0 (40.7, 70.5, 69.3, 32.8) ** | `NFILL` 8, hit latency 9, RGBA8 as two words |
