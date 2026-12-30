@@ -457,7 +457,9 @@ static void step()
 		}
 	}
 	//tex_l1 , tex_filt
-	V->inv_rdy = !R.pct(stall);
+	//(busy w/ an invalidate the clock after it took one , as tex_l1 : the cp's valid falls a clock late)
+	static bool inv_p;
+	V->inv_rdy = !inv_p && !R.pct(stall);
 	//register port
 	V->rg_rd = rg_on && !rg_taken && !rg_wr_;
 	V->rg_wr = rg_on && !rg_taken && rg_wr_;
@@ -481,6 +483,7 @@ static void step()
 	bool cy = V->cy_v && V->cy_rdy;
 	u32 cy_d = V->cy_d;
 	bool inv = V->inv_v && V->inv_rdy;
+	inv_p = inv;
 	u32 inv_kind = V->inv_kind;
 	bool bp_v = V->bp_v, bp_h = V->bp_h;
 	u32 bp_slot = V->bp_slot, bp_d = V->bp_d, st_isp = V->st_isp, st_wm = V->st_wmask;

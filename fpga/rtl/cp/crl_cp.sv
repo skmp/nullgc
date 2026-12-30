@@ -602,7 +602,7 @@ module crl_cp
   logic        in_tm;    // the TMEM image zeroed too (EFB_RESET)
   logic [11:0] tz;       // TMEM bursts of 32 beats asked , beats of the open one
   logic [4:0]  tzb;
-  logic        inv_done;
+  logic        inv_tk;   // the invalidate taken (tex_l1's ready , far away , goes into this flop alone) : inv_v falls a clock later , tex_l1 is busy w/ it then
 
   // ------------------------------------------------------------ the aperture , DBG , flushes
   logic [9:0]  ax, ay;
@@ -645,6 +645,10 @@ module crl_cp
   end
 `endif
   // (a COPY takes pipe_idle a clock old , pidle : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE))
+  // the SEGMENT's end registered : every part of it idle in one clock (they stay so till the next one) , not in seg_go's (seg_gw) , whose
+  // clock they still show the last one's end
+  logic        seg_end;
+  always_ff @(posedge clk) seg_end <= seg_on && !seg_gw && q_done && is_idle && rc_idle;
   always_ff @(posedge clk)
     if (ir) wq_q <= '0;
     else if (m_wr && !m_wait) wq_q <= 2'd3;
@@ -777,6 +781,15 @@ module crl_cp
   assign pv[4] = p_cpy;
   assign pv[5] = p_tm;
 
+  always_ff @(posedge clk) inv_tk <= !ir && inv_v && inv_rdy;
+`ifndef SYNTHESIS
+  always_ff @(posedge clk)
+    if (seen && !ir) begin
+      if (inv_tk && inv_v && inv_rdy) $error("crl_cp: an invalidate taken twice");
+      if (seg_end && es == E_SEGW && !(q_done && is_idle && rc_idle)) $error("crl_cp: a SEGMENT's end w/ work left");
+    end
+`endif
+
   // segment parse (gold_seg_parse)
   logic seg_bad;  // (registered at E_PLX)
 
@@ -799,7 +812,6 @@ module crl_cp
       tz       <= '0;
       tzb      <= '0;
       inv_v    <= 1'b0;
-      inv_done <= 1'b0;
       err      <= '0;
       rptr     <= '0;
       zd_pend  <= 1'b0;
@@ -825,16 +837,12 @@ module crl_cp
             tzb <= tzb + 5'd1;
             if (tzb == 5'd31) tz <= tz + 12'd1;
           end
-          if (ic[12] && (!in_tm || tz[11]) && wdone && !inv_done) begin
+          if (ic[12] && (!in_tm || tz[11]) && wdone) begin
             inv_v    <= 1'b1;
             inv_kind <= 3'd2;
-            if (inv_v && inv_rdy) begin
-              inv_v    <= 1'b0;
-              inv_done <= 1'b1;
-            end
           end
-          if (inv_done) begin
-            inv_done <= 1'b0;
+          if (inv_tk) begin
+            inv_v <= 1'b0;
             if (es == E_INITW) begin
               es <= E_RET;
             end else es <= E_IDLE;
@@ -991,7 +999,7 @@ module crl_cp
             es     <= E_SEGW;
           end
         E_SEGW:
-          if (q_done && is_idle && rc_idle && !seg_gw) begin
+          if (seg_end) begin
             zd_pend <= s_zd;
             es      <= E_RET;
           end
@@ -1070,11 +1078,8 @@ module crl_cp
         end
         // ---------------------------------------------------- invalidates : TEX_INVAL (0) , after a TMEM load (1)
         E_INV: begin
-          inv_v <= 1'b1;
-          if (inv_v && inv_rdy) begin
-            inv_v <= 1'b0;
-            es    <= E_RET;
-          end
+          inv_v <= !inv_tk;
+          if (inv_tk) es <= E_RET;
         end
         // ---------------------------------------------------- COPY
         E_CPY0:
