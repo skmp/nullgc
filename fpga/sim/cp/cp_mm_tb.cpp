@@ -1,5 +1,6 @@
 //crl_cp_mm alone (docs/fpga/RTL.md 6.12) : random read bursts of 6 clients (1 - 63 beats , over 4 kb edges , a request may go
-//away before its turn) , write bursts (1 - 32 beats , gaps between beats) over the same bytes , hold , on tb_ddr3 w/ random
+//away before its turn) , write bursts (1 - 32 beats , gaps between beats) over the same bytes , hold (no client asks in it , its
+//go is low ; a write may wait) , on tb_ddr3 w/ random
 //waitrequest . the requests reach the port in the order they are taken : a read's beats are the bytes as they were when it was
 //taken , w/ its client's number . the port's rules are tb_ddr3's , idle is checked against what is on its way
 //  cp_mm [--iters requests] [--seed s] [--stall p] : p both the clients' gaps and the waitrequest %
@@ -75,7 +76,7 @@ int main(int argc, char** argv)
 		tb_ddr3::out o;
 		d.pre(&o);
 		v->hold = held != 0;
-		v->rq_v = (u8)rv;
+		v->rq_v = (u8)(held ? 0 : rv);
 		//(a client w/o a request , a writer w/o a beat : anything)
 		VlWide<6> aw = {};
 		u64 nw = 0;
@@ -122,8 +123,8 @@ int main(int argc, char** argv)
 				fail++;
 			}
 		}
-		u32 tk = v->rq_rdy & rv;
-		if ((tk & (tk - 1)) || (tk && v->wq_rdy) || (held && (tk || (v->wq_rdy && w_left == w_n))))
+		u32 tk = v->rq_rdy & v->rq_v;
+		if ((tk & (tk - 1)) || (tk && v->wq_rdy) || (held && v->wq_rdy && w_left == w_n))
 		{
 			printf("clock %llu : taken %02x , write %u , hold %u\n", (unsigned long long)t.clk, tk, v->wq_rdy, held);
 			fail++;
