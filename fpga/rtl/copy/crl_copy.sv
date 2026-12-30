@@ -420,24 +420,31 @@ module crl_copy
     end
   end
 
-  // ---- the memory master: a write burst from the line writer first, else a read w/ room in the FIFO
+  // ---- the memory master: a write burst from the line writer first, else a read w/ room in the FIFO. A read request is
+  // held here first (nq): its client's ack is a register (the port's ready comes late and has the clients' states and the
+  // fetcher's tags behind it), and a request waits for the port or the room here while its client goes on. W/ no command
+  // at the port (registers only) the request goes straight there: no clock for the hold
   logic [5:0]   out;               // beats read and not yet popped
   logic [127:0] wb2;
-  logic         wbt, taken, last, free, grant, f_go, t_go, c_go;
-  logic [5:0]   gn;
+  logic         wbt, taken, last, free, grant, two, rq, dir;
+  logic         nq_v;
+  logic [21:0]  nq_a;
+  logic [5:0]   nq_n, gn;
+  logic [21:0]  ga;
   always_comb begin
     taken   = (m_rd || m_wr) && !m_wait;
     last    = m_rd || (m_wr && (wbt || m_n == 8'd1));
     free    = !(m_rd || m_wr) || (taken && last);
     lr_take = free && lr_cnt == 4'd8;
-    gn      = f_rq_v ? f_rq_n : t_rq_v ? t_rq_n : c_rq_n;
-    grant   = free && !lr_take && (f_rq_v || t_rq_v || c_rq_v) && 7'(out) + 7'(gn) <= 7'd32;
-    f_go    = grant && f_rq_v;
-    t_go    = grant && !f_rq_v && t_rq_v;
-    c_go    = grant && !f_rq_v && !t_rq_v;
-    f_ack   = f_go;
-    t_ack   = t_go;
-    c_ack   = c_go;
+    rq      = f_rq_v || t_rq_v || c_rq_v;
+    ga      = nq_v ? nq_a : f_rq_v ? f_rq_a : t_rq_v ? t_rq_a : c_rq_a;
+    gn      = nq_v ? nq_n : f_rq_v ? f_rq_n : t_rq_v ? t_rq_n : c_rq_n;
+    dir     = !nq_v && rq && !(m_rd || m_wr) && lr_cnt != 4'd8 && 7'(out) + 7'(gn) <= 7'd32;
+    grant   = nq_v ? free && !lr_take && 7'(out) + 7'(gn) <= 7'd32 : dir;
+    f_ack   = !nq_v && f_rq_v;
+    t_ack   = !nq_v && !f_rq_v && t_rq_v;
+    c_ack   = !nq_v && !f_rq_v && !t_rq_v && c_rq_v;
+    two     = m_wr && !wbt && m_n != 8'd1;  // a line's second beat is to come (wb2)
     m_idle  = !(m_rd || m_wr);
     wq_idle = wr_idle && lr_empty && m_idle;
   end
@@ -448,7 +455,9 @@ module crl_copy
       m_rd <= 1'b0;
       m_wr <= 1'b0;
       out  <= '0;
+      nq_v <= 1'b0;
     end else begin
+      nq_v <= nq_v ? !grant : rq && !dir;
       out <= out + (grant ? gn : 6'd0) - popn;
       if (free) begin
         m_rd <= grant;
@@ -458,17 +467,35 @@ module crl_copy
           m_a  <= ld_a;
           m_n  <= ld_n1 ? 8'd1 : 8'd2;
           m_be <= ld_be;
-          m_wd <= lr[127:0];
-          wb2  <= lr[255:128];
-        end else if (grant) begin
-          m_a <= {efb_base[31:22], f_go ? f_rq_a : t_go ? t_rq_a : c_rq_a};
+        end else begin
+          m_a <= {efb_base[31:22], ga};
           m_n <= 8'(gn);
         end
-      end else if (taken && m_wr) begin
-        wbt  <= 1'b1;
-        m_wd <= wb2;
-      end
+      end else if (taken && m_wr) wbt <= 1'b1;
     end
+    if (!nq_v) begin
+      nq_a <= ga;
+      nq_n <= gn;
+    end
+    // the write data: which beat from registers, the port's ready only holds it
+    if (!m_wr || !m_wait) m_wd <= two ? wb2 : lr[127:0];
+    if (!two) wb2 <= lr[255:128];
   end
+
+`ifndef SYNTHESIS
+  // a copy ends w/ no read held or on its way, and its data held while the port waits
+  logic         h_q;
+  logic [127:0] h_d;
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk) begin
+    if (rst) seen <= 1'b1;
+    h_q <= !rst && m_wr && m_wait;
+    h_d <= m_wd;
+    if (seen && !rst && cy_done && (nq_v || out != 6'd0)) $error("crl_copy: done w/ a read held or beats to come");
+    if (seen && !rst && 2'(f_ack) + 2'(t_ack) + 2'(c_ack) > 2'd1) $error("crl_copy: two clients acked");
+    if (seen && !rst && h_q && m_wd != h_d) $error("crl_copy: the write data moved while the port waits");
+  end
+`endif
 
 endmodule

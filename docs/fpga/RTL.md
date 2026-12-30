@@ -678,7 +678,8 @@ from DDR3. Not GameCube exact (CACHES.md 6); the data it returns must equal memo
   Guest byte order (COMMANDS.md 3.3, GUEST_FWD): the line is stored as in DDR3; the RTL's byte swap, if any, is
   in tex_filt.
 - **Params:** `KB` 32, `WAYS` 2, `BANKS` 8, `NFILL` 8 (at least 4: a round can miss 4 lines; 8 since the hit
-  credits come back 2 clocks after a round issues), `QD` 32. **Latency:** hits 9 clocks; a full rate of 2 pixels
+  credits come back 2 clocks after a round issues, counted in the same clock), `QD` 32. **Latency:** hits 9
+  clocks; a full rate of 2 pixels
   (8 taps) a clock without bank conflicts (4 tag banks, a hashed bank of the set: 1.3 rounds a 2 x 2 footprint
   over pitches 1-256; `tex_l1 --rate`).
 - **As built** (the neighbours take these): RGBA8 words come out as two words (`o_hi` 0: the `a` groups, 1: the
@@ -1026,7 +1027,8 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     read through `ts_*`) and the last decision that reads the slot's old row (the slot is written once that
     decision passed the walker's S0). The writer merges each pixel `(w & ~CMASK) | (CVAL & CMASK)` with its tile's
     CPEND, ZVAL with ZPEND (`mdl_efb_rd`); the row file is 4 slots x 9 pairs x 48 bits (MLAB, 3 async read ports).
-    Reads go into a 32 beat FIFO (`crl_copy_fq`, MLAB) and are issued only with room for all their beats.
+    Reads go into a 32 beat FIFO (`crl_copy_fq`, MLAB) and are issued only with room for all their beats. A request goes to the port's
+    registers when no command stands there, else into a holding register; its ack never waits for the port's ready.
   - **Memories.** M10K: the ring (2) and the gamma ROM (1). Async read MLABs: the read FIFO, the row file and the
     filter tables (`crl_copy_ar`, a copy a read port), the line buffer, each w/ ramstyle `MLAB`. Quartus 25.1
     leaves an async read memory in registers w/o that style, in a generate loop, or w/ more than 2 read ports:
@@ -1037,7 +1039,8 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     as RGB8); the filter's 3 x 3 products as nibble tables (a 16 x 12 table a tap of `wp`, `wc`, `wn` times the
     nibble, filled at setup in 16 clocks: lo + 16 hi), the sum cut to 15 bits, `>> 6`, 255; gamma (2 x 256 x 8
     ROM, 1 M10K, one read port: an item's 3 PX lookups take 3 PX clocks); y u v (`rgb_yuv` as shifts and adds,
-    16-bit sums). XFB: chroma `(left + 2 even + odd) >> 2` with left the pixel before the pair; for a strip's
+    16-bit sums, two levels of three-term adders). XFB: chroma `(left + 2 even + odd) >> 2` with left the pixel before
+    the pair; for a strip's
     first pair the walker runs pair 0 (the previous strip's last column, from the row's 2 extra pixels) through
     the pipe w/o writing it, in place of a column buffer. Texture: `tex_c`, the box
     filter's 4-pixel averages a byte, the format's bytes (`copy_tex`'s switch, every format 0-7 and the z ones,
@@ -1300,6 +1303,9 @@ tile state, TMEM loads, the registers.
     list's entry FIFOs, dq's free count, mem's route FIFO room): the ring asks for a burst at most every 2 clocks
     with room for 4 beats, the list for table entries every 3 clocks. The PE's and tsp_att's slots and
     `batch_only` are taken a clock late, the units' reset (`ir`) and mem's `hold` are flops.
+  - **Registers loaded while nobody looks** (the late ready only sets the valid bit): cp_mm's cut address and count
+    follow the turn's request whenever nothing is being cut, its write word whenever the port is free; a vertex
+    request's address (`ra`) is a register, a clock after its ref is the queue's head.
   - **`PRIM_OUT` 8:** 8 prims (a beat each) in flight, more would hold up a header's read behind them; `PRIM_LG` 8: 256 taken and not dispatched. The setup unit's vertex requests wait for room in dq. dq (256 beats) is
     shared by the state loads, the vertices and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
   - **Tile state:** 4 RAMs of 512 words, a field each ({ZPEND, CPEND}, CMASK, CVAL, ZVAL) w/ its own write enable
@@ -1307,14 +1313,16 @@ tile state, TMEM loads, the registers.
     RAM apart; the power-on / SOFT_RESET pass sets every tile pending as EFB_RESET. The copy's reads and the cp's
     own share the port; the cp keeps its own read's word (`tsx`).
   - **FENCE's IRQ_STATUS bit 0** needs IRQ_EN (COMMANDS.md 7.6: "if FLAGS bit 0 and IRQ_EN"), as built.
-  - **COPY** waits for `wr_idle` and `pipe_idle` (no tex_l1 idle input). PERF 31 counts mem's `beat` (every
-    beat on the port).
+  - **COPY** waits for `wr_idle` (taken a clock old) and `pipe_idle` (no tex_l1 idle input). PERF 31
+    counts mem's `beat` (every beat on the port).
     A PERF read waits 2 clocks (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
   - **Prim records** (VERSION 1, up to `821f23d`): `crl_cp_rec` read a record twice and unpacked it, a beat a clock. The core of the
     bitstreams of VERSION 1; this one takes compact prims only.
   - **Rate:** the dispatcher takes 8 clocks a ref whose state slot is loaded, less than the setup unit's 12; a state slot resolved in 2
     clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` wait often.
-- **Tests** (`fpga/sim/cp/cp_tb.cpp`, ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
+- **Tests**: `cp_mm_rand_*` (`cp_mm_tb.cpp`), the memory master alone: 20,000 random requests of 6 clients (1-63 beats, over 4 KB
+  edges, some gone before their turn) and write bursts with gaps over the same bytes, hold, waitrequest 0-90 %; a read's
+  beats are the bytes as they were when it was taken. `cp_tb.cpp` (ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
   refs, 1,518 checks); `cp_rand_s1` / `_long` / `_lat` / `_fwd` / `_big` (random segments: 1-340 random tiles,
   shared and fresh compact prims, vertices of ncol 0-2, ntex 0-8 w/ and w/o a q, shared by a draw's prims, other ones at the
   same place in the next segment, the last one ending at PRIM_SIZE, random refs' upper bits, 1-9 states from shared
@@ -1449,7 +1457,8 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
   - **The grant is a register:** decided from the clock before's requests (a request waits a clock at least), so
     `m_wait` is `av_wait` and flops (2 levels). The next grant is computed both ways (this clock's grant taken or
     not) and picked by `take`; the master just taken stays in the round robin, last. A read is granted only with
-    room in the route FIFO, and so is the master taken this clock (its next request may be a read). `wr_idle` also
+    room in the route FIFO, and so is the master taken this clock (its next request may be a read). The master and
+    its write beats left (`lm`, `left`) are loaded every clock but inside a write burst, taken or not. `wr_idle` also
     waits for an open write burst. The route FIFO (16 x 8) is in MLAB.
   - **Tile engine:** the store FIFO is `SF` 256 beats of 4 x 24 bits (3 M10K: the 256-deep M10K costs the same as
     32 deep; the top bytes are put back as 0), so a STORE reads a whole plane at the tb rate and its `te_tbf` does
@@ -2158,6 +2167,35 @@ ns short (2.20 to 2.76 at `LANES` 2, whose seed 1 misses hold on one path, a set
 What fails hold from one seed to another at `LANES` 2 is one kind of path: a register placed right by the MLAB whose write address it is (crl_su_pl's `u_sd`,
 the cp's small `crl_fifo`s), 0.02 to 0.08 ns short at the slow corners. The fitter's margin (0.1, then 0.15 ns) does not cure it: a build tries more than one seed.
 
+**The slow paths by hand** (`skmp/timing-paths`; **no full fit yet**, so no slack on the chip is known). Synthesis' timing
+before placement (it charges a flat 5 ns for a net of about 200 loads or more: good for comparing, not a slack), 10 ns:
+
+| path | what changed | before | after |
+|---|---|---|---|
+| the lists' entry FIFO into cp_mm's cut address | loaded while nothing is cut; the prim's address a register | -4.20 | 0.03 |
+| copy_walk's `f4` into y5 | `rgb_yuv` in two levels of three-term adders | -2.86 | 1.05 |
+| the port's ready into the copy | a request goes to an idle port or is held; the write data's select from registers | -8.28 | -2.49 |
+| the port's ready into copy_fetch | the ack doesn't wait for it | -7.14 | none |
+| tex_l1's `t2_nh` to its `t_rdy` | the credits as a one-hot sum of products | 5.2 ns | 2.3 ns |
+| tex_filt's S0 into the TLUT's address | the byte select registered with the word | -2.83 | 3.79 |
+| the cp's `tm_ty` into cp_mm's write data | the type's flags set as the load starts | -1.57 | 1.48 |
+| tsp_att's task counter into its RAMs, its entry FIFO into the span queue | a slot's flags and the FIFO's room registered | -6.38, -6.65 | 2.22, 4.37 |
+| the cp's state into the tile engine | the op's fields load whenever it is free | -1.58 | 3.60 |
+| the arbiter's grant into `lm` | loaded outside a write burst, taken or not | 0.94 | 4.39 |
+
+| isp_hsr's pixel groups into the span queue | the queue's RAM holds the count as three terms, added behind it | 3.61 | 4.95 |
+| tex_l1's ready into tex_addr's take | a `pen` of its own for the take and the next word, no adder in the payload's room | -9.16 | -4.09 |
+
+Still long: the port's ready into cp_mm's write data (-4.83 before, -4.70 now), and tex_l1's ready through tex_addr's
+`pen` and `ren` into the R stages' registers (-10.21 before, -8.88 now), two wide nets in a row (a register stage there costs the
+tap word's width). The delay lines are no longer merged between units (`clipper.qsf`). Whole chip, synthesis, with the DSP's changes
+(DSP.md): 37,988 -> 38,059 ALMs, 46,080 -> 46,624 registers, 38 DSP blocks as before, 2,188,955 -> 2,190,619 memory bits (the
+span queue is 169 bits wide, still 5 M10K). `core_sim` over
+five vectors at two DDR3 speeds: +0.02% clocks in sum. isp_hsr alone, fitted (seeds 1 / 2 / 3, worst setup slack): 1.75 / 1.35 / 1.62 ns
+before, 2.69 / 2.49 / 2.83 now, 1,880 -> 1,865 ALMs. Simulation assertions compare the
+registered forms with the old ones (the prim's address, the type's flags, the slot's flags, the FIFO's room, the credits,
+`wr_idle`, tex_addr's coordinates and take, the payload's room, the span's pixel count).
+
 ## 10. What comes from polly2-rtl
 
 | r0 module | polly2-rtl source (branch) | Taken |
@@ -2241,7 +2279,7 @@ keep their branch's numbers; where they differ, these are the merged ones.
 | Module | ALM / budget | whole LABs | M10K / budget | DSP | LUT levels | fmax median (seeds) | Defaults that differ from the plan |
 |---|---|---|---|---|---|---|---|
 | isp_raster | 1,461 / 1,500 | 1,486 | 0 / 0 | 5 / 5 | 8.7 | 63.9 (63.9, 60.8, 66.3) * | first block `PR_LAT` + 14 clocks (12 planned) |
-| isp_hsr | 1,602 / 2,600 | 1,608 | 23 / 36 | 0 / 0 | 7.0 | 97.8 (73.0, 97.8, 97.8) | `TYW` 5 (161-bit span queue: 23 M10K, was 22) |
+| isp_hsr | 1,602 / 2,600 | 1,608 | 23 / 36 | 0 / 0 | 7.0 | 97.8 (73.0, 97.8, 97.8) | `TYW` 5 (161-bit span queue, 169 since: 23 M10K, was 22) |
 | tsp_att | 4,023 / 4,200 | 4,038 | 71 / 72 | 13 / 13 | 8.0 | 62.9 (58.5, 62.9, 67.4) * | `DIV` 2, `NCOL` 1 |
 | tex_addr | 3,248 / 2,800 | 3,292 | 30 / 30 | 0 / 0 | 9.0 | 70.9 (45.7, 70.9, 72.6) | indirect chain 9 clocks a step (4 planned), latency 12 |
 | tex_l1 | 3,567 / 2,600 | 3,567 | 48 / 52 | 0 / 0 | 10.0 | 55.0 (40.7, 70.5, 69.3, 32.8) ** | `NFILL` 8, hit latency 9, RGBA8 as two words |

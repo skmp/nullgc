@@ -146,13 +146,11 @@ module crl_mem_arb #(
       rr   <= rn;
       rq   <= rq + ($clog2(RQ) + 1)'(take && !tw) - ($clog2(RQ) + 1)'(rf_pop);
       nq   <= nq + ($clog2(RQ) + 1)'(take && !tw && gi != '0) - ($clog2(RQ) + 1)'(rf_pop && rf_q[MW+4:5] != '0);
-      if (take) begin
-        if (lock) left <= left - 1'b1;
-        else begin
-          lm   <= gi;
-          left <= n1(m_n[gi]);
-        end
-      end
+      // lm , left : looked at only w/ lock , so they follow the grant till it is set
+      if (!lock) begin
+        lm   <= gi;
+        left <= n1(m_n[gi]);
+      end else if (take) left <= left - 1'b1;
     end
   end
 

@@ -173,7 +173,7 @@ gives garbage in simulation, as it may in the FPGA.
   DMA at once, resets in the middle of both, the table in 3.
 - **Clock crossing**: `dsp_cdc*`, two unrelated clocks with jitter, 20 pairs of them. A simulation doesn't show
   metastability; the synchronizers and the fit's bounds on the crossing paths (10 ns) are there for it.
-- **Planted bugs**: `fpga/sim/dsp/dsp_mut.py build-dir`. 37 of them, 36 are
+- **Planted bugs**: `fpga/sim/dsp/dsp_mut.py build-dir`. 47 of them, 46 are
   seen. The other takes away the guard that keeps the cache from looking a tag up while it is written: the lookup then nearly always
   misses and the line is read again, so nothing goes wrong that a program could see.
 - **Recordings**: the four above, all bit exact: every register, and every word that leaves by DMA.
@@ -206,6 +206,30 @@ stages 142.
 What was traded for ALMs, from 2,836 in the first version with this port: DRAM twice for the second read port, the
 shifter in two DSP blocks, address registers and stacks in MLABs, the mails and hardware registers in block RAM. Clocks were traded only
 in the rare flows of 3.
+
+**The longest paths** were shortened by hand after the first fits of the whole chip, where nets are longer. None of it takes a
+clock; the simulation asserts what the first three rely on.
+
+- **Shifter**: a shift into an accumulator that the next instruction shifts again. What goes to the multipliers is a register
+  (`v` in `crl_dsp_sh`): in R it takes what the accumulator is going to be (`vn` in `crl_dsp_alu`). Its registers have no enable: when
+  nothing comes to E nothing looks at them.
+- **DMA**: the port's ready and data valid come late. They only pick or enable; the next beat's number is there already, and
+  the place in the buffer steps a clock after ready, when nothing looks at it yet.
+- **Address registers**: each has a flag, "a hardware register's address", written with it. A step makes it of both its sums, before
+  the carries pick one.
+- **Terminator** (`crl_de10_term`): a drain ends by the counts' registers, a clock or two later than it could.
+
+`crl_de10_dsp` alone (the terminator and the counters in it, 90 MHz less 0.1 ns, registers around it, 6.1 ns for what comes from the port, about
+what the chip's fits leave it), slow corners, seeds 1 / 2 / 3:
+
+| | ALMs | worst setup slack, ns | from the shifter | from the port |
+|---|---|---|---|---|
+| before | 3,074 / 3,061 / 3,053 | 0.48 / 0.27 / 0.81 | 0.48 / 0.28 / 0.84 | 0.86 / 0.72 / 0.97 |
+| shifter | 3,051 / 3,050 / 3,056 | 0.77 / 0.59 / 0.72 | 1.12 / 1.33 / 1.06 | 0.77 / 0.59 / 0.72 |
+| and DMA, terminator | 3,087 / 3,105 / 3,092 | 0.66 / 0.95 / 1.08 | 1.40 / 1.68 / 1.13 | 0.74 / 0.95 / 1.29 |
+| and address registers | 3,039 / 3,038 / 3,017 | 0.89 / 0.82 / 0.98 | 0.97 / 1.22 / 1.58 | 1.01 / 0.82 / 1.43 |
+
+The whole chip has not been fitted with these. The table at the top of this section is from before them.
 
 **Next to the renderer** (BOARD.md 9.8) it takes 3,330 ALMs, 53 M10K and 5 DSP blocks, 214 ALMs and 2 M10K of them for the
 counters of 9, and closes 90 MHz on two of three seeds with 0.22 and 0.31 ns. The fitter makes it

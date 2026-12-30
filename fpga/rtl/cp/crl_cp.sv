@@ -168,11 +168,25 @@ module crl_cp
   logic [8:0] sr_n;
   (* preserve, dont_merge, dont_retime *) logic ir;  // the units' reset , a flop (a clock after) left alone (crl_core)
   logic       mm_idle, hold;
+  logic       all_q;      // mm_idle && mem_idle , a clock old (hold stands 256 clocks by then : they don't fall any more)
+  always_ff @(posedge clk) all_q <= mm_idle && mem_idle;
   always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;
   always_ff @(posedge clk) srst <= !rst && sr_s == 2'd2;
-  assign sgate = hold;
   // hold : sr_s != 0 a flop (set w/ the request , cleared a clock after sr_s)
-  always_ff @(posedge clk) hold <= !rst && (sr_s != 2'd0 || sr_w);
+  // sgate : hold again , a flop of its own (the arbiter and tex_l1's fill behind it are far from the cp)
+  (* dont_merge *) logic sg;
+  assign sgate = sg;
+  always_ff @(posedge clk) begin
+    hold <= !rst && (sr_s != 2'd0 || sr_w);
+    sg   <= !rst && (sr_s != 2'd0 || sr_w);
+  end
+`ifndef SYNTHESIS
+  logic seen_g;  // a reset was (the registers are random before it)
+  initial seen_g = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen_g <= 1'b1;
+    else if (seen_g && sg != hold) $error("crl_cp: sgate isn't hold");
+`endif
   always_ff @(posedge clk) begin
     sr_clr <= 1'b0;
     if (rst) begin
@@ -187,7 +201,7 @@ module crl_cp
           end
         2'd1: begin
           if (!sr_n[8]) sr_n <= sr_n + 9'd1;
-          if (sr_n[8] && mm_idle && mem_idle) begin
+          if (sr_n[8] && all_q) begin
             sr_s <= 2'd2;
             sr_n <= '0;
           end
@@ -232,7 +246,12 @@ module crl_cp
   // taken meanwhile fit)
   logic [5:0]   dq_an;
   logic         dq_pq;    // a pop , counted a clock late (the free count only ever low)
-  always_ff @(posedge clk) dq_free <= dq_fr >= 10'd128 ? 9'(dq_fr - 10'd128) : 9'd0;
+  logic         dq_fr1, dq_fr2;  // dq_free >= 1 , >= 2 (the executor's reads)
+  always_ff @(posedge clk) begin
+    dq_free <= dq_fr >= 10'd128 ? 9'(dq_fr - 10'd128) : 9'd0;
+    dq_fr1  <= dq_fr >= 10'd129;
+    dq_fr2  <= dq_fr >= 10'd130;
+  end
   crl_cp_bfifo #(.W(130), .LG(8)) u_dq (.clk, .rst(ir), .clr(1'b0), .push(rv_v && rv_c >= 3'd2 && rv_c <= 3'd4),
     .d({2'(rv_c - 3'd2), rv_d}), .o_v(dq_ov), .o_d(dq_od), .pop(dq_pop), .cnt(dq_cnt));
   always_ff @(posedge clk) begin
@@ -247,6 +266,10 @@ module crl_cp
       dq_pq <= 1'b0;
     end else dq_fr <= dq_fr - 10'(dq_an) + 10'(dq_pq);
   end
+`ifndef SYNTHESIS
+  always_ff @(posedge clk)
+    if (seen_g && !ir && 10'(dq_an) > dq_fr) $error("crl_cp: more asked for than dq has room");
+`endif
 
   // ============================================================ executor state (declared here , used below)
   typedef enum logic [4:0] {
@@ -255,6 +278,7 @@ module crl_cp
   } es_t;
   es_t         es;
   logic        go, errs;
+  (* dont_merge *) logic go_r, go_s;  // go again , for the list and the prims , for the sequencer (long nets to the tile engine)
   logic        rgo;
   assign errs = err != 0;
 
@@ -286,7 +310,7 @@ module crl_cp
   logic [27:0] lr_ref;
   logic [8:0]  lr_k;
   logic [9:0]  lr_xy;
-  crl_cp_list u_list (.clk, .rst(ir), .go, .start(seg_go), .tt_i(s_tt), .nt_i(s_nt), .pre_ok(l_pre_ok),
+  crl_cp_list u_list (.clk, .rst(ir), .go(go_r), .start(seg_go), .tt_i(s_tt), .nt_i(s_nt), .pre_ok(l_pre_ok),
     .err_v(l_err_v), .err_c(l_err_c), .err_d(l_err_d), .rq_v(rq_v[0]), .rq_rdy(rq_rdy[0]), .rq_a(rq_a[0]),
     .rq_n(rq_n[0]), .rv_v(rv_v && rv_c == 3'd0), .rv_d, .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .r_v(lr_v),
     .r_rdy(lr_rdy),
@@ -304,7 +328,8 @@ module crl_cp
   logic [7:0]  wr_cnt;
   logic [3:0]  r_err_c;
   logic [31:0] r_err_d;
-  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go, .seg(seg_go), .state_base(s_sb), .loading, .sr_go, .tx(st_tx),
+  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go(go_r),
+    .seg(seg_go), .state_base(s_sb), .loading, .sr_go, .tx(st_tx),
     .prim_base(s_pb), .prim_size(s_ps), .r_v(lr_v), .r_rdy(lr_rdy), .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy),
     .r_lr(lr_lr), .r_lt(lr_lt), .p_rq_v(rq_v[1]), .p_rq_rdy(rq_rdy[1]), .p_rq_a(rq_a[1]), .p_rq_n(rq_n[1]),
     .p_rv_v(rv_v && rv_c == 3'd1), .rv_d, .b_rq_v(rq_v[3]), .b_rq_rdy(rq_rdy[3]), .b_rq_a(rq_a[3]),
@@ -332,7 +357,7 @@ module crl_cp
   logic [8:0]  q_ts_ra, q_ts_wa, q_te_t;
   logic [73:0] ts_q, tsx;
   logic [1:0]  q_ts_wd, q_te_op;
-  crl_cp_seq u_seq (.clk, .rst(ir), .go, .start(seg_go), .zdead(s_zd), .zx0(s_zx0), .zy0(s_zy0), .zx1(s_zx1),
+  crl_cp_seq u_seq (.clk, .rst(ir), .go(go_s), .start(seg_go), .zdead(s_zd), .zx0(s_zx0), .zy0(s_zy0), .zx1(s_zx1),
     .zy1(s_zy1), .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .ts_re(q_ts_re), .ts_ra(q_ts_ra), .ts_rd(tsx), .ts_we(q_ts_we),
     .ts_wa(q_ts_wa), .ts_wd(q_ts_wd), .tc_v, .tc_rdy, .tc_swap, .tc_cc, .tc_zc, .tc_cv, .tc_zv, .busy, .te_v(q_te_v),
     .te_rdy, .te_op(q_te_op), .te_t(q_te_t), .te_c(q_te_c), .te_z(q_te_z), .te_tbf, .te_done, .te_sc, .te_sz, .ld_cnt,
@@ -487,7 +512,11 @@ module crl_cp
   end
 
   // go registered : low from the clock after an error is seen (as err != 0) or a soft reset starts
-  always_ff @(posedge clk) go <= !ir && !errs && !hold && !e_v && !sr_w;
+  always_ff @(posedge clk) begin
+    go   <= !ir && !errs && !hold && !e_v && !sr_w;
+    go_r <= !ir && !errs && !hold && !e_v && !sr_w;
+    go_s <= !ir && !errs && !hold && !e_v && !sr_w;
+  end
 
   // ------------------------------------------------------------ TMEM line copies (PRELOAD , TLUT_LOAD)
   // lines : PRELOAD type 3 : 2 cnt (even / odd lines from 64 byte steps , each its own RAM check) , else cnt from pa ;
@@ -519,9 +548,11 @@ module crl_cp
   ws_t          ws;
   logic [19:0]  w_dst;
   logic [9:0]   w_rl;      // TLUT : the line's entries' TMEM line / 16 (tm_r + line)
-  logic         w_ok, wb, wk, wlast, t3;
+  logic         w_ok, wb, wk, wlast;
   logic [2:0]   w_i;
-  logic         wg, t0, w_in;
+  logic         wg, w_in;
+  // the PRELOAD's type , set as E_TM starts (t0 w/ w_ok : type 0 and the line in RAM) : they pick each byte of a beat
+  logic         t0, t1, t3, ty0;
   logic [27:0]  ga;        // the guest line's DDR3 address
   logic [27:0]  gbs;       // GUEST_TOP , GUEST_FWD 0 : GUEST_TOP - 32 (registered , the bases are static)
   logic [26:0]  gs32;      // gsz - 32 (gs_lo : gsz < 32)
@@ -535,8 +566,6 @@ module crl_cp
   // the guest beat in guest byte order : DDR3 beat wb of the line is guest beat wg (GUEST_FWD 0 : the line reversed)
   logic [127:0] gq, px;
   assign wg   = w_ok && !guest_fwd ? !wb : wb;
-  assign t0   = !tm_tl && tm_ty == 2'd0 && w_ok;
-  assign t3   = !tm_tl && tm_ty == 2'd3;
   assign w_in = !w_ok || (dq_ov && dq_tag == 2'd2);
   always_comb begin
     for (int b = 0; b < 16; b++) gq[8*b+:8] = !w_ok ? 8'd0 : guest_fwd ? dq_od[8*b+:8] : dq_od[8*(15-b)+:8];
@@ -544,12 +573,21 @@ module crl_cp
     // type 0 : TMEM beat wk's nibbles h (both halves) from the beat's {h[2] , wk , h[3] , h[1:0]}
     for (int n = 0; n < 32; n++) begin
       logic [4:0] q;
-      if (tm_ty == 2'd1) q = 5'((n & 16) | (n >> 1 & 7) | (n & 1) << 3);
+      if (t1) q = 5'((n & 16) | (n >> 1 & 7) | (n & 1) << 3);
       else if (t0) q = {n[2], wk, n[3], n[1:0]};
       else q = 5'(n);
       px[8*(n>>1)+(n[0] ? 0 : 4)+:4] = q[0] ? gq[8*q[4:1]+:4] : gq[8*q[4:1]+4+:4];
     end
   end
+
+`ifndef SYNTHESIS
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (ir) seen <= 1'b1;
+    else if (seen && es == E_TM && (t3 != (!tm_tl && tm_ty == 2'd3) || (!tm_tl && t1 != (tm_ty == 2'd1)) ||
+        (ws != W_IDLE && t0 != (!tm_tl && tm_ty == 2'd0 && w_ok)))) $error("crl_cp: the TMEM load's type flags");
+`endif
 
   // ------------------------------------------------------------ init pass , EFB_RESET
   logic [12:0] ic;       // tile states 0-339 , TLUT entries 0-4095
@@ -584,7 +622,20 @@ module crl_cp
   assign aa = {efb_base[27:22], az, at, ay[4:0], ax[4:0], 2'd0};
   assign dtg  = dbg[31:28];
   assign a_w  = dq_od[32*ax[1:0]+:32];
-  assign wdone = mm_idle && wr_idle && wq_q == 0;
+  // wr_idle a clock old : it falls a clock after the beat is taken (wq_q 3) , wr_iq two
+  logic         wr_iq;
+  always_ff @(posedge clk) wr_iq <= !ir && wr_idle;
+  assign wdone = mm_idle && wr_iq && wq_q == 0;
+`ifndef SYNTHESIS
+  logic w_own;  // a beat of the cp's taken , mem not idle since
+  logic seen_w;
+  initial seen_w = 1'b0;
+  always_ff @(posedge clk) begin
+    if (ir) seen_w <= 1'b1;
+    w_own <= !ir && ((m_wr && !m_wait) || (w_own && !wr_idle));
+    if (seen_w && !ir && wdone && w_own) $error("crl_cp: wdone w/ the cp's write in mem");
+  end
+`endif
   // pipe_idle a clock old , for a COPY : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE)
   logic        pidle;
   always_ff @(posedge clk) pidle <= !ir && pipe_idle;
@@ -596,10 +647,11 @@ module crl_cp
 
   // executor read client 4 : TMEM lines , the aperture's beat
   logic        a_rq;
-  assign x_rq  = es == E_TM && rs == 2'd2 && r_ok && !li_full && dq_free >= 9'd2 && go;
-  assign a_rq  = es == E_SLR && xrc == 2'd0 && !sl_wr && !sl_dbg && dq_free >= 9'd1 && go;
-  assign x_rqa = a_rq ? {aa[27:4], 4'd0} : {ga[27:4], 4'd0};
-  assign x_rqn = a_rq ? 6'd1 : 6'd2;
+  assign x_rq  = es == E_TM && rs == 2'd2 && r_ok && !li_full && dq_fr2 && go;
+  assign a_rq  = es == E_SLR && xrc == 2'd0 && !sl_wr && !sl_dbg && dq_fr1 && go;
+  // (by the state alone : looked at only w/ x_rq or a_rq)
+  assign x_rqa = es == E_SLR ? {aa[27:4], 4'd0} : {ga[27:4], 4'd0};
+  assign x_rqn = es == E_SLR ? 6'd1 : 6'd2;
   assign rq_v[4] = x_rq || a_rq;
   assign rq_a[4] = x_rqa;
   assign rq_n[4] = x_rqn;
@@ -652,7 +704,7 @@ module crl_cp
     end else if (es == E_TM && ws == W_TL0) begin
       tl_we = wq_rdy;  // the address and data w/o the ready (the memory's : the copies' write registers' worst path)
       tl_a  = {w_rl[7:0], wg, w_i};
-      tl_d  = {wq_d[7:0], wq_d[15:8]};  // the entry's big-endian halfword (the TMEM line's data)
+      tl_d  = {gq[16*w_i+:8], gq[16*w_i+8+:8]};  // the entry's big-endian halfword (the TMEM line's data , wq_d's)
     end
   end
 
@@ -826,6 +878,7 @@ module crl_cp
               tz    <= '0;
               tzb   <= '0;
               w_ok  <= 1'b0;
+              t0    <= 1'b0;
             end else es <= E_RET;  // NOP w/o payload
           end
         // ---------------------------------------------------- the payload
@@ -885,6 +938,9 @@ module crl_cp
               8'h20, 8'h21: begin
                 es    <= E_TM;
                 tm_tl <= op == 8'h21;
+                ty0   <= op == 8'h20 && tm_ty == 2'd0;
+                t1    <= tm_ty == 2'd1;
+                t3    <= op == 8'h20 && tm_ty == 2'd3;
               end
               8'h22: begin
                 es       <= E_INV;
@@ -965,6 +1021,7 @@ module crl_cp
                 w_dst <= li_dst;
                 w_rl  <= tm_r + li_dst[9:0];
                 w_ok  <= li_ok;
+                t0    <= ty0 && li_ok;
                 wb    <= 1'b0;
                 wk    <= 1'b0;
                 w_i   <= '0;

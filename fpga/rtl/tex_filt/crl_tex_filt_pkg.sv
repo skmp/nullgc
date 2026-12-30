@@ -29,6 +29,13 @@ package crl_tex_filt_pkg;
     return {x3(v[14:12]), x4(v[3:0]), x4(v[7:4]), x4(v[11:8])};
   endfunction
 
+  // a tap's byte of its group and the nibble's half, {high half, byte}: the 8-bit formats' byte n & 7 ; the 4-bit
+  // formats' nibble: (byte (n >> 1) & 7, high when n is even), preloaded (tm: byte n & 7, high when n < 8). rv: the
+  // group's bytes are reversed (an xor on the select)
+  function automatic logic [3:0] bsel(input logic [3:0] fmt, input logic tm, input logic rv, input logic [5:0] n);
+    return {tm ? !n[3] : !n[0], ((fmt == TF_I4 || fmt == TF_CI4) && !tm ? n[3:1] : n[2:0]) ^ {3{rv}}};
+  endfunction
+
   // the lerp products in logic, d (b - a, 9 bits signed) x f, radix 4 w/o booth (rows of 0, d, 2d, 3d, 3d = d3 from
   // the stage before: 20% fewer cells than yosys' booth here, an adder less deep): bits 13-6 of d x f (6 bits), bits
   // 12-5 of d x f (5 bits)

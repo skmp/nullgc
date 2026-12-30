@@ -214,6 +214,9 @@ set_tests_properties(board_dsp_lw board_dsp_lw_nostall board_dsp_lock PROPERTIES
 	PASS_REGULAR_EXPRESSION "board_sim: .* : 0 failures")
 add_test(NAME de10_term COMMAND term_sim --iters 300000 --stall 30)
 set_tests_properties(de10_term PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
+#long waits: a command still waiting when a short reset ends and nothing else is due
+add_test(NAME de10_term_wait COMMAND term_sim --iters 300000 --stall 90 --seed 6)
+set_tests_properties(de10_term_wait PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
 add_test(NAME de10_term_nostall COMMAND term_sim --iters 100000 --stall 0 --seed 7)
 set_tests_properties(de10_term_nostall PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "term_sim: .* : 0 failures")
 #the core clock's switch sequencer against a model of the clock control block (clkselect + clkena) and the

@@ -81,14 +81,34 @@ module crl_tsp_att_quad #(
 
   localparam int NL = NCOL * 4;
 
-  logic ef_v, ef_pop, adv;
+  logic ef_v, ef_pop, adv, ef_full;
   ent_t ef_q;
 
   crl_fifo #(.W(EW), .LG(LG_E)) ef (
-    .clk, .rst, .push(e_push), .d(e_d), .full(e_full), .pop(ef_pop), .v(ef_v), .q(ef_q)
+    .clk, .rst, .push(e_push), .d(e_d), .full(ef_full), .pop(ef_pop), .v(ef_v), .q(ef_q)
   );
   assign adv    = !q_v || q_rdy;
   assign ef_pop = adv;
+  // e_full a register: the entries counted (the issue's go has it and hundreds of loads behind)
+  logic [LG_E:0] ef_n;
+  logic          ef_o;
+  assign ef_o = ef_v && adv;
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      ef_n   <= '0;
+      e_full <= 1'b0;
+    end else begin
+      ef_n   <= ef_n + (LG_E + 1)'(e_push) - (LG_E + 1)'(ef_o);
+      e_full <= !ef_o && (ef_n[LG_E] || (&ef_n[LG_E-1:0] && e_push));
+    end
+  end
+`ifndef SYNTHESIS
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && (e_full != ef_full || (e_push && ef_full))) $error("crl_tsp_att_quad: e_full");
+`endif
 
   // ------------------------------------------------------------------------------------------------ stores
   function automatic logic [CA-1:0] caddr(input logic [CW-1:0] c, input logic ch);

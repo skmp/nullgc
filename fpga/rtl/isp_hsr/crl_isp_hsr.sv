@@ -445,7 +445,7 @@ module crl_isp_hsr
 
   // ------------------------------------------------------------------------------------------------ cutter, queue
   logic         room, push, cut_bz, q_emp;
-  logic [150+TW:0] sd, sq;
+  logic [158+TW:0] sd, sq;
 
   crl_isp_hsr_cut #(.TW(TW)) u_cut (
     .clk(clk), .rst(rst), .rw_v(ev_w), .rw_b(w.tgt), .rw_i(w.b), .rw_rm(rm_cur), .rw_prim(w.prim),
@@ -453,7 +453,7 @@ module crl_isp_hsr
     .done_v(done_v), .done_b(done_b), .act(cut_act), .ep(ep), .ep_tile(ep_tile), .ep_take(ep_take),
     .c_re(c_re), .c_b(c_b), .c_r(c_r), .c_rd(c_rd), .c_t(c_t), .room(room), .push(push), .sd(sd), .busy(cut_bz));
 
-  crl_isp_hsr_spq #(.W(151 + TW), .LG(SPANQ_LG), .PX(SPANQ_PX)) u_q (
+  crl_isp_hsr_spq #(.W(159 + TW), .LG(SPANQ_LG), .PX(SPANQ_PX)) u_q (
     .clk(clk), .rst(rst), .push(push), .d(sd), .room(room), .o_v(sp_v), .o_rdy(sp_rdy), .o_d(sq), .emp(q_emp));
 
   assign sp_pop = sp_v && sp_rdy;

@@ -112,6 +112,9 @@ module crl_tex_l1 #(
   logic [QA:0]   p_cnt;
   // pn: payload words held and the one in pq (a counter , not the FIFO's pointer difference: t_rdy stays shallow)
   logic [QA:0] pn;
+  // room for one more: pn and pq_v never pass QD (a power of 2: no adder on t_rdy's way)
+  logic        t_ok;
+  assign t_ok  = QD == (1 << QA) ? !(pn[QA] || (pq_v && &pn[QA-1:0])) : pn + (QA + 1)'(pq_v) != (QA + 1)'(QD);
   assign t_go  = t_v && tg_rdy;
   assign t_rdy = tg_rdy;
   always_ff @(posedge clk) begin
@@ -124,6 +127,14 @@ module crl_tex_l1 #(
       pn   <= pn + (QA + 1)'(pq_v) - (QA + 1)'(p_pop);
     end
   end
+`ifndef SYNTHESIS
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && (pn + (QA + 1)'(pq_v) > (QA + 1)'(QD) || t_ok != (pn + (QA + 1)'(pq_v) != (QA + 1)'(QD))))
+      $error("crl_tex_l1: the payload's room");
+`endif
   crl_tex_l1_fifo #(.W(PW), .D(QD), .FWD(0)) u_pl (
     .clk(clk), .rst(rst), .push(pq_v), .d(pq_d), .pop(p_pop), .v(p_v), .q(p_q), .cnt(p_cnt)
   );
@@ -140,7 +151,7 @@ module crl_tex_l1 #(
   logic [127:0]        h_d;
 
   crl_tex_l1_tag #(.PX(PX), .SB(SB), .NFL(NFL), .QA(QA), .QD(QD)) u_tag (
-    .clk(clk), .rst(rst), .t_v(t_v), .t_rdy(tg_rdy), .t_ok(pn + (QA + 1)'(pq_v) != (QA + 1)'(QD)), .t_tv(t_tv), .t_tm(t_tm),
+    .clk(clk), .rst(rst), .t_v(t_v), .t_rdy(tg_rdy), .t_ok(t_ok), .t_tv(t_tv), .t_tm(t_tm),
     .t_two(t_two), .t_keep(t_keep), .t_a(t_a), .t_a2(t_a2), .t_pg(pg), .f_ret(h_free), .q_ret(q_pop),
     .inv_v(inv_v), .inv_rdy(inv_rdy), .inv_kind(inv_kind), .inv_lo(inv_lo), .inv_hi(inv_hi), .m_miss(a_miss),
     .m_key(a_key), .m_way(a_way), .e_push(q_push), .e_d(q_d), .busy(tbusy)

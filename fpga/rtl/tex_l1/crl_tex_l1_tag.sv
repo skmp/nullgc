@@ -82,6 +82,13 @@ module crl_tex_l1_tag #(
   function automatic logic two4(logic [3:0] x);
     two4 = (x[0] && x[1]) || (x[0] && x[2]) || (x[0] && x[3]) || (x[1] && x[2]) || (x[1] && x[3]) || (x[2] && x[3]);
   endfunction
+  // how many of 4 bits are set , one hot ; more than 0 , 1 , 2 , 3 (a LUT a bit)
+  function automatic logic [4:0] one5(logic [3:0] x);
+    for (int k = 0; k < 5; k++) one5[k] = 3'(x[0]) + 3'(x[1]) + 3'(x[2]) + 3'(x[3]) == 3'(k);
+  endfunction
+  function automatic logic [3:0] more4(logic [3:0] x);
+    for (int k = 0; k < 4; k++) more4[k] = 3'(x[0]) + 3'(x[1]) + 3'(x[2]) + 3'(x[3]) > 3'(k);
+  endfunction
   function automatic logic [NS-1:0] lowest(logic [NS-1:0] x);
     for (int h = 0; h < NS / 4; h++) lowest[h*4+:4] = (x & ((NS'(1) << (h * 4)) - 1'b1)) == '0 ? low4(x[h*4+:4]) : 4'b0;
   endfunction
@@ -200,17 +207,37 @@ module crl_tex_l1_tag #(
   // credits: cr fill slots not taken or reserved (a round reserves a slot a line , its hits come back from T2 ,
   // counted by the go of that clock) , qn
   // queue words issued and not popped
-  // cr is a thermometer (cr[k]: more than k slots) , so go's test and the update are muxes , no carry chains
-  logic [NF-1:0]  cr, crt, cru;
+  // cr is a thermometer (cr[k]: more than k slots) , so go's test and the update are muxes , no carry chains . the
+  // test is a sum of products: the round's lines one hot (p_l1) , the hits back a thermometer (t2_ht[k]: more than k)
+  // besides p_lc and t2_nh (go stalls all of tex_addr)
+  logic [NF-1:0]  cr, cru;
+  logic [4:0]     p_l1;
+  logic [3:0]     t2_ht;
+  logic           c_ok, q_ok;
   logic [QA:0]    qn;
   logic [2:0]     t2_nh, cu;
   always_comb begin
-    // crt: w/ the hits back this clock ; cru: w/ the slot freed too (the update before the take)
+    // cru: w/ the hits back this clock and the slot freed (the update before the take)
     cu  = t2_nh + 3'(f_ret);
-    crt = (cr << t2_nh) | ((NF'(1) << t2_nh) - 1'b1);
     cru = (cr << cu) | ((NF'(1) << cu) - 1'b1);
+    // slots + hits back >= the round's lines
+    c_ok = p_l1[0] || (p_l1[1] && (t2_ht[0] || cr[0])) || (p_l1[2] && (t2_ht[1] || cr[1] || (t2_ht[0] && cr[0]))) ||
+           (p_l1[3] && (t2_ht[2] || cr[2] || (t2_ht[1] && cr[0]) || (t2_ht[0] && cr[1]))) ||
+           (p_l1[4] && (t2_ht[3] || cr[3] || (t2_ht[2] && cr[0]) || (t2_ht[1] && cr[1]) || (t2_ht[0] && cr[2])));
+    // (qn never passes QD: a power of 2 is its top bit)
+    q_ok = QD == (1 << QA) ? !qn[QA] : qn != (QA + 1)'(QD);
   end
-  assign go     = p_v && !inv_busy && (p_lc == '0 || crt[NFL'(p_lc - 1'b1)]) && qn != (QA + 1)'(QD);
+  assign go     = p_v && !inv_busy && c_ok && q_ok;
+`ifndef SYNTHESIS
+  logic [NF-1:0] crt;
+  assign crt = (cr << t2_nh) | ((NF'(1) << t2_nh) - 1'b1);
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && p_v && (c_ok != (p_lc == '0 || crt[NFL'(p_lc - 1'b1)]) || q_ok != (qn != (QA + 1)'(QD))))
+      $error("crl_tex_l1_tag: a round's room");
+`endif
   assign p_load = w_v && (!p_v || (go && p_last));
 
   // the next round's banks , lines and last , for a new pass (a) and for what this round leaves (b) ; go and p_load
@@ -267,6 +294,7 @@ module crl_tex_l1_tag #(
     sel    <= n_sel;
     p_bv   <= n_bv;
     p_lc   <= n_lc;
+    p_l1   <= p_load ? one5(a_bv) : go ? one5(b_bv) : p_l1;
     p_last <= n_last;
     if (rst) begin
       p_v     <= 1'b0;
@@ -346,6 +374,7 @@ module crl_tex_l1_tag #(
   logic [3:0][BW-1:0]    t2_e, wz_d, nd, ivd;
   logic                  t2_go, t2_iv, t2_keep, t2_first, t2_last, t2_hi, t2_r1;
   logic [2:0]            t1_nh;
+  logic [3:0]            t1_hb;
   logic [NS-1:0]         t2_srv;
   logic [NS-1:0][SB-1:0] t2_sset;
   logic [NS-1:0][1:0]    t2_pg, t2_tb;
@@ -374,7 +403,8 @@ module crl_tex_l1_tag #(
       end
       // way 1 the victim: empty , or way 0 in use and the mru
       v1[b] = !e[b][2*WW-1] || (e[b][WW-1] && !e[b][BW-1]);
-      t1_nh = t1_nh + 3'(t1_go && t1_v[b] && (h0[b] || h1[b]));
+      t1_hb[b] = t1_go && t1_v[b] && (h0[b] || h1[b]);
+      t1_nh = t1_nh + 3'(t1_hb[b]);
     end
   end
 
@@ -466,6 +496,7 @@ module crl_tex_l1_tag #(
     t2_v1    <= v1;
     t2_go    <= t1_go;
     t2_nh    <= t1_nh;
+    t2_ht    <= more4(t1_hb);
     t2_iv    <= t1_iv;
     t2_keep  <= t1_keep;
     t2_first <= t1_first;
@@ -484,6 +515,7 @@ module crl_tex_l1_tag #(
       t2_v  <= '0;
       t2_go <= 1'b0;
       t2_nh <= '0;
+      t2_ht <= '0;
       t2_iv <= 1'b0;
       cr    <= '1;
       qn    <= '0;

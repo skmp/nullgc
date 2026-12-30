@@ -137,7 +137,8 @@ module crl_tex_addr
     return m[25:21] != 5'd0 ? 22'h200000 : m[21:0];
   endfunction
 
-  logic        ren, acc, fr, rcw;
+  logic        ren, acc, fr, rcw, e_v, wlast;
+  (* keep *) logic pen_a;
   logic        busy0 /*verilator public_flat_rd*/;   // the request's map is dirty or being built
   logic        diag;
   logic [4:0]  mr_a;
@@ -151,20 +152,10 @@ module crl_tex_addr
   assign mr_a    = rq_v ? {rq_slot, rq_mi} : 5'd0;
   // the request's map is dirty, being built or its record written a clock ago (diag is a clock behind)
   assign busy0   = dirty[mr_a] || ((b_busy || rcw) && b_idx == mr_a);
-  assign acc     = rq_v && ren && !busy0 && tg_n < 5'(TAGS - 1);
   assign rq_take = acc;
   always_ff @(posedge clk) begin
     diag <= rc_dg[rq_nx];   // registered: it picks the rho operands of 100 bits
     rcw  <= rec_v;
-  end
-
-  // the coordinates of a request by tag (M10K, the read registered: its address is the tag E holds next)
-  logic [3:0]            sq_ra;
-  logic [3:0][1:0][24:0] sq_d;
-  (* ramstyle = "M10K" *) logic [3:0][1:0][24:0] sq [16];
-  always_ff @(posedge clk) begin
-    if (acc) sq[tg_w] <= rq_st;
-    sq_d <= sq[sq_ra];
   end
 
   // the request along R
@@ -178,6 +169,8 @@ module crl_tex_addr
 
   rq_t         q1, q2, q3, q4, q5;
   logic        v1, v2, v3, v4, v5;
+  // (ren, from its own pen)
+  assign acc     = rq_v && (!v5 || !e_v || (pen_a && wlast)) && !busy0 && tg_n < 5'(TAGS - 1);
   logic [21:0] rh [4];
   logic [21:0] m012, m232;
   logic [4:0]  e3, f3;
@@ -314,7 +307,8 @@ module crl_tex_addr
   end
 
   // ------------------------------------------------------------------------------------------------ E: words
-  logic          pen, e_v, e_k, e_take, wlast, e_go, e_ok, e_lin;
+  logic          pen, e_k, e_take, e_tkn, e_go, e_ok, e_lin;
+  (* keep *) logic pen_e;
   logic [3:0]    e_tag, e_l0, e_mask;
   logic [4:0]    e_f;
   logic [1:0]    e_ws, e_wt;
@@ -335,11 +329,11 @@ module crl_tex_addr
     n_rem = e_rem;
     n_k   = e_k;
     n_f   = e_f;
-    if (e_take) begin
+    if (e_tkn) begin
       n_rem = wd5.ok && gm != '0 ? gm : NG'(1);
       n_k   = 1'b0;
       n_f   = wd5.ok ? f5 : 5'd0;
-    end else if (e_go) begin
+    end else if (e_v && pen_a) begin
       n_k = e_f != 5'd0 && !e_k;
       if (!n_k) n_rem = lo1;
     end
@@ -349,10 +343,19 @@ module crl_tex_addr
     for (int i = NG - 1; i >= 0; i--)
       if (n_rem[i]) g_n = 2'(i);
   end
-  assign e_go   = e_v && pen;
+  assign e_go   = e_v && pen_e;
   assign e_take = v5 && (!e_v || (e_go && wlast));
   assign ren    = !v5 || e_take;
-  assign sq_ra  = e_take ? q5.tag : e_tag;
+  assign e_tkn  = v5 && (!e_v || (pen_a && wlast));  // e_take for the next word (e_take has 200 loads)
+
+  // the coordinates of a request by tag (M10K), read as E takes it and held: tex_l1's ready , in e_take , is late , so it
+  // is the read's enable and not in the address
+  logic [3:0][1:0][24:0] sq_d;
+  (* ramstyle = "M10K" *) logic [3:0][1:0][24:0] sq [16];
+  always_ff @(posedge clk) begin
+    if (acc) sq[tg_w] <= rq_st;
+    if (e_take) sq_d <= sq[q5.tag];
+  end
 
   always_ff @(posedge clk) begin
     e_rem <= n_rem;
@@ -375,6 +378,18 @@ module crl_tex_addr
     else if (e_go && wlast) e_v <= 1'b0;
     if (rst) e_v <= 1'b0;
   end
+
+`ifndef SYNTHESIS
+  // the tag's coordinates stand as long as E holds it
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen) begin
+      if (e_v && sq_d != sq[e_tag]) $error("crl_tex_addr: E's coordinates changed");
+      if (acc && !ren) $error("crl_tex_addr: a request taken w/ the R stages held");
+    end
+`endif
 
   // what the pixel stages read of a request, by tag (written as it enters E): both levels (0: l0, 1: l0 + 1)
   typedef struct packed {
@@ -421,6 +436,10 @@ module crl_tex_addr
   logic [3:0] stg [6], ta [6];
   logic       sk [6], sl [6];
   assign pen  = !sv[5] || tp_rdy;
+  // pen again (kept apart by synthesis), for what E and the R stages do, and for the take and the next word: pen has over a thousand loads
+  // and ren hundreds, one behind the other were most of the way of tex_l1's ready
+  assign pen_e  = !sv[5] || tp_rdy;
+  assign pen_a  = !sv[5] || tp_rdy;
   assign tp_v = sv[5];
   assign fr   = sv[5] && tp_rdy && sl[5];
   // the tag each stage holds next: the contexts' read addresses (M10K, the reads registered)

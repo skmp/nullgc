@@ -409,6 +409,9 @@ struct dsp_dut
 #define X(i) P(u_seq__DOT__u_st##i##__DOT__t) = s.st[i], P(u_seq__DOT__u_st##i##__DOT__p) = s.pt[i], P(u_seq__DOT__u_st##i##__DOT__n) = s.sp[i];
 		ST_ALL(X)
 #undef X
+		P(u_agu__DOT__fr) = 0;
+		for (u32 i = 0; i < 4; i++)
+			P(u_agu__DOT__fr) |= (u32)(s.ar[i] >> 8 == 0xFF) << i;
 		P(u_agu__DOT__ix3) = s.ix[3];
 		P(u_agu__DOT__wr3) = s.wr[3];
 		P(u_agu__DOT__cr_q) = (u8)s.cr;

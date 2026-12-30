@@ -59,7 +59,8 @@ is tested (`tsp_att_d4n2`).
   ones behind it; the span queue hides the start of the next prims.
 - **Queue / issue:** spans wait in the queue (`LG_SQ`, M10K); a span's first quad and the rest of its mask are
   found as it is queued. A quad takes `max(entries, ntex x PER)` clocks: its quad entry (2 with `NCOL` 1 and 2
-  colours) and a task per coordinate.
+  colours) and a task per coordinate. What a slot does (an entry, a task, the last one) and the entry FIFO's room are
+  registers, set with the slot they are for.
 - **Quad path:** per plane `v + qx dx + r dy` (a 3:2 compressor and an adder), then the 4 pixel offsets (bits
   45-14 / 29-14), the clamps. Stores in M10K, read a clock ahead.
 - **Texcoord path:** `NF = ceil(3 / NG)` fronts (`NG = 4 / DIV`), plane j of a task in front j % NF, a plane a

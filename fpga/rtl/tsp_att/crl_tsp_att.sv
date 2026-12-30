@@ -178,6 +178,8 @@ module crl_tsp_att #(
 
   sq_t          s;
   logic         go, q_need, t_need, last_slot, last_q, ld, qe_full;
+  logic         two_n, ntz_n;     // the next span's two , ntz
+  logic [5:0]   nsl_n;            // and its nsl1
   always_comb begin
     hit = |(lm & vld);
     hc  = '0;
@@ -274,7 +276,8 @@ module crl_tsp_att #(
   // ------------------------------------------------------------------------------------------------ issue
   // s: the span issuing (its first quad found as it was queued). A quad's slots: sc of max(entries, ntex x PER) (its
   // entries at 0 and 1 w/ two, its tasks every PER: ph 0 of coordinate tt). The flags are from registers (two: 2
-  // entries, ntz: no coordinates, ntm1: the last coordinate, nsl1: the last slot)
+  // entries, ntz: no coordinates, ntm1: the last coordinate, nsl1: the last slot) ; what go looks at
+  // too, set w/ the slot they are for: q_need (an entry in this slot), t_need (a task), last_slot, last_q (the last quad)
   logic         s_v;
   logic [15:0]  qm;
   logic [3:0]   qx;
@@ -302,17 +305,18 @@ module crl_tsp_att #(
     fm4    = s.fm[qx*4 +: 4];
     sm4    = fogon[s.slot] && zt[s.slot] ? fm4 : m4;
     c0     = m4[0] ? 2'd0 : m4[1] ? 2'd1 : m4[2] ? 2'd2 : 2'd3;
-    q_need = sc == 6'd0 || (two && sc == 6'd1);
-    t_need = !ntz && ph == 3'd0 && {1'b0, tt} < ntex;
     go     = s_v && !(q_need && qe_full) && !(t_need && cf_cnt[LG_CF]);
-    last_slot = sc == nsl1;
-    last_q = qm == 16'd0;
     fin    = go && last_slot && last_q && !s.empty;
     fin_ctx = s.ctx;
     // the next span: when none is issued or this one ends now
     ld     = sq_v && (sq.empty || ready[sq.ctx]) && (!s_v || (go && last_slot && last_q));
     sq_pop = ld;
     mrd    = meta[sq.ctx];
+    two_n  = NCOL == 1 && !sq.empty && mrd[1:0] == 2'd2;
+    ntz_n  = sq.empty || mrd[5:2] == 4'd0;
+    // max(1 + two, ntex PER) - 1
+    nsl_n  = sq.empty ? 6'd0 : 6'(mrd[5:2]) * 6'(PER) > 6'(NCOL == 1 && mrd[1:0] == 2'd2 ? 2 : 1) ?
+             6'(mrd[5:2]) * 6'(PER) - 6'd1 : 6'(NCOL == 1 && mrd[1:0] == 2'd2 ? 1 : 0);
   end
 
   always_ff @(posedge clk) begin
@@ -327,13 +331,15 @@ module crl_tsp_att #(
       tt   <= 3'd0;
       sc   <= 6'd0;
       ncol <= sq.empty ? 2'd0 : mrd[1:0];
-      two  <= NCOL == 1 && !sq.empty && mrd[1:0] == 2'd2;
-      ntz  <= sq.empty || mrd[5:2] == 4'd0;
+      two  <= two_n;
+      ntz  <= ntz_n;
+      q_need    <= 1'b1;
+      t_need    <= !ntz_n;
+      last_slot <= !two_n && (ntz_n || (PER == 1 && mrd[5:2] == 4'd1));  // nsl_n 0
+      last_q    <= sq.qm == 16'd0;
       ntex <= sq.empty ? 4'd0 : mrd[5:2];
       ntm1 <= 3'(mrd[5:2] - 4'd1);
-      // max(1 + two, ntex PER) - 1
-      nsl1 <= sq.empty ? 6'd0 : 6'(mrd[5:2]) * 6'(PER) > 6'(NCOL == 1 && mrd[1:0] == 2'd2 ? 2 : 1) ?
-              6'(mrd[5:2]) * 6'(PER) - 6'd1 : 6'(NCOL == 1 && mrd[1:0] == 2'd2 ? 1 : 0);
+      nsl1 <= nsl_n;
       sm   <= mrd[85:6];
     end else if (go) begin
       if (last_slot) begin
@@ -342,8 +348,15 @@ module crl_tsp_att #(
         sc <= 6'd0;
         qm <= qm & (qm - 16'd1);
         qx <= ctz16(qm);
+        q_need    <= 1'b1;
+        t_need    <= !ntz;
+        last_slot <= nsl1 == 6'd0;
+        last_q    <= (qm & (qm - 16'd1)) == 16'd0;
       end else begin
         sc <= sc + 6'd1;
+        q_need    <= two && sc == 6'd0;
+        t_need    <= !ntz && ph == 3'(PER - 1) && {1'b0, 3'(tt + 3'd1)} < ntex;
+        last_slot <= sc + 6'd1 == nsl1;
         if (ph == 3'(PER - 1)) begin
           ph <= 3'd0;
           tt <= tt + 3'd1;
@@ -351,6 +364,17 @@ module crl_tsp_att #(
       end
     end
   end
+
+`ifndef SYNTHESIS
+  // the flags are the slot's
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && s_v && (q_need != (sc == 6'd0 || (two && sc == 6'd1)) || last_slot != (sc == nsl1) ||
+        t_need != (!ntz && ph == 3'd0 && {1'b0, tt} < ntex) || last_q != (qm == 16'd0)))
+      $error("crl_tsp_att: a slot's flags");
+`endif
 
   // quad entries: {ctx 5, pass, fin, qx, r, m, fm, sm, {pez, eot, lastp}, prim, slot, tile, ncol}
   crl_tsp_att_quad #(.NCOL(NCOL), .CTX(CTX), .TYW(TYW)) qd (
