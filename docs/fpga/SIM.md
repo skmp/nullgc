@@ -214,16 +214,16 @@ reset benches and `glue_lint` it is 112, all passing (Verilator 5.032, gcc 15, `
 |---|---|---|
 | common | `common_skid`, `common_sdp` (+ lint) | the skid buffer and the simple dual port RAM |
 | isp_raster | `isp_raster`, `_full_rate`, `_l5`, `_l1` (`PR_LAT` 5 / 1), `_xr`, `_unit`, `_cube_tex`, `_3D_Light1` (+ 3 lint) | `mdl_walk_*` on setup fuzz triangles and raw prims, the golden tiles; first block latency pinned (`--lat`) |
-| isp_hsr | `isp_hsr`, `isp_hsr_lat2` (`ZR_LAT` 2, `ZR_IN` 0, `TYW` 4), `isp_hsr_l1` / `_l3` (`ZR_LAT` + `ZR_IN` 1 / 3), `isp_hsr_xr`, `isp_hsr_unit` (+ 3 lint) | the model's isp per tile (spans, z plane), flushes, mid tile state loads, the late-z drain against a PE model that retires PEZ quads 0-200 clocks late |
+| isp_hsr | `isp_hsr`, `isp_hsr_lat2` (`ZR_LAT` 2, `ZR_IN` 0, `TYW` 4), `isp_hsr_l1` / `_l3` (`ZR_LAT` + `ZR_IN` 1 / 3), `isp_hsr_xr`, `isp_hsr_unit` (+ 5 lint) | the model's isp per tile (spans, z plane), flushes, mid tile state loads, the late-z drain against a PE model that retires PEZ quads 0-200 clocks late |
 | tsp_att | `tsp_att_s1`-`s3`, `_s90`, `_d1`, `_d1_s90`, `_d4n2`, `_d4n2_s90`, `_xr` (random reset), `_dl` (the divide lane, every 22-bit q), `_unit`, `_cube_tex`, `_3D_Light1` (+ 5 lint) | `mdl_att_start` / `mdl_att_quad` / `mdl_rcp21`, quads and coordinates in order |
-| tex_addr | `tex_addr`, `_nostall`, `_stall`, `_p1`, `_cr20`, `_xr_s1` `_s2` `_s5` (+ 4 lint) | the fetch plan and the tap words vs `mdl_tex_pick` / `mdl_tex_taps` / `ind_px`, level build waits and the indirect rate pinned |
+| tex_addr | `tex_addr`, `_nostall`, `_stall`, `_p1`, `_cr20`, `_tg6`, `_xr_s1` `_s2` `_s5` `_s102` `_s105` (+ 5 lint) | the fetch plan and the tap words vs `mdl_tex_pick` / `mdl_tex_taps` / `ind_px`, level build waits and the indirect rate pinned |
 | tex_l1 | `tex_l1_s1`-`s4`, `_rate`, `_directed`, `_xr`, `_xr_directed`, `_cube_tex`, `_fbo`, `_3D_sample3` (+ 2 lint) | a reference 32 KB 2-way cache on `mdl_tex_line`, a DDR3 model w/ random latency, invalidates and copies; traces: fills equal the model's misses |
 | tex_filt | `tex_filt`, `_nostall`, `_tdp`, `_p1`, `_fifo`, `_m2`, `_xr`, `_tap` (+ 7 lint; `tex_filt_c2_lint` expects its `$error`) | `mdl_tex_dec` / `mdl_tex_sample` on random lines and maps, GUEST_FWD 0 swaps, itx |
 | tev | `tev_fuzz`, `tev_fuzz4`, `tev_rate`, `tev_rate4`, `tev_xr` (+ 3 lint) | `mdl_tev_shade` on random states, edge value compares, `LANES` 2 and 4, the rate (2n / n clocks a quad) |
 | pe | `pe_fuzz`, `_stall`, `_nostall`, `pe_fuzz_xr_s1` `_s2`, `pe_sim_fuzz`, `pe_sim_unit`, `_cube_tex`, `_fbo`, `_3D_Light1`, `_240p_menu` (+ 2 lint) | `mdl_pe_px` and the late z, the store / BEGIN / SWAP protocol, sim_main's vectors w/ crl_pe4 in place of crl_tpe |
 
 | fog | `fog_fuzz`, `_stall`, `_nostall`, `fog_rate`, `fog_press`, `fog_unit`, `fog_xr_s1` `_s2` (+ 2 lint) | `mdl_fog_factor` on random states and quads, the rate, w/o stalls and under every short pattern of back pressure |
-| copy | `copy_fuzz_f0` `_f1`, `_dir_f0` `_f1`, `_nostall`, `copy_chain` `_dir`, `copy_fuzz_px2`, `_xr_s1` `_s2`, `copy_gold_unit`, `_cube_tex`, `_fbo` (+ 3 lint) | `mdl_copy` on random tiles, every format, clears, both guest byte orders |
+| copy | `copy_fuzz_f0` `_f1`, `_dir_f0` `_f1`, `_nostall`, `copy_chain` `_dir`, `copy_reset`, `copy_small_ram`, `copy_fuzz_px2`, `_xr_s1` `_s2`, `copy_gold_unit`, `_cube_tex`, `_fbo` (+ 3 lint) | `mdl_copy` on random tiles, every format, clears, both guest byte orders |
 | cp | `cp_unit`, `cp_rand_*`, `cp_directed`, `_lat`, `cp_s8_*`, `cp_xr`, `_directed`, `cp_cube_tex`, `_fbo`, `_3D_Light1`, `cp_240pSuite-1.10b` (+ 3 lint) | the ring, segments and the tile sequence against the golden vectors' tables (BEGIN / LOAD / SWAP / STORE order, a SWAP or BEGIN while a STORE reads fails) |
 | mem | `mem_fuzz_s1`-`s5`, `mem_deep_*`, `mem_stray`, `mem_rate`, `mem_xr_*` (+ 2 lint) | the arbiter and the tile engine against a DDR3 model |
 | board | `board_lw`, `board_irq`, `board_vi_*`, `board_480p_*`, `board_576p_*`, `board_switch*`, `board_totals*`, `board_vi_skew`, `board_lock*`, `board_aud`, `board_xr`, `board_xfb_*` (+ 2 lint) | crl_board w/ its core stub: the bridge, the VI in the three HDMI modes, w/ the game's totals and switched between them, audio and its count, irq |
@@ -236,7 +236,11 @@ reset must clear all control state (RTL.md 3.1). A bench drives its streams' val
 `tb` constructor's init, `tb<V> t(init)`): isp_hsr, pe_fuzz and tev failed from random inputs the bench had not
 driven yet, not from the RTL. tex_addr failed from the RTL (`crl_tex_addr_ind`'s valids had no reset: a stale
 `o_v` after a short reset shifted pixel 3's coordinate a request for the rest of the run; 8191 / 6043 / 6432
-failures on seeds 1 / 2 / 5 without the fix).
+failures on seeds 1 / 2 / 5 without the fix). Later its bench too (3 to 11 failures in the first quad on 5 of 30
+seeds): `cd_v` was random in the reset's last clock, and Verilator 5.032 commits a bit written into an unpacked array's
+word (`cb_rcv[wb][cd_i] <= 1`) after the whole words written later in the same block (the reset's clear), against the
+language's order; the hardware clears it. No other array of the core has a bit set and a later clear of the same word
+in one clock.
 
 The `full` ones record their vectors at test time (`ngc_unit gx_golden`, `nullGC_headless`). At the merge the
 late-z drain changed to a count (RTL.md 4.5): isp_hsr's bench retires a PEZ prim with its `last_prim` quad and

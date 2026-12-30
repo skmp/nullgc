@@ -16,6 +16,11 @@
 //  copy_fuzz --directed [--fwd 0|1]                            the corner cases (dir_cases)
 //  copy_fuzz --chain n [..]                                    either of them n copies at a time , the next copy's words
 //                                                              on cy_* while one runs , compared after the last
+//  copy_fuzz --reset p [..]                                    p % of the runs (a copy , a chain) are cut by a reset at
+//                                                              a random clock first , then run whole
+//  copy_fuzz --ram bytes [..]                                  a guest ram of that size (4 kb pages) , the random copies
+//                                                              in it and around its end
+//  copy_fuzz --lat a:b [..]                                    ddr3's latency (10:60)
 //  copy_fuzz --gold file.ngv [--fwd 0|1]                       a golden vector's copies : the model runs the
 //                                                              vector , before each COPY its state goes into the dut
 //  copy_fuzz --rate [--stall p]                                full screen copies , clocks each (RTL.md 6.11's rates)
@@ -60,6 +65,7 @@ struct bench
 	mdl* m;
 	bool fwd, verbose = false, trace = false;
 	u32 stall, rb;//back pressure % , guest ram bytes
+	u32 rst_pct = 0, cuts = 0;//runs cut by a reset first , % ; how many were
 	mdl_tst ts[MDL_TILES];
 	std::vector<u8> old;
 	std::vector<u32> gw;//guest bytes the dut wrote (pa)
@@ -86,11 +92,11 @@ struct bench
 	u64 clocks = 0, copies = 0, cyc_max = 0;
 	u32 fails = 0, hangs = 0;
 
-	bench(u64 seed, bool f, u32 s, u32 ram) : r(seed), fwd(f), stall(s), rb(ram)
+	bench(u64 seed, bool f, u32 s, u32 ram, u32 lmin = 10, u32 lmax = 60) : r(seed), fwd(f), stall(s), rb(ram)
 	{
 		tb_ddr3::cfg c;
-		c.lat_min = 10;
-		c.lat_max = 60;
+		c.lat_min = lmin;
+		c.lat_max = lmax;
 		c.wait_pct = s / 3;
 		c.seed = seed;
 		d = new tb_ddr3(c);
@@ -213,6 +219,18 @@ struct bench
 		s->cpend = s->zpend = false;
 	}
 
+	void reset()
+	{
+		Vcrl_copy* v = t->v;
+		v->cy_v = 0;
+		v->m_rv = 0;
+		v->fl_done = 0;
+		v->rst = 1;
+		for (u32 k = 0; k < 4; k++)
+			t->tick();
+		v->rst = 0;
+	}
+
 	//n copies back to back . false : a failure
 	bool run(const gx_snap* st, const char* tag, u32 n = 1)
 	{
@@ -223,9 +241,7 @@ struct bench
 		m_inv.clear();
 		d_inv.clear();
 		gw.clear();
-		for (u32 k = 0; k < n; k++)
-			mdl_copy(m, st + k);
-		//the dut
+		//the dut (the model after it : a cut run starts again from its state)
 		u32 wi = 0, dn = 0;
 		bool done = false;
 		u32 tsq_t[3] = {}, tsq_v = 0;//the reads of the last clocks
@@ -233,9 +249,32 @@ struct bench
 		u32 fl_wait = 0;
 		bool fl_pulse = false;
 		u32 idle_cnt = 0, idle_need = 0;
-		u64 c0 = t->clk, c1 = c0, lim = 20000000ull;
+		u64 c0 = t->clk, c1 = c0, lim = 20000000ull, cut = ~0ull;
+		//now and then in the setup , else anywhere in what the copies take on average (one that is done before : no reset)
+		if (rst_pct && r.pct(rst_pct))
+			cut = c0 + 1 + (r.pct(30) ? r.u32n(120) : r.u32n((u32)(copies ? clocks / copies : 20000) * n + 1));
 		while (!done)
 		{
+			if (t->clk == cut)
+			{
+				//what was on the port is the terminator's (crl_de10_term) , not the dut's any more
+				reset();
+				d->q.clear();
+				d->wb = false;
+				wq.clear();
+				for (u32 a : gw)
+					d->wr(phys(a), &m->ram[a], 1);
+				gw.clear();
+				d_inv.clear();
+				efb_load();
+				ring_load();
+				wi = dn = tsq_v = 0;
+				fl_t = -1;
+				fl_pulse = false;
+				idle_cnt = idle_need = 0;
+				c0 = c1 = t->clk;
+				cuts++;
+			}
 			//inputs
 			v->cy_v = wi < 14 * n && !r.pct(stall);
 			v->cy_d = wi < 14 * n ? st[wi / 14].bp[cy_regs[wi % 14]] : 0;
@@ -337,11 +376,7 @@ struct bench
 				fails++;
 				hangs++;
 				//a reset for the next copy
-				v->cy_v = 0;
-				v->rst = 1;
-				for (u32 k = 0; k < 4; k++)
-					t->tick();
-				v->rst = 0;
+				reset();
 				*d = tb_ddr3(d->c);
 				wq.clear();
 				ram_load();
@@ -349,6 +384,8 @@ struct bench
 			}
 		}
 		wq_run(~0ull);
+		for (u32 k = 0; k < n; k++)
+			mdl_copy(m, st + k);
 		clocks += t->clk - c0;
 		copies += n;
 		return check(st + n - 1, tag);
@@ -735,7 +772,7 @@ int main(int argc, char** argv)
 	const char* gold = 0;
 	u32 fwd = 1;
 	bool pa = false;
-	u32 from = 0, chain = 1;
+	u32 from = 0, chain = 1, rst_pct = 0, ram = RAM_BYTES, lmin = 10, lmax = 60;
 	//strip our args , then tb_parse
 	std::vector<char*> av;
 	for (int i = 0; i < argc; i++)
@@ -750,6 +787,12 @@ int main(int argc, char** argv)
 			from = (u32)strtoul(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--chain"))
 			chain = std::max((u32)strtoul(argv[++i], 0, 0), 1u);
+		else if (i + 1 < argc && !strcmp(argv[i], "--reset"))
+			rst_pct = (u32)strtoul(argv[++i], 0, 0);
+		else if (i + 1 < argc && !strcmp(argv[i], "--ram"))
+			ram = (u32)strtoul(argv[++i], 0, 0);
+		else if (i + 1 < argc && !strcmp(argv[i], "--lat") && sscanf(argv[i + 1], "%u:%u", &lmin, &lmax) == 2)
+			i++;
 		else if (i + 1 < argc && !strcmp(argv[i], "--gold"))
 			gold = argv[++i];
 		else if (argv[i][0] == '+' && strncmp(argv[i], "+verilator+", 11))
@@ -764,11 +807,18 @@ int main(int argc, char** argv)
 	tb_argv = argv;
 	if (gold)
 		return gold_run(gold, a, fwd) != 0;
-	bench b(a.seed, fwd != 0, a.stall, RAM_BYTES);
+	//the directed cases are for RAM_BYTES ; the compare goes by 4 kb
+	if (!ram || ram > RAM_BYTES || (ram & 4095) || (dir && ram != RAM_BYTES))
+	{
+		printf("copy_fuzz: --ram %u : 4 kb pages , up to 24 mb , not w/ --directed\n", ram);
+		return 1;
+	}
+	bench b(a.seed, fwd != 0, a.stall, ram, lmin, lmax);
+	b.rst_pct = rst_pct;
 	b.verbose = a.verbose;
 	b.trace = pa;
 	tb_rng r(a.seed * 77 + 1);
-	for (u32 i = 0; i < RAM_BYTES; i++)
+	for (u32 i = 0; i < ram; i++)
 		b.m->ram[i] = (u8)r.next();
 	b.ram_load();
 	char tag[64];
@@ -801,7 +851,11 @@ int main(int argc, char** argv)
 			if (dir)
 				st[k] = cs[it + k];
 			else
+			{
 				mdl_fz_copy(a.seed * 100003u + it + k, &st[k]);
+				if (ram != RAM_BYTES)
+					st[k].bp[BP_COPY_DST] = (r.pct(40) ? ram - 32 * r.u32n(256) : r.u32n(ram)) >> 5;
+			}
 		if (it % 8 == 0 || dir || it == from)
 			b.rnd_efb();
 		snprintf(tag, sizeof(tag), "%s %u", dir ? "case" : "iter", it);
@@ -810,6 +864,8 @@ int main(int argc, char** argv)
 			printf("copy_fuzz: %s done , %llu clocks\n", tag, (unsigned long long)b.clocks);
 	}
 	b.d->stats("copy_fuzz");
+	if (rst_pct)
+		printf("copy_fuzz: %u runs cut by a reset\n", b.cuts);
 	if (b.hangs)
 		printf("copy_fuzz: %u copies hung\n", b.hangs);
 	printf("copy_fuzz: %u copies (%s , GUEST_FWD %u) , %llu clocks (longest %llu) : %u failures\n", n, dir ? "directed" : "random", fwd,

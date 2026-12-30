@@ -18,6 +18,11 @@ add_test(NAME copy_chain COMMAND copy_fuzz --iters 120 --chain 4 --seed 21)
 add_test(NAME copy_chain_dir COMMAND copy_fuzz --directed --chain 7 --stall 0 --fwd 0 --seed 22)
 set_tests_properties(copy_chain copy_chain_dir PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900 PASS_REGULAR_EXPRESSION "copy_fuzz: .* : 0 failures")
 
+#a reset in the middle of a copy , then a whole one ; a small guest ram and a short ddr3 latency
+add_test(NAME copy_reset COMMAND copy_fuzz --iters 150 --reset 100 --seed 31)
+add_test(NAME copy_small_ram COMMAND copy_fuzz --iters 300 --ram 65536 --lat 1:3 --stall 0 --chain 3 --fwd 0 --seed 32)
+set_tests_properties(copy_reset copy_small_ram PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900 PASS_REGULAR_EXPRESSION "copy_fuzz: .* : 0 failures")
+
 #PX 2 (the plan's rate : RTL.md 6.11) and LL 4
 crl_bench(copy_fuzz_px2 TOP crl_copy LINT copy_px2_lint RTL ${copy_rtl} SRCS copy_fuzz.cpp VARGS -GPX=2 -GLL=4)
 add_test(NAME copy_fuzz_px2 COMMAND copy_fuzz_px2 --iters 150 --seed 13)
