@@ -144,7 +144,10 @@ module crl_pe4
   logic [3:0]       f_m;
   logic [3:0][31:0] f_c;
   logic [3:0][23:0] f_z;               // z16 masked
-  logic [8:0]       f_f;
+  logic             f_f8;              // the fog factor is 256
+  // its low bits , a copy a product: the DSP blocks' own input registers (one word for the 12 lands in the fog fifo's M10K
+  // instead , a long way from the blocks)
+  (* dont_merge *) logic [3:0][2:0][7:0] f_f;
   logic [3:0][2:0][8:0] f_df;          // fog colour - s
   (* preserve *) st_t f_st;            // else quartus starts its shift register ram here , tsp_att's path right into it
 
@@ -197,7 +200,8 @@ module crl_pe4
   always_ff @(posedge clk) begin
     if (take) begin
       f_k   <= {in_r, in_qx};
-      f_f   <= in_f;
+      f_f8  <= in_f[8];
+      f_f   <= {12{in_f[7:0]}};
       f_pez <= in_pez;
       f_lp  <= in_pez && in_lp;
       f_m <= i_m;
@@ -231,8 +235,8 @@ module crl_pe4
     for (int k = 0; k < 4; k++)
       for (int c = 0; c < 3; c++) begin
         logic [16:0] p;
-        f_pr[k][c] = 17'($signed(f_df[k][c]) * $signed({1'b0, f_f[7:0]}));
-        p = f_pr[k][c] | (f_f[8] ? 17'($signed(f_df[k][c])) << 8 : 17'd0);
+        f_pr[k][c] = 17'($signed(f_df[k][c]) * $signed({1'b0, f_f[k][c]}));
+        p = f_pr[k][c] | (f_f8 ? 17'($signed(f_df[k][c])) << 8 : 17'd0);
         f_fp[k][c] = p[15:7];
       end
 

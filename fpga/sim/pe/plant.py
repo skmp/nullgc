@@ -14,7 +14,7 @@ bugs = [
  ('no hazard wait on X for the quad in A', 'crl_pe4.sv', "assign hz_ax = x_v && x_k == a_k && |(x_pm & a_m);", "assign hz_ax = 1'b0;"),
  ('no hazard wait on B', 'crl_pe4.sv', "assign hz_fa = a_k == f_k && |(a_m & f_m);", "assign hz_fa = 1'b0;"),
  ('fog rounding without bit 7', 'crl_pe4.sv', " + 8'(a_fp[k][c][0])", ""),
- ('fog factor 256 as 0', 'crl_pe4.sv', "(f_f[8] ? 17'($signed(f_df[k][c])) << 8 : 17'd0)", "17'd0"),
+ ('fog factor 256 as 0', 'crl_pe4.sv', "(f_f8 ? 17'($signed(f_df[k][c])) << 8 : 17'd0)", "17'd0"),
  ('dither matrix entry', 'crl_pe4.sv', "BAYER = {2'd1, 2'd3, 2'd2, 2'd0}", "BAYER = {2'd1, 2'd2, 2'd3, 2'd0}"),
  ('late z without the z16 mask', 'crl_pe4.sv', "i_fmt == 3'd2 ? 8'd0 : in_z[24 * j +: 8]", "in_z[24 * j +: 8]"),
  ('write mask ignored', 'crl_pe4.sv', '(d_dw[k] & ~d_st.wm) | (nv & d_st.wm)', 'nv'),
