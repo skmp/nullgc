@@ -69,8 +69,9 @@ is tested (`tsp_att_d4n2`).
 - **Divide lane** (`crl_tsp_att_dl`, 13 clocks, a pixel a clock): `e - 1`, the leading one (21 bits of n), the
   table (32 x 20 constant), slope x m[14:8] (8x7 in logic), `g`, m g (21x13) and d g (13x13) in DSP, `r`, s r /
   t r as `mul_sr`'s two parts side by side (27x27 for bits 25-0, the high 20 bits by the 21 of r: exact, no second
-  pass), `x`, the shift by `tk + e - 1` (TCA `tk + 23`), the wrap. s, t and the flags wait in an M10K delay line,
-  the valid bits in registers. After polly2-rtl `polly2-core/rtl/fp/fp_rcp_fast.sv` (table + one Newton step).
+  pass), `x`, the shift by `tk + e - 1` (TCA `tk + 23`), the wrap. s, t and the flags wait in an M10K delay line (to
+  8, a register from 8 to 9; `r` is made 2^19 for a TCA pixel in front of its register: nothing is between them and
+  the products, so Quartus takes the three as the DSP blocks' input registers), the valid bits in registers. After polly2-rtl `polly2-core/rtl/fp/fp_rcp_fast.sv` (table + one Newton step).
 
 ## Latency and rate
 
@@ -149,6 +150,14 @@ bench found left in the DUT at the end (a hang):
 | texcoord front: the offsets' carry from bit 32 dropped (`md`, `tf`) | 169 | 268 |
 | texcoord group 0: s taken from the front without q (`gs` bypass, `tc`) | 240 | 23 |
 | coordinate FIFO credit never taken (`top`) | hang | hang |
+
+The lane's delay line, `tsp_att_dl` (seed 1, 2M random) / fuzz seed 1, w/o the lane's assertion (it stops both at the
+second bug):
+
+| Bug | dl | s1 |
+|---|---|---|
+| the delay line read a clock late (`wp - 8`, `dl`) | 6,194,304 | mismatch in the first tile |
+| `r`'s TCA value picked by 9's mode, not 8's (`dl`) | 222,943 | 29 |
 
 The reset plants pass the benches above (verilator's zero init); `tsp_att_xr` (random reset values, seeds 8 / 9):
 
