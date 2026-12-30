@@ -389,7 +389,8 @@ static void step()
 	V->pe_v = pe_take >= 0;
 	V->pe_p = pe_take >= 0 ? (u32)pe_take : R.u32n(64);
 	pe_take = -1;
-	//setup store reads : the oldest front ref w/ quads to read (the tsp's port : its batch closed , not a ref w/o a pixel)
+	//setup store reads : the oldest front ref w/ quads to read (the tsp's port : its batch closed , not a ref w/o a pixel ; a
+	//port B read frees the slots before its ref : isp_raster , in ref order , is through w/ their port A by then)
 	V->pra_re = 0;
 	V->prb_re = 0;
 	pa_p[0].v = pb_p[0].v = false;
@@ -406,7 +407,9 @@ static void step()
 			break;
 		}
 	for (pref& p : fq)
-		if (p.kind == 0 && !p.qb.empty())
+		if (p.kind == 0 && !p.qa.empty())
+			break;
+		else if (p.kind == 0 && !p.qb.empty())
 		{
 			if (R.pct(stall) || !front_closed())
 				break;

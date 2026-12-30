@@ -42,7 +42,8 @@ set_tests_properties(cp_directed cp_directed_lat PROPERTIES LABELS "unit;fpga;si
 crl_bench(cp_s8 TOP crl_cp LINT cp_s8_lint RTL ${cp_rtl} SRCS cp_tb.cpp VARGS -GSETUP_SLOTS=8)
 target_compile_definitions(cp_s8 PRIVATE SETUP_SLOTS=8)
 add_test(NAME cp_s8_rand COMMAND cp_s8 --rand 300 --seed 8 --stall 20)
-set_tests_properties(cp_s8_rand PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb rand: .* : 0 failures")
+add_test(NAME cp_s8_stall COMMAND cp_s8 --rand 200 --seed 103 --stall 75 --lat 1:3)
+set_tests_properties(cp_s8_rand cp_s8_stall PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb rand: .* : 0 failures")
 add_test(NAME cp_s8_unit COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --gold \"$2\" --lat 20:200 --wait 30" sh
 	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/cp_s8_unit.ngv $<TARGET_FILE:cp_s8>)
 set_tests_properties(cp_s8_unit PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb gold .* : 0 failures")
