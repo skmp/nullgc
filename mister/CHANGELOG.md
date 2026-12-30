@@ -20,6 +20,7 @@ you see wrong pixels or hangs that r4-pre3 doesn't have, please report them and 
   seconds. If your display goes black or jumps then, set it to Off, and please tell us which display it is.
 - **Sound:** with Audio Stretch On a short stall no longer repeats sound. With it Off a long stall can leave out a bit, with a click.
 - **Screenshots** have the status text above the picture when Show Stats is On.
+- **The source code** this build was made from is in the zip now: `nullGC/nullGC-source.tar.gz`.
 
 ## r4-pre3
 

@@ -14,7 +14,7 @@
 #  DIRTY_OK=1    build from a tree w/ local changes (SOURCE.txt says so) ; else only a clean commit
 #zip: Scripts/nullGC.sh (NULLGC_VERSION stamped r<release> <commit>) , nullGC/{nullGC_headless,clipper.rbf,
 #clipper.mhz,clipper-load,LICENSE,NOTICE,LICENSE.DejaVu,LICENSE.NotoSansJP,COPYING.LIB,SOURCE.txt,
-#SHA256SUMS,CHANGELOG.md[,mem_wc.ko]} ;
+#SHA256SUMS,CHANGELOG.md,nullGC-source.tar.gz[,mem_wc.ko]} ;
 #unzipped at /media/fat . clipper-load loads both rbfs (clipper.rbf , menu.rbf on the way back) : no GPL loader
 set -euo pipefail
 
@@ -154,6 +154,8 @@ NGC_URL=$(git -C "$ROOT" remote get-url origin 2> /dev/null | sed 's#^git@github
 	if [ -n "$NGC_DIRTY" ]; then
 		echo "  (the tree had local changes when this was built)"
 	fi
+	echo "  nullGC-source.tar.gz next to this is that commit's tree, without the test images (submodules):"
+	git -C "$ROOT" ls-tree -r HEAD | awk '$2 == "commit"{print "    " $4 " " $3}'
 	echo "Built with mister/make-dist.sh: $TC, CMAKE_BUILD_TYPE=Release, stripped."
 	echo "clipper-load links glibc dynamically (the MiSTer image's)."
 	echo
@@ -163,6 +165,9 @@ NGC_URL=$(git -C "$ROOT" remote get-url origin 2> /dev/null | sed 's#^git@github
 	echo "To relink against another glibc (LGPL 2.1 section 6): build from nullGC's source above with"
 	echo "cmake/toolchains/armhf-mister.cmake (mister/make-dist.sh does it); any glibc for arm-linux-gnueabihf."
 } > "$OUT/SOURCE.txt"
+#the sources themselves : the commit's files , never the tree's local changes . no version in its name : a newer release's
+#replaces it on the card
+git -C "$ROOT" archive --format=tar --prefix="nullGC-r$REL-${NGC_COMMIT:0:7}/" "$NGC_COMMIT" | gzip -n -9 > "$OUT/nullGC-source.tar.gz"
 
 "$ARM_TC/bin/arm-none-linux-gnueabihf-strip" "$OUT/nullGC_headless" "$OUT/clipper-load"
 cp "$RBF" "$OUT/clipper.rbf"
