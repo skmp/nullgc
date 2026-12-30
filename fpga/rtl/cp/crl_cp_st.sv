@@ -184,6 +184,161 @@ module crl_cp_st
   assign dq_pop = gw && gi[1:0] == 2'd3 || st == L_HW && dq_v && go;
 
   always_ff @(posedge clk) begin
+    chk     <= st == L_PLAN;
+    chk2    <= chk;
+    pov     <= pbig || ps > ssu;
+    pd2     <= pbig ? braw : {9'd0, pnp};
+    bp_v    <= 1'b0;
+    bp_h    <= 1'b0;
+    err_v   <= 1'b0;
+    p_drain <= 1'b0;
+    p_dclk  <= st == R_DRAIN;
+    // the word a clock later : its address byte checked , sent unless a pad
+    c_v     <= gw;
+    c_w     <= dq_d[32*gi[1:0]+:32];
+    c_a     <= gaddr(g, gi);
+    if (c_v) begin
+      if (c_w[31:24] != c_a) begin
+        err_v <= 1'b1;
+        err_c <= 4'h3;
+        err_d <= c_w;
+      end
+      bp_v    <= c_w[31:24] != 8'hFF;
+      bp_slot <= v;
+      bp_d    <= c_w;
+    end
+    // past STATE_SIZE : 0x03 (the model's error string names the address byte) , the first (a group the slot keeps
+    // was checked when loaded : this segment's size)
+    // (compared at chk , raised at chk2)
+    if (chk2 && !perr && pov) begin
+      perr  <= 1'b1;
+      err_v <= 1'b1;
+      err_c <= 4'h3;
+      err_d <= pd2;
+    end
+    for (int s = 0; s < 4; s++)
+      if (8'(dn - lst[s] - 8'd1) < 8'd128) bz[s] <= 1'b0;
+    if (sr_done) begin
+      lst[sr_slot] <= rk;
+      bz[sr_slot]  <= 1'b1;
+      rk           <= rk + 8'd1;
+    end
+    if (seg) begin
+      sv <= '0;
+      gv <= '0;
+    end
+    case (st)
+      R_IDLE:
+        if (sr_v && go) begin
+          sq <= sr_st;
+          st <= R_RES;
+        end
+      R_RES: begin
+        anyh_r <= anyh;
+        anyf_r <= anyf;
+        hok_r  <= hok;
+        hs_r   <= hs;
+        fs_r   <= fs;
+        st     <= R_ACT;
+      end
+      R_ACT:
+        if (go) begin
+          st <= R_IDLE;
+          if (anyh_r) begin
+            lru       <= touch(lru, hs_r);
+          end else if (!hok_r) begin
+            err_v <= 1'b1;
+            err_c <= 4'h4;
+            err_d <= sq;
+          end else if (anyf_r) begin
+            v  <= fs_r;
+            st <= L_HRQ;
+            hdr[fs_r]     <= sq[22:0];
+            sv[fs_r]      <= 1'b1;
+            loading[fs_r] <= 1'b1;
+            lru           <= touch(lru, fs_r);
+          end else begin
+            st      <= R_DRAIN;
+            p_drain <= 1'b1;
+          end
+        end
+      R_DRAIN: if (anyf) st <= R_RES;   // a slot's last ref is done : resolved again
+      L_HRQ:
+        if (rq_v && rq_rdy) begin
+          st <= L_HW;
+          hb <= 1'b0;
+          bk <= 1'b0;
+        end
+      L_HW:
+        if (dq_v && go) begin
+          // the header : ISP word , WMASK (the units take them only w/ bp_h) , the group pointers
+          hb <= 1'b1;
+          if (!hb) begin
+            st_isp   <= dq_d[31:0];
+            st_wmask <= dq_d[55:32];
+            np[0]    <= dq_d[86:64];
+            np[1]    <= dq_d[118:96];
+          end else begin
+            np[2] <= dq_d[22:0];
+            np[3] <= dq_d[54:32];
+            st    <= L_PLAN;
+            pc    <= '0;
+          end
+          big[{hb, 1'b0}] <= p0[31:23] != 0;
+          big[{hb, 1'b1}] <= p1[31:23] != 0;
+          if (!bk && (p0[31:23] != 0 || p1[31:23] != 0)) begin
+            bk   <= 1'b1;
+            braw <= p0[31:23] != 0 ? p0 : p1;
+          end
+          perr <= 1'b0;
+        end
+      L_PLAN: begin
+        // group pc : the slot holds it at the same pointer : skipped ; its bound summed
+        ps       <= 24'(np[pc]) + 24'(gu[pc]);
+        pbig     <= big[pc];
+        pnp      <= np[pc];
+        pc       <= pc + 2'd1;
+        if (pc == 2'd3) begin
+          rg    <= '0;
+          st    <= L_GRQ;
+          gv[v] <= '0;
+        end
+      end
+      L_GRQ:
+        if (!go) ;
+        else if (sk_g[rg] || (rq_v && rq_rdy)) begin
+          rg <= rg + 2'd1;
+          if (rg == 2'd3) st <= L_HB;
+        end
+      L_HB: begin
+        bp_v    <= 1'b1;
+        bp_h    <= 1'b1;
+        bp_slot <= v;
+        bp_d    <= 32'hFF000000;
+        g       <= '0;
+        gi      <= '0;
+        st      <= L_G;
+      end
+      L_G:
+        if (go) begin
+          if (sk_g[g] || (dq_v && gi == gn[g] - 7'd1)) begin
+            g  <= g + 2'd1;
+            gi <= '0;
+            pc <= '0;
+            if (g == 2'd3) st <= L_END;
+          end else if (dq_v) gi <= gi + 7'd1;
+        end
+      L_END: begin
+        pc <= pc + 2'd1;
+        if (pc == 2'd3) begin
+          gv[v]      <= 4'hF;
+          loading[v] <= 1'b0;
+          st         <= R_IDLE;
+        end
+      end
+      default: st <= R_IDLE;
+    endcase
+    // the reset last and only on what decides : no data behind it (bp_d , hdr .. are looked at w/ a valid bit)
     if (rst) begin
       st      <= R_IDLE;
       rk      <= '0;
@@ -199,161 +354,6 @@ module crl_cp_st
       c_v     <= 1'b0;
       chk     <= 1'b0;
       chk2    <= 1'b0;
-    end else begin
-      chk     <= st == L_PLAN;
-      chk2    <= chk;
-      pov     <= pbig || ps > ssu;
-      pd2     <= pbig ? braw : {9'd0, pnp};
-      bp_v    <= 1'b0;
-      bp_h    <= 1'b0;
-      err_v   <= 1'b0;
-      p_drain <= 1'b0;
-      p_dclk  <= st == R_DRAIN;
-      // the word a clock later : its address byte checked , sent unless a pad
-      c_v     <= gw;
-      c_w     <= dq_d[32*gi[1:0]+:32];
-      c_a     <= gaddr(g, gi);
-      if (c_v) begin
-        if (c_w[31:24] != c_a) begin
-          err_v <= 1'b1;
-          err_c <= 4'h3;
-          err_d <= c_w;
-        end
-        bp_v    <= c_w[31:24] != 8'hFF;
-        bp_slot <= v;
-        bp_d    <= c_w;
-      end
-      // past STATE_SIZE : 0x03 (the model's error string names the address byte) , the first (a group the slot keeps
-      // was checked when loaded : this segment's size)
-      // (compared at chk , raised at chk2)
-      if (chk2 && !perr && pov) begin
-        perr  <= 1'b1;
-        err_v <= 1'b1;
-        err_c <= 4'h3;
-        err_d <= pd2;
-      end
-      for (int s = 0; s < 4; s++)
-        if (8'(dn - lst[s] - 8'd1) < 8'd128) bz[s] <= 1'b0;
-      if (sr_done) begin
-        lst[sr_slot] <= rk;
-        bz[sr_slot]  <= 1'b1;
-        rk           <= rk + 8'd1;
-      end
-      if (seg) begin
-        sv <= '0;
-        gv <= '0;
-      end
-      case (st)
-        R_IDLE:
-          if (sr_v && go) begin
-            sq <= sr_st;
-            st <= R_RES;
-          end
-        R_RES: begin
-          anyh_r <= anyh;
-          anyf_r <= anyf;
-          hok_r  <= hok;
-          hs_r   <= hs;
-          fs_r   <= fs;
-          st     <= R_ACT;
-        end
-        R_ACT:
-          if (go) begin
-            st <= R_IDLE;
-            if (anyh_r) begin
-              lru       <= touch(lru, hs_r);
-            end else if (!hok_r) begin
-              err_v <= 1'b1;
-              err_c <= 4'h4;
-              err_d <= sq;
-            end else if (anyf_r) begin
-              v  <= fs_r;
-              st <= L_HRQ;
-              hdr[fs_r]     <= sq[22:0];
-              sv[fs_r]      <= 1'b1;
-              loading[fs_r] <= 1'b1;
-              lru           <= touch(lru, fs_r);
-            end else begin
-              st      <= R_DRAIN;
-              p_drain <= 1'b1;
-            end
-          end
-        R_DRAIN: if (anyf) st <= R_RES;   // a slot's last ref is done : resolved again
-        L_HRQ:
-          if (rq_v && rq_rdy) begin
-            st <= L_HW;
-            hb <= 1'b0;
-            bk <= 1'b0;
-          end
-        L_HW:
-          if (dq_v && go) begin
-            // the header : ISP word , WMASK (the units take them only w/ bp_h) , the group pointers
-            hb <= 1'b1;
-            if (!hb) begin
-              st_isp   <= dq_d[31:0];
-              st_wmask <= dq_d[55:32];
-              np[0]    <= dq_d[86:64];
-              np[1]    <= dq_d[118:96];
-            end else begin
-              np[2] <= dq_d[22:0];
-              np[3] <= dq_d[54:32];
-              st    <= L_PLAN;
-              pc    <= '0;
-            end
-            big[{hb, 1'b0}] <= p0[31:23] != 0;
-            big[{hb, 1'b1}] <= p1[31:23] != 0;
-            if (!bk && (p0[31:23] != 0 || p1[31:23] != 0)) begin
-              bk   <= 1'b1;
-              braw <= p0[31:23] != 0 ? p0 : p1;
-            end
-            perr <= 1'b0;
-          end
-        L_PLAN: begin
-          // group pc : the slot holds it at the same pointer : skipped ; its bound summed
-          ps       <= 24'(np[pc]) + 24'(gu[pc]);
-          pbig     <= big[pc];
-          pnp      <= np[pc];
-          pc       <= pc + 2'd1;
-          if (pc == 2'd3) begin
-            rg    <= '0;
-            st    <= L_GRQ;
-            gv[v] <= '0;
-          end
-        end
-        L_GRQ:
-          if (!go) ;
-          else if (sk_g[rg] || (rq_v && rq_rdy)) begin
-            rg <= rg + 2'd1;
-            if (rg == 2'd3) st <= L_HB;
-          end
-        L_HB: begin
-          bp_v    <= 1'b1;
-          bp_h    <= 1'b1;
-          bp_slot <= v;
-          bp_d    <= 32'hFF000000;
-          g       <= '0;
-          gi      <= '0;
-          st      <= L_G;
-        end
-        L_G:
-          if (go) begin
-            if (sk_g[g] || (dq_v && gi == gn[g] - 7'd1)) begin
-              g  <= g + 2'd1;
-              gi <= '0;
-              pc <= '0;
-              if (g == 2'd3) st <= L_END;
-            end else if (dq_v) gi <= gi + 7'd1;
-          end
-        L_END: begin
-          pc <= pc + 2'd1;
-          if (pc == 2'd3) begin
-            gv[v]      <= 4'hF;
-            loading[v] <= 1'b0;
-            st         <= R_IDLE;
-          end
-        end
-        default: st <= R_IDLE;
-      endcase
     end
   end
   // ============================================================ texture requests ?
