@@ -14,7 +14,7 @@ bugs = [
  ('no hazard wait on X for the quad in A', 'crl_pe4.sv', "assign hz_ax = x_v && x_k == a_k && |(x_pm & a_m);", "assign hz_ax = 1'b0;"),
  ('no hazard wait on B', 'crl_pe4.sv', "assign hz_fa = a_k == f_k && |(a_m & f_m);", "assign hz_fa = 1'b0;"),
  ('fog rounding without bit 7', 'crl_pe4.sv', " + 8'(a_fp[k][c][0])", ""),
- ('fog factor 256 as 0', 'crl_pe4.sv', "(f_f[8] ? 17'($signed(f_df[k][c])) << 8 : 17'd0)", "17'd0"),
+ ('fog factor 256 as 0', 'crl_pe4.sv', "(f_f8 ? 17'($signed(f_df[k][c])) << 8 : 17'd0)", "17'd0"),
  ('dither matrix entry', 'crl_pe4.sv', "BAYER = {2'd1, 2'd3, 2'd2, 2'd0}", "BAYER = {2'd1, 2'd2, 2'd3, 2'd0}"),
  ('late z without the z16 mask', 'crl_pe4.sv', "i_fmt == 3'd2 ? 8'd0 : in_z[24 * j +: 8]", "in_z[24 * j +: 8]"),
  ('write mask ignored', 'crl_pe4.sv', '(d_dw[k] & ~d_st.wm) | (nv & d_st.wm)', 'nv'),
@@ -22,7 +22,7 @@ bugs = [
  ('logic op 6 as or', 'crl_pe4_pkg.sv', "4'd6:  return s ^ d;", "4'd6:  return s | d;"),
  ('late z ignored', 'crl_pe4.sv', 'b_zp[k]  = ztest(b_st.zf, b_z[k], b_dz[k]);', "b_zp[k]  = 1'b1;"),
  ('blend saturation off', 'crl_pe4.sv', "acc[16] ? 8'hFF : acc[15:8]", "acc[15:8]"),
- ('blend factor + v >> 7 missing', 'crl_pe4_pkg.sv', "9'd256 : {1'b0, v} + {8'd0, v[7]};", "9'd256 : {1'b0, v};"),
+ ('blend factor + v >> 7 missing', 'crl_pe4_pkg.sv', "f = {1'b0, v} + {8'd0, v[7]};", "f = {1'b0, v};"),
  ('clear stops one word short', 'crl_pe4.sv', "if (ccnt == 8'hFF) begin", "if (ccnt == 8'hFE) begin"),
  ('colour dirty only w/ wmask', 'crl_pe4.sv', 'if (|d_we) begin', "if (|d_we && |d_st.wm) begin"),
  ('load beat rotation', 'crl_pe4_buf.sv', "tb_wd[32 * (k ^ (32'(ty) << 1)) +: 24]", "tb_wd[32 * k +: 24]"),
@@ -32,6 +32,11 @@ bugs = [
  ('pez retired a clock early (B)', 'crl_pe4.sv', "if (x_rt) pez_rn <= pez_rn + 1'b1;", "if (b_v && b_lp) pez_rn <= pez_rn + 1'b1;"),
  ('pez retired as taken (the old pez_busy)', 'crl_pe4.sv', "if (x_rt) pez_rn <= pez_rn + 1'b1;", "if (take && in_pez && in_lp) pez_rn <= pez_rn + 1'b1;"),
  ('pez retired w/o lp', 'crl_pe4.sv', "x_rt  <= b_v && b_lp;", "x_rt  <= b_v && b_pez;"),
+ ('blend factor 1 as 0', 'crl_pe4_pkg.sv', "{f[8] || fs == 3'd1, f[7:0]}", "f"),
+ ('the colour word decoded w/ the next quad\'s format', 'crl_pe4.sv', "x_d[k] <= dec(b_st.fmt, b_dw[k]);", "x_d[k] <= dec(a_st.fmt, b_dw[k]);"),
+ ('SWAP w/ a quad in F', 'crl_pe4.sv', "assign empty  = !f_v && mt;", "assign empty  = mt;"),
+ ('SWAP w/ a quad in D', 'crl_pe4.sv', "mt <= rst || !(f_v || a_v || b_v || x_v || c_v || s_v);", "mt <= rst || !(f_v || a_v || b_v || x_v || c_v);"),
+ ('SWAP w/ a quad waiting in A', 'crl_pe4.sv', "mt <= rst || !(f_v || a_v || b_v || x_v || c_v || s_v);", "mt <= rst || !(f_v || b_v || x_v || c_v || s_v);"),
 ]
 sel = [int(x) for x in sys.argv[2:]] if len(sys.argv) > 2 else range(len(bugs))
 vecs = [t for t in ['unit', 'cube_tex', 'fbo', '3D_Light1', '240p_menu'] if os.path.exists(P + 'pe_sim_%s.ngv' % t)]
@@ -57,7 +62,7 @@ for i in sel:
 	shutil.copy(p, p + '.orig')
 	try:
 		open(p, 'w').write(src.replace(a, b))
-		o = run(f'nice make -C {B} pe_fuzz 2>&1 | grep -E " error" ; nice make -C {B} pe_sim 2>&1 | grep -E " error"')
+		o = run(f'nice cmake --build {B} -j 4 --target pe_fuzz pe_sim 2>&1 | grep -E " error"')
 		if o.strip():
 			print(name, 'BUILD', o[:300])
 			continue
@@ -68,4 +73,4 @@ for i in sel:
 	finally:
 		shutil.move(p + '.orig', p)
 		os.utime(p)
-run(f'nice make -C {B} pe_fuzz ; nice make -C {B} pe_sim')
+run(f'nice cmake --build {B} -j 4 --target pe_fuzz pe_sim')

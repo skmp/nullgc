@@ -17,9 +17,9 @@
 //   F   the quad as taken, its state slot's registers; the fog products (fog colour - s) f
 //   A   s + the fog products' bits 15-8 + bit 7. The quad leaves A with its tile buffer reads (colour, and z when pez)
 //       unless a quad in B, X, C, S or D writes one of its pixels
-//   B   the reads; late z
+//   B   the reads; late z; the colour word decoded
 //   X   z written (registered in B: the compare does not reach the bank's address / write mux); the colour word in a
-//       register (the M10K's 2.5 ns and the factors in one clock missed 100 MHz); decode; the blend factors
+//       register, decoded (the M10K's 2.5 ns and the factors in one clock missed 100 MHz); the blend factors
 //   C   the products s sf, d df; the logic op (or copy) from its truth table
 //   S   their sum, saturated, or the logic op; dst alpha
 //   D   dither, encode, WMASK merge; the colour written at the end of D
@@ -144,7 +144,10 @@ module crl_pe4
   logic [3:0]       f_m;
   logic [3:0][31:0] f_c;
   logic [3:0][23:0] f_z;               // z16 masked
-  logic [8:0]       f_f;
+  logic             f_f8;              // the fog factor is 256
+  // its low bits , a copy a product: the DSP blocks' own input registers (one word for the 12 lands in the fog fifo's M10K
+  // instead , a long way from the blocks)
+  (* dont_merge *) logic [3:0][2:0][7:0] f_f;
   logic [3:0][2:0][8:0] f_df;          // fog colour - s
   (* preserve *) st_t f_st;            // else quartus starts its shift register ram here , tsp_att's path right into it
 
@@ -197,7 +200,8 @@ module crl_pe4
   always_ff @(posedge clk) begin
     if (take) begin
       f_k   <= {in_r, in_qx};
-      f_f   <= in_f;
+      f_f8  <= in_f[8];
+      f_f   <= {12{in_f[7:0]}};
       f_pez <= in_pez;
       f_lp  <= in_pez && in_lp;
       f_m <= i_m;
@@ -231,8 +235,8 @@ module crl_pe4
     for (int k = 0; k < 4; k++)
       for (int c = 0; c < 3; c++) begin
         logic [16:0] p;
-        f_pr[k][c] = 17'($signed(f_df[k][c]) * $signed({1'b0, f_f[7:0]}));
-        p = f_pr[k][c] | (f_f[8] ? 17'($signed(f_df[k][c])) << 8 : 17'd0);
+        f_pr[k][c] = 17'($signed(f_df[k][c]) * $signed({1'b0, f_f[k][c]}));
+        p = f_pr[k][c] | (f_f8 ? 17'($signed(f_df[k][c])) << 8 : 17'd0);
         f_fp[k][c] = p[15:7];
       end
 
@@ -369,6 +373,7 @@ module crl_pe4
     x_pm  <= b_pm;
     x_s   <= b_s;
     x_dw  <= b_dw;
+    for (int k = 0; k < 4; k++) x_d[k] <= dec(b_st.fmt, b_dw[k]);
     x_st  <= b_st;
     if (rst) begin
       x_v   <= 1'b0;
@@ -380,13 +385,11 @@ module crl_pe4
     end
   end
   always_comb
-    for (int k = 0; k < 4; k++) begin
-      x_d[k] = dec(x_st.fmt, x_dw[k]);
+    for (int k = 0; k < 4; k++)
       for (int c = 0; c < 4; c++) begin
         x_sfa[k][c] = bfac(x_st.sf, x_d[k][8 * c +: 8], x_s[k][31:24], x_d[k][31:24]);
         x_dfa[k][c] = bfac(x_st.df, x_s[k][8 * c +: 8], x_s[k][31:24], x_d[k][31:24]);
       end
-    end
 
   // ------------------------------------------------------------------------------------------------ C
   logic [3:0][31:0]     c_s, c_d;
@@ -496,10 +499,12 @@ module crl_pe4
     end
 
   // ------------------------------------------------------------------------------------------------ tiles
-  logic       clr, cw0, cw1, zw0, zw1, empty, zdirty;
+  // mt: no quad in A .. D , from a register: the stages of the clock before it (none in F .. S then , none in A .. D now)
+  logic       clr, cw0, cw1, zw0, zw1, empty, mt, begn, zdirty;
   logic [7:0] ccnt;
-  assign empty  = !f_v && !a_v && !b_v && !x_v && !c_v && !s_v && !d_v;
+  assign empty  = !f_v && mt;
   assign tc_rdy = !clr && (!tc_swap || (held && empty));
+  assign begn   = tc_v && !tc_swap && !clr;  // BEGIN taken: a path of its own , without the SWAP's empty
   assign busy   = clr;
   assign idle   = empty && !clr;
   assign cl_a   = ccnt;
@@ -508,6 +513,7 @@ module crl_pe4
   assign tb_zw  = rb ? zw0 : zw1;
 
   always_ff @(posedge clk) begin
+    mt <= rst || !(f_v || a_v || b_v || x_v || c_v || s_v);
     if (rst) begin
       rb     <= 1'b0;
       held   <= 1'b1;
@@ -532,25 +538,24 @@ module crl_pe4
           cl_z <= 1'b0;
         end
       end
-      if (tc_v && tc_rdy) begin
-        if (tc_swap) begin
-          rb   <= !rb;
-          held <= 1'b0;
+      if (tc_v && tc_rdy && tc_swap) begin
+        rb   <= !rb;
+        held <= 1'b0;
+      end
+      if (begn) begin
+        if (rb) begin
+          cw0 <= 1'b0;
+          zw0 <= 1'b0;
         end else begin
-          if (rb) begin
-            cw0 <= 1'b0;
-            zw0 <= 1'b0;
-          end else begin
-            cw1 <= 1'b0;
-            zw1 <= 1'b0;
-          end
-          cl_c  <= tc_cc;
-          cl_z  <= tc_zc;
-          clr   <= tc_cc || tc_zc;
-          ccnt  <= '0;
-          cl_cv <= tc_cv;
-          cl_zv <= tc_zv;
+          cw1 <= 1'b0;
+          zw1 <= 1'b0;
         end
+        cl_c  <= tc_cc;
+        cl_z  <= tc_zc;
+        clr   <= tc_cc || tc_zc;
+        ccnt  <= '0;
+        cl_cv <= tc_cv;
+        cl_zv <= tc_zv;
       end
       // dirty bits, after BEGIN's (a write in its clock stays dirty): the pe's writes go to the render buffer (no
       // SWAP while a quad is in flight), the z port's to buffer zb
@@ -569,6 +574,9 @@ module crl_pe4
   assign zp = zr_re || |zw_m;
   always_ff @(posedge clk)
     if (!rst) begin
+      if (mt != !(a_v || b_v || x_v || c_v || s_v || d_v)) $error("crl_pe4: the empty register");
+      for (int k = 0; k < 4; k++)
+        if (x_v && x_d[k] != dec(x_st.fmt, x_dw[k])) $error("crl_pe4: the decoded word");
       if (zp && zb == rb && ((f_v && f_pez) || (a_v && a_pez) || (b_v && b_pez) || (x_v && |pz_we)))
         $error("crl_pe4: z port on the render buffer with a PEZ quad in flight (the late-z drain)");
       if (zp && zb != rb && clr && cl_z) $error("crl_pe4: z port on the other buffer during its z clear");

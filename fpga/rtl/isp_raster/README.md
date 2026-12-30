@@ -68,8 +68,10 @@ logic, and RTL.md 3.5 judges those paths by depth only. The walker's own paths: 
 1,499 ALM, 8.0 levels; worst path the S0 load (`rp` -> the record's `done` and start fields -> the 26 bit edge adder
 -> `er`), 4.4 ns logic + 7.7 ns routing. nextpnr-mistral's timing is approximate and its routing noisy here: a 3 dx
 register in S1 (the S2 sum b + 3 dx w/o the chained adder) took 1,519 ALM, over the budget, and that variant's xor
-run routed at 49.0 MHz (congested, 16.8 ns of routing on a 4 lut S0 path), so it was not kept. The S1 -> S2 edge sign
-path (b + 2 dx, + dx, the sign, the and over 3 edges) is not the worst path in either run.
+run routed at 49.0 MHz (congested, 16.8 ns of routing on a 4 lut S0 path), so it was not kept then. In Quartus the S1 ->
+S2 edge sign path (b + 2 dx, + dx, the sign, the and over 3 edges, `rb_v` and `sent`) was the unit's worst, so S1 has the
+3 dx register now (Quartus, the unit alone at 7.5 ns, w/ the record's first block / row flags: 125.8 -> 135.1 MHz, 1,555
+-> 1,586 ALM).
 
 ## Tests (fpga/sim/isp_raster)
 
@@ -108,9 +110,12 @@ its first mismatch, so they include the cascade):
 | `TYW` 4 (ty 16 lost) | 46 | 2 |
 | flush word sent as an eot | 86 | 0 |
 | flush word dropped | 86 | 0 |
-| 3 dx as 2 dx in S2 (q3 = q2) | 94 | 286 |
+| 3 dx as 2 dx in S2 (q3 = q2, before S1 had 3 dx) | 94 | 286 |
 | the model's s32 floor back (vs the dut's true floor at the s32 end of e) | 52 | 0 |
 | `--lat 15` at PR_LAT 2 | 1 | - |
+
+3 dx in S1 and the first block's / row's last flags in the record: `fpga/sim/plant.py build_dir` (5 bugs, each stopped by a
+simulation assertion).
 
 The record read ahead (150k refs, no stall, w/o the simulation assertions, which stop the bench at once on each; a run
 counts one failure): `kn` read at `kp`, not `kp + ld` 4384; `kc` takes `kn` every clock 4384; `kp` steps as a record

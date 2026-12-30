@@ -107,8 +107,6 @@ module crl_tsp_att_tc #(
     logic [CW-1:0] rc;
     logic [2:0]    rt;
     logic [3:0]    rqx, rr;
-    logic [1:0]    rm;
-    logic [3:0]    rs, rtt;
     always_comb begin
       rv = t_v;
       rj = 2'(gv_f);
@@ -118,17 +116,20 @@ module crl_tsp_att_tc #(
             rv = 1'b1;
             rj = 2'(gv_f + NF * k);
           end
-      {rc, rt, rqx, rr, rm, rs, rtt} = t_v ? {t_ctx, t_t, t_qx, t_r, t_mode, t_tks, t_tkt} :
-                                             {tk_ctx, tk_t, tk_qx, tk_r, tk_mode, tk_s, tk_tt};
+      {rc, rt, rqx, rr} = t_v ? {t_ctx, t_t, t_qx, t_r} : {tk_ctx, tk_t, tk_qx, tk_r};
       // q (j 2) is the task's last plane
       ru = rj == 2'd2;
     end
+    // the tag's context, mode and shifts are looked at in q's tag alone: from where the task is in q's clock (the issue's
+    // valid stays out of them)
+    logic [CW+9:0]  rx;
+    assign rx = 2 / NF == 0 ? {t_ctx, t_mode, t_tks, t_tkt} : {tk_ctx, tk_mode, tk_s, tk_tt};
     logic [TGW-1:0] ot;
     crl_tsp_att_tf #(.AW(CW + TW + 2), .TGW(TGW)) tf (
       .clk, .rst,
       .tw_v(tw_v && 32'(tw_a[1:0]) % NF == gv_f), .tw_a, .tw_d,
       .tv_v(tv_v && 32'(tv_a[1:0]) % NF == gv_f), .tv_a, .tv_d,
-      .r_v(rv), .r_a({rc, TW'(rt), rj}), .r_qx(rqx), .r_r(rr), .a_c0(tk_c0), .r_tag({rj, ru, rc, rm, rs, rtt}),
+      .r_v(rv), .r_a({rc, TW'(rt), rj}), .r_qx(rqx), .r_r(rr), .a_c0(tk_c0), .r_tag({rj, ru, rx}),
       .o_v(f_v[gv_f]), .o_tag(ot), .o_px(f_px[gv_f])
     );
     assign ft[gv_f] = ot;

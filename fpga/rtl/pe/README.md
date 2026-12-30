@@ -11,8 +11,8 @@ crl_pe / crl_tpe stay as the one-pixel reference.
 
 ## pipeline
 
-6 stages , a quad a clock : F (take , fog products) , A (fog add , the reads) , B (late z , decode , factors) ,
-C (z write , products) , S (sum , saturate / logic op , dst alpha) , D (dither , encode , WMASK , colour write).
+7 stages , a quad a clock : F (take , fog products) , A (fog add , the reads) , B (late z , decode) , X (z write ,
+factors) , C (products) , S (sum , saturate / logic op , dst alpha) , D (dither , encode , WMASK , colour write).
 The z write is registered in B : the compare drives no bank address / data mux (the old B write was the critical
 path : rb1 -> pz_rd mux -> 24 bit compare -> the z bank's write address mux).
 Colour banks by (x + 2 (y & 1)) & 3 , z banks by (x & 3) + 4 (y & 1) : a quad hits each bank once.
@@ -87,3 +87,8 @@ vectors) ; every one caught . The pez_rn bugs stop on the drain assert ; w/o the
 | pez retired a clock early (B) | assert | assert | unit , cube_tex assert |
 | pez retired as taken (pez_busy's blind spot) | assert | assert | unit , cube_tex assert |
 | pez retired w/o lp | assert | 0 | - |
+| blend factor 1 as 0 | 86 | 226 | unit 30 |
+| the colour word decoded w/ the next quad's format | assert | 0 | - |
+| SWAP w/ a quad in F (pe_fuzz keeps the eot quad back till the pe is empty in a quarter of the tiles) | 53 | 0 | - |
+| SWAP w/ a quad in D | assert | assert | unit assert |
+| SWAP w/ a quad waiting in A | assert | assert | unit assert |

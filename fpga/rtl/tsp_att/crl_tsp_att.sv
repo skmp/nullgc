@@ -142,13 +142,14 @@ module crl_tsp_att #(
   logic [CTX-1:0] vld, ready;
   // a context's users: its spans queued or issuing and its store reads in flight
   logic [5:0]    refc [CTX];
+  logic [3:0]    refd [CTX];      // what the clock before's events add to it (-3 .. 3) , not in it yet
   logic          uq_v, ut_v;
   logic [CW-1:0] uq_ctx, ut_ctx;
   logic [CW-1:0] rr, hc, lc;
   logic          hit, empty, alloc, sq_full, j_rdy, acc, fin, vfree;
   logic [CW-1:0] fin_ctx;
-  // the counters move a clock late (from registered events); the victim's freedom is from the clock before, w/ the
-  // late increment of a span that hit it then
+  // the counters move two clocks late (from registered events , their sum in a register: refd); the victim's freedom is
+  // from the clock before, w/ the late increment of a span that hit it then
   logic          inc_r, dec_r, vfree_r;
   logic [CW-1:0] inc_c, dec_c, vfree_c, u_c;
   logic [1:0]    u_n;
@@ -199,6 +200,7 @@ module crl_tsp_att #(
       rr    <= '0;
       for (int c = 0; c < CTX; c++) begin
         refc[c] <= 6'd0;
+        refd[c] <= 4'd0;
       end
     end else begin
       if (acc && alloc) begin
@@ -210,12 +212,11 @@ module crl_tsp_att #(
       if (acc && (ls.eot || ls.lastb)) vld <= '0;
       else if (acc && !empty && ls.lastp) vld[lc] <= 1'b0;
       if (dn_v) ready[dn_ctx] <= 1'b1;
-      // a context's count moves by -3 .. 3 a clock: the small sum first
+      // a context's count moves by -3 .. 3 a clock: the small sum first , into a register
       for (int c = 0; c < CTX; c++) begin
-        automatic logic [3:0] dl = 4'(inc_r && inc_c == CW'(c)) + (u_c == CW'(c) ? 4'(u_n) : 4'd0) -
-                                   4'(dec_r && dec_c == CW'(c)) - 4'(uq_v && uq_ctx == CW'(c)) -
-                                   4'(ut_v && ut_ctx == CW'(c));
-        refc[c] <= refc[c] + {{2{dl[3]}}, dl};
+        refd[c] <= 4'(inc_r && inc_c == CW'(c)) + (u_c == CW'(c) ? 4'(u_n) : 4'd0) -
+                   4'(dec_r && dec_c == CW'(c)) - 4'(uq_v && uq_ctx == CW'(c)) - 4'(ut_v && ut_ctx == CW'(c));
+        refc[c] <= refc[c] + {{2{refd[c][3]}}, refd[c]};
       end
     end
     inc_r   <= !rst && acc && !empty;
@@ -224,7 +225,7 @@ module crl_tsp_att #(
     dec_c   <= fin_ctx;
     u_n     <= rst ? 2'd0 : 2'(go && q_need) + 2'(go && t_need);
     u_c     <= s.ctx;
-    vfree_r <= refc[rr] == 6'd0 && !(inc_r && inc_c == rr);
+    vfree_r <= refc[rr] == 6'd0 && refd[rr] == 4'd0 && !(inc_r && inc_c == rr);
     vfree_c <= rr;
   end
 
@@ -374,6 +375,19 @@ module crl_tsp_att #(
     else if (seen && s_v && (q_need != (sc == 6'd0 || (two && sc == 6'd1)) || last_slot != (sc == nsl1) ||
         t_need != (!ntz && ph == 3'd0 && {1'b0, tt} < ntex) || last_q != (qm == 16'd0)))
       $error("crl_tsp_att: a slot's flags");
+  // refc and refd against the count the clock's events are in at once , the victim's freedom against that count's
+  logic [5:0] refo [CTX];
+  logic       vfo;
+  always_ff @(posedge clk) begin
+    vfo <= refo[rr] == 6'd0 && !(inc_r && inc_c == rr);
+    if (seen && !rst && l_v && vfree_r && !vfo) $error("crl_tsp_att: a victim with users");
+    for (int c = 0; c < CTX; c++) begin
+      refo[c] <= rst ? 6'd0 : refo[c] + 6'(inc_r && inc_c == CW'(c)) + (u_c == CW'(c) ? 6'(u_n) : 6'd0) -
+                 6'(dec_r && dec_c == CW'(c)) - 6'(uq_v && uq_ctx == CW'(c)) - 6'(ut_v && ut_ctx == CW'(c));
+      if (seen && !rst && 6'(refc[c] + {{2{refd[c][3]}}, refd[c]}) != refo[c])
+        $error("crl_tsp_att: a context's users");
+    end
+  end
 `endif
 
   // quad entries: {ctx 5, pass, fin, qx, r, m, fm, sm, {pez, eot, lastp}, prim, slot, tile, ncol}
