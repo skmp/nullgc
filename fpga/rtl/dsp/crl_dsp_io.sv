@@ -127,6 +127,7 @@ module crl_dsp_io #(
   logic [27:0] ca;
   logic [6:0]  ps;
   logic [5:3]  ax;
+  logic [63:0] rq;      // the port's read data, registered
   assign g_s = rd_go && rd_a == 8'hDD;
   assign g_r = rd_go && rd_a == 8'hD3;
   always_ff @(posedge clk) begin
@@ -154,7 +155,7 @@ module crl_dsp_io #(
 
   crl_dsp_acc #(.SETS(SETS)) u_acc (.clk, .rst(rst || bs == B_CLR), .w_v, .w_a, .w_d, .g_samp(g_s), .g_raw(g_r), .samp_ok, .samp, .at_end(acc_end), .raw_ok(a_ok), .raw(a_d), .busy(a_busy),
     .x(ax), .acca(ca), .yn1(y1), .yn2(y2), .ps, .s_re(a_re), .s_a(a_a), .s_q, .iv, .iv_rdy, .iv_a, .iv_n, .c_rd, .c_rdy,
-    .c_a, .c_rv, .rq(mem_q), .ar_v, .ar_rdy, .ar_a, .ar_d, .ar_idle(a_idle));
+    .c_a, .c_rv, .rq, .ar_v, .ar_rdy, .ar_a, .ar_d, .ar_idle(a_idle));
   assign x_set = {hw_csr && h_d[1] && !h_d[0] && bs == B_RUN && !h_d[2], 1'b0, ax & {3{ie}}, 3'b000};
 
   logic        start, m_boot, d_rd, d_wr, d_ar, d_rdy, d_last, d_rv, c_rd, c_rdy, c_rv, ar_v, ar_rdy;
@@ -168,9 +169,9 @@ module crl_dsp_io #(
   assign busy   = a_busy || m_re || start;
   crl_dsp_dma u_dma (.clk, .rst, .go(start || bs == B_DMA), .boot(m_boot), .len(m_boot ? 14'd256 : w_d[15:2]), .su(m_re), .su_a(m_a), .su_q(s_q),
     .busy(m_busy), .dp_v, .dp_a, .dp_e, .dp_w, .dm_v, .dm_rdy, .dm_we, .dm_i, .dm_a, .dm_d, .dm_q, .aw(ar_v), .aw_a(ar_a[1:0]), .aw_d(ar_d), .aw_rdy(ar_rdy), .rd(d_rd),
-    .wr(d_wr), .ar(d_ar), .rdy(d_rdy), .a(d_a), .n(d_n), .wd(mem_wd), .be(mem_be), .rv(d_rv), .rq(mem_q), .last(d_last));
+    .wr(d_wr), .ar(d_ar), .rdy(d_rdy), .a(d_a), .n(d_n), .wd(mem_wd), .be(mem_be), .rv(d_rv), .rq, .last(d_last));
   crl_dsp_port #(.GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_port (.clk, .rst, .d_rd, .d_wr, .d_ar, .d_rdy, .d_a, .d_aa(ar_a[22:2]), .d_n,
-    .d_last, .d_rv, .c_rd, .c_rdy, .c_a, .c_rv, .mem_a, .mem_n, .mem_rd, .mem_wr, .mem_wait, .mem_rv, .mem_last);
+    .d_last, .d_rv, .c_rd, .c_rdy, .c_a, .c_rv, .mem_a, .mem_n, .mem_rd, .mem_wr, .mem_wait, .mem_rv, .mem_q, .rq, .mem_last);
 
   logic poll;
   assign poll = rd_go && ((rd_a == 8'hFE && !c_v) || (rd_a == 8'hFC && d_v));

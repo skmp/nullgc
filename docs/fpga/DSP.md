@@ -84,6 +84,9 @@ takes that one times the recording's ratio, so it is an estimate; the other is m
 | 100 (1.1 us) | 423,950 | 1.141 | 94.2% | 98.1% |
 | 200 (2.2 us) | 462,693 | 1.246 | 102.8%, late | 107.1%, late |
 
+All the clocks here and in 4 are from before the read data's register in `crl_dsp_port` (8), a clock of latency more: with it Burnout 2 takes
+0.03% more at latency 20 and 0.04% at 100, the other three at most 0.38% (Animal Crossing at 100).
+
 DDR3 latency from the fabric is said to be 100-200 ns (BOARD.md, a secondary source), 9-18 clocks. The latency next to a
 busy renderer hasn't been measured. Most of the 9% at low latency is in five places: a sample read and stored, an address
 loaded and used at once, flags before a conditional jump, loops whose count is in a register, the start of a loop.
@@ -173,7 +176,7 @@ gives garbage in simulation, as it may in the FPGA.
   DMA at once, resets in the middle of both, the table in 3.
 - **Clock crossing**: `dsp_cdc*`, two unrelated clocks with jitter, 20 pairs of them. A simulation doesn't show
   metastability; the synchronizers and the fit's bounds on the crossing paths (10 ns) are there for it.
-- **Planted bugs**: `fpga/sim/dsp/dsp_mut.py build-dir`. 47 of them, 46 are
+- **Planted bugs**: `fpga/sim/dsp/dsp_mut.py build-dir`. 53 of them, 52 are
   seen. The other takes away the guard that keeps the cache from looking a tag up while it is written: the lookup then nearly always
   misses and the line is read again, so nothing goes wrong that a program could see.
 - **Recordings**: the four above, all bit exact: every register, and every word that leaves by DMA.
@@ -207,13 +210,15 @@ What was traded for ALMs, from 2,836 in the first version with this port: DRAM t
 shifter in two DSP blocks, address registers and stacks in MLABs, the mails and hardware registers in block RAM. Clocks were traded only
 in the rare flows of 3.
 
-**The longest paths** were shortened by hand after the first fits of the whole chip, where nets are longer. None of it takes a
-clock; the simulation asserts what the first three rely on.
+**The longest paths** were shortened by hand after the first fits of the whole chip, where nets are longer. Only the
+read data's register takes a clock; the simulation asserts what they rely on.
 
 - **Shifter**: a shift into an accumulator that the next instruction shifts again. What goes to the multipliers is a register
   (`v` in `crl_dsp_sh`): in R it takes what the accumulator is going to be (`vn` in `crl_dsp_alu`). Its registers have no enable: when
   nothing comes to E nothing looks at them.
-- **DMA**: the port's ready and data valid come late. They only pick or enable; the next beat's number is there already, and
+- **Read data**: the port's read data and valid go into registers first (`crl_dsp_port`), a clock more a read. Nothing can hold a
+  beat back, so nothing else changes. The counters of 9 take what the port did from registers too, all of it a clock late.
+- **DMA**: the port's ready comes late. It only picks or enables; the next beat's number is there already, and
   the place in the buffer steps a clock after ready, when nothing looks at it yet.
 - **Address registers**: each has a flag, "a hardware register's address", written with it. A step makes it of both its sums, before
   the carries pick one.

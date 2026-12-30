@@ -14,7 +14,7 @@ module crl_cp_mm #(
 ) (
   input  logic               clk,
   input  logic               rst,
-  input  logic               hold,    // take no new request (soft reset, error)
+  input  logic               hold,    // take no new write burst (soft reset) ; the read clients ask for nothing meanwhile
   input  logic [NR-1:0]      rq_v,
   output logic [NR-1:0]      rq_rdy,  // the request (rq_v) is taken this clock
   input  logic [NR-1:0][27:0] rq_a,
@@ -60,7 +60,7 @@ module crl_cp_mm #(
   logic        rf_full, rf_v;
   logic [CW+5:0] rf_q;
   logic [5:0]  rb;
-  logic        tk, fr, sel_w;
+  logic        tk, fr;
   logic [CW-1:0] sel;
   assign tk = (m_rd || m_wr) && !m_wait;
   assign fr = !(m_rd || m_wr) || tk;
@@ -69,8 +69,7 @@ module crl_cp_mm #(
   // taken in that clock goes first)
   logic idle_c, wq_vr;
   logic wl0;  // wl == 0 , a flop
-  assign idle_c = !cv && wl0 && !hold;
-  assign sel_w  = idle_c && wq_v && fr;
+  assign idle_c = !cv && wl0;
   // the route fifo's room registered : rf_n entries , a request taken when 2 are free (one may be taken meanwhile)
   // a client's rq_rdy is its turn (registers only) ; taken (tkr) w/ its rq_v
   logic       rq_ok, rf_ok, tkr;
@@ -79,7 +78,7 @@ module crl_cp_mm #(
   assign tkr   = rq_ok && rq_v[sel];
   always_comb
     for (int i = 0; i < NR; i++) rq_rdy[i] = rq_ok && sel == CW'(i);
-  assign wq_rdy = fr && wq_v && (!wl0 || (idle_c && wq_vr));
+  assign wq_rdy = fr && wq_v && (!wl0 || (idle_c && !hold && wq_vr));
 
   // the clients' requests unpacked: sel picks by a mux (sv2v's packed index is a multiply by the width)
   logic [27:0] rqa [NR];
@@ -164,4 +163,12 @@ module crl_cp_mm #(
   end
 
   assign beat = m_rv || (m_wr && !m_wait);
+`ifndef SYNTHESIS
+  // hold isn't in rq_rdy (it would be in front of every client's take) : the clients' valid has it , as their go
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen && hold && rq_v != '0) $error("crl_cp_mm: a read asked for under hold");
+`endif
 endmodule

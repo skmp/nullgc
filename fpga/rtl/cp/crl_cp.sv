@@ -170,7 +170,11 @@ module crl_cp
   logic       mm_idle, hold;
   logic       all_q;      // mm_idle && mem_idle , a clock old (hold stands 256 clocks by then : they don't fall any more)
   always_ff @(posedge clk) all_q <= mm_idle && mem_idle;
-  always_ff @(posedge clk) ir <= rst || sr_s == 2'd2;
+  (* preserve, dont_merge, dont_retime *) logic ir_st;  // ir again , for the state slots alone
+  always_ff @(posedge clk) begin
+    ir    <= rst || sr_s == 2'd2;
+    ir_st <= rst || sr_s == 2'd2;
+  end
   always_ff @(posedge clk) srst <= !rst && sr_s == 2'd2;
   // hold : sr_s != 0 a flop (set w/ the request , cleared a clock after sr_s)
   // sgate : hold again , a flop of its own (the arbiter and tex_l1's fill behind it are far from the cp)
@@ -186,6 +190,8 @@ module crl_cp
   always_ff @(posedge clk)
     if (rst) seen_g <= 1'b1;
     else if (seen_g && sg != hold) $error("crl_cp: sgate isn't hold");
+  always_ff @(posedge clk)
+    if (seen_g && ir_st != ir) $error("crl_cp: the state slots' reset isn't ir");
 `endif
   always_ff @(posedge clk) begin
     sr_clr <= 1'b0;
@@ -342,7 +348,7 @@ module crl_cp
   logic        dr_req, s_err_v, sp_drain, sp_dclk, st_ldidle;
   logic [3:0]  s_err_c;
   logic [31:0] s_err_d;
-  crl_cp_st u_st (.clk, .rst(ir), .go, .seg(seg_go), .state_base(s_sb), .state_size(s_ss), .sr_v, .sr_st,
+  crl_cp_st u_st (.clk, .rst(ir_st), .go, .seg(seg_go), .state_base(s_sb), .state_size(s_ss), .sr_v, .sr_st,
     .sr_done, .sr_slot, .dn, .dr_req, .rq_v(rq_v[2]), .rq_rdy(rq_rdy[2]), .rq_a(rq_a[2]),
     .rq_n(rq_n[2]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd0), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_s), .tx(st_tx), .loading,
     .idle(st_ldidle), .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .p_drain(sp_drain), .p_dclk(sp_dclk),

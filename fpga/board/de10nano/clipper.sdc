@@ -21,11 +21,11 @@ set clk     [get_clocks {u_pll|general\[0\]*divclk}]
 set clk_oc  [get_clocks {u_pll|general\[1\]*divclk}]
 set_false_path -from $clk_oc
 set_false_path -to $clk_oc
-# the fitter alone: 0.15 ns more hold on clk. It places an MLAB's write address right by its register and routed two of
+# the fitter alone: 0.2 ns more hold on clk (0.15 on clk_dsp). It places an MLAB's write address right by its register and routed two of
 # three seeds of the full core 0.05 - 0.06 ns short at the slow 0 C corner; w/ 0.1 one of six was 0.005 short (a DSP) , w/ 0.15
-# three of six up to 0.08. The sign off (quartus_sta) has none of it
+# three of six up to 0.08 and two of four of the later core 0.04 - 0.06. The sign off (quartus_sta) has none of it
 if {$::quartus(nameofexecutable) eq "quartus_fit"} {
-  set_clock_uncertainty -add -hold -from $clk -to $clk 0.15
+  set_clock_uncertainty -add -hold -from $clk -to $clk 0.20
   set_clock_uncertainty -add -hold -from [get_clocks {u_pll_dsp|*divclk}] -to [get_clocks {u_pll_dsp|*divclk}] 0.15
 }
 # clk_hdmi: both outputs are signed off (1080p's 148.5 MHz, 480p's and 576p's 27: every clk_hdmi register at each), never against
