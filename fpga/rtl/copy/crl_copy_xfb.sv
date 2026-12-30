@@ -78,6 +78,8 @@ module crl_copy_xfb
   logic        r_byp, p_byp, r_lst, p_lst, r_gl, p_gl;
   logic [31:0] r_a, p_a;
   logic [LL-1:0][8:0] r_d, p_d;
+  logic [LL-1:0]      p_r;       // the products' bit 7: the + 128 as the last sum's carry (not one more sum here)
+  logic [7:0]  tr;               // t next to the products (pos holds from X_CHK till the pipe is empty)
   logic [1:0]  r_j, p_j;
   logic [31:0] acc;
   logic        issue;
@@ -155,6 +157,8 @@ module crl_copy_xfb
   always_ff @(posedge clk)
     le4 <= {1'b0, xs == X_IDLE ? 11'h7ff : l0} + 12'd4;
 
+  always_ff @(posedge clk) tr <= t;
+
   always_ff @(posedge clk)
     if (en) begin
       r_a   <= ea;
@@ -168,13 +172,14 @@ module crl_copy_xfb
       p_gl  <= r_gl;
       for (int k = 0; k < LL; k++) begin
         logic signed [17:0] pr;
-        pr = $signed(r_d[k]) * $signed({1'b0, t}) + 18'sd128;
+        pr = $signed(r_d[k]) * $signed({1'b0, tr});
         p_d[k] <= pr[16:8];
+        p_r[k] <= pr[7];
       end
       if (p_v) begin
         logic [31:0] a2;
         a2 = acc;
-        for (int k = 0; k < LL; k++) a2[8 * (LL * p_j + k) +: 8] = p_a[8 * (LL * p_j + k) +: 8] + p_d[k][7:0];
+        for (int k = 0; k < LL; k++) a2[8 * (LL * p_j + k) +: 8] = p_a[8 * (LL * p_j + k) +: 8] + p_d[k][7:0] + 8'(p_r[k]);
         if (p_byp) a2 = p_a;
         acc <= a2;
         if (p_byp || p_j == 2'(C - 1)) begin
@@ -184,4 +189,17 @@ module crl_copy_xfb
         end
       end
     end
+
+`ifndef SYNTHESIS
+  // the lerp's rounding in one sum , t's copy
+  logic [LL-1:0][7:0] pc;
+  always_ff @(posedge clk) begin
+    if (en)
+      for (int k = 0; k < LL; k++) pc[k] <= 8'(($signed(r_d[k]) * $signed({1'b0, t}) + 18'sd128) >>> 8);
+    if (!rst && r_v && tr != t) $error("crl_copy_xfb: t moved under the products");
+    if (!rst && p_v && !p_byp)
+      for (int k = 0; k < LL; k++)
+        if (8'(p_d[k][7:0] + 8'(p_r[k])) != pc[k]) $error("crl_copy_xfb: lerp %0d's rounding", k);
+  end
+`endif
 endmodule
