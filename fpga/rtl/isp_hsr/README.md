@@ -35,7 +35,8 @@ order) and the z plane.
 s0 (skid head, a prim's first block decides) - s1 (z read) - .. - sZ (z data, 8 compares, rows, fog bits) - sW
 (z write, tag write, the prim's rm word and batch rules) - cutter (4 stages) - span queue; sZ is s(1 + L), L =
 `ZR_LAT` + `ZR_IN`. With `ZR_IN` 1 zr_d goes into a register w/ the forwards merged in front of it (the compare
-starts from flops; the PE's M10K output sees a 3:1 mux); with 0 the forwards are in front of the compare. A block
+starts from flops; the PE's M10K output sees a 3:1 mux, whose selects are flops too: the addresses are compared a
+clock ahead, which the pipe can do as it never stalls); with 0 the forwards are in front of the compare. A block
 a clock; a prim's first block costs a bubble; a tag prim's first block waits until the tag prim ahead left sW
 (no tag forwarding, the batch decision needs its pixel count): one-block tag prims run at one per 4 + L clocks
 (6 by default; the model's `isp_prim_clk` is 4, isp_raster takes about 6 a small prim). An ISPZ prim waits for the
@@ -67,6 +68,8 @@ flush words and a prim's first block move from flops (`ct_go`, `dq_go`), and the
   prims, 244640 spans, 4471 flushes that closed a batch, 3889 loads mid tile, 6044 late-z drains.
 - `isp_hsr_lat2`: the same w/ `ZR_LAT` 2, `ZR_IN` 0 (the forwards in front of the compare), `BATCH_MAX` 5,
   `TYW` 4 (no ty 16), 500 rounds.
+- `isp_hsr_l1`, `isp_hsr_l3`: the same w/ `ZR_LAT` 1, `ZR_IN` 0 and `ZR_LAT` 2, `ZR_IN` 1 (the shortest and the longest
+  z read: the forwards' compares look at other stages), 500 rounds each.
 - `isp_hsr_unit`: `sim_unit.ngv` (ngc_unit gx_golden) tile by tile, each tile's prims and states re-run through
   the model's isp and the DUT (state slots loaded mid tile, least recently used; the cp's pin rule: when all 4
   slots are pinned by the open batch, a flush word and `mdl_isp_flush`): 487 tiles, 413 slot loads, 6 flushes,
@@ -93,6 +96,16 @@ passed 20) / the golden):
 | touched bits not cleared | 66 | 141 | 4195 |
 | flush ignored | 326 | 77 | 0 |
 | state slot read at s0, not as the block is taken | 89 | 4 | 0 |
+
+The forwards' compares, made a clock ahead (the simulation assertion on `ms` stops the bench at once on each; these are the
+failures w/o it, the four parameter sets at their ctests' rounds; `-`: not in that build):
+
+| bug | `isp_hsr` | `_lat2` | `_l1` | `_l3` |
+| --- | --- | --- | --- | --- |
+| compared with the block at NS - 1, not the one coming there | 34 | 188 | 114 | 155 |
+| no forward from sW | 20 | 11 | 24 | 21 |
+| h 1's forward made of h 1, not of sW | 93 | 35 | - | 58 |
+| h 2's forward made of h 2, not of h 1 | - | - | - | 17 |
 
 ## Deviations from the model
 
