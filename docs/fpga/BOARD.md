@@ -461,7 +461,9 @@ About 1.3 us at 50 MHz plus the drain. CLK reads switching (bit 1) until the seq
 the one asked and crl_core is out of reset. While the clock is gated a bridge access waits (the bridge is on `clk`).
 `clipper_set_clock` (clipper_drv) writes CLK, polls, moves the io's MHz to CLK_KHZ0 / 1 and writes the start
 registers again (the ring empty); `clipper-dumpload --clock base|oc` and nullGC's `--clipper-clock base|oc` (at the
-backend's open, before the start) use it. The power up state, and every board reset (the loader's handshake,
+backend's open, before the start) use it. A register read of crl_core's under way as its reset comes is never
+answered (the bridge, and the ARM's load, wait forever): nothing else may read its registers from CLK's write to the
+end of the switch. Both callers do it before any other thread uses the registers. The power up state, and every board reset (the loader's handshake,
 `clipper-load --reset`, a relaunch), is the base: CLK resets to 0. LED 5 is on while the overclock runs.
 
 The F2SDRAM port and the lightweight bridge run on the switched clock, as polly2's (its r7 ran them at 130 MHz on
