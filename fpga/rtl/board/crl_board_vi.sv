@@ -211,17 +211,20 @@ module crl_board_vi (
   // requests at hc 4 (hc 1920 into the shown band's buffer), once a source line; a buffer's line (bl0 / bl1, valid bv)
   // set by the fetch's done (done_line stable from its toggle); the underrun check at hc 8 of a source line's first
   // output line
-  logic [10:0] bl0, bl1;
+  logic [10:0] bl0, bl1, dl;
   logic [9:0]  last, blast;
   logic [1:0]  bv;
   logic        have, bhave, d1, d2, d3, ok, rq, brq, cf, dk;
   assign ok = db ? bv[1] && bl1 == {bv2, dsrc} : bv[0] && bl0 == {bv2, dsrc};
   always_ff @(posedge clk) cf <= bv2 && db == lb;   // (lb stands from hc 3: there for hc 4)
-  assign dk = done_line[0] ^ (done_band && kb);
+  // the line done through a register of its own (dl) , nothing in front of it : the crossing's 6 ns are the wire's . w/ d2 ^ d3 it holds
+  // what was there a clock after d1 took the toggle : the line stands by then
+  assign dk = dl[0] ^ (dl[10] && kb);
   assign rq = hc == (cf ? 12'(HA) : 12'd4) && lin3 && (!have || lsrc != last);
   assign brq = hc == 12'd4 && bl3 && (!bhave || lsrc != blast);
   assign w_frm = w_f;
   always_ff @(posedge clk) begin
+    dl <= {done_band, done_line};
     d1 <= done_t;
     d2 <= d1;
     d3 <= d2;
@@ -234,8 +237,8 @@ module crl_board_vi (
     if (rq) last <= lsrc;
     if (brq) blast <= lsrc;
     if (d2 ^ d3) begin
-      if (dk) bl1 <= {done_band, done_line};
-      else bl0 <= {done_band, done_line};
+      if (dk) bl1 <= dl;
+      else bl0 <= dl;
     end
     if (rst) begin
       req_t <= 1'b0;

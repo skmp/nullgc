@@ -423,7 +423,9 @@ nothing else then):
 
 A single-beat Avalon-MM slave, as polly2's `hps_lw_bridge.sv` master gives it: `rg_a` (8 bits: register byte
 offset >> 2, 0x000-0x0FC), `rg_rd`, `rg_wr`, `rg_wd` 32, `rg_wait` (out: hold), `rg_rdv` / `rg_rd_d` 32 (out:
-the read's data, any number of clocks after it was taken: APER_DATA waits for DDR3). One access at a time.
+the read's data, any number of clocks after it was taken: APER_DATA waits for DDR3). One access at a time. The master
+holds an access until `rg_wait` is low, a clock after it came at the earliest (its decode is registered in that clock:
+`rg_wait` and the registers' write enables are flops); in reset `rg_wait` is high.
 `irq` (out, level): `|(IRQ_STATUS & IRQ_MASK) && CTRL.IRQ_EN`. Writes and reads of offsets the cp does not
 decode are taken and read 0.
 
@@ -434,7 +436,8 @@ stages, FIFOs, queues or output registers, and nothing it holds that will later 
 prim in it is not idle). crl_core ANDs them (6.15): `front_idle` = isp_raster, isp_hsr and tsp_att (the setup
 store's readers); `pipe_idle` = every unit from isp_raster to the PE (tex_l1's wave 1 `idle` included, and the
 fog's, which covers up to 32 quads: 6.10), with the
-PE's pipeline empty and no clear running. The cp's drains (6.12) wait for them.
+PE's pipeline empty and no clear running. The cp's drains (6.12) wait for them, each AND taken in a register first: all the
+units' idles are of one clock, so nothing on its way from one unit to the next is missed.
 
 ### 4.17 Fog stream (tev -> fog -> pe)
 
@@ -1357,6 +1360,12 @@ tile state, TMEM loads, the registers.
     list's entry FIFOs, dq's free count, mem's route FIFO room): the ring asks for a burst at most every 2 clocks
     with room for 4 beats, the list for table entries every 3 clocks. The PE's and tsp_att's slots and
     `batch_only` are taken a clock late, the units' reset (`ir`) and mem's `hold` are flops.
+  - **Ends and readies from far away** go into a flop alone: `front_idle` and `pipe_idle` (the issuer waits 3 clocks after a word is taken
+    before it believes them, and only if no word went out since: an assertion holds both against the idle's own clock); the SEGMENT's end
+    (`seg_end`: the sequencer, the issuer and the record path idle in one clock; a clock a SEGMENT); tex_l1's ready (`inv_tk`: `inv_v` falls a
+    clock after the invalidate is taken, while tex_l1 is busy with it; a clock an invalidate); the load that a prim without a coordinate waits
+    for (`txl`; a clock a header). A chunk the list asked for is counted a clock late, the beats of its next entries' read are a register; a
+    vertex request is asked for once the one before is gone (a client's turn at cp_mm comes every 6 clocks: none is lost).
   - **Registers loaded while nobody looks** (the late ready only sets the valid bit): cp_mm's cut address and count
     follow the turn's request whenever nothing is being cut, its write word whenever the port is free; a vertex
     request's address (`ra`) is a register, a clock after its ref is the queue's head; a free vertex slot's tag is written while
@@ -1372,7 +1381,7 @@ tile state, TMEM loads, the registers.
   - **FENCE's IRQ_STATUS bit 0** needs IRQ_EN (COMMANDS.md 7.6: "if FLAGS bit 0 and IRQ_EN"), as built.
   - **COPY** waits for `wr_idle` (taken a clock old) and `pipe_idle` (no tex_l1 idle input). PERF 31
     counts mem's `beat` (every beat on the port).
-    A PERF read waits 2 clocks (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn).
+    A PERF read waits 2 clocks (`rg_wait`; the counters are a LUT RAM, one updated a clock in turn), any other access 1 (4.15).
   - **Prim records** (VERSION 1, up to `821f23d`): `crl_cp_rec` read a record twice and unpacked it, a beat a clock. The core of the
     bitstreams of VERSION 1; this one takes compact prims only.
   - **Rate:** the dispatcher takes 8 clocks a ref whose state slot is loaded, less than the setup unit's 12; a state slot resolved in 2
@@ -1589,6 +1598,8 @@ The top that makes crl_core a DE10-Nano bitstream, standalone like polly2-de10na
     from PLLs in `crl_de10`; resets synchronized per domain (crl_core's and the VI fetch's, `rst_core`, also held
     across a clock switch). Crossings only through dual-clock M10Ks and 2-flop
     synchronizers of quasi-static or Gray-coded values.
+    The config the raster takes leaves `clk` from registers with no other load (`vq` in `crl_board`, a clock behind the bridge's), and a fetched
+    line's number goes into a register first on `clk_hdmi` (`dl`): the crossing's 6 ns are for the wire alone.
   - **LW bridge:** polly2's `hps_lw_bridge.sv` split into the atom (in `crl_de10`) and the AXI-3 -> Avalon logic
     (in `crl_board`); offsets 0x000-0x0FC go to crl_core's register port (4.15), 0x100-0x1FC are the board's:
 

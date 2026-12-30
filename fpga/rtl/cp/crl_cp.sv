@@ -354,10 +354,10 @@ module crl_cp
     .idle(st_ldidle), .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .p_drain(sp_drain), .p_dclk(sp_dclk),
     .err_v(s_err_v), .err_c(s_err_c), .err_d(s_err_d));
   // issue
-  logic        is_idle, ip_ref, ip_sdrain, ip_dclk;
+  logic        is_idle, pidle, ip_ref, ip_sdrain, ip_dclk;
   crl_cp_iss #(.SETUP_SLOTS(SETUP_SLOTS), .TYW(TYW)) u_iss (.clk, .rst(ir), .go, .iq_v, .iq_d, .iq_full, .wr_cnt,
     .loading, .ld_cnt, .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush, .front_idle, .pipe_idle, .batch_only,
-    .sd_req, .fr_p, .dr_req, .sr_go, .sb_re(prb_re), .sb_p(prb_slot), .pe_v, .pe_p, .dn, .idle(is_idle), .p_ref(ip_ref), .p_sdrain(ip_sdrain), .p_dclk(ip_dclk));
+    .sd_req, .fr_p, .dr_req, .sr_go, .sb_re(prb_re), .sb_p(prb_slot), .pe_v, .pe_p, .dn, .pidle, .idle(is_idle), .p_ref(ip_ref), .p_sdrain(ip_sdrain), .p_dclk(ip_dclk));
   // tile sequencer
   logic        q_ts_re, q_ts_we, q_te_v, q_te_c, q_te_z, q_done, q_tile;
   logic [8:0]  q_ts_ra, q_ts_wa, q_te_t;
@@ -571,10 +571,12 @@ module crl_cp
   end
   // the guest beat in guest byte order : DDR3 beat wb of the line is guest beat wg (GUEST_FWD 0 : the line reversed)
   logic [127:0] gq, px;
+  (* dont_merge *) logic fwd_x;  // guest_fwd again , for the data alone (static while a load runs)
+  always_ff @(posedge clk) fwd_x <= guest_fwd;
   assign wg   = w_ok && !guest_fwd ? !wb : wb;
   assign w_in = !w_ok || (dq_ov && dq_tag == 2'd2);
   always_comb begin
-    for (int b = 0; b < 16; b++) gq[8*b+:8] = !w_ok ? 8'd0 : guest_fwd ? dq_od[8*b+:8] : dq_od[8*(15-b)+:8];
+    for (int b = 0; b < 16; b++) gq[8*b+:8] = !w_ok ? 8'd0 : fwd_x ? dq_od[8*b+:8] : dq_od[8*(15-b)+:8];
     // pre_nib's nibbles (mdl_cmd.cpp tmem_load) , nibble s at byte s >> 1 , high when s even : type 1 inside the beat ;
     // type 0 : TMEM beat wk's nibbles h (both halves) from the beat's {h[2] , wk , h[3] , h[1:0]}
     for (int n = 0; n < 32; n++) begin
@@ -600,7 +602,7 @@ module crl_cp
   logic        in_tm;    // the TMEM image zeroed too (EFB_RESET)
   logic [11:0] tz;       // TMEM bursts of 32 beats asked , beats of the open one
   logic [4:0]  tzb;
-  logic        inv_done;
+  logic        inv_tk;   // the invalidate taken (tex_l1's ready , far away , goes into this flop alone) : inv_v falls a clock later , tex_l1 is busy w/ it then
 
   // ------------------------------------------------------------ the aperture , DBG , flushes
   logic [9:0]  ax, ay;
@@ -642,9 +644,11 @@ module crl_cp
     if (seen_w && !ir && wdone && w_own) $error("crl_cp: wdone w/ the cp's write in mem");
   end
 `endif
-  // pipe_idle a clock old , for a COPY : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE)
-  logic        pidle;
-  always_ff @(posedge clk) pidle <= !ir && pipe_idle;
+  // (a COPY takes pipe_idle a clock old , pidle : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE))
+  // the SEGMENT's end registered : every part of it idle in one clock (they stay so till the next one) , not in seg_go's (seg_gw) , whose
+  // clock they still show the last one's end
+  logic        seg_end;
+  always_ff @(posedge clk) seg_end <= seg_on && !seg_gw && q_done && is_idle && rc_idle;
   always_ff @(posedge clk)
     if (ir) wq_q <= '0;
     else if (m_wr && !m_wait) wq_q <= 2'd3;
@@ -777,6 +781,15 @@ module crl_cp
   assign pv[4] = p_cpy;
   assign pv[5] = p_tm;
 
+  always_ff @(posedge clk) inv_tk <= !ir && inv_v && inv_rdy;
+`ifndef SYNTHESIS
+  always_ff @(posedge clk)
+    if (seen && !ir) begin
+      if (inv_tk && inv_v && inv_rdy) $error("crl_cp: an invalidate taken twice");
+      if (seg_end && es == E_SEGW && !(q_done && is_idle && rc_idle)) $error("crl_cp: a SEGMENT's end w/ work left");
+    end
+`endif
+
   // segment parse (gold_seg_parse)
   logic seg_bad;  // (registered at E_PLX)
 
@@ -799,7 +812,6 @@ module crl_cp
       tz       <= '0;
       tzb      <= '0;
       inv_v    <= 1'b0;
-      inv_done <= 1'b0;
       err      <= '0;
       rptr     <= '0;
       zd_pend  <= 1'b0;
@@ -825,16 +837,12 @@ module crl_cp
             tzb <= tzb + 5'd1;
             if (tzb == 5'd31) tz <= tz + 12'd1;
           end
-          if (ic[12] && (!in_tm || tz[11]) && wdone && !inv_done) begin
+          if (ic[12] && (!in_tm || tz[11]) && wdone) begin
             inv_v    <= 1'b1;
             inv_kind <= 3'd2;
-            if (inv_v && inv_rdy) begin
-              inv_v    <= 1'b0;
-              inv_done <= 1'b1;
-            end
           end
-          if (inv_done) begin
-            inv_done <= 1'b0;
+          if (inv_tk) begin
+            inv_v <= 1'b0;
             if (es == E_INITW) begin
               es <= E_RET;
             end else es <= E_IDLE;
@@ -991,7 +999,7 @@ module crl_cp
             es     <= E_SEGW;
           end
         E_SEGW:
-          if (q_done && is_idle && rc_idle && !seg_gw) begin
+          if (seg_end) begin
             zd_pend <= s_zd;
             es      <= E_RET;
           end
@@ -1070,11 +1078,8 @@ module crl_cp
         end
         // ---------------------------------------------------- invalidates : TEX_INVAL (0) , after a TMEM load (1)
         E_INV: begin
-          inv_v <= 1'b1;
-          if (inv_v && inv_rdy) begin
-            inv_v <= 1'b0;
-            es    <= E_RET;
-          end
+          inv_v <= !inv_tk;
+          if (inv_tk) es <= E_RET;
         end
         // ---------------------------------------------------- COPY
         E_CPY0:

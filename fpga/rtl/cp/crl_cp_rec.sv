@@ -142,7 +142,8 @@ module crl_cp_rec #(
   assign dst  = rs_q[54:40];
   assign hdw  = {rv_d[67:64], rv_d[69:68], rv_d[72], rv_d[106:96], rv_d[122:112]};
   assign hc_we = swp || hrv || txl;
-  assign hc_d = swp ? '0 : {1'b1, dst[14:8], txl ? w : hdw, txl, tx[dss]};
+  // (the word's select by the state alone : txl is in the write enable)
+  assign hc_d = swp ? '0 : {1'b1, dst[14:8], ds == D_TX ? w : hdw, ds == D_TX, tx[dss]};
   crl_cp_ram #(.W(39), .D(256), .LAT(1)) u_hc (.clk, .we(hc_we), .wa(swp ? swa : dst[7:0]), .wd(hc_d), .re(1'b1), .ra(dst[7:0]), .rd(hc_q));
 
   // ============================================================ dispatch
@@ -258,10 +259,11 @@ module crl_cp_rec #(
   assign iq_d   = {6'(rk[5:0] & 6'(SETUP_SLOTS - 1)), dss, qd[20:2], qd[1:0], 1'b0};
   assign q_pop  = iq_v;
   assign s_none = q_n == 0 && ss == S_REQ;
-  assign txl    = ds == D_TX && s_none && !loading[dss];
   assign sr_go  = s_none;
   always_ff @(posedge clk) begin
     err_v <= 1'b0;
+    // the state D_TX waits for is loaded : a flop (a clock more , once a header) ; the slot stays the ref's , it isn't issued yet
+    txl <= !rst && ds == D_TX && !txl && s_none && !loading[dss];
     if (rst) begin
       ss <= S_REQ;
       rk <= '0;
@@ -327,4 +329,14 @@ module crl_cp_rec #(
       .wd(wd[64*gv_h+:64]), .re(pa_re), .ra($clog2(SETUP_SLOTS * 8)'(paa)), .rd(pa_d[64*gv_h+:64]));
   end
   endgenerate
+`ifndef SYNTHESIS
+  logic seen_x;  // a reset was (the registers are random before it)
+  initial seen_x = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen_x <= 1'b1;
+    else if (seen_x) begin
+      if (txl && !(ds == D_TX && s_none && !loading[dss])) $error("crl_cp_rec: a header's answer w/o its state");
+      if (hrv && ds == D_TX) $error("crl_cp_rec: a header read while one waits for its state");
+    end
+`endif
 endmodule

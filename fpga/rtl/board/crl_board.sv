@@ -175,10 +175,14 @@ module crl_board #(
     .guest_top(guest_top), .guest_fwd(guest_fwd), .vi_rd(vi_rd), .vi_a(vi_a), .vi_n(vi_n), .vi_wait(vi_wait),
     .vi_rv(vi_rv), .vi_d(vi_d), .lb_we(lb_we), .lb_wa(lb_wa), .lb_wd(lb_wd)
   );
+  // clk's side of the raster's config and of the signal wanted : a register w/ no other load right in front of the crossing (clk_hdmi's
+  // synchronizers , 6 ns w/ 2.5 ns of skew against it) : the bridge's registers are where the bridge is
+  (* preserve, dont_merge, dont_retime *) logic [37:0] vq;
+  always_ff @(posedge clk) vq <= {vid_en, vid_on, vid_csync, vi_dx, vid_trim, vi_ctrl[2], vi_ctrl[0], vi_ctrl[1], vi_w, vi_h};
   crl_board_lbuf u_lbuf (.wclk(clk), .we(lb_we), .wa(lb_wa), .wd(lb_wd), .rclk(ch), .ra(lb_ra), .rd(lb_rd));
   crl_board_vi u_vi (
-    .clk(ch), .rst(rh), .mode(vid_cur), .cfg_on(vi_ctrl[0]), .cfg_dbl(vi_ctrl[1]), .cfg_w(vi_w), .cfg_h(vi_h), .cfg_band(vi_ctrl[2]),
-    .cfg_trim(vid_trim), .cfg_dx(vi_dx), .cfg_csync(vid_csync), .fl(field_h),
+    .clk(ch), .rst(rh), .mode(vid_cur), .cfg_on(vq[21]), .cfg_dbl(vq[20]), .cfg_w(vq[19:10]), .cfg_h(vq[9:0]), .cfg_band(vq[22]),
+    .cfg_trim(vq[28:23]), .cfg_dx(vq[34:29]), .cfg_csync(vq[35]), .fl(field_h),
     .req_t(req_t), .req_line(req_line), .req_first(req_first), .req_band(req_band), .req_buf(req_buf), .done_t(done_t),
     .done_line(done_line), .done_band(done_band), .w_frm(w_frm), .scan(vi_scan), .urun_t(urun_t),
     .line(line_h), .lb_ra(lb_ra),
@@ -188,8 +192,8 @@ module crl_board #(
   // ADV7513 missed (its I2C has no ACK check) shows nothing
   // (they open once the mode asked runs, and shut w/ vid_on alone: a switch ends in the raster's reset as before)
   always_ff @(posedge ch) begin
-    ven <= {ven[0], vid_on};
-    vrn <= {vrn[0], vid_en};
+    ven <= {ven[0], vq[36]};
+    vrn <= {vrn[0], vq[37]};
     vgo <= ven[1] && (vrn[1] || vgo);
   end
   assign {hdmi_hs, hdmi_vs, hdmi_de} = vgo ? {v_hs, v_vs, v_de} : {vid_cur[0], vid_cur[0], 1'b0};
