@@ -329,7 +329,7 @@ module crl_tex_l1_tag #(
   logic [3:0][BI-1:0]    r_wa, r_ra;
   logic [3:0][BW-1:0]    r_wd, r_rd;
   // invalidate: the walk over the bank words (kinds 0 1 2 4) , the range walk (kind 3)
-  logic                  iv_rd, iv_wr, iv3, iv_f;
+  logic                  iv_rd, iv_wr, iv3, iv_w, iv_f, iv_l;  // iv_f , iv_l: the range's first , last 4 lines
   logic [BI-1:0]         iv_i, iv_wi;
   logic [2:0]            iv_k;
   logic [LA-3:0]         iv_c, iv_e;
@@ -340,7 +340,7 @@ module crl_tex_l1_tag #(
       logic [1:0] j;
       j = 2'(b) ^ hb(iv_c[BI-1:0]);
       if (iv3) begin
-        o_v[b]   = !(iv_f && j < iv_lo) && !(iv_c == iv_e && j > iv_hi);
+        o_v[b]   = !(iv_f && j < iv_lo) && !(iv_l && j > iv_hi);
         o_set[b] = iv_c[BI-1:0];
         o_tag[b] = {1'b0, iv_c[LA-3:BI]};
       end else begin
@@ -527,13 +527,16 @@ module crl_tex_l1_tag #(
   assign busy = w_v || p_v || t1_go || t2_go;
 
   // ------------------------------------------------------------------------------------------------ invalidate
-  // the request is registered (iq_*) , its range set up the clock after (iv_s)
+  // the request is registered (iq_*) , its range set up the clock after (iv_s) , the range walk a clock later (iv_w):
+  // iv_l is looked up a clock ahead , the compare in front of the bank hash was too long
   // [lo , hi) in lines : lo >> 5 <= line <= (hi - 1) >> 5 , nothing when hi is 0 , clamped to the 2^21 lines
   logic        iv_s;
   logic [2:0]  iq_k;
   logic [31:0] iq_lo, iq_hi;
   logic [26:0] lo_l, hi_l;
   logic        iv_none;
+  logic [LA-3:0] iv_n;
+  assign iv_n = iv_c + (LA - 2)'(iv3);
   always_comb begin
     lo_l = iq_lo[31:5];
     hi_l = 27'((iq_hi - 32'd1) >> 5);
@@ -544,6 +547,7 @@ module crl_tex_l1_tag #(
   always_ff @(posedge clk) begin
     iv_wr <= iv_rd;
     iv_wi <= iv_i;
+    iv_l  <= iv_n == iv_e;
     if (inv_v && inv_rdy) begin
       iq_k  <= inv_kind;
       iq_lo <= inv_lo;
@@ -553,6 +557,7 @@ module crl_tex_l1_tag #(
       inv_busy <= 1'b1;
       iv_rd    <= 1'b1;
       iv3      <= 1'b0;
+      iv_w     <= 1'b0;
       iv_s     <= 1'b0;
       iv_i     <= '0;
       iv_k     <= 3'd2;
@@ -570,15 +575,22 @@ module crl_tex_l1_tag #(
       iv_f  <= 1'b1;
       if (iq_k == 3'd3) begin
         inv_busy <= !iv_none;
-        iv3      <= !iv_none;
+        iv_w     <= !iv_none;
       end else iv_rd <= 1'b1;
+    end else if (iv_w) begin
+      iv_w <= 1'b0;
+      iv3  <= 1'b1;
     end else if (iv3) begin
-      iv_c <= iv_c + 1'b1;
+      iv_c <= iv_n;
       iv_f <= 1'b0;
-      if (iv_c == iv_e) iv3 <= 1'b0;
+      if (iv_l) iv3 <= 1'b0;
     end else if (iv_rd) begin
       iv_i <= iv_i + 1'b1;
       if (&iv_i) iv_rd <= 1'b0;
     end else if (iv_wr || t1_iv || t2_iv) inv_busy <= 1'b0;
   end
+`ifndef SYNTHESIS
+  always_ff @(posedge clk)
+    if (!rst && seen && iv3 && iv_l != (iv_c == iv_e)) $error("crl_tex_l1_tag: the range's last lines");
+`endif
 endmodule
