@@ -115,7 +115,7 @@ module crl_tex_l1_tag #(
   logic [NS-1:0]         w_lead, t_lead;
   logic                  t_cf;
   logic [NS-1:0][3:0]    w_bo, w_bo2, t_bo, t_bo2;
-  logic                  p_load, w_last, inv_busy;
+  logic                  p_load, w_last, inv_busy, c_ok, q_ok, p_v, p_last;
 
   // line equality , computed as the word comes in: a pass's lines are equal when their a lines are (a2 is a + 1 in
   // guest RAM and the odd base + the same block offset in TMEM , mdl_tex_addr)
@@ -140,7 +140,12 @@ module crl_tex_l1_tag #(
   end
 
   assign w_last = p_load && w_ps == w_two;
-  assign t_rdy  = (!w_v || w_last) && t_ok && !inv_v && !inv_busy;
+  // (!w_v || w_last) && t_ok && !inv_v && !inv_busy: go's c_ok , the late one , goes in last (rdy0: a word w/o a round
+  // leaving , rdy1: w/ one) , behind it are tex_addr's pixel stages
+  (* keep *) logic rdy0, rdy1;
+  assign rdy0   = t_ok && !inv_v && !inv_busy && (!w_v || (w_ps == w_two && !p_v));
+  assign rdy1   = t_ok && !inv_v && !inv_busy && w_ps == w_two && p_v && p_last && q_ok;
+  assign t_rdy  = rdy0 || (rdy1 && c_ok);
 
   always_ff @(posedge clk) begin
     if (t_v && t_rdy) begin
@@ -185,7 +190,7 @@ module crl_tex_l1_tag #(
   // ------------------------------------------------------------------------------------------------ P
   // the pass being issued ; what the next round needs (its banks , its lines , whether it is the last) is
   // registered with the pending leaders , so the issue decision is a few levels off flops
-  logic                  p_v, p_tm, p_keep, p_hi, p_first, p_last;
+  logic                  p_tm, p_keep, p_hi, p_first;
   logic [NS-1:0]         p_sv;
   logic [3:0][NS-1:0]    p_pb;
   logic [NS-1:0][LA-1:0] p_la;
@@ -213,7 +218,6 @@ module crl_tex_l1_tag #(
   logic [NF-1:0]  cr, cru;
   logic [4:0]     p_l1;
   logic [3:0]     t2_ht;
-  logic           c_ok, q_ok;
   logic [QA:0]    qn;
   logic [2:0]     t2_nh, cu;
   always_comb begin
@@ -237,6 +241,7 @@ module crl_tex_l1_tag #(
     if (rst) seen <= 1'b1;
     else if (seen && p_v && (c_ok != (p_lc == '0 || crt[NFL'(p_lc - 1'b1)]) || q_ok != (qn != (QA + 1)'(QD))))
       $error("crl_tex_l1_tag: a round's room");
+    else if (seen && t_rdy != ((!w_v || w_last) && t_ok && !inv_v && !inv_busy)) $error("crl_tex_l1_tag: t_rdy");
 `endif
   assign p_load = w_v && (!p_v || (go && p_last));
 
