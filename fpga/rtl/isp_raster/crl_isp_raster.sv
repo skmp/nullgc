@@ -172,6 +172,9 @@ module crl_isp_raster #(
   // edges' adders through them was a critical path)
   logic [2:0]  r_x1 [NE];
   logic [3:0]  r_y1 [NE];
+  // the walk's first block is the bbox's last / its first quad row the last one: compared as the record is written (the
+  // record's pick , then the compare , was the load's critical path)
+  logic [NE-1:0] r_re, r_rl;
   kst_t kw, kn, kc;
 
   // ============================================================================================ start
@@ -301,6 +304,8 @@ module crl_isp_raster #(
       py <= {zyl[42:27] + zyh, zyl[26:0]};
       r_x1[te[A+7]] <= kw.bb[14:12];
       r_y1[te[A+7]] <= kw.bb[4:1];
+      r_re[te[A+7]] <= kw.bb[19:17] == kw.bb[14:12];
+      r_rl[te[A+7]] <= kw.bb[9:6] == kw.bb[4:1];
       r_k[te[A+7]] <= '{kw.bb, kw.dx0, kw.dx1, l0[17:0], kw.dy0, kw.dy1,
                                      l1[17:0], zdx, zdy, {os[34:3], od[34:3], os[2:0] == 3'd0,
                                      od[2:0] == 3'd0}};
@@ -385,8 +390,8 @@ module crl_isp_raster #(
       vr <= vs;
     end
     if (ld) begin
-      re <= (fl != 2'd0 ? 3'd0 : s0[6:4]) == r_x1[ip];
-      rl <= (fl != 2'd0 ? 4'd0 : s0[3:0]) == r_y1[ip];
+      re <= r_re[ip];  // an empty prim's and an eot's: not looked at (lastp)
+      rl <= r_rl[ip];
     end else if (stp) begin
       re <= (re ? kc.bb[19:17] : bx + 3'd1) == r_x1[rp];
       if (re) rl <= r + 4'd1 == r_y1[rp];
