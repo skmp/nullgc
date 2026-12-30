@@ -60,6 +60,7 @@ module crl_mem_te #(
   logic [4:0]  wi;
   // the FIFO
   logic [SW:0] occ, wc, wp, rp;
+  logic        wc32;  // wc >= 32
   logic        hv, re, pop, popd;
   logic [95:0] fq;
   // the 3-clock tb read pipe (tb_re, then TB_LAT) and the merge stage
@@ -89,7 +90,7 @@ module crl_mem_te #(
   assign srd   = ld || (fl && !sz && !kc);
   assign spush = busy && !sf && !srd && occ < (SW + 1)'(SF) && rf;
   assign rdgo  = busy && !sf && srd && !m_rd && !wact && !wgo && (ld || occ <= (SW + 1)'(SF - 32));
-  assign wgo   = busy && !wf && !m_rd && !wact && wc >= (SW + 1)'(32);
+  assign wgo   = busy && !wf && !m_rd && !wact && wc32;
   assign pop   = m_wr && !m_wait;
   assign re    = (!hv || pop) && wp != rp;
   assign lst   = bot ? wb[1:0] == 2'd3 : wb == 3'd7;
@@ -148,7 +149,8 @@ module crl_mem_te #(
         end else wb <= wb + 1'b1;
       end
     end
-    if (rdgo || wgo) m_a <= {efb_base[31:22], rdgo ? sz : wz, t, rdgo ? sb[7:5] : wb, 9'd0};
+    // loaded in every clock w/o a command: rdgo and wgo start one only then
+    if (!m_rd && !wact) m_a <= {efb_base[31:22], wgo ? wz : sz, t, wgo ? wb : sb[7:5], 9'd0};
     if (pop) wi <= wi + 1'b1;
     if (wgo) wi <= '0;
     if (rst) begin
@@ -210,6 +212,7 @@ module crl_mem_te #(
     if (rst || !busy) begin
       occ <= '0;
       wc  <= '0;
+      wc32 <= 1'b0;
       wp  <= '0;
       rp  <= '0;
       hv  <= 1'b0;
@@ -218,6 +221,9 @@ module crl_mem_te #(
       popd <= pop;
       occ <= occ + (rdgo && !ld ? (SW + 1)'(32) : (SW + 1)'(spush)) - (SW + 1)'(popd);
       wc  <= wc + (SW + 1)'(mg_ff) - (SW + 1)'(pop);
+      // the next wc's: a word more reaches 32 from 31 , a word less leaves it from 32
+      if (mg_ff && !pop) wc32 <= wc[SW:5] != '0 || &wc[4:0];
+      else if (pop && !mg_ff) wc32 <= wc[SW:5] != '0 && wc != (SW + 1)'(32);
       if (mg_ff) wp <= wp + 1'b1;
       if (re) rp <= rp + 1'b1;
       if (re) hv <= 1'b1;
@@ -233,6 +239,7 @@ module crl_mem_te #(
     else if (seen && !busy && (m_rd || wact || rvq || hv || popd || mg_ff || mg_tb ||
         spush || pv != '0 || te_tbf || te_done))
       $error("crl_mem_te: something moves w/o an op");
+    else if (seen && wc32 != (wc >= (SW + 1)'(32))) $error("crl_mem_te: the words for a burst");
 `endif
 
   // done: S, R, W walked, nothing in the pipe or the FIFO, the last write beat taken by the port
