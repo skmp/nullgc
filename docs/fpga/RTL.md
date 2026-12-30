@@ -1293,6 +1293,7 @@ tile state, TMEM loads, the registers.
   - **State groups past STATE_SIZE** are 0x03 (the model's `gold_state_get`), the header past it 0x04. The bound
     is checked a group a clock after the header (a pointer of 2^23 units or more is past it; STATE_SIZE is taken
     as at most 256 MB), whether or not the slot keeps the group; ERR_DATA the pointer.
+    The slots' reset is a flop of its own (`ir_st`, the same clock as `ir`) and only on what decides, not on the data.
   - **No state store:** a group the slot already holds at the same pointer (a 16 x 23 LUT RAM of the pointers each
     slot loaded) is skipped, not broadcast again; any other group comes from DDR3. Groups never move between
     slots (the 3 M10K of the text are not there).
@@ -1305,7 +1306,10 @@ tile state, TMEM loads, the registers.
     `batch_only` are taken a clock late, the units' reset (`ir`) and mem's `hold` are flops.
   - **Registers loaded while nobody looks** (the late ready only sets the valid bit): cp_mm's cut address and count
     follow the turn's request whenever nothing is being cut, its write word whenever the port is free; a vertex
-    request's address (`ra`) is a register, a clock after its ref is the queue's head.
+    request's address (`ra`) is a register, a clock after its ref is the queue's head; a free vertex slot's tag is written while
+    its request still waits (`crl_su_vc`; not in a slot a job in the queue needs).
+  - **`hold`** (SOFT_RESET) stops new write bursts in cp_mm. The reads stop at the clients: each one's valid has its `go`, low
+    whenever `hold` is up (an assertion), so `hold` isn't in front of their ready.
   - **`PRIM_OUT` 8:** 8 prims (a beat each) in flight, more would hold up a header's read behind them; `PRIM_LG` 8: 256 taken and not dispatched. The setup unit's vertex requests wait for room in dq. dq (256 beats) is
     shared by the state loads, the vertices and the executor; a client sees its free count registered and 128 low (two requests a clock stale fit).
   - **Tile state:** 4 RAMs of 512 words, a field each ({ZPEND, CPEND}, CMASK, CVAL, ZVAL) w/ its own write enable
@@ -1322,7 +1326,7 @@ tile state, TMEM loads, the registers.
     clocks, a load 10 + its groups; 4 slots and the random states of `cp_rand` wait often.
 - **Tests**: `cp_mm_rand_*` (`cp_mm_tb.cpp`), the memory master alone: 20,000 random requests of 6 clients (1-63 beats, over 4 KB
   edges, some gone before their turn) and write bursts with gaps over the same bytes, hold, waitrequest 0-90 %; a read's
-  beats are the bytes as they were when it was taken. `cp_tb.cpp` (ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
+  beats are the bytes as they were when it was taken. Planted bugs in the reset, `hold` and the vertex tags: `fpga/sim/cp/plant.py`. `cp_tb.cpp` (ctest `cp_*`, all pass): `cp_unit` (gold_unit: 9 segments, 487 tiles, 1,961
   refs, 1,518 checks); `cp_rand_s1` / `_long` / `_lat` / `_fwd` / `_big` (random segments: 1-340 random tiles,
   shared and fresh compact prims, vertices of ncol 0-2, ntex 0-8 w/ and w/o a q, shared by a draw's prims, other ones at the
   same place in the next segment, the last one ending at PRIM_SIZE, random refs' upper bits, 1-9 states from shared
