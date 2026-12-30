@@ -255,7 +255,8 @@ struct bench
 		if (v->o_v && v->o_rdy)
 		{
 			n_out++;
-			idle_clk = t.clk;
+			if (idle_clk < t.clk)
+				idle_clk = t.clk;
 			if (want.empty())
 				bad("an output the model doesn't have");
 			else
@@ -283,7 +284,7 @@ struct bench
 			}
 		}
 		t.tick();
-		if (t.clk - idle_clk > 20000 && !want.empty())
+		if (t.clk > idle_clk + 20000 && !want.empty())
 		{
 			bad("no output for 20000 clocks (deadlock)");
 			idle_clk = t.clk;
@@ -323,6 +324,9 @@ struct bench
 			bool go = v->inv_rdy;
 			if (go)
 				mdl_tc_drop(m, kind, lo, hi);
+			//(the range's walk , 4 lines a clock , is no deadlock)
+			if (go && kind == 3 && hi > lo)
+				idle_clk = t.clk + (hi - lo) / 128;
 			clock();
 			if (go)
 				break;
@@ -334,7 +338,7 @@ struct bench
 	{
 		auto* v = t.v;
 		v->eval();
-		for (u32 i = 0; !(v->idle && want.empty()) && i < 50000; i++)
+		for (u64 e = (t.clk > idle_clk ? t.clk : idle_clk) + 50000; !(v->idle && want.empty()) && t.clk < e;)
 		{
 			clock();
 			v->eval();
@@ -485,6 +489,9 @@ static int run_random(u32 iters, u32 seed, u32 stall, bool verbose)
 		{
 			//an invalidate between words , no memory change
 			u32 k = b.r.u32n(5), lo = b.r.u32n(RAM_BYTES), hi = lo + b.r.u32n(1 << 16);
+			//a long one now and then (the walk's upper bits)
+			if (k == 3 && b.r.pct(20))
+				hi = lo + b.r.u32n(RAM_BYTES);
 			b.inval(k, lo, k == 3 && b.r.pct(5) ? 0 : hi);
 		}
 		else if (e < 7)

@@ -12,6 +12,7 @@ bugs = [
  ('a fill slot ready at its first beat', FILL, "if (bt) rp <= rp + 1'b1;", "if (!bt) rp <= rp + 1'b1;"),
  ('a beat written before its valid', FILL, ".wd(rdq)", ".wd(m_rd_d)"),
  ('the range\'s end a line group late', TAG, "iv_l  <= iv_n == iv_e;", "iv_l  <= iv_c == iv_e;"),
+ ('a long range\'s end by its low bits', TAG, "iv_l  <= iv_n == iv_e;", "iv_l  <= iv_n[13:0] == iv_e[13:0];"),
  ('the lines after the range\'s end', TAG, "!(iv_l && j > iv_hi)", "1'b1"),
  ('ready w/o the queue\'s room', TAG, "p_v && p_last && q_ok;", "p_v && p_last;"),
  ('ready before the word\'s last round', TAG, "p_v && p_last && q_ok;", "p_v && q_ok;"),
