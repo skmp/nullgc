@@ -360,7 +360,12 @@ int main(int argc, char** argv)
 	mdl_cfg_default(&cfg);
 	mdl* m = new mdl;
 	mdl_init(m, &cfg, TA_RAM);
-	tb<Vcrl_tex_addr> t;
+	//cd_v up in the reset's last clock : verilator 5.032 puts cb_rcv's bit after the reset's clear of it
+	tb<Vcrl_tex_addr> t([](Vcrl_tex_addr* v) {
+		v->bp_v = v->cd_v = 0;
+		v->itx_v = v->cr_v = 0;
+		v->tp_rdy = 0;
+	});
 	Vcrl_tex_addr* v = t.v;
 	Vcrl_tex_addr___024root* rp = v->rootp;
 
