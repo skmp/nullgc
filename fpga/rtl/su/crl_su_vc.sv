@@ -71,7 +71,9 @@ module crl_su_vc #(
   assign age  = lu_ap - jd;
   assign busy = vld[ap] && age <= 4'(jn - jd);
   assign miss = st == S_ACT && hit == 0;
-  assign go   = miss && !busy && (!rq_v || rq_rdy) && !fq_full;
+  // (not in the clock the last request is taken : the ready comes from crl_cp_mm , go has 150 loads ; a client's turn there comes
+  // every 6 clocks , so the next request is up in time all the same)
+  assign go   = miss && !busy && !rq_v && !fq_full;
   assign adv  = st == S_ACT && (hit != 0 || go);
   assign sn   = hit != 0 ? hs : ap;
   assign full = 4'(jn - jf) >= 4'd8;
@@ -96,10 +98,12 @@ module crl_su_vc #(
       {rf[1], rf[0]}  <= {rf[2], rf[1]};
       {sl0, sl1, sl2} <= {sl1, sl2, sn};
     end
+    // the slot's tag as soon as it is free , the request taken or not (its ready is far , a tag has 21 loads) : the miss
+    // stays till go , no tag is looked at before that . not while busy : an old tag still stands for the slot's vertex
+    if (miss && !busy) tag[ap] <= rf[0];
     if (go) begin
-      tag[ap] <= rf[0];
-      rq_a    <= {va[24:1], 4'd0};
-      rq_n    <= 6'((6'(np) + 6'(va[0]) + 6'd1) >> 1);
+      rq_a <= {va[24:1], 4'd0};
+      rq_n <= 6'((6'(np) + 6'(va[0]) + 6'd1) >> 1);
     end
     if (rst) begin
       st   <= S_IDLE;
@@ -161,4 +165,17 @@ module crl_su_vc #(
   crl_cp_ram #(.W(64), .D(VS * 16), .LAT(2)) u_vs (.clk, .we(rv_v && f_v), .wa({f_s, fp}),
     .wd(half ? rv_d[127:64] : rv_d[63:0]), .re(1'b1), .ra(vr_a), .rd(vr_d));
   assign idle = st == S_IDLE && jn == jf;
+`ifndef SYNTHESIS
+  // the tags as written by go alone
+  logic [20:0] tag_g [VS];
+  logic        seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk) begin
+    if (rst) seen <= 1'b1;
+    if (go) tag_g[ap] <= rf[0];
+    if (!rst && seen && st == S_TAG)
+      for (int i = 0; i < VS; i++)
+        if (vld[i] && tag[i] != tag_g[i]) $error("crl_su_vc: a tag isn't its slot's vertex");
+  end
+`endif
 endmodule

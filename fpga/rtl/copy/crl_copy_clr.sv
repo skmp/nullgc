@@ -65,44 +65,49 @@ module crl_copy_clr
     zw  = zm[0] && zm[4] && zfn != 3'd0;
   end
 
-  // the shapes (13 bits signed): rows [y0, y1], whole rows [yb, yf), the pair parity of the others
+  // the shapes (13 bits signed): rows [y0, y1], whole rows [yb, yf), the pair parity of the others. Registered in steps
+  // from the copy's words, which stand long before go: the rows from sy (the height's), the sums, y1's clamp
   logic signed [12:0] y0, y1, yb, yf;
   logic [10:0] x0, x1;
   logic        par;
-  always_ff @(posedge clk)
-    if (go) begin
-      logic signed [12:0] h, cy0, cy1, lt, n, kk, nk, t;
-      h   = 13'(hsz) + 13'sd1;
-      cy0 = 13'(sy);
-      cy1 = cy0 + 13'(hsz);
-      x0 <= {1'b0, sx[9:1], 1'b0};
-      t   = 13'({sx[9:1], 1'b0}) + 13'(wsz | 10'd3);
-      x1 <= t > 13'sd639 ? 11'd639 : 11'(t);
-      y0  <= cy0;
-      yb  <= cy0;
-      yf  <= cy0 + h;
-      par <= 1'b0;
-      t   = cy1 + 13'(h[0]);
-      if (h[0]) begin
-        lt  = h - 13'sd1 & ~13'sd15;
-        n   = (h - lt + 13'sd1) >>> 1;
-        kk  = cb ? 13'sd2 : 13'sd1;
-        nk  = n > kk ? n - kk : 13'sd0;
-        yf  <= cy0 + lt + (nk <<< 1);
-        par <= 1'((n + kk - 13'sd1) & 13'sd1);
-      end else if (sy[0]) begin
-        logic signed [12:0] b2, f2;
-        n   = h >>> 1;
-        b2  = cy0 + 13'sd1;
-        f2  = cy0 + h - ((h <= 13'sd16 && cb) ? 13'sd3 : 13'sd1);
-        yb  <= b2;
-        yf  <= f2;
-        t   = h > 13'sd16 ? f2 - 13'sd1 : f2 + 13'sd1;
-        y0  <= f2 < b2 ? f2 : b2;
-        par <= 1'((n + 13'(cb)) & 13'sd1);
-      end
-      y1 <= t < 0 ? 13'sd0 : t > 13'sd527 ? 13'sd527 : t;
+  logic signed [12:0] o0, o1, of, t1;  // y0, y1, yf from sy; y1 before the clamp
+  logic               ob, pn;
+  always_ff @(posedge clk) begin
+    logic signed [12:0] h1, t;
+    logic [3:0]         n, nk;
+    logic               s16;
+    h1  = 13'(hsz);
+    s16 = hsz[9:4] == 6'd0;          // 16 rows at most
+    // yb = sy, yf = sy + h, y1 = sy + h - 1
+    ob <= 1'b0;
+    o0 <= 13'sd0;
+    of <= h1 + 13'sd1;
+    o1 <= h1;
+    pn <= 1'b0;
+    if (!hsz[0]) begin
+      // an odd height: the last 16 row tile's quad rows but the last (cb: 2), a row past the rect
+      n  = 4'(hsz[3:1]) + 4'd1;
+      nk = n > 4'(cb) + 4'd1 ? n - 4'(cb) - 4'd1 : 4'd0;
+      of <= 13'({hsz[9:4], nk[2:0], 1'b0});
+      o1 <= h1 + 13'sd1;
+      pn <= n[0] ^ cb;
+    end else if (sy[0]) begin
+      ob <= 1'b1;
+      of <= h1 - (s16 && cb ? 13'sd2 : 13'sd0);
+      o1 <= h1 + (s16 && !cb ? 13'sd1 : -13'sd1);
+      o0 <= hsz == 10'd1 && cb ? -13'sd1 : 13'sd1;
+      pn <= hsz[1] ^ 1'b1 ^ cb;
     end
+    x0  <= {1'b0, sx[9:1], 1'b0};
+    t   = 13'({sx[9:1], 1'b0}) + 13'(wsz | 10'd3);
+    x1  <= t > 13'sd639 ? 11'd639 : 11'(t);
+    y0  <= 13'(sy) + o0;
+    yb  <= 13'(sy) + 13'(ob);
+    yf  <= 13'(sy) + of;
+    par <= pn;
+    t1  <= 13'(sy) + o1;
+    y1  <= t1 < 0 ? 13'sd0 : t1 > 13'sd527 ? 13'sd527 : t1;
+  end
 
   typedef enum logic [3:0] {C_IDLE, C_SET, C_TILE, C_TSW, C_DEC, C_FL, C_FLW, C_ROW, C_RD, C_BW, C_BEAT, C_GRP, C_NXT}
     cs_t;
@@ -326,4 +331,37 @@ module crl_copy_clr
       endcase
     end
   end
+
+`ifndef SYNTHESIS
+  // the shapes as copy_clear has them
+  logic signed [12:0] c_h, c_lt, c_n, c_k, c_f2, c_yb, c_yf, c_y0, c_y1;
+  logic               c_par;
+  always_comb begin
+    c_h   = 13'(hsz) + 13'sd1;
+    c_lt  = (c_h - 13'sd1) & ~13'sd15;
+    c_n   = (c_h - c_lt + 13'sd1) >>> 1;
+    c_k   = cb ? 13'sd2 : 13'sd1;
+    c_f2  = 13'(sy) + c_h - ((c_h <= 13'sd16 && cb) ? 13'sd3 : 13'sd1);
+    c_yb  = 13'(sy);
+    c_yf  = 13'(sy) + c_h;
+    c_y0  = 13'(sy);
+    c_y1  = 13'(sy) + c_h - 13'sd1;
+    c_par = 1'b0;
+    if (c_h[0]) begin
+      c_y1  = c_y1 + 13'sd1;
+      c_yf  = 13'(sy) + c_lt + ((c_n > c_k ? c_n - c_k : 13'sd0) <<< 1);
+      c_par = 1'((c_n + c_k - 13'sd1) & 13'sd1);
+    end else if (sy[0]) begin
+      c_yb  = 13'(sy) + 13'sd1;
+      c_yf  = c_f2;
+      c_y1  = c_h > 13'sd16 ? c_f2 - 13'sd1 : c_f2 + 13'sd1;
+      c_y0  = c_f2 < c_yb ? c_f2 : c_yb;
+      c_par = 1'(((c_h >>> 1) + 13'(cb)) & 13'sd1);
+    end
+    c_y1 = c_y1 < 0 ? 13'sd0 : c_y1 > 13'sd527 ? 13'sd527 : c_y1;
+  end
+  always_ff @(posedge clk)
+    if (!rst && st == C_SET && {y0, y1, yb, yf, par} != {c_y0, c_y1, c_yb, c_yf, c_par})
+      $error("crl_copy_clr: rows %0d %0d whole %0d %0d par %0d", y0, y1, yb, yf, par);
+`endif
 endmodule

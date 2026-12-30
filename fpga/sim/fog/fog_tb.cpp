@@ -4,7 +4,9 @@
 //every value in turn) , near b << bsh , den 0 , powers of 2 , near a cancel probe's z , half where the factor crosses a
 //random value (bisected) . state edges : rstate . slots are reloaded between quads (RTL.md 4.2 : no
 //quad of the slot in the unit or queued) . random gaps on the input and back pressure on the output . every out word :
-//in_f against the model and every other field passed through . --rate : no stalls , a quad a clock
+//in_f against the model and every other field passed through . --rate : no stalls , a quad a clock . --press : the
+//output's ready in every pattern of 12 clocks and every stall / run length of 1 - 48 clocks , the input never waiting :
+//once out , no clock w/o a quad to give , every quad right , at most 32 in the unit and that seen
 #include "tb.h"
 #include "Vcrl_fog.h"
 #include "mdl.h"
@@ -281,6 +283,90 @@ static int rate()
 	return !ok;
 }
 
+//back pressure : quads as fast as i_rdy takes them , from an empty unit , in_rdy by a pattern (see the top) . the FIFO
+//holds what is in the pipe if no pattern loses a quad or leaves the output w/o one before the last
+static int press()
+{
+	tb<Vcrl_fog> t(rest);
+	tb_rng r(1);
+	g_r = &r;
+	auto* v = t.v;
+	gx_snap st;
+	slot sl[4];
+	std::vector<u32> bpw;
+	for (u32 s = 0; s < 4; s++)
+	{
+		rstate(&st, &sl[s]);
+		bp_words(&st, &bpw);
+		for (u32 w : bpw)
+		{
+			v->bp_v = 1, v->bp_slot = s, v->bp_d = w;
+			t.tick();
+		}
+	}
+	v->bp_v = 0;
+	t.tick();
+	const u32 P12 = 4095, G = 48, N = 160;
+	u32 fail = 0, gaps = 0, inmax = 0, pats = 0;
+	u64 total = 0;
+	for (u32 p = 0; p < P12 + G * G; p++)
+	{
+		std::deque<quad> exp;
+		quad e;
+		bool have = false, first = false;
+		u32 in = 0, out = 0;
+		u32 a = p < P12 ? 0 : (p - P12) % G + 1, b = p < P12 ? 0 : (p - P12) / G + 1;
+		for (u32 c = 0; out < N && c < 64 * N; c++)
+		{
+			if (!have && in < N)
+			{
+				e.prim = rn(64), e.slot = rn(4), e.qx = rn(16), e.r = rn(16), e.tile = rn(1024), e.mask = rn(16);
+				e.pez = rn(2), e.eot = rn(2), e.lp = rn(2);
+				for (u32 i = 0; i < 4; i++)
+					e.c[i] = rnd();
+				for (u32 i = 0; i < 3; i++)
+					e.z[i] = rnd();
+				s32 x = (s32)((e.tile & 31) * 32 + e.qx * 2);
+				e.zf = rzf2(&sl[e.slot], x);
+				e.f = mdl_fog_factor(&sl[e.slot].fog, x, sl[e.slot].ofs, e.zf);
+				have = true;
+			}
+			v->i_v = have;
+			if (have)
+				drive(v, e);
+			v->in_rdy = p < P12 ? (p + 1) >> (c % 12) & 1 : c % (a + b) >= a;
+			v->eval();
+			bool tin = have && v->i_rdy;
+			first |= v->in_v;
+			if (first && !v->in_v)
+				gaps++;
+			if (v->in_v && v->in_rdy)
+			{
+				if (exp.empty() || !same(v, exp.front()))
+					fail++;
+				if (!exp.empty())
+					exp.pop_front();
+				out++;
+			}
+			t.tick();
+			if (tin)
+			{
+				exp.push_back(e);
+				have = false;
+				in++;
+			}
+			inmax = std::max(inmax, (u32)exp.size());
+		}
+		fail += out != N || !exp.empty();
+		total += out;
+		pats++;
+	}
+	fail += gaps + (inmax != 32);
+	printf("crl_fog: press : %u patterns , %llu quads in %llu clocks , %u clocks w/o a quad at the output , at most %u quads in the unit : %u failures\n",
+	       pats, (unsigned long long)total, (unsigned long long)t.clk, gaps, inmax, fail);
+	return fail != 0;
+}
+
 //golden (--ngv : docs/fpga/GOLDEN.md) : the vectors through the model , every quad it shades w/ fog on (the span hook :
 //the quad's x and its fog z from mdl_att_quad and gx_fog_z , as mdl_tsp_span's) into the unit w/ its state's words
 //(the state header's SCISSOR_OFS , FOG_RANGE , RANGE_K , FOG0-3) on one of the 4 slots ; in_f against
@@ -507,6 +593,8 @@ int main(int argc, char** argv)
 	for (int i = 1; i < argc; i++)
 		if (!strcmp(argv[i], "--rate"))
 			return rate();
+		else if (!strcmp(argv[i], "--press"))
+			return press();
 		else if (i + 1 < argc && !strcmp(argv[i], "--ngv"))
 			return golden(argv[i + 1], 1);
 	tb_args a;

@@ -80,7 +80,7 @@ module crl_copy_walk
 
   logic [10:0] g16, rem;
   logic [3:0]  np;            // pairs in this strip
-  logic        scmp, cmp, pre, last_row, last_item, row_end, tile_end, rdy;
+  logic        scmp, cmp, pre, last_item, row_end, tile_end, rdy;
   logic [3:0]  m0;
   logic [7:0]  need;          // the row's loads
   always_comb begin
@@ -91,7 +91,6 @@ module crl_copy_walk
     cmp      = scmp && i < cfg.h;
     pre      = cfg.xfb && g != 6'd0 && cmp;
     m0       = pre ? 4'd0 : 4'd1;
-    last_row = i == cfg.hsz;
     last_item = m == np && (L == 2 || hh);
     row_end  = last_item;
     tile_end = i[3:0] == 4'hf || i == cfg.gh - 11'd1;
@@ -102,14 +101,25 @@ module crl_copy_walk
   // the item (S0 -> S1)
   logic [10:0] x0g;           // grid x of the pair's even pixel
   logic [1:0]  ir;
-  logic        stl;           // the stale line's lanes (filt's sn rule): tap n from line sl at x + 4 (pair + 2)
-  logic        p0;
+  // the stale line's lanes (filt's sn rule): tap n from line sl at x + 4 (pair + 2), on pairs 1, 3, 5 of the last row.
+  // Of the strip and of the row, registered (the pair's sum and the compare were in the row file's address): the strip
+  // holds for 2 rows before its last one (sn: the last tile has 2 at least), a row for 2 clocks (2 pairs at least)
+  logic [2:0]  sq;            // pairs 1, 3, 5 of this strip
+  logic        ln_n, ln_r;    // the next row is the last one, this one is
+  logic        stl;
+  always_ff @(posedge clk) begin
+    for (int k = 0; k < 3; k++)
+      sq[k] <= cfg.sn && g16 + 11'(4 * k + 5) < cfg.cw &&
+               (k != 0 || cfg.n != 4'd8 || cfg.xfb || cfg.ts == 11'd0 || (cfg.ts == 11'd16 && g == 6'd0));
+    ln_n <= i + 11'd1 == cfg.hsz;
+    if (ws != W_ROW) ln_r <= 1'b0;
+    else if (adv && issue && row_end) ln_r <= ln_n;
+  end
   always_comb begin
     x0g = g16 + {6'd0, m - 4'd1, 1'b0};
     for (int k = 0; k < 2; k++)
       ir[k] = m != 4'd0 && (x0g + 11'(k)) < cfg.w && i < cfg.h && !(cfg.oxv && g == 6'd0 && (x0g[3:0] + 4'(k)) == cfg.ox);
-    p0  = cfg.n != 4'd8 || m >= 4'd2 || cfg.xfb || cfg.ts == 11'd0 || (cfg.ts == 11'd16 && g == 6'd0);
-    stl = cfg.sn && last_row && (m == 4'd1 || m == 4'd3 || m == 4'd5) && (x0g + 11'd5) < cfg.cw && p0;
+    stl = ln_r && ((m == 4'd1 && sq[0]) || (m == 4'd3 && sq[1]) || (m == 4'd5 && sq[2]));
     rf_a[0] = {sp, m};
     rf_a[1] = {sc, m};
     rf_a[2] = stl ? {ss, m + 4'd2} : {sn, m};
@@ -410,6 +420,12 @@ module crl_copy_walk
   end
 
 `ifndef SYNTHESIS
+  // the stale line's lanes from the item itself
+  logic stl_c;
+  assign stl_c = cfg.sn && i == cfg.hsz && (m == 4'd1 || m == 4'd3 || m == 4'd5) && (x0g + 11'd5) < cfg.cw &&
+                 (cfg.n != 4'd8 || m >= 4'd2 || cfg.xfb || cfg.ts == 11'd0 || (cfg.ts == 11'd16 && g == 6'd0));
+  always_ff @(posedge clk)
+    if (!rst && adv && issue && stl != stl_c) $error("crl_copy_walk: the stale line's lane of pair %0d", m);
   logic trc;
   initial trc = $test$plusargs("trace");
   always_ff @(posedge clk)

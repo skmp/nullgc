@@ -15,8 +15,10 @@
 // crl_tex_addr_px's stages A .. E. A request has a tag (16) from R0 to its last tap word: its coordinates (sq) and
 // what the pixel stages need of it (the levels, the map) wait in small M10Ks read by the tag a stage will hold
 // next (the read registered), so only tag, k and last travel. The map record is read where a stage needs it. The
-// R stages share one enable, the pixel stages another (pen: the tap output moves or is empty).
-// Latency: 12 clocks from the plan's request to its first tap word; a request a clock through R; E a word a clock
+// R stages share one enable, the pixel stages another (pen: the tap output moves or is empty). tex_l1's ready ends at
+// pen: E's word goes to X (its pixels' coordinates shifted to the level) and on when e_rdy, a flop, is set, and the word X
+// gave in the clock the pixel stages stop waits in pw_s (as crl_skid: no clock lost).
+// Latency: 13 clocks from the plan's request to its first tap word; a request a clock through R; E a word a clock
 // (bilinear: 2 words a request of 4 pixels, trilinear 4).
 //
 // Memories: M10K for the ones read a clock ahead (16 deep ones declared 32: yosys takes an M10K for a memory that
@@ -118,14 +120,10 @@ module crl_tex_addr
     logic       tm, keep;
     logic [1:0] ws, wt;
   } rwd_t;
-  logic [31:0] rc_dg;   // flip-flops: read at R0 before the rho differences
   (* ramstyle = "M10K" *) rld_t       rc_ld [32];
-  (* ramstyle = "MLAB" *) rwd_t       rc_wd [32];
   always_ff @(posedge clk)
     if (rec_v) begin
-      rc_dg[b_idx] <= rec_d.diag;
       rc_ld[b_idx] <= '{rec_d.bias, rec_d.mag, rec_d.min[2], rec_d.minlod, rec_d.maxlod, {rec_d.min[1:0], rec_d.nlev}};
-      rc_wd[b_idx] <= '{rec_d.ok, rec_d.fmt, rec_d.tm, rec_d.keep, rec_d.ws, rec_d.wt};
     end
 
   // ------------------------------------------------------------------------------------------------ R0: take
@@ -138,23 +136,25 @@ module crl_tex_addr
   endfunction
 
   logic        ren, acc, fr, rcw, e_v, wlast;
-  (* keep *) logic pen_a;
+  logic        e_rdy;
   logic        busy0 /*verilator public_flat_rd*/;   // the request's map is dirty or being built
-  logic        diag;
+  logic        diag, dg_n;
   logic [4:0]  mr_a;
   logic [3:0]  tg_w;
-  // the tags in flight: taken and gone counted a clock late, from registers (tex_l1's ready to the counter through ren
-  // and acc was the 100 MHz fit's critical path). The take not counted yet is one at most: the limit is one lower, a <
+  // the tags in flight: taken and gone counted a clock late, from registers. The take not counted yet is one at most: the limit is one lower, a <
   // (tg_n steps over the limit when that take lands), and idle looks at it; a late gone only keeps the tag longer
   logic [4:0]  tg_n;
   logic        acc_q, fr_q;
   assign idle = pl_idle && tg_n == 5'd0 && !acc_q;
+  // the diagonal in an MLAB of its own: as an array read into diag quartus made it an M10K , whose late output was in
+  // front of the rho differences. A read in the clock of the record's write (any value) is not used: rcw
+  crl_mlab #(.W(1), .D(32)) u_dg (.clk(clk), .we(rec_v), .wa(b_idx), .wd(rec_d.diag), .ra(rq_nx), .rd(dg_n));
   assign mr_a    = rq_v ? {rq_slot, rq_mi} : 5'd0;
   // the request's map is dirty, being built or its record written a clock ago (diag is a clock behind)
   assign busy0   = dirty[mr_a] || ((b_busy || rcw) && b_idx == mr_a);
   assign rq_take = acc;
   always_ff @(posedge clk) begin
-    diag <= rc_dg[rq_nx];   // registered: it picks the rho operands of 100 bits
+    diag <= dg_n;           // registered: it picks the rho operands of 100 bits
     rcw  <= rec_v;
   end
 
@@ -169,8 +169,7 @@ module crl_tex_addr
 
   rq_t         q1, q2, q3, q4, q5;
   logic        v1, v2, v3, v4, v5;
-  // (ren, from its own pen)
-  assign acc     = rq_v && (!v5 || !e_v || (pen_a && wlast)) && !busy0 && tg_n < 5'(TAGS - 1);
+  assign acc     = rq_v && ren && !busy0 && tg_n < 5'(TAGS - 1);
   logic [21:0] rh [4];
   logic [21:0] m012, m232;
   logic [4:0]  e3, f3;
@@ -206,9 +205,7 @@ module crl_tex_addr
   logic               mag3, lmn3, mn320, mx320, mnx3;
   logic signed [10:0] c_lm;
   logic               c_lin;
-  logic [4:0]         a5;
   logic [5:0]         mp3;
-  assign a5  = v5 ? {q5.slot, q5.mi} : 5'd0;
   always_ff @(posedge clk) ld2 <= rc_ld[ren ? {q1.slot, q1.mi} : {q2.slot, q2.mi}];
   always_comb begin
     logic signed [11:0] l;
@@ -307,8 +304,7 @@ module crl_tex_addr
   end
 
   // ------------------------------------------------------------------------------------------------ E: words
-  logic          pen, e_k, e_take, e_tkn, e_go, e_ok, e_lin;
-  (* keep *) logic pen_e;
+  logic          pen, e_k, e_take, e_go, e_ok, e_lin;
   logic [3:0]    e_tag, e_l0, e_mask;
   logic [4:0]    e_f;
   logic [1:0]    e_ws, e_wt;
@@ -319,7 +315,14 @@ module crl_tex_addr
   logic [1:0]    g, g_n;
   rwd_t          wd5;
   lvl_t          l0d, l1d;
-  assign wd5 = rc_wd[a5];
+  // the map's last fields , read a stage ahead (an array in here , read in R5 , was 400 registers and their mux in front of
+  // the contexts' RAMs)
+  rwd_t          wd4, rec_w;
+  assign rec_w = '{rec_d.ok, rec_d.fmt, rec_d.tm, rec_d.keep, rec_d.ws, rec_d.wt};
+  crl_mlab #(.W($bits(rwd_t)), .D(32)) u_wd (
+    .clk(clk), .we(rec_v), .wa(b_idx), .wd(rec_w), .ra({q4.slot, q4.mi}), .rd(wd4)
+  );
+  always_ff @(posedge clk) if (ren) wd5 <= wd4;
   assign l0d = l05[0] ? lv_do : lv_de;
   assign l1d = l05[0] ? lv_de : lv_do;
   always_comb begin
@@ -329,11 +332,11 @@ module crl_tex_addr
     n_rem = e_rem;
     n_k   = e_k;
     n_f   = e_f;
-    if (e_tkn) begin
+    if (e_take) begin
       n_rem = wd5.ok && gm != '0 ? gm : NG'(1);
       n_k   = 1'b0;
       n_f   = wd5.ok ? f5 : 5'd0;
-    end else if (e_v && pen_a) begin
+    end else if (e_go) begin
       n_k = e_f != 5'd0 && !e_k;
       if (!n_k) n_rem = lo1;
     end
@@ -343,13 +346,11 @@ module crl_tex_addr
     for (int i = NG - 1; i >= 0; i--)
       if (n_rem[i]) g_n = 2'(i);
   end
-  assign e_go   = e_v && pen_e;
+  assign e_go   = e_v && e_rdy;
   assign e_take = v5 && (!e_v || (e_go && wlast));
   assign ren    = !v5 || e_take;
-  assign e_tkn  = v5 && (!e_v || (pen_a && wlast));  // e_take for the next word (e_take has 200 loads)
 
-  // the coordinates of a request by tag (M10K), read as E takes it and held: tex_l1's ready , in e_take , is late , so it
-  // is the read's enable and not in the address
+  // the coordinates of a request by tag (M10K), read as E takes it and held
   logic [3:0][1:0][24:0] sq_d;
   (* ramstyle = "M10K" *) logic [3:0][1:0][24:0] sq [16];
   always_ff @(posedge clk) begin
@@ -380,14 +381,26 @@ module crl_tex_addr
   end
 
 `ifndef SYNTHESIS
-  // the tag's coordinates stand as long as E holds it
+  logic [31:0] dg_s;  // the records' diagonals
+  rwd_t        wd_s [32];
+  always_ff @(posedge clk)
+    if (rec_v) begin
+      dg_s[b_idx] <= rec_d.diag;
+      wd_s[b_idx] <= rec_w;
+    end
   logic seen;  // a reset was (the registers are random before it)
   initial seen = 1'b0;
+  // the tag's coordinates stand as long as E holds it, a request's diagonal is its map's
   always_ff @(posedge clk)
     if (rst) seen <= 1'b1;
     else if (seen) begin
       if (e_v && sq_d != sq[e_tag]) $error("crl_tex_addr: E's coordinates changed");
-      if (acc && !ren) $error("crl_tex_addr: a request taken w/ the R stages held");
+      if (acc && diag != dg_s[mr_a]) $error("crl_tex_addr: a request's diagonal");
+      if (e_take && wd5 != wd_s[{q5.slot, q5.mi}]) $error("crl_tex_addr: a request's map fields");
+      // what a stage holds of its tag is what the tag's RAM word says
+      if (sv[0] && yb != cx_b[{1'b0, stg[0]}] || sv[1] && yc != cx_c[{1'b0, stg[1]}] || sv[2] && ye != cx_e[{1'b0, stg[2]}] ||
+          sv[5] && xo != cx_o[{1'b0, stg[5]}])
+        $error("crl_tex_addr: a stage's context");
     end
 `endif
 
@@ -433,47 +446,65 @@ module crl_tex_addr
   // ------------------------------------------------------------------------------------------------ pixels
   // stages P (the pixels' coordinates read), A .. E: valid, tag, k, last
   logic       sv [6];
-  logic [3:0] stg [6], ta [6];
+  logic [3:0] stg [6];
   logic       sk [6], sl [6];
   assign pen  = !sv[5] || tp_rdy;
-  // pen again (kept apart by synthesis), for what E and the R stages do, and for the take and the next word: pen has over a thousand loads
-  // and ren hundreds, one behind the other were most of the way of tex_l1's ready
-  assign pen_e  = !sv[5] || tp_rdy;
-  assign pen_a  = !sv[5] || tp_rdy;
   assign tp_v = sv[5];
   assign fr   = sv[5] && tp_rdy && sl[5];
-  // the tag each stage holds next: the contexts' read addresses (M10K, the reads registered)
-  always_comb
-    for (int i = 0; i < 6; i++) ta[i] = !pen ? stg[i] : i == 0 ? e_tag : stg[i - 1];
+
+  // E's word , with its pixels' coordinates (>> 1, >> l0) and what stage A needs of the request ; registered (X: the shift is
+  // long , the mux of the next two is kept off it) ; the one waiting (pw_s , one is there when e_rdy is low) ; stage P's
+  typedef struct packed {
+    logic [3:0]              tag;
+    logic                    k, last, lin;
+    logic [1:0]              ws, wt;
+    logic [10:0]             n0w, n0h;
+    logic [PIPES-1:0][19:0]  s, t;
+    logic [PIPES-1:0]        pv;
+    logic [PIPES-1:0][1:0]   px;
+  } pw_t;
+  pw_t  pw_e, pw_x, pw_s, pw_n, pw_p;
+  logic x_v;
+  assign pw_n = e_rdy ? pw_x : pw_s;
   always_ff @(posedge clk) begin
-    if (pen) begin
-      sv[0]  <= e_v;
-      stg[0] <= e_tag;
-      sk[0]  <= e_k;
-      sl[0]  <= wlast;
+    if (e_rdy) begin
+      pw_x <= pw_e;
+      pw_s <= pw_x;
+    end
+    if (pen) pw_p <= pw_n;
+    x_v   <= !rst && (e_rdy ? e_v : x_v);
+    e_rdy <= rst || pen || (e_rdy && !x_v);
+  end
+  always_ff @(posedge clk) begin
+    // (the valids w/o an enable: the reset in it was a level more behind tex_l1's ready)
+    sv[0] <= !rst && (pen ? x_v || !e_rdy : sv[0]);
+    for (int i = 1; i < 6; i++) sv[i] <= !rst && (pen ? sv[i - 1] : sv[i]);
+    if (pen)
       for (int i = 1; i < 6; i++) begin
-        sv[i]  <= sv[i - 1];
         stg[i] <= stg[i - 1];
         sk[i]  <= sk[i - 1];
         sl[i]  <= sl[i - 1];
       end
-    end
-    if (rst) sv <= '{default: 1'b0};
   end
+  assign stg[0] = pw_p.tag;
+  assign sk[0]  = pw_p.k;
+  assign sl[0]  = pw_p.last;
 
-  // the context of the word entering each stage, read by the tag of the word a stage ahead (all pipes): B the
-  // word's level size and wraps, C the block shape and blocks a row (D's: C's, a stage on), E the line bases
-  // (tmem a, b; ram a, a + 1: read a stage earlier, the + 1 from registers); the output's from cx_o
+  // the context of the word entering each stage, read as it enters by its tag and held (all pipes; pen is the reads'
+  // enable and not in their addresses): B the word's level size and wraps, C the block shape and blocks a row (D's: C's,
+  // a stage on), E the line bases (tmem a, b; ram a, a + 1: read a stage earlier, the + 1 from registers); the output's
+  // from cx_o
   cxb_t        yb;
   cxc_t        yc;
   cxe_t        ye;
   cxo_t        xo;
-  always_ff @(posedge clk) begin
-    yb <= cx_b[{1'b0, ta[0]}];
-    yc <= cx_c[{1'b0, ta[1]}];
-    ye <= cx_e[{1'b0, ta[2]}];
-    xo <= cx_o[{1'b0, ta[5]}];
-  end
+  always_ff @(posedge clk)
+    if (pen) begin
+      yb <= cx_b[{1'b0, pw_n.tag}];
+      yc <= cx_c[{1'b0, stg[0]}];
+      ye <= cx_e[{1'b0, stg[1]}];
+      xo <= cx_o[{1'b0, stg[4]}];
+    end
 
   logic [9:0]  b_wm1, b_hm1;
   logic [10:0] b_w, b_h;
@@ -521,18 +552,15 @@ module crl_tex_addr
     tp_c.keep = xo.keep;
   end
 
-  // stage P: the word's pixels' coordinates (>> 1, >> l0) and what stage A needs of the request
-  logic        p_lin;
-  logic [1:0]  p_ws, p_wt;
-  logic [10:0] p_n0w, p_n0h;
-  always_ff @(posedge clk)
-    if (pen) begin
-      p_lin <= e_lin;
-      p_ws  <= e_ws;
-      p_wt  <= e_wt;
-      p_n0w <= e_n0w;
-      p_n0h <= e_n0h;
-    end
+  // E's word (its pixels in g_px)
+  assign pw_e.tag  = e_tag;
+  assign pw_e.k    = e_k;
+  assign pw_e.last = wlast;
+  assign pw_e.lin  = e_lin;
+  assign pw_e.ws   = e_ws;
+  assign pw_e.wt   = e_wt;
+  assign pw_e.n0w  = e_n0w;
+  assign pw_e.n0h  = e_n0h;
 
   // h = st >> 1 >> l0 as crl_tex_addr_px takes it: {h < 0, h >> 18 == 0, h[17:0]}
   function automatic logic [19:0] lvsh(input logic [24:0] st, input logic [3:0] l);
@@ -556,22 +584,17 @@ module crl_tex_addr
   genvar gv_i;
   generate
   for (gv_i = 0; gv_i < PIPES; gv_i++) begin : g_px
-    logic [1:0]       px, p_px;
-    logic [19:0]      p_s, p_t;
-    logic             p_pv;
+    logic [1:0]       px;
     logic [1:0][24:0] st;
     assign px = 2'(int'(g) * PIPES + gv_i);
     assign st = sqpx(sq_d, px);
-    always_ff @(posedge clk)
-      if (pen) begin
-        p_s  <= lvsh(st[0], e_l0);
-        p_t  <= lvsh(st[1], e_l0);
-        p_pv <= e_ok && e_mask[px];
-        p_px <= px;
-      end
+    assign pw_e.s[gv_i]  = lvsh(st[0], e_l0);
+    assign pw_e.t[gv_i]  = lvsh(st[1], e_l0);
+    assign pw_e.pv[gv_i] = e_ok && e_mask[px];
+    assign pw_e.px[gv_i] = px;
     crl_tex_addr_px u_px (
-      .clk(clk), .en(pen), .s(p_s), .t(p_t), .pv(p_pv), .px(p_px), .k(sk[0]),
-      .lin(p_lin), .ws(p_ws), .wt(p_wt), .n0w(p_n0w), .n0h(p_n0h),
+      .clk(clk), .en(pen), .s(pw_p.s[gv_i]), .t(pw_p.t[gv_i]), .pv(pw_p.pv[gv_i]), .px(pw_p.px[gv_i]), .k(sk[0]),
+      .lin(pw_p.lin), .ws(pw_p.ws), .wt(pw_p.wt), .n0w(pw_p.n0w), .n0h(pw_p.n0h),
       .b_wm1(b_wm1), .b_w(b_w), .b_hm1(b_hm1), .b_h(b_h), .b_ws(b_ws), .b_wt(b_wt), .c_wl3(c_wl3), .c_hl3(c_hl3),
       .c_p(c_p), .d_p(d_p), .e_a(e_a), .e_a2(e_a2), .e_tm(e_tm), .e_two(e_two), .o_wl3(xo.wl3), .o(tp_p[gv_i])
     );

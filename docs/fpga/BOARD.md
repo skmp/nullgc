@@ -298,7 +298,8 @@ Status 2026-12-20: the bitstream fits and closes timing on all four corners at 7
 clocks a frame (owner, 2026-12-20). Everything here is the standalone top (no MiSTer framework, like polly2), on a
 DE10-Nano with the MiSTer SD card's Linux. Since 2026-12-21 the bitstream closes at 100 MHz (9.4), the overclock
 140 MHz (not signed off). Since 2026-12-23 the project has the audio DSP in it too (9.8, DSP.md 9). Both run on a board in
-the r3 test builds: games play at 100 MHz, w/ sound from the audio DSP.
+the r3 test builds: games play at 100 MHz, w/ sound from the audio DSP. Since 2026-12-30 it closes at 110 MHz (9.4), the
+overclock 141.4 MHz (not signed off); that one has not run on a board yet.
 
 ### 9.1 Files
 
@@ -330,7 +331,8 @@ corner: worst setup / hold slack and TNS per clock, fmax), `paths_*.txt`, `ucp.t
 three at once on a loaded machine.
 `--clk` sets crl_de10's `CLK_FREQ` (the base); `--oc` the overclock `CLK_OC` (default the base * 1.4, rounded to
 what one VCO makes w/ the base: build.sh searches 50 MHz * m / n in 600-1300 MHz w/ the base an exact divide and
-prints the pair, e.g. 75 -> 105 MHz from 1050 MHz / 14 and / 10, 100 -> 140 MHz from 700 MHz / 7 and / 5), and
+prints the pair, e.g. 75 -> 105 MHz from 1050 MHz / 14 and / 10, 100 -> 140 MHz from 700 MHz / 7 and / 5, 110 -> 141.4 MHz from
+990 MHz / 9 and / 7), and
 their kHz into `CLK_KHZ0` / `CLK_KHZ1`. `derive_pll_clocks` takes the rest from the PLL, so the SDC does not change
 with them. The rbf is compressed (`quartus_cpf -c -o bitstream_compression=on`): the DE10-Nano's MSEL switches
 ship at 01010 (FPP x32, AES or compression allowed), which takes it; `clipper-load` reads MSEL and sets the clock
@@ -366,7 +368,7 @@ menu core (u-boot then also applies the FPGA-to-SDRAM port configuration, 9.6).
 
 | Clock | Source | Frequency | Domain |
 |---|---|---|---|
-| `clk` | `u_pll` off FPGA_CLK2_50 | **100 MHz** (`CLK_FREQ`), 140 MHz the overclock (9.4) | crl_core, crl_board's logic, the LW bridge atom, the F2SDRAM port |
+| `clk` | `u_pll` off FPGA_CLK2_50 | **110 MHz** (`CLK_FREQ`), 141.4 MHz the overclock (9.4) | crl_core, crl_board's logic, the LW bridge atom, the F2SDRAM port |
 | `clk_hdmi` | `u_pll_hdmi` off FPGA_CLK1_50 (fractional), two outputs through a clock control block (9.9) | 148.5 MHz, 27 MHz in all modes but 1080p | the VI raster (1080p60, 480p59.94, 576p50, 15 kHz: 9.10), the HDMI pins |
 | `clk_aud` | `u_pll_aud` off FPGA_CLK1_50, as `u_pll_hdmi` (fractional; 9.9) | 24.576 MHz | I2S, the ADV7513's MCLK |
 | `clk_dsp` | `u_pll_dsp` off FPGA_CLK3_50 (360 MHz / 4, `DSP_KHZ` 90000) | 90 MHz, the overclock doesn't change it | the audio DSP, F2SDRAM port 1 |
@@ -375,6 +377,25 @@ menu core (u-boot then also applies the FPGA-to-SDRAM port configuration, 9.6).
 
 The core clock is the highest round PLL frequency that closed with positive setup and hold slack on all four
 corners (slow and fast models at 0 and 100 C, 1.1 V; the junction range is 0-100 C as polly2's and MiSTer's).
+**110 MHz** (2026-12-30, `--clk "110.0 MHz"`, the whole project with the audio DSP and the video modes of 9.10; seed 1):
+
+| Corner | `clk` setup / hold (ns) | `clk_hdmi` setup / hold | `clk_dsp` setup / hold | `clk_aud` setup / hold |
+|---|---|---|---|---|
+| slow, 100 C | 0.113 / 0.181 | 0.400 / 0.387 | 0.497 / 0.365 | 3.444 / 0.417 |
+| slow, 0 C | 0.187 / 0.129 | 0.605 / 0.379 | 0.683 / 0.196 | 3.648 / 0.432 |
+| fast, 100 C | 2.856 / 0.116 | 2.853 / 0.183 | 4.583 / 0.180 | 6.525 / 0.180 |
+| fast, 0 C | 3.209 / 0.079 | 3.167 / 0.163 | 5.114 / 0.119 | 6.827 / 0.171 |
+- 37,257 ALMs (89%), 48,691 registers, 464 M10K (84%), 82 DSP blocks (73%), 4 PLLs, 0 critical warnings, 0 latches, no
+  unconstrained path; the minimum pulse width's worst slack 0.505 ns. fmax of `clk` 111.4 MHz at its slowest corner (slow, 100 C).
+  The worst paths: the tev's indirect texel through the bump alpha into `s3_ras` (0.113), then the read beats' wire into
+  tex_l1's fills (0.264).
+- **One seed of four closes.** Seed 2 misses hold by 0.056 ns (112.0 MHz), seed 3 setup by 0.224 (107.4 MHz), seed 4 setup by 0.138
+  and hold by 0.067. Run several after a change.
+- What it took over 100 MHz: the products of the pe in DSP blocks (RTL.md 1; 1,200 ALMs less, about 2 MHz more over four seeds) and
+  registers next to what is far away (RTL.md 9.5).
+- The overclock in the base's place: setup -1.907 ns (slow, 100 C), hold 0.079 ns: 141.4 MHz is about 27% over what the model
+  signs off.
+
 **100 MHz** (2026-12-21, w/ RTL.md 9.5's work, the switch and the band; 100 / 140 MHz, seed 1; the overclock's line
 in the base's place, below, from all four corners):
 
@@ -461,7 +482,9 @@ About 1.3 us at 50 MHz plus the drain. CLK reads switching (bit 1) until the seq
 the one asked and crl_core is out of reset. While the clock is gated a bridge access waits (the bridge is on `clk`).
 `clipper_set_clock` (clipper_drv) writes CLK, polls, moves the io's MHz to CLK_KHZ0 / 1 and writes the start
 registers again (the ring empty); `clipper-dumpload --clock base|oc` and nullGC's `--clipper-clock base|oc` (at the
-backend's open, before the start) use it. The power up state, and every board reset (the loader's handshake,
+backend's open, before the start) use it. A register read of crl_core's under way as its reset comes is never
+answered (the bridge, and the ARM's load, wait forever): nothing else may read its registers from CLK's write to the
+end of the switch. Both callers do it before any other thread uses the registers. The power up state, and every board reset (the loader's handshake,
 `clipper-load --reset`, a relaunch), is the base: CLK resets to 0. LED 5 is on while the overclock runs.
 
 The F2SDRAM port and the lightweight bridge run on the switched clock, as polly2's (its r7 ran them at 130 MHz on

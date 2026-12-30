@@ -103,10 +103,20 @@ module crl_tex_l1_fill #(
   end
 
   // returns: two beats a slot into the line buffer ; the head frees in order
-  // 32 deep at least: an M10K (4 of them) , not 64 MLABs
+  // 32 deep at least: an M10K (4 of them) , not 64 MLABs . the beat is registered here first (rvq , rdq): the arbiter's
+  // register feeds every master , all over the chip , and the way to this RAM alone was a clock . the slot counts from m_rv:
+  // the head reads beat 0 first , beat 1 (written as it does) the clock after , so a miss is no clock longer
   localparam int LBD = 2 * NFILL < 32 ? 32 : 2 * NFILL;
+  logic         rvq;
+  logic [NFL:0] waq;
+  (* dont_merge *) logic [127:0] rdq;  // (cp_mm , the te and the vif have the same one)
+  always_ff @(posedge clk) begin
+    rvq <= !rst && m_rv;
+    waq <= {rp[NFL-1:0], bt};
+    rdq <= m_rd_d;
+  end
   crl_sdp #(.W(128), .D(LBD)) u_lb (
-    .clk(clk), .we(m_rv), .wa($clog2(LBD)'({rp[NFL-1:0], bt})), .wd(m_rd_d), .re(h_re),
+    .clk(clk), .we(rvq), .wa($clog2(LBD)'(waq)), .wd(rdq), .re(h_re),
     .ra($clog2(LBD)'({fp[NFL-1:0], h_beat})), .rd(h_d)
   );
   always_ff @(posedge clk) begin
@@ -122,4 +132,8 @@ module crl_tex_l1_fill #(
       if (h_free) fp <= fp + 1'b1;
     end
   end
+`ifndef SYNTHESIS
+  always_ff @(posedge clk)
+    if (!rst && h_re && rvq && waq == {fp[NFL-1:0], h_beat}) $error("crl_tex_l1_fill: a beat read as it is written");
+`endif
 endmodule

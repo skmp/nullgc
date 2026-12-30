@@ -29,6 +29,9 @@ registered ram port) and `TYW` (tile y bits, default 5: ty 0-16 of a 528 line EF
   12 in 2 lanes (`(e - bias) / 12` floored with the bias folded into the constant, `dx / 12`, `dy / 12`), the edge
   start products and the z plane start (`pl_start`, `mulw` 43 x 11 as a 27x27 and an 18x18 product) in the dsp
   module, the z steps (3 sx, 3 sy) and the pixel offsets (`pl_ofs`, GX_PL_Z). Two-operand adders only.
+- **Record:** the constants of the walk (steps, offsets, bbox) are one RAM word a record, the next record's read ahead
+  and moved into the RAM's output register as that record loads, so the walk's adders don't have the RAM's bare
+  output (about 2 ns) in front of them. No clock more, a load every clock too.
 - **Walk:** S0 holds the edges at the block's pixel 0 and the z of its first quad, one adder each for the three
   moves (load, next block + 4 dx, next quad row + 2 dy from the row start). S1 the second row's base (low 21 bits
   only) and the second quad's z. S2 the 24 edge signs (the low 19 bits of the base plus r dy + c dx in 21 bits,
@@ -65,8 +68,10 @@ logic, and RTL.md 3.5 judges those paths by depth only. The walker's own paths: 
 1,499 ALM, 8.0 levels; worst path the S0 load (`rp` -> the record's `done` and start fields -> the 26 bit edge adder
 -> `er`), 4.4 ns logic + 7.7 ns routing. nextpnr-mistral's timing is approximate and its routing noisy here: a 3 dx
 register in S1 (the S2 sum b + 3 dx w/o the chained adder) took 1,519 ALM, over the budget, and that variant's xor
-run routed at 49.0 MHz (congested, 16.8 ns of routing on a 4 lut S0 path), so it was not kept. The S1 -> S2 edge sign
-path (b + 2 dx, + dx, the sign, the and over 3 edges) is not the worst path in either run.
+run routed at 49.0 MHz (congested, 16.8 ns of routing on a 4 lut S0 path), so it was not kept then. In Quartus the S1 ->
+S2 edge sign path (b + 2 dx, + dx, the sign, the and over 3 edges, `rb_v` and `sent`) was the unit's worst, so S1 has the
+3 dx register now (Quartus, the unit alone at 7.5 ns, w/ the record's first block / row flags: 125.8 -> 135.1 MHz, 1,555
+-> 1,586 ALM).
 
 ## Tests (fpga/sim/isp_raster)
 
@@ -105,9 +110,16 @@ its first mismatch, so they include the cascade):
 | `TYW` 4 (ty 16 lost) | 46 | 2 |
 | flush word sent as an eot | 86 | 0 |
 | flush word dropped | 86 | 0 |
-| 3 dx as 2 dx in S2 (q3 = q2) | 94 | 286 |
+| 3 dx as 2 dx in S2 (q3 = q2, before S1 had 3 dx) | 94 | 286 |
 | the model's s32 floor back (vs the dut's true floor at the s32 end of e) | 52 | 0 |
 | `--lat 15` at PR_LAT 2 | 1 | - |
+
+3 dx in S1 and the first block's / row's last flags in the record: `fpga/sim/plant.py build_dir` (5 bugs, each stopped by a
+simulation assertion).
+
+The record read ahead (150k refs, no stall, w/o the simulation assertions, which stop the bench at once on each; a run
+counts one failure): `kn` read at `kp`, not `kp + ld` 4384; `kc` takes `kn` every clock 4384; `kp` steps as a record
+ends, not as one loads 4384.
 
 ## Not done
 

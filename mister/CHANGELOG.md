@@ -2,6 +2,18 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-pre5
+
+A new bitstream: **the core clock is 110 MHz, 10% more than r4-pre4's 100 MHz.** It meets its timing in all four conditions
+checked, but it has not run on a board yet. Should you see wrong pixels or hangs that r4-pre4 doesn't have, please report them and
+go back to it. The kernel module is r3's.
+
+- **Faster drawing:** scenes that wait for the core should gain most. By simulation, not by measurement: some 5 to 7% in the
+  heaviest scenes, 2 to 4% in others. A game that waits for the CPU gains nothing.
+- **Overclock** is 141.4 MHz now (it was 140). As before, it is far over what the timing check covers: use it at your own risk,
+  and try without it first when something looks wrong.
+- The rest of nullGC is as in r4-pre4.
+
 ## r4-pre4
 
 A new bitstream: video for CRTs, and one clock for sound, game and picture. It meets its timing in all four conditions checked

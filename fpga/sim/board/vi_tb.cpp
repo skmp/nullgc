@@ -4,6 +4,7 @@
 //after , never a mix , what was asked 5 clocks or more before the latch is taken there , what came after it isn't , and
 //every line of a frame is as long . 15 kHz too : the picture's place , composite sync and the half lines w/ them ; there a field in
 //place of a frame , its lines by the half lines and by which one comes
+//the fetch's answers w/ their payload a clock behind the toggle (what the crossing allows) : no line is an underrun
 //  vi_sim [--iters frames] [--seed s]
 #include "Vcrl_board_vi.h"
 #include "tb.h"
@@ -20,6 +21,57 @@ static s32 sx3(u32 v)
 	return (s32)(v << 29) >> 29;
 }
 
+//480p , 640 x 480 w/ the band : each request answered 3 - 400 clocks later , done_line's and done_band's bits then or a clock after
+//done_t . a line taken wrong isn't its buffer's : urun_t toggles
+static u32 done_skew(tb_rng& r, u32 frames)
+{
+	tb<V> t;
+	V* v = t.v;
+	v->rst = 1;
+	v->mode = 1;
+	v->cfg_on = 1;
+	v->cfg_band = 1;
+	v->cfg_w = 640;
+	v->cfg_h = 480;
+	for (u32 i = 0; i < 40; i++)
+		t.tick();
+	v->rst = 0;
+	bool rq = v->req_t, un = v->urun_t;
+	u32 fails = 0, lines = 0, line = 0, band = 0, at = 0;
+	for (u64 i = 0; i < (u64)frames * 858 * 525; i++)
+	{
+		if (v->req_t != rq)
+		{
+			rq = v->req_t;
+			line = v->req_line;
+			band = v->req_band;
+			at = 3 + r.u32n(398);
+		}
+		else if (at && !--at)
+		{
+			const u32 m = r.u32n(1024);
+			v->done_t = !v->done_t;
+			v->done_line = (v->done_line & m) | (line & ~m);
+			if (r.pct(50))
+				v->done_band = band;
+			lines++;
+		}
+		else if (!at)
+		{
+			v->done_line = line;
+			v->done_band = band;
+		}
+		t.tick();
+		//(the first frame's first lines were never asked for : the raster starts at its line 0)
+		if (v->urun_t != un && i > 858 * 525 && fails++ < 10)
+			printf("vi_sim: clock %llu : an underrun , every line was in time\n", (unsigned long long)i);
+		un = v->urun_t;
+	}
+	if (lines < (frames - 1) * 480 && ++fails)
+		printf("vi_sim: %u lines asked for in %u frames\n", lines, frames);
+	return fails;
+}
+
 int main(int argc, char** argv)
 {
 	tb_args a;
@@ -27,7 +79,7 @@ int main(int argc, char** argv)
 	if (!tb_parse(&a, argc, argv))
 		return 2;
 	tb_rng r(a.seed);
-	u32 fails = 0, nold = 0, nnew = 0;
+	u32 fails = done_skew(r, 4), nold = 0, nnew = 0;
 	for (u32 m = 1; m < 5; m++)
 	{
 		const bool k = m > 2, p = !(m & 1);

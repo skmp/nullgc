@@ -35,10 +35,12 @@ package crl_pe4_pkg;
   endfunction
 
   // a blend factor 0..256: 0, 1, the other colour, src alpha, dst alpha, each inverted by 255 - v, then v + (v >> 7)
-  // (the model's bfac and bmul); oc the other colour's channel
+  // (the model's bfac and bmul); oc the other colour's channel. Factor 1 is v 0 and bit 8 alone set: a mux of the 9 bits
+  // after the sum would be a level more in front of the product's input registers
   function automatic logic [8:0] bfac(input logic [2:0] fs, input logic [7:0] oc, input logic [7:0] sa,
                                       input logic [7:0] da);
     logic [7:0] v;
+    logic [8:0] f;
     case (fs)
       3'd0, 3'd1: v = 8'd0;
       3'd2: v = oc;
@@ -48,7 +50,8 @@ package crl_pe4_pkg;
       3'd6: v = da;
       default: v = ~da;
     endcase
-    return fs == 3'd1 ? 9'd256 : {1'b0, v} + {8'd0, v[7]};
+    f = {1'b0, v} + {8'd0, v[7]};
+    return {f[8] || fs == 3'd1, f[7:0]};
   endfunction
 
   function automatic logic [7:0] lop8(input logic [3:0] op, input logic [7:0] s, input logic [7:0] d);

@@ -230,11 +230,14 @@ int main(int argc, char** argv)
 		u32 fdep = 1 + r.u32n(r.pct(50) ? 4 : 64);
 		size_t qi = 0, qn = 0;
 		bool hold = false;
+		//the eot quad kept back till the pe is empty and the rest is done : the SWAP comes the clock after its take
+		bool late = r.pct(25);
 		u64 c0 = t.clk;
 		while (true)
 		{
 			//the stream : offer the fifo's head
-			if (!hold && !fq.empty() && !r.pct(a.stall))
+			bool wait = late && !fq.empty() && fq.front().first + 1 == qs.size() && (!v->idle || ph != O_DONE);
+			if (!hold && !fq.empty() && !wait && !r.pct(a.stall))
 				hold = true;
 			const pe_quad* q = hold ? &qs[fq.front().first] : 0;
 			v->in_v = hold;

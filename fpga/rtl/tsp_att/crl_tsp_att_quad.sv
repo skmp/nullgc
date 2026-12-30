@@ -5,11 +5,11 @@
 // (bits 45-14 / 29-14 only: an offset's low 14 bits are 0, and the low 3 bits of a plane never reach an output) and are
 // clamped. The stores: per context the z plane and NCOL lanes of colour planes (a lane holds channels c with c % NCOL
 // == lane), each split as the start unit writes it: v, the steps {dxy, dy, dx} (both read as an entry leaves the FIFO)
-// and the offsets (read a stage before they are added), registered reads (M10K: they are wide and shallow, CTX x 2 /
-// NCOL deep, and the device has M10K to spare where it has no ALMs). With NCOL 1 a prim with 2 colours takes 2 entries
-// a quad (pass 0 channel 0, pass 1 channel 1), merged at the output.
+// and the offsets (read two stages before they are added), registered reads w/ the M10K's output register behind them
+// (M10K: they are wide and shallow, CTX x 2 / NCOL deep, and the device has M10K to spare where it has no ALMs). With
+// NCOL 1 a prim with 2 colours takes 2 entries a quad (pass 0 channel 0, pass 1 channel 1), merged at the output.
 // Entries come from the issue through a FIFO (e_full is its back pressure); the pipe moves when the output register is
-// free or taken (q_rdy), so a stall holds every stage (and the stores' read registers). Latency: 5 clocks from the
+// free or taken (q_rdy), so a stall holds every stage (and the stores' read registers). Latency: 6 clocks from the
 // FIFO to q_v.
 module crl_tsp_att_quad #(
   parameter  int NCOL = 1,
@@ -119,15 +119,16 @@ module crl_tsp_att_quad #(
   (* ramstyle = "M10K" *) logic [42:0]  zv_m [CTX];
   (* ramstyle = "M10K" *) logic [128:0] ze_m [CTX];
   (* ramstyle = "M10K" *) logic [127:0] zo_m [CTX];
-  logic [42:0]  zv;
-  logic [128:0] ze;
-  logic [127:0] zx;
+  // _r: the memory's output, then its output register (a memory's word into an adder was too long)
+  logic [42:0]  zv_r, zv;
+  logic [128:0] ze_r, ze;
+  logic [127:0] zx_r, zx;
   logic [26:0]  cv [NL];
   logic [80:0]  ce [NL];
   logic [63:0]  cx [NL];
 
-  ent_t a_e, b_e, c_e, d_e;
-  logic a_v, b_v, c_v, d_v;
+  ent_t a_e, b_e, c_e, d_e, e_e;
+  logic a_v, b_v, c_v, d_v, e_v;
 
   // a colour write: plane 1 + 4 c + k -> lane (c % NCOL) * 4 + k, address {ctx, c / NCOL}
   function automatic logic [2:0] wlane(input logic [3:0] p);
@@ -155,15 +156,18 @@ module crl_tsp_att_quad #(
   assign u_v   = adv && b_v;
   assign u_ctx = b_e.ctx[CW-1:0];
 
-  // the eval words read as an entry leaves the FIFO (seen at a), the offsets at b (seen at c)
+  // the eval words read as an entry leaves the FIFO (in zv, ze at b), the offsets at b (in zx at d)
   always_ff @(posedge clk) begin
     if (vw_v && vw_p == 4'd0) zv_m[vw_ctx] <= vw_d;
     if (ew_v && ew_p == 4'd0) ze_m[ew_ctx] <= ew_d;
     if (ow_v && ow_p == 4'd0) zo_m[ow_ctx] <= ow_d;
     if (adv) begin
-      zv <= zv_m[ef_q.ctx[CW-1:0]];
-      ze <= ze_m[ef_q.ctx[CW-1:0]];
-      zx <= zo_m[b_e.ctx[CW-1:0]];
+      zv_r <= zv_m[ef_q.ctx[CW-1:0]];
+      ze_r <= ze_m[ef_q.ctx[CW-1:0]];
+      zx_r <= zo_m[b_e.ctx[CW-1:0]];
+      zv   <= zv_r;
+      ze   <= ze_r;
+      zx   <= zx_r;
     end
   end
   genvar gv_l;
@@ -172,14 +176,20 @@ module crl_tsp_att_quad #(
     (* ramstyle = "M10K" *) logic [26:0] cv_m [CTX * CHD];
     (* ramstyle = "M10K" *) logic [80:0] ce_m [CTX * CHD];
     (* ramstyle = "M10K" *) logic [63:0] co_m [CTX * CHD];
+    logic [26:0] cv_r;
+    logic [80:0] ce_r;
+    logic [63:0] cx_r;
     always_ff @(posedge clk) begin
       if (vw_v && vw_p != 4'd0 && 32'(wlv) == gv_l) cv_m[wav] <= vw_d[26:0];
       if (ew_v && ew_p != 4'd0 && 32'(wle) == gv_l) ce_m[wae] <= {ew_d[112:86], ew_d[69:43], ew_d[26:0]};
       if (ow_v && ow_p != 4'd0 && 32'(wlo) == gv_l) co_m[wao] <= {ow_d[111:96], ow_d[79:64], ow_d[47:32], ow_d[15:0]};
       if (adv) begin
-        cv[gv_l] <= cv_m[ra];
-        ce[gv_l] <= ce_m[ra];
-        cx[gv_l] <= co_m[rx];
+        cv_r     <= cv_m[ra];
+        ce_r     <= ce_m[ra];
+        cx_r     <= co_m[rx];
+        cv[gv_l] <= cv_r;
+        ce[gv_l] <= ce_r;
+        cx[gv_l] <= cx_r;
       end
     end
   end
@@ -206,21 +216,22 @@ module crl_tsp_att_quad #(
     end
   end
 
-  // b: v + term 0, terms 1 + 2, term 3; c: their sum
+  // c: v + term 0, terms 1 + 2, term 3; d: their sum
   always_ff @(posedge clk) begin
     if (adv) begin
       for (int p = 0; p <= NL; p++) begin
-        t0[p] <= pv[p] + sel(a_e.qx[0], a_e.r[0], pdx[p], pdy[p], pdxy[p]);
-        t1[p] <= (sel(a_e.qx[1], a_e.r[1], pdx[p], pdy[p], pdxy[p]) << 1) +
-                 (sel(a_e.qx[2], a_e.r[2], pdx[p], pdy[p], pdxy[p]) << 2);
-        t2[p] <= sel(a_e.qx[3], a_e.r[3], pdx[p], pdy[p], pdxy[p]) << 3;
+        t0[p] <= pv[p] + sel(b_e.qx[0], b_e.r[0], pdx[p], pdy[p], pdxy[p]);
+        t1[p] <= (sel(b_e.qx[1], b_e.r[1], pdx[p], pdy[p], pdxy[p]) << 1) +
+                 (sel(b_e.qx[2], b_e.r[2], pdx[p], pdy[p], pdxy[p]) << 2);
+        t2[p] <= sel(b_e.qx[3], b_e.r[3], pdx[p], pdy[p], pdxy[p]) << 3;
         vq[p] <= 43'(add3({1'b0, t0[p]}, {1'b0, t1[p]}, {1'b0, t2[p]}));
       end
     end
   end
 
   // ------------------------------------------------------------------------------------------------ pixels
-  // d: z: bits 45-14 of v << 3 + o_i, + 1 at bit 14 for the fog's (+ 0x4000); colour: bits 29-14
+  // e: z: bits 45-14 of v << 3 + o_i, + 1 at bit 14 for the fog's (+ 0x4000; the adder's carry in, not a second
+  // adder); colour: bits 29-14
   logic [31:0] zs [4], fs [6];
   logic [15:0] cs [NL][4];
 
@@ -228,7 +239,7 @@ module crl_tsp_att_quad #(
     if (adv) begin
       for (int i = 0; i < 4; i++) begin
         zs[i] <= vq[0][42:11] + zx[i*32 +: 32];
-        fs[i] <= vq[0][42:11] + zx[i*32 +: 32] + 32'd1;
+        fs[i] <= 32'(({vq[0][42:11], 1'b1} + {zx[i*32 +: 32], 1'b1}) >> 1);
       end
       fs[4] <= vq[0][42:11] + 32'd1;
       fs[5] <= vq[0][42:11];
@@ -239,10 +250,17 @@ module crl_tsp_att_quad #(
 
   // ------------------------------------------------------------------------------------------------ valid, out
   always_ff @(posedge clk) begin
-    if (rst) {a_v, b_v, c_v, d_v} <= '0;
-    else if (adv) {a_v, b_v, c_v, d_v} <= {ef_v, a_v, b_v, c_v};
-    if (adv) {a_e, b_e, c_e, d_e} <= {ef_q, a_e, b_e, c_e};
+    if (rst) {a_v, b_v, c_v, d_v, e_v} <= '0;
+    else if (adv) {a_v, b_v, c_v, d_v, e_v} <= {ef_v, a_v, b_v, c_v, d_v};
+    if (adv) {a_e, b_e, c_e, d_e, e_e} <= {ef_q, a_e, b_e, c_e, d_e};
   end
+`ifndef SYNTHESIS
+  // the fog's z is the z + 1
+  always_ff @(posedge clk)
+    if (seen && e_v)
+      for (int i = 0; i < 4; i++)
+        if (fs[i] != zs[i] + 32'd1) $error("crl_tsp_att_quad: the fog's z");
+`endif
 
   // the clamped colours of this entry: [lane][pixel][component]
   logic [7:0]  cc [NL][4];
@@ -256,29 +274,29 @@ module crl_tsp_att_quad #(
         for (int k = 0; k < 4; k++) begin
           clr[((c * 4 + i) * 4 + k) * 8 +: 8] = NCOL == 2 ? cc[c*4+k][i] : cc[k][i];
           // the channels the prim doesn't have are 0
-          if (2'(c) >= d_e.ncol) clr[((c * 4 + i) * 4 + k) * 8 +: 8] = 8'd0;
+          if (2'(c) >= e_e.ncol) clr[((c * 4 + i) * 4 + k) * 8 +: 8] = 8'd0;
         end
   end
 
   always_ff @(posedge clk) begin
     if (rst) q_v <= 1'b0;
-    else if (adv) q_v <= d_v && d_e.fin;
+    else if (adv) q_v <= e_v && e_e.fin;
     if (adv) begin
-      q_prim  <= d_e.prim;
-      q_slot  <= d_e.slot;
-      q_qx    <= d_e.qx;
-      q_r     <= d_e.r;
-      q_tile  <= d_e.tile;
-      q_m     <= d_e.m;
-      q_fm    <= d_e.fm;
-      q_sm    <= d_e.sm;
-      {q_pez, q_eot, q_lastp} <= d_e.fl;
+      q_prim  <= e_e.prim;
+      q_slot  <= e_e.slot;
+      q_qx    <= e_e.qx;
+      q_r     <= e_e.r;
+      q_tile  <= e_e.tile;
+      q_m     <= e_e.m;
+      q_fm    <= e_e.fm;
+      q_sm    <= e_e.sm;
+      {q_pez, q_eot, q_lastp} <= e_e.fl;
       for (int i = 0; i < 4; i++) q_z[i*24 +: 24] <= zclamp(zs[i][31:1]);
       for (int i = 0; i < 6; i++) q_zf[i*24 +: 24] <= zclamp(fs[i][31:1]);
     end
     // colour 0 from pass 0, colour 1 from the last pass (NCOL 1: a 2 colour prim's pass 0 entry leaves colour 0 in
     // q_clr for its pass 1, w/o q_v)
-    if (adv && d_v && (NCOL == 2 || !d_e.pass)) q_clr[127:0] <= clr[127:0];
-    if (adv && d_v && (NCOL == 2 || d_e.fin)) q_clr[255:128] <= clr[255:128];
+    if (adv && e_v && (NCOL == 2 || !e_e.pass)) q_clr[127:0] <= clr[127:0];
+    if (adv && e_v && (NCOL == 2 || e_e.fin)) q_clr[255:128] <= clr[255:128];
   end
 endmodule

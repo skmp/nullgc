@@ -139,8 +139,16 @@ module crl_copy_fetch
   logic [34:0] ld;
   crl_fifo #(.W(16), .LG(2)) u_dq (.clk(clk), .rst(rst || go), .push(dpush), .d(dd), .full(dfull), .pop(dq_pop),
     .v(dq_v), .q(dq_d));
-  crl_fifo #(.W(35), .LG(3)) u_lr (.clk(clk), .rst(rst || go), .push(lpush), .d(ld), .full(lfull), .pop(lr_pop),
-    .v(lr_v), .q(lr_d));
+  // the load record's head in a register: the writer's x and the beats' pop start at it, not at the FIFO's MLAB
+  logic        lh_v;
+  logic [34:0] lh_d;
+  crl_fifo #(.W(35), .LG(3)) u_lr (.clk(clk), .rst(rst || go), .push(lpush), .d(ld), .full(lfull), .pop(!lr_v || lr_pop),
+    .v(lh_v), .q(lh_d));
+  always_ff @(posedge clk) begin
+    if (rst || go) lr_v <= 1'b0;
+    else if (!lr_v || lr_pop) lr_v <= lh_v;
+    if (!lr_v || lr_pop) lr_d <= lh_d;
+  end
   always_comb begin
     dd = {lseq, slot[3], slot[2], slot[1], slot[0]};
     ld = {lastv[nxt], lastd[nxt], sk, nxt, nb, fb0[9:2], xm};

@@ -5,7 +5,8 @@
 // ring): tsp_att reads the setup of slot p: every slot before it is free (fr_p); the PE takes a quad of slot p: every ref
 // before it is done w/ its state (dn). Refs w/o a pixel are passed over by the next one; what is left when the front / the
 // pipe is seen idle w/ no word in the output register (2 clocks after the last word taken, so that the idle reflects it) is
-// done too. 64 or more refs w/o a pixel in a row leave dn a round short, never ahead: near holds the issue before crl_cp_st's
+// done too: the units' idles are ANDed all over the chip and taken here in a register first (fi_r, pi_r), so what is tested w/ them
+// is what stood in that clock as well (gc a clock more, no word out since). 64 or more refs w/o a pixel in a row leave dn a round short, never ahead: near holds the issue before crl_cp_st's
 // compares could wrap, until the pipe is idle. A wait (for a slot, setup or state, or for near) needs a pf_flush only when nothing
 // but the isp's open batch is left (batch_only): closing it earlier costs hidden pixels.
 module crl_cp_iss #(
@@ -41,6 +42,7 @@ module crl_cp_iss #(
   input  logic [5:0]  pe_p,
   output logic [7:0]  dn,        // refs done w/ their state
   input  logic        dr_req,
+  output logic        pidle,     // pipe_idle a clock old
   output logic        idle,
   output logic        p_ref,     // PERF 3
   output logic        p_sdrain,  // PERF 28
@@ -55,7 +57,7 @@ module crl_cp_iss #(
   logic [1:0]  gc;
   logic        fr, go_r, go_f;
   logic        near;       // the refs not done : few enough for dn's compares (crl_cp_st's lst)
-  logic        sb_r, pe_r, bo_r;
+  logic        sb_r, pe_r, bo_r, fi_r, pi_r;
   logic [5:0]  sb_q, pe_q;
   // the steps mod SETUP_SLOTS , wires of their own : sv2v drops the inner of two nested casts (the subtraction gets the outer's width)
   logic [LS-1:0] fr_s, dn_s;
@@ -63,7 +65,8 @@ module crl_cp_iss #(
   assign dn_s = pe_q[LS-1:0] - dn[LS-1:0];
   assign fr   = !pf_v || pf_rdy;
   assign go_r = go && h_v && !eot_p && !d_p && ic != wr_cnt && !loading[h[23:22]] && ld_cnt > {1'b0, h[11:3]} && fr && near;
-  assign go_f = go && (h_v ? !near : (sd_req && sr_go || dr_req)) && !fl_s && !eot_p && !d_p && !pf_v && gc == 0 && bo_r;
+  assign go_f = go && (h_v ? !near : (sd_req && sr_go || dr_req)) && !fl_s && !eot_p && !d_p && !pf_v && !gc[1] && bo_r;
+  assign pidle = pi_r;
   crl_fifo #(.W(30), .LG(4)) u_q (.clk, .rst, .push(iq_v), .d(iq_d), .full(iq_full), .pop(go_r), .v(h_v), .q(h));
 
   always_ff @(posedge clk) begin
@@ -73,6 +76,8 @@ module crl_cp_iss #(
     sb_r <= !rst && sb_re;
     pe_r <= !rst && pe_v;
     bo_r <= batch_only;
+    fi_r <= !rst && front_idle;
+    pi_r <= !rst && pipe_idle;
     if (rst) begin
       pf_v     <= 1'b0;
       ic       <= '0;
@@ -92,7 +97,7 @@ module crl_cp_iss #(
       p_dclk   <= sd_req && sr_go && !h_v;
       if (pf_v && pf_rdy) begin
         pf_v <= 1'b0;
-        gc   <= 2'd2;
+        gc   <= 2'd3;
       end else if (gc != 0) gc <= gc - 2'd1;
       if (go_r) begin
         pf_v     <= 1'b1;
@@ -126,12 +131,26 @@ module crl_cp_iss #(
         fl_s     <= 1'b1;
       end
       if (!sd_req && !dr_req && near || go_r) fl_s <= 1'b0;
-      // every issued slot is free when the front is idle w/ nothing in the output register
+      // every issued slot is free when the front was idle w/ nothing in the output register (nor since : ip stands)
       if (sb_r) fr_p <= fr_p + 7'(fr_s);
-      if (front_idle && !pf_v && gc == 0 && !sb_re && !sb_r) fr_p <= ip[6:0];
+      if (fi_r && !pf_v && gc == 0 && !sb_re && !sb_r) fr_p <= ip[6:0];
       if (pe_r) dn <= dn + 8'(dn_s);
-      if (pipe_idle && !pf_v && gc == 0 && !pe_v && !pe_r) dn <= ip;
+      if (pi_r && !pf_v && gc == 0 && !pe_v && !pe_r) dn <= ip;
     end
   end
   assign idle = !h_v && !pf_v && !eot_p && !d_p;
+`ifndef SYNTHESIS
+  // the idles taken a clock old : all was so in the idle's own clock (gc 1 : the word out taken 2 clocks before) , no ref issued since
+  logic       seen, fi_g, pi_g;  // seen : a reset was (the registers are random before it)
+  logic [7:0] ip_g;
+  initial seen = 1'b0;
+  always_ff @(posedge clk) begin
+    if (rst) seen <= 1'b1;
+    fi_g <= front_idle && !pf_v && !gc[1] && !sb_re;
+    pi_g <= pipe_idle && !pf_v && !gc[1] && !pe_v;
+    ip_g <= ip;
+    if (seen && !rst && fi_r && !pf_v && gc == 0 && !sb_re && !sb_r && !(fi_g && ip == ip_g)) $error("crl_cp_iss: slots freed w/o the front idle");
+    if (seen && !rst && pi_r && !pf_v && gc == 0 && !pe_v && !pe_r && !(pi_g && ip == ip_g)) $error("crl_cp_iss: refs done w/o the pipe idle");
+  end
+`endif
 endmodule

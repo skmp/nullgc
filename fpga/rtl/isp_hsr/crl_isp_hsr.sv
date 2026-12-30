@@ -330,12 +330,26 @@ module crl_isp_hsr
   // can be are those in h 1 .. L when the block is at NS, i.e. sW's and h 1 .. L - 1's (ms) when it is at NS - 1.
   // Tag writes need none: a tag prim's first block waits until no tag prim's block is in s1 .. sW, so its reads
   // come after every write.
+  // The compares are made a clock ahead (the pipe never stalls: what is at NS - 2 , NS , sW , h k now is at NS - 1 , sW ,
+  // h 1 , h k + 1 next clock), so ms , the select of 8 z words, is flops
+  logic [6:0] na;  // the address of the block at NS - 1 next clock
+  generate
+  if (L == 1) begin : g_na1
+    assign na = {nb.r, nb.bx};
+  end else begin : g_na
+    assign na = {p[NS-2].r, p[NS-2].bx};
+  end
+  endgenerate
+  always_ff @(posedge clk) begin
+    ms[1] <= !rst && p_v[NS] && p[NS].ispz && {p[NS].r, p[NS].bx} == na;
+    for (int k = 2; k <= L; k++)
+      if (k == 2) ms[k] <= !rst && w_v && w.ispz && {w.r, w.bx} == na;
+      else ms[k] <= !rst && h_v[k - 2] && h_a[k - 2] == na;
+  end
   always_comb begin
-    ms[1]   = w_v && w.ispz && {w.r, w.bx} == {p[NS-1].r, p[NS-1].bx};
     ms_z[1] = w_zz;
     ms_m[1] = w_wm;
     for (int k = 2; k <= L; k++) begin
-      ms[k]   = h_v[k - 1] && h_a[k - 1] == {p[NS-1].r, p[NS-1].bx};
       ms_z[k] = h_zz[k - 1];
       ms_m[k] = h_wm[k - 1];
     end
@@ -460,4 +474,14 @@ module crl_isp_hsr
   assign idle_b = !s0_v && !busy_any && cl == 2'd0 && !ep && !cut_bz && q_emp;
   assign idle   = idle_b && !ob_v;
   assign {sp_fm, sp_lastp, sp_eot, sp_lastb, sp_pez, sp_mask, sp_r, sp_tile, sp_slot, sp_prim} = sq[143+TW:0];
+
+`ifndef SYNTHESIS
+  // ms against the blocks themselves
+  always_ff @(posedge clk)
+    if (!rst) begin
+      if (ms[1] != (w_v && w.ispz && {w.r, w.bx} == {p[NS-1].r, p[NS-1].bx})) $error("crl_isp_hsr: the forward from sW");
+      for (int k = 2; k <= L; k++)
+        if (ms[k] != (h_v[k - 1] && h_a[k - 1] == {p[NS-1].r, p[NS-1].bx})) $error("crl_isp_hsr: a forward from h");
+    end
+`endif
 endmodule
