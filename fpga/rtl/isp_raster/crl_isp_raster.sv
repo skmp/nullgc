@@ -429,6 +429,7 @@ module crl_isp_raster #(
   assign rm = {!(r == kc.bb[4:1] && !kc.bb[0]), !(r == kc.bb[9:6] && kc.bb[5])};
   logic          s1v, s1l, s1e, s1f;
   logic [25:0]   b0 [3], s1dx [3];
+  logic [20:0]   s1d3 [3];  // 3 dx , made here: 2 dx + dx in S2 was a second adder in front of the word's valid
   logic [20:0]   b1 [3];  // the low 19 bits of b0 + dy , signed
   logic [42:0]   va, vb;
   logic [65:0]   s1o;
@@ -446,6 +447,7 @@ module crl_isp_raster #(
         b0[k]   <= ec[k];
         b1[k]   <= {2'd0, ec[k][18:0]} + kdy[k][20:0];
         s1dx[k] <= kdx[k];
+        s1d3[k] <= {kdx[k][19:0], 1'b0} + kdx[k][20:0];
       end
       va   <= vc;
       vb   <= vc + kc.zdx;
@@ -461,7 +463,7 @@ module crl_isp_raster #(
 
   // S2: the 8 pixels' edge signs and z (v + o , the negated offsets as ~o w/ a carry in: {v , 1} + {~o , c}). an
   // edge's sign at b + r dy + c dx (r = 0 , 1 , c = 0 .. 3 , |r dy + c dx| < 2^19 as dx , dy fit 18 bits): the low 19
-  // bits of b plus r dy + c dx in 21 bits (3 dx as 2 dx + dx) carry -1 , 0 or 1 into b's top 7 , whose sign flips
+  // bits of b plus r dy + c dx in 21 bits (3 dx from S1) carry -1 , 0 or 1 into b's top 7 , whose sign flips
   // only at x3F + 1 and x00 - 1
   logic [7:0]   m;
   logic [191:0] z;
@@ -471,7 +473,7 @@ module crl_isp_raster #(
       for (int k = 0; k < 3; k++) begin
         q1[rr][k] = (rr == 1 ? b1[k] : {2'd0, b0[k][18:0]}) + s1dx[k][20:0];
         q2[rr][k] = {(rr == 1 ? b1[k][20:1] : {2'd0, b0[k][18:1]}) + s1dx[k][19:0], rr == 1 ? b1[k][0] : b0[k][0]};
-        q3[rr][k] = q2[rr][k] + s1dx[k][20:0];
+        q3[rr][k] = (rr == 1 ? b1[k] : {2'd0, b0[k][18:0]}) + s1d3[k];
       end
   function automatic logic sgn(input logic [6:0] h, input logic [1:0] c);
     sgn = h[6] ^ (c == 2'b01 && h[5:0] == 6'h3F) ^ (c == 2'b11 && h[5:0] == 6'h00);
@@ -536,5 +538,8 @@ module crl_isp_raster #(
   always_ff @(posedge clk)
     if (!rst && wk && !cemp && !ceot && (re != (bx == kc.bb[14:12]) || rl != (r == kc.bb[4:1])))
       $error("crl_isp_raster: the last block / row registers");
+  always_ff @(posedge clk)
+    for (int k = 0; k < 3; k++)
+      if (!rst && s1v && s1d3[k] != {s1dx[k][19:0], 1'b0} + s1dx[k][20:0]) $error("crl_isp_raster: 3 dx");
 `endif
 endmodule
