@@ -496,10 +496,12 @@ module crl_pe4
     end
 
   // ------------------------------------------------------------------------------------------------ tiles
-  logic       clr, cw0, cw1, zw0, zw1, empty, zdirty;
+  // mt: no quad in A .. D , from a register: the stages of the clock before it (none in F .. S then , none in A .. D now)
+  logic       clr, cw0, cw1, zw0, zw1, empty, mt, begn, zdirty;
   logic [7:0] ccnt;
-  assign empty  = !f_v && !a_v && !b_v && !x_v && !c_v && !s_v && !d_v;
+  assign empty  = !f_v && mt;
   assign tc_rdy = !clr && (!tc_swap || (held && empty));
+  assign begn   = tc_v && !tc_swap && !clr;  // BEGIN taken: a path of its own , without the SWAP's empty
   assign busy   = clr;
   assign idle   = empty && !clr;
   assign cl_a   = ccnt;
@@ -508,6 +510,7 @@ module crl_pe4
   assign tb_zw  = rb ? zw0 : zw1;
 
   always_ff @(posedge clk) begin
+    mt <= rst || !(f_v || a_v || b_v || x_v || c_v || s_v);
     if (rst) begin
       rb     <= 1'b0;
       held   <= 1'b1;
@@ -532,25 +535,24 @@ module crl_pe4
           cl_z <= 1'b0;
         end
       end
-      if (tc_v && tc_rdy) begin
-        if (tc_swap) begin
-          rb   <= !rb;
-          held <= 1'b0;
+      if (tc_v && tc_rdy && tc_swap) begin
+        rb   <= !rb;
+        held <= 1'b0;
+      end
+      if (begn) begin
+        if (rb) begin
+          cw0 <= 1'b0;
+          zw0 <= 1'b0;
         end else begin
-          if (rb) begin
-            cw0 <= 1'b0;
-            zw0 <= 1'b0;
-          end else begin
-            cw1 <= 1'b0;
-            zw1 <= 1'b0;
-          end
-          cl_c  <= tc_cc;
-          cl_z  <= tc_zc;
-          clr   <= tc_cc || tc_zc;
-          ccnt  <= '0;
-          cl_cv <= tc_cv;
-          cl_zv <= tc_zv;
+          cw1 <= 1'b0;
+          zw1 <= 1'b0;
         end
+        cl_c  <= tc_cc;
+        cl_z  <= tc_zc;
+        clr   <= tc_cc || tc_zc;
+        ccnt  <= '0;
+        cl_cv <= tc_cv;
+        cl_zv <= tc_zv;
       end
       // dirty bits, after BEGIN's (a write in its clock stays dirty): the pe's writes go to the render buffer (no
       // SWAP while a quad is in flight), the z port's to buffer zb
@@ -569,6 +571,7 @@ module crl_pe4
   assign zp = zr_re || |zw_m;
   always_ff @(posedge clk)
     if (!rst) begin
+      if (mt != !(a_v || b_v || x_v || c_v || s_v || d_v)) $error("crl_pe4: the empty register");
       if (zp && zb == rb && ((f_v && f_pez) || (a_v && a_pez) || (b_v && b_pez) || (x_v && |pz_we)))
         $error("crl_pe4: z port on the render buffer with a PEZ quad in flight (the late-z drain)");
       if (zp && zb != rb && clr && cl_z) $error("crl_pe4: z port on the other buffer during its z clear");
