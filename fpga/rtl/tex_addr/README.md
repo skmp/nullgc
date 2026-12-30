@@ -98,7 +98,8 @@ routed fmax is below the 80 MHz rule in nextpnr's model; a Quartus run decides (
 widest contexts go back to MLAB (a part of the 450 ALMs the M10Ks saved).
 
 Taken off the logic paths here: the rho operands picked by a registered diagonal flag (the plan says the next
-request a clock ahead, `rq_nx`), the leading one of the 4 rho values one stage earlier (from their OR), the
+request a clock ahead, `rq_nx`; the flags are in an MLAB: Quartus made an M10K of the array and the flag's register,
+whose late output was in front of the rho differences), the leading one of the 4 rho values one stage earlier (from their OR), the
 dynamic matrix's 19 bit cut dropped (its product always fits: an 11 bit coordinate x an offset of -128 .. 255),
 the context reads' next address and the second line's + 1 a stage earlier.
 

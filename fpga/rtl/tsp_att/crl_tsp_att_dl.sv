@@ -8,10 +8,10 @@
 // it is seen in (i_* at 0):
 //   0 e - 1 (e the bits of n)   1 n's leading byte   2 m = 21 bits of n from its leading one
 //   3 the table (base, slope by m[19:15])   4 slope x m[14:8] (8x7, logic)   5 g   6 m g (21x13, dsp)   7 q g
-//   8 d g (dsp), d = ~(q g)[23:11]   9 r = g << 8 + (d g >> 14)   10 s r, t r (dsp)
+//   8 d g (dsp), d = ~(q g)[23:11]   9 r = g << 8 + (d g >> 14) (TCA 2^19)   10 s r, t r (dsp)
 //   11 x = (s r) >> 19 = (high r) << 7 + (low r) >> 19; u   12, 13 the shift by u (tk + e - 1; TCA tk + 23) of x << 29
 //   (~x for a negative q)
-// s, t and the flags wait in a delay line (M10K) from 0 to 9, e and the valid bit in registers.
+// s, t and the flags wait in a delay line (M10K to 8, a register from 8 to 9), e and the valid bit in registers.
 // after polly2-rtl polly2-core/rtl/fp/fp_rcp_fast.sv (table guess + one newton step, pipelined); r0's reciprocal is the
 // integer mdl_rcp21.
 (* multstyle = "logic" *)
@@ -68,8 +68,8 @@ module crl_tsp_att_dl (
     logic [1:0] k;
   } ctl_t;
 
-  ctl_t        c0, c9, c10, c11, c12;
-  logic [45:0] s9, t9;
+  ctl_t        c0, c8, c9, c10, c11, c12;
+  logic [45:0] s8, t8, s9, t9;
   logic [5:0]  e0;
   logic [3:0]  wp;
   logic [7:0]  vd;
@@ -79,12 +79,14 @@ module crl_tsp_att_dl (
   assign e0 = lead45(i_n);
   assign c0 = '{i_v, i_mode, i_neg, 6'd0, i_tks, i_tkt, i_k};
 
-  // written at 0, read so that c9 / s9 / t9 are the word of 9 clocks before (c9.v from vd, c9.e from ep)
+  // written at 0, read so that c9 / s9 / t9 are the word of 9 clocks before (c9.v from vd, c9.e from ep): 8 is the
+  // memory's output. s9, t9 and r9 are the products' inputs w/ nothing between: quartus puts them in the DSP blocks
   always_ff @(posedge clk) begin
     if (rst) wp <= 4'd0;
     else wp <= wp + 4'd1;
     dmem[wp] <= {c0, i_s, i_t};
-    {c9, s9, t9} <= dmem[wp - 4'd8];
+    {c8, s8, t8} <= dmem[wp - 4'd7];
+    {c9, s9, t9} <= {c8, s8, t8};
     // the valid bits in registers: the memory's words are random until written
     if (rst) vd <= '0;
     else vd <= {vd[6:0], i_v};
@@ -127,19 +129,29 @@ module crl_tsp_att_dl (
     // q g (21x13, a 27x27 block)
     qg7 <= qp;
     {g6, g7, g8} <= {g5, g6, g7};
-    // r = g << 8 + (d g >> 14)
-    r9  <= 21'({g8, 8'd0}) + 21'(dp >>> 14);
+    // r = g << 8 + (d g >> 14) ; TCA 2^19: picked here, so that no select is between r and the products
+    r9  <= c8.mode == 2'd1 ? 21'h80000 : 21'({g8, 8'd0}) + 21'(dp >>> 14);
   end
 
   // ------------------------------------------------------------------------------------------------ mul_sr
   logic [46:0]        slo, tlo;
   logic signed [40:0] shi, thi;
-  logic [20:0]        rr;
-  assign rr = c9.mode == 2'd1 ? 21'h80000 : r9;
 
   crl_tsp_att_div dv (
-    .clk, .qa(m5), .qb(g5), .qp, .da(~qg7[23:11]), .db(g7), .dp, .sa(s9), .ta(t9), .rb(rr), .slo, .shi, .tlo, .thi
+    .clk, .qa(m5), .qb(g5), .qp, .da(~qg7[23:11]), .db(g7), .dp, .sa(s9), .ta(t9), .rb(r9), .slo, .shi, .tlo, .thi
   );
+
+`ifndef SYNTHESIS
+  // r9 is what c9's mode picks (the select behind the register)
+  logic [20:0] rq9;
+  logic        seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk) begin
+    if (rst) seen <= 1'b1;
+    rq9 <= 21'({g8, 8'd0}) + 21'(dp >>> 14);
+    if (seen && c9.v && r9 != (c9.mode == 2'd1 ? 21'h80000 : rq9)) $error("crl_tsp_att_dl: r's select");
+  end
+`endif
 
   logic [47:0] xs, xt;
   logic [5:0]  us, ut;

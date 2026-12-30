@@ -1,6 +1,6 @@
 #fpga/rtl/tex_addr : fetch plan , indirect chain , lod , pick , wrap and texel lines vs the model (docs/fpga/RTL.md 6.4) .
 #the default build (PIPES 2 , 32 credits) , one pipe , the fewest credits a quad needs (TEV_FETCH_MAX)
-set(ta_rtl tex_addr/crl_tex_addr_pkg.sv common/crl_sdp.sv tex_addr/crl_tex_addr_lvl.sv tex_addr/crl_tex_addr_st.sv
+set(ta_rtl tex_addr/crl_tex_addr_pkg.sv common/crl_sdp.sv common/crl_mlab.sv tex_addr/crl_tex_addr_lvl.sv tex_addr/crl_tex_addr_st.sv
 	tex_addr/crl_tex_addr_ind.sv tex_addr/crl_tex_addr_plan.sv tex_addr/crl_tex_addr_px.sv tex_addr/crl_tex_addr.sv)
 crl_bench(tex_addr TOP crl_tex_addr RTL ${ta_rtl} SRCS tex_addr_tb.cpp)
 crl_bench(tex_addr_p1 TOP crl_tex_addr LINT tex_addr_p1_lint RTL ${ta_rtl} SRCS tex_addr_tb.cpp VARGS -GPIPES=1)
