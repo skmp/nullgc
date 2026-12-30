@@ -119,11 +119,9 @@ module crl_tex_addr
     logic [1:0] ws, wt;
   } rwd_t;
   (* ramstyle = "M10K" *) rld_t       rc_ld [32];
-  (* ramstyle = "MLAB" *) rwd_t       rc_wd [32];
   always_ff @(posedge clk)
     if (rec_v) begin
       rc_ld[b_idx] <= '{rec_d.bias, rec_d.mag, rec_d.min[2], rec_d.minlod, rec_d.maxlod, {rec_d.min[1:0], rec_d.nlev}};
-      rc_wd[b_idx] <= '{rec_d.ok, rec_d.fmt, rec_d.tm, rec_d.keep, rec_d.ws, rec_d.wt};
     end
 
   // ------------------------------------------------------------------------------------------------ R0: take
@@ -207,9 +205,7 @@ module crl_tex_addr
   logic               mag3, lmn3, mn320, mx320, mnx3;
   logic signed [10:0] c_lm;
   logic               c_lin;
-  logic [4:0]         a5;
   logic [5:0]         mp3;
-  assign a5  = v5 ? {q5.slot, q5.mi} : 5'd0;
   always_ff @(posedge clk) ld2 <= rc_ld[ren ? {q1.slot, q1.mi} : {q2.slot, q2.mi}];
   always_comb begin
     logic signed [11:0] l;
@@ -320,7 +316,14 @@ module crl_tex_addr
   logic [1:0]    g, g_n;
   rwd_t          wd5;
   lvl_t          l0d, l1d;
-  assign wd5 = rc_wd[a5];
+  // the map's last fields , read a stage ahead (an array in here , read in R5 , was 400 registers and their mux in front of
+  // the contexts' RAMs)
+  rwd_t          wd4, rec_w;
+  assign rec_w = '{rec_d.ok, rec_d.fmt, rec_d.tm, rec_d.keep, rec_d.ws, rec_d.wt};
+  crl_mlab #(.W($bits(rwd_t)), .D(32)) u_wd (
+    .clk(clk), .we(rec_v), .wa(b_idx), .wd(rec_w), .ra({q4.slot, q4.mi}), .rd(wd4)
+  );
+  always_ff @(posedge clk) if (ren) wd5 <= wd4;
   assign l0d = l05[0] ? lv_do : lv_de;
   assign l1d = l05[0] ? lv_de : lv_do;
   always_comb begin
@@ -382,7 +385,12 @@ module crl_tex_addr
 
 `ifndef SYNTHESIS
   logic [31:0] dg_s;  // the records' diagonals
-  always_ff @(posedge clk) if (rec_v) dg_s[b_idx] <= rec_d.diag;
+  rwd_t        wd_s [32];
+  always_ff @(posedge clk)
+    if (rec_v) begin
+      dg_s[b_idx] <= rec_d.diag;
+      wd_s[b_idx] <= rec_w;
+    end
   logic seen;  // a reset was (the registers are random before it)
   initial seen = 1'b0;
   // the tag's coordinates stand as long as E holds it, a request's diagonal is its map's
@@ -391,6 +399,7 @@ module crl_tex_addr
     else if (seen) begin
       if (e_v && sq_d != sq[e_tag]) $error("crl_tex_addr: E's coordinates changed");
       if (acc && diag != dg_s[mr_a]) $error("crl_tex_addr: a request's diagonal");
+      if (e_take && wd5 != wd_s[{q5.slot, q5.mi}]) $error("crl_tex_addr: a request's map fields");
       if (acc && !ren) $error("crl_tex_addr: a request taken w/ the R stages held");
     end
 `endif
