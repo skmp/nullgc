@@ -2094,7 +2094,8 @@ make and on local retail vectors, 0 mismatches; a few pipeline stages move the c
   are merged into one memory of many read ports (registers) unless each is its own instance: `common/crl_mlab.sv`
   (one copy, one instance). The projects set `MLAB_ADD_TIMING_CONSTRAINTS_FOR_MIXED_PORT_FEED_THROUGH_MODE_SETTING_DONT_CARE`
   so a read the clock after a write is timed to see the new word (the RTL's semantics). Now MLABs: crl_tev's lrams,
-  crl_fifo (every instance: copy_fetch's u_lr was an M10K w/ copy_rf's pop logic on its address), tsp_att's sqf (8 deep; `ML`), hsr_cut's rmt, fog's RANGE_K tables.
+  crl_fifo (every instance: copy_fetch's u_lr was an M10K w/ copy_rf's pop logic on its address), tsp_att's sqf (8 deep; `ML`), hsr_cut's rmt, fog's RANGE_K
+  tables, tex_addr's diagonal flags (32 x 1: an M10K that had taken the flag's register w/ it).
 - **crl_tev** alone (10 ns, virtual pins): **7,439 -> 3,539 ALMs**, 8,440 -> 3,022 registers, 31 -> 13 M10K, 0 ->
   20,672 MLAB bits (53 LABs), 107.5 -> 117.9 MHz. In the board: 3,206 ALMs, 1,872 its own logic w/ 2,475 of its
   3,242 registers: the rest of crl_tev is a rigid 8 stage pipe for LANES pixels whose stage registers carry the

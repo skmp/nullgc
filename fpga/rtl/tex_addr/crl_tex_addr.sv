@@ -118,12 +118,10 @@ module crl_tex_addr
     logic       tm, keep;
     logic [1:0] ws, wt;
   } rwd_t;
-  logic [31:0] rc_dg;   // flip-flops: read at R0 before the rho differences
   (* ramstyle = "M10K" *) rld_t       rc_ld [32];
   (* ramstyle = "MLAB" *) rwd_t       rc_wd [32];
   always_ff @(posedge clk)
     if (rec_v) begin
-      rc_dg[b_idx] <= rec_d.diag;
       rc_ld[b_idx] <= '{rec_d.bias, rec_d.mag, rec_d.min[2], rec_d.minlod, rec_d.maxlod, {rec_d.min[1:0], rec_d.nlev}};
       rc_wd[b_idx] <= '{rec_d.ok, rec_d.fmt, rec_d.tm, rec_d.keep, rec_d.ws, rec_d.wt};
     end
@@ -140,7 +138,7 @@ module crl_tex_addr
   logic        ren, acc, fr, rcw, e_v, wlast;
   (* keep *) logic pen_a;
   logic        busy0 /*verilator public_flat_rd*/;   // the request's map is dirty or being built
-  logic        diag;
+  logic        diag, dg_n;
   logic [4:0]  mr_a;
   logic [3:0]  tg_w;
   // the tags in flight: taken and gone counted a clock late, from registers (tex_l1's ready to the counter through ren
@@ -149,12 +147,15 @@ module crl_tex_addr
   logic [4:0]  tg_n;
   logic        acc_q, fr_q;
   assign idle = pl_idle && tg_n == 5'd0 && !acc_q;
+  // the diagonal in an MLAB of its own: as an array read into diag quartus made it an M10K , whose late output was in
+  // front of the rho differences. A read in the clock of the record's write (any value) is not used: rcw
+  crl_mlab #(.W(1), .D(32)) u_dg (.clk(clk), .we(rec_v), .wa(b_idx), .wd(rec_d.diag), .ra(rq_nx), .rd(dg_n));
   assign mr_a    = rq_v ? {rq_slot, rq_mi} : 5'd0;
   // the request's map is dirty, being built or its record written a clock ago (diag is a clock behind)
   assign busy0   = dirty[mr_a] || ((b_busy || rcw) && b_idx == mr_a);
   assign rq_take = acc;
   always_ff @(posedge clk) begin
-    diag <= rc_dg[rq_nx];   // registered: it picks the rho operands of 100 bits
+    diag <= dg_n;           // registered: it picks the rho operands of 100 bits
     rcw  <= rec_v;
   end
 
@@ -380,13 +381,16 @@ module crl_tex_addr
   end
 
 `ifndef SYNTHESIS
-  // the tag's coordinates stand as long as E holds it
+  logic [31:0] dg_s;  // the records' diagonals
+  always_ff @(posedge clk) if (rec_v) dg_s[b_idx] <= rec_d.diag;
   logic seen;  // a reset was (the registers are random before it)
   initial seen = 1'b0;
+  // the tag's coordinates stand as long as E holds it, a request's diagonal is its map's
   always_ff @(posedge clk)
     if (rst) seen <= 1'b1;
     else if (seen) begin
       if (e_v && sq_d != sq[e_tag]) $error("crl_tex_addr: E's coordinates changed");
+      if (acc && diag != dg_s[mr_a]) $error("crl_tex_addr: a request's diagonal");
       if (acc && !ren) $error("crl_tex_addr: a request taken w/ the R stages held");
     end
 `endif
