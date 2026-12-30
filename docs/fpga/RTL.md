@@ -514,6 +514,7 @@ The ISP's walker: for prim p in tile T, the coverage and z of every 4x2 block of
   sign = outside), z of the 8 pixels from the quad values and `pl_ofs` offsets (43-bit adders, then
   `gx_z_clamp`). Step blocks left to right inside the bbox, quad rows top to bottom. Blocks with `m` 0 may be
   skipped, but a prim always sends its `last`.
+  As built, S2's edge sums are one adder each: 3 dx is made with S1's registers.
 - **Params:** none beyond `PR_LAT`. **Latency:** first block at most 12 clocks after the ref when the record is
   not prefetched (built: PR_LAT + 14, 16 at PR_LAT 2; fpga/rtl/isp_raster/README.md); then a block a clock; at
   most 2 idle clocks between prims of one tile when the previous prim walked at least 6 blocks (a record is 22
@@ -873,7 +874,11 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
   banks by (x & 3, y & 1) (4.5). Clears at bank width. The fog blend as one product a channel
   (`s + ((c - s) f + 128 >> 8)`, the same bits as `crl_pe`'s two). The factor products in DSP blocks (a trial, 1):
   crl_pe4 alone at 8.333 ns, seed 1, in logic -> in DSP blocks: 4,538 -> 3,272 ALMs, 3,521 -> 3,203 registers, 0 -> 44
-  blocks (one a product: Quartus doesn't pair them while blocks are left), 113.8 -> 114.2 MHz.
+  blocks (one a product: Quartus doesn't pair them while blocks are left), 113.8 -> 114.2 MHz. Both factors of a product
+  are in the block's own input registers: the fog factor is a copy a product (one word for the 12 became the output
+  register of the fog FIFO's M10K, far from the blocks), and the blend factors have only their mux and sum in front of
+  them (the colour word is decoded as it is read, a stage before). `tc_rdy` for a SWAP looks at one register for the
+  stages A .. D (nothing in F .. S the clock before) and at F's valid.
 - **Params:** `LANES` 4 (the quad of the PE input: no other value is built). **Latency:** 7 stages; a quad a
   clock.
 - **Budget:** 5,800 ALM, 24 M10K, 0 DSP (44 in Quartus with the trial).
@@ -1882,7 +1887,7 @@ A bench drives the DUT and the model function with the same inputs and compares 
 
 ### 7.3 Planted bugs
 
-Before a module is done, plant 3-5 one-line bugs of the kinds in SIM.md 4 (a rounding, a comparison, a forward,
+`fpga/sim/<key>/plant.py`, or `fpga/sim/plant.py` for isp_raster, tsp_att and tev, runs them. Before a module is done, plant 3-5 one-line bugs of the kinds in SIM.md 4 (a rounding, a comparison, a forward,
 a mask) one at a time; the bench must fail on each. Record the table in the module's section.
 
 ### 7.4 Tested with
@@ -2246,6 +2251,20 @@ Units alone asked for 8.333 ns (the board's settings, virtual pins, seeds 1 / 2,
 139.5 / 140.3 MHz (the reciprocal's M10K w/ its output register, fsub's shift and sum a stage each: 2 clocks more a quad, the
 same rate); isp_hsr 137.9 / 126.9 -> 140.4 / 130.3 MHz (the forwards' compares a clock ahead); isp_raster 118.2 / 121.5 -> 119.8 / 129.1
 MHz (the record's constants read ahead into the RAM's output register; its limit is S2, the edge signs to `rb_v` and `sent`).
+
+Units alone asked for 7.5 ns (as above, seed 1), before -> after:
+
+| Unit | Path (the worst slack it had -> has, ns) | Fix | MHz | ALMs |
+|---|---|---|---|---|
+| crl_pe4 | the colour word's format through the factors into the DSP blocks (-0.82 -> 0.33) | the word decoded as it is read; factor 1 in bit 8 alone | 112.6 -> 120.3 | 3,269 -> 3,106 |
+| crl_pe4 + crl_fog | the fog factor through the products (-0.20 -> 0.25) | a copy a product, the block's input register | the late z is the limit | 4,152 -> 3,996 |
+| isp_raster | the edge signs to `rb_v` (-0.29 -> 1.01), `sent` (0.03 -> 0.78); the load to `rl` (0.48 -> 1.49) | 3 dx in S1; the flags compared as the record is written | 125.8 -> 135.1 | 1,555 -> 1,586 |
+| tsp_att | the events into a context's count (0.89 -> 1.72) | the events' sum in a register: a context is seen free a clock later | 119.2 -> 119.6 | 4,710 -> 4,705 |
+| tev | the compare into the product's register (0.12 -> 0.95), the head's entry into `c_rem` and its context (0.47 -> 1.75) | a == b and the sub's flag from t4; a context's fields written whether a quad enters or not | 115.9 -> 125.8 (the lerp's product, not touched, is the limit: noise) | 3,547 -> 3,508 |
+
+crl_pe4's SWAP test (its stages' valids to `held` and the clear's registers) is short in the unit alone and long only in a full
+chip: it is one register now, and BEGIN does not look at it. `core_sim`, four vectors at two DDR3 speeds: the same clocks in seven of
+the eight runs, -0.02% in one. Simulation assertions compare each registered form with the old one.
 
 ## 10. What comes from polly2-rtl
 
