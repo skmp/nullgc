@@ -50,8 +50,9 @@ set_tests_properties(cp_s8_unit PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PA
 #random initial registers and inputs
 crl_bench(cp_xr TOP crl_cp LINT cp_xr_lint RTL ${cp_rtl} SRCS cp_tb.cpp VARGS --x-initial unique)
 add_test(NAME cp_xr COMMAND cp_xr --rand 150 --seed 9 --stall 20 +verilator+rand+reset+2 +verilator+seed+9)
+add_test(NAME cp_xr_s101 COMMAND cp_xr --rand 50 --seed 101 --stall 80 +verilator+rand+reset+2 +verilator+seed+101)
 add_test(NAME cp_xr_directed COMMAND cp_xr --directed --seed 10 +verilator+rand+reset+2 +verilator+seed+10)
-set_tests_properties(cp_xr cp_xr_directed PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
+set_tests_properties(cp_xr cp_xr_s101 cp_xr_directed PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600
 	PASS_REGULAR_EXPRESSION "cp_tb [a-z]*: .* : 0 failures")
 
 #homebrew frames through mdl_cmd (recorded at test time) : cube_tex , fbo (efb copies) , 3D_Light1 (many refs a tile) ,

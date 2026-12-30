@@ -168,9 +168,12 @@ module crl_su_vc #(
 `ifndef SYNTHESIS
   // the tags as written by go alone
   logic [20:0] tag_g [VS];
+  logic        seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
   always_ff @(posedge clk) begin
+    if (rst) seen <= 1'b1;
     if (go) tag_g[ap] <= rf[0];
-    if (!rst && st == S_TAG)
+    if (!rst && seen && st == S_TAG)
       for (int i = 0; i < VS; i++)
         if (vld[i] && tag[i] != tag_g[i]) $error("crl_su_vc: a tag isn't its slot's vertex");
   end
