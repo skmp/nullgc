@@ -66,7 +66,7 @@ module crl_copy
   output logic [31:0]   inv_hi
 );
   // ---- the command's words (the bits the unit reads)
-  typedef enum logic [3:0] {P_IDLE, P_SET, P_PRE, P_RUN, P_CLR, P_INV, P_FIN} ps_t;
+  typedef enum logic [3:0] {P_IDLE, P_WD, P_WH, P_NB, P_SET, P_PRE, P_RUN, P_CLR, P_INV, P_FIN} ps_t;
   ps_t         ps;
   logic [3:0]  wi;
   logic [19:0] w_src, w_size;
@@ -81,31 +81,47 @@ module crl_copy
   logic [4:0]  w_zm;
   logic [16:0] w_cp;
   assign cy_rdy = ps == P_IDLE;
+  // a word is taken into a register first (it comes out of the cp's RAM), a clock later it is in its place
+  logic        cd_v;
+  logic [3:0]  cd_i;
+  logic [31:0] cd;
+  always_ff @(posedge clk) begin
+    cd_v <= !rst && cy_v && cy_rdy;
+    cd_i <= wi;
+    cd   <= cy_d;
+  end
   always_ff @(posedge clk)
-    if (cy_v && cy_rdy)
-      case (wi)
-        4'd0: w_src <= cy_d[19:0];
-        4'd1: w_size <= cy_d[19:0];
-        4'd2: w_dst <= cy_d[20:0];
-        4'd3: w_str <= cy_d[9:0];
-        4'd4: w_ys <= cy_d[8:0];
-        4'd5: w_ar <= cy_d[15:0];
-        4'd6: w_gb <= cy_d[15:0];
-        4'd7: w_z <= cy_d[23:0];
-        4'd8: w_f0 <= cy_d[23:0];
-        4'd9: w_f1 <= cy_d[17:0];
-        4'd10: w_pc <= cy_d[2:0];
-        4'd11: w_bl <= cy_d[4:3];
-        4'd12: w_zm <= cy_d[4:0];
-        default: w_cp <= cy_d[16:0];
+    if (cd_v)
+      case (cd_i)
+        4'd0: w_src <= cd[19:0];
+        4'd1: w_size <= cd[19:0];
+        4'd2: w_dst <= cd[20:0];
+        4'd3: w_str <= cd[9:0];
+        4'd4: w_ys <= cd[8:0];
+        4'd5: w_ar <= cd[15:0];
+        4'd6: w_gb <= cd[15:0];
+        4'd7: w_z <= cd[23:0];
+        4'd8: w_f0 <= cd[23:0];
+        4'd9: w_f1 <= cd[17:0];
+        4'd10: w_pc <= cd[2:0];
+        4'd11: w_bl <= cd[4:3];
+        4'd12: w_zm <= cd[4:0];
+        default: w_cp <= cd[16:0];
       endcase
 
-  // ---- the static state
+  // ---- the static state: the output size (registered in P_WH), the blocks (P_NB), the rest (P_SET)
   cfg_t cfg, cn;
+  logic [10:0] ow, oh, ow_r, oh_r;
+  logic [8:0]  nbx, nby, nbx_r, nby_r;
+  always_ff @(posedge clk) begin
+    ow_r  <= ow;
+    oh_r  <= oh;
+    nbx_r <= nbx;
+    nby_r <= nby;
+  end
   logic [14:0] rowb, rowb_r;       // a texture block row's bytes (registered at setup)
   always_comb begin
-    logic [10:0] w0, h0, ow, oh;
-    logic [8:0]  nbx, nby;
+    logic [10:0] w0, h0;
     logic [9:0]  sx;
     sx = w_src[9:0];
     w0 = 11'(w_size[9:0]) + 11'd1;
@@ -137,18 +153,18 @@ module crl_copy
     cn.b64    = w_cp[6:4] == 3'd6;
     ow        = w_cp[9] ? (w0 + 11'd1) >> 1 : w0;
     oh        = w_cp[9] ? (h0 + 11'd1) >> 1 : h0;
-    nbx       = 9'((ow + (11'd1 << cn.bwl) - 11'd1) >> cn.bwl);
-    nby       = 9'((oh + (11'd1 << cn.bhl) - 11'd1) >> cn.bhl);
-    cn.nbx    = nbx;
-    cn.nby    = nby;
-    rowb      = 15'(nbx) << (3'd5 + 3'(cn.b64));
+    nbx       = 9'((ow_r + (11'd1 << cn.bwl) - 11'd1) >> cn.bwl);
+    nby       = 9'((oh_r + (11'd1 << cn.bhl) - 11'd1) >> cn.bhl);
+    cn.nbx    = nbx_r;
+    cn.nby    = nby_r;
+    rowb      = 15'(nbx_r) << (3'd5 + 3'(cn.b64));
     if (w_cp[14]) begin
       cn.gw = (w0 + 11'd15) & ~11'd15;
       cn.gh = h0;
       cn.cw = (w0 + 11'd1) & ~11'd1;
     end else begin
-      cn.gw = 11'((12'(nbx) << cn.bwl) << w_cp[9]);
-      cn.gh = 11'((12'(nby) << cn.bhl) << w_cp[9]);
+      cn.gw = 11'((12'(nbx_r) << cn.bwl) << w_cp[9]);
+      cn.gh = 11'((12'(nby_r) << cn.bhl) << w_cp[9]);
       cn.cw = w0;
     end
     cn.oxv    = sx[0];
@@ -192,9 +208,12 @@ module crl_copy
             wi <= wi + 4'd1;
             if (wi == 4'd13) begin
               wi <= '0;
-              ps <= P_SET;
+              ps <= P_WD;
             end
           end
+        P_WD: ps <= P_WH;  // the last word goes in its place
+        P_WH: ps <= P_NB;
+        P_NB: ps <= P_SET;
         P_SET: begin
           cfg     <= cn;
           rowb_r  <= rowb;
@@ -493,6 +512,16 @@ module crl_copy
   end
 
 `ifndef SYNTHESIS
+  // the blocks from the words themselves
+  logic [10:0] c_ow, c_oh;
+  always_comb begin
+    c_ow = w_cp[9] ? (11'(w_size[9:0]) + 11'd2) >> 1 : 11'(w_size[9:0]) + 11'd1;
+    c_oh = w_cp[9] ? (11'(w_size[19:10]) + 11'd2) >> 1 : 11'(w_size[19:10]) + 11'd1;
+  end
+  always_ff @(posedge clk)
+    if (!rst && ps == P_SET && (cd_v || nbx_r != 9'((c_ow + (11'd1 << cn.bwl) - 11'd1) >> cn.bwl) ||
+                                nby_r != 9'((c_oh + (11'd1 << cn.bhl) - 11'd1) >> cn.bhl)))
+      $error("crl_copy: %0d x %0d blocks", nbx_r, nby_r);
   // the rows in RAM: row nr's end
   always_ff @(posedge clk)
     if (!rst && ps == P_PRE && !nr_done && rk_v &&
