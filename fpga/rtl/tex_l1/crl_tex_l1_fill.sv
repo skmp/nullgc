@@ -103,10 +103,17 @@ module crl_tex_l1_fill #(
   end
 
   // returns: two beats a slot into the line buffer ; the head frees in order
-  // 32 deep at least: an M10K (4 of them) , not 64 MLABs
+  // 32 deep at least: an M10K (4 of them) , not 64 MLABs . the beat is registered here first (rvq , rdq): the arbiter's
+  // register feeds every master , all over the chip , and the way to this RAM alone was a clock
   localparam int LBD = 2 * NFILL < 32 ? 32 : 2 * NFILL;
+  logic         rvq;
+  (* dont_merge *) logic [127:0] rdq;  // (cp_mm , the te and the vif have the same one)
+  always_ff @(posedge clk) begin
+    rvq <= !rst && m_rv;
+    rdq <= m_rd_d;
+  end
   crl_sdp #(.W(128), .D(LBD)) u_lb (
-    .clk(clk), .we(m_rv), .wa($clog2(LBD)'({rp[NFL-1:0], bt})), .wd(m_rd_d), .re(h_re),
+    .clk(clk), .we(rvq), .wa($clog2(LBD)'({rp[NFL-1:0], bt})), .wd(rdq), .re(h_re),
     .ra($clog2(LBD)'({fp[NFL-1:0], h_beat})), .rd(h_d)
   );
   always_ff @(posedge clk) begin
@@ -115,7 +122,7 @@ module crl_tex_l1_fill #(
       fp <= '0;
       bt <= 1'b0;
     end else begin
-      if (m_rv) begin
+      if (rvq) begin
         bt <= !bt;
         if (bt) rp <= rp + 1'b1;
       end

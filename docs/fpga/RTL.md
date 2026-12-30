@@ -379,6 +379,8 @@ Avalon-MM, as 4.9 named it, with the F2SDRAM port's rules:
   until its last beat is taken. Reads may be issued back to back, several in flight.
 - `wr_idle` (mem -> cp, copy): every write beat any master gave mem has been taken by the port.
 - Masters are listed with their priority in 6.13. tex_l1's port is wave 1's (read only, `m_n` 2).
+- `m_rd_d` is one register for masters all over the chip: each registers it once more next to where it is used (cp_mm, tex_l1's
+  fills, the tile engine, the board's VI), `dont_merge` (Quartus sees the same register in each and would make one of them).
 
 ### 4.12 Tile engine port (cp -> mem)
 
@@ -1508,7 +1510,8 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
     not wait for DDR3. A write burst starts only with 32 words in the FIFO (no gap holds the port); a FLUSH's colour
     read-merge-write reserves its read bursts' room first (8 bursts in flight). The engine issues a read command
     every other clock (32-beat bursts) and has one dead clock between its write bursts (32 / 33). FLUSH gives
-    `te_tbf` with `te_done`. One op at a time (4.12): a LOAD after a STORE waits for the STORE's `te_done`.
+    `te_tbf` with `te_done`. The read beats are registered in front of the merge: a word is
+    written into `tb` 2 clocks after its `m_rv`. One op at a time (4.12): a LOAD after a STORE waits for the STORE's `te_done`.
   - **Rate** (`mem_rate`: latency 40, no wait states, every master busy, the VI a line every 1,000 clocks or so):
     0.955-0.962 beats a clock over seeds 1-4. The loss is a read command's clock when no read beat comes back (4.9%
     of the clocks: tb_ddr3 lets a command and a read beat share a clock, not a command and a write beat). Masking new

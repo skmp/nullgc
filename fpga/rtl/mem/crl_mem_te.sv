@@ -66,6 +66,14 @@ module crl_mem_te #(
   logic [2:0]  pv, pzp;
   logic        mg_tb, mg_ff;
   logic [95:0] mg_d;
+  // the read beat , registered here first (a clock more a LOAD): the arbiter's register feeds every master , all over
+  // the chip , and the way to the merge was a clock
+  logic        rvq;
+  (* dont_merge *) logic [95:0] rdq;  // (cp_mm , tex_l1 and the vif have the same one)
+  always_ff @(posedge clk) begin
+    rvq <= !rst && m_rv;
+    for (int j = 0; j < 4; j++) rdq[24 * j +: 24] <= m_rd_d[32 * j +: 24];
+  end
 
   assign te_rdy = !busy;
   assign m_n    = 8'd32;
@@ -124,7 +132,7 @@ module crl_mem_te #(
         end else sb <= rdgo ? sb + 8'd32 : sb + 8'd1;
       end
       // R
-      if (m_rv) begin
+      if (rvq) begin
         if (lastb(rb, bot)) begin
           rb <= '0;
           if (!rz && ld && pz) rz <= 1'b1;
@@ -166,13 +174,13 @@ module crl_mem_te #(
     logic        pl;
     pl = pv[2] ? pzp[2] : rz;
     for (int j = 0; j < 4; j++) begin
-      d[24 * j +: 24] = st ? tb_rd[32 * j +: 24] : m_rd_d[32 * j +: 24];
+      d[24 * j +: 24] = st ? tb_rd[32 * j +: 24] : rdq[24 * j +: 24];
       mg_d[24 * j +: 24] <= (d[24 * j +: 24] & ~(pl ? mz : mc)) | ((pl ? vz : vc) & (pl ? mz : mc));
     end
     if (spush) begin
       tb_a <= sb;
       tb_z <= sz;
-    end else if (m_rv) begin
+    end else if (rvq) begin
       tb_a <= rb;
       tb_z <= rz;
     end
@@ -185,8 +193,8 @@ module crl_mem_te #(
     end else begin
       pv    <= {pv[1:0], spush};
       tb_re <= spush && st;
-      mg_tb <= m_rv && ld;
-      mg_ff <= pv[2] || (m_rv && !ld);
+      mg_tb <= rvq && ld;
+      mg_ff <= pv[2] || (rvq && !ld);
     end
   end
   assign tb_we = mg_tb;
@@ -222,7 +230,7 @@ module crl_mem_te #(
   initial seen = 1'b0;
   always_ff @(posedge clk)
     if (rst) seen <= 1'b1;
-    else if (seen && !busy && (m_rd || wact || m_rv || hv || popd || mg_ff || mg_tb ||
+    else if (seen && !busy && (m_rd || wact || rvq || hv || popd || mg_ff || mg_tb ||
         spush || pv != '0 || te_tbf || te_done))
       $error("crl_mem_te: something moves w/o an op");
 `endif
