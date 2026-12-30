@@ -48,22 +48,27 @@ module crl_copy_xfb
   logic [10:0] l0, l1;
   logic [7:0]  t;
   // of the copy alone , registered (constant long before a strip): the last place of a line in RAM , guest_size - 2 gw
-  // (signed) ; the last position w/ another written line after it , h8 - the step to it (signed)
-  logic [28:0] lim;
-  logic [20:0] plim;
+  // (signed) ; the last position w/ another written line after it , h8 - the step to it (signed) ; both and h8 a line
+  // less , for the next line's tests
+  logic [28:0] lim, limn;
+  logic [20:0] plim, plimn, hlimn;
   logic [18:0] h8;
-  logic        okl, okn, skip;
+  // the line's tests , registered w/ pos , la and lan (the sums and the compares were in one clock: pos to pos): made at
+  // the step from the line before
+  logic        okl, okn, pend, pnx, gs;
+  logic        skip;
   always_comb begin
     h8     = {cfg.hsz, 8'd0};
     l0     = pos[18:8];
     t      = pos[7:0];
-    okl    = $signed({1'b0, la}) <= $signed(lim);
-    okn    = $signed({1'b0, lan}) <= $signed(lim);
-    skip   = {4'd0, g} >= cfg.stride[14:5] && $signed({2'b00, pos}) <= $signed(plim) && okn;
+    skip   = gs && pnx && okn;
     ls_done = xs == X_IDLE && sd;
   end
 
   always_ff @(posedge clk) begin
+    limn  <= lim - {14'd0, cfg.stride};
+    plimn <= plim - {12'd0, cfg.s};
+    hlimn <= {2'd0, h8} - {12'd0, cfg.s};
     lim  <= {1'b0, guest_size[27:0]} - {17'd0, cfg.gw, 1'b0};
     plim <= {2'd0, cfg.hsz, 8'd0} - (cfg.fm != 2'd0 ? {11'd0, cfg.s, 1'b0} : {12'd0, cfg.s});
   end
@@ -106,20 +111,29 @@ module crl_copy_xfb
             sd  <= cfg.fm == 2'd1;
             pos <= '0;
             par_ok <= !(cfg.fm[1] && cfg.fm[0]);  // line 0 is even
+            pend <= 1'b0;
+            pnx  <= !plim[20];
             g   <= ls_g;
+            gs  <= {4'd0, ls_g} >= cfg.stride[14:5];
             la  <= {2'd0, cfg.dst};
             lan <= {2'd0, cfg.dst} + 28'(cfg.stride);
+            okl <= $signed({3'd0, cfg.dst}) <= $signed(lim);
+            okn <= $signed({3'd0, cfg.dst}) <= $signed(limn);
           end
         X_CHK:
-          if (pos > h8 || (par_ok && !okl)) begin
+          if (pend || (par_ok && !okl)) begin
             xs <= X_IDLE;
             sd <= 1'b1;
           end else if (!par_ok || skip) begin
             pos <= 19'(pos + 19'(cfg.s));
+            pend <= $signed({2'b00, pos}) > $signed(hlimn);
+            pnx  <= $signed({2'b00, pos}) <= $signed(plimn);
             par_ok <= cfg.fm == 2'd0 || !par_ok;
             if (par_ok) begin
               la  <= lan;
               lan <= lan + 28'(cfg.stride);
+              okl <= okn;
+              okn <= $signed({1'b0, lan}) <= $signed(limn);
             end
           end else begin
             xs <= X_GEN;
@@ -139,9 +153,13 @@ module crl_copy_xfb
           if (!r_v && !p_v && !g_v) begin
             xs  <= X_CHK;
             pos <= 19'(pos + 19'(cfg.s));
+            pend <= $signed({2'b00, pos}) > $signed(hlimn);
+            pnx  <= $signed({2'b00, pos}) <= $signed(plimn);
             par_ok <= cfg.fm == 2'd0 || !par_ok;
             la  <= lan;
             lan <= lan + 28'(cfg.stride);
+            okl <= okn;
+            okn <= $signed({1'b0, lan}) <= $signed(limn);
           end
         default: xs <= X_IDLE;
       endcase
@@ -191,6 +209,14 @@ module crl_copy_xfb
     end
 
 `ifndef SYNTHESIS
+  // the line's tests from its own position and addresses
+  always_ff @(posedge clk)
+    if (!rst && xs == X_CHK) begin
+      if (pend != (pos > h8) || pnx != ($signed({2'b00, pos}) <= $signed(plim))) $error("crl_copy_xfb: pos %0d's tests", pos);
+      if (okl != ($signed({1'b0, la}) <= $signed(lim)) || okn != ($signed({1'b0, lan}) <= $signed(lim)))
+        $error("crl_copy_xfb: line %0h's tests", la);
+      if (gs != ({4'd0, g} >= cfg.stride[14:5])) $error("crl_copy_xfb: group %0d's place in the stride", g);
+    end
   // the lerp's rounding in one sum , t's copy
   logic [LL-1:0][7:0] pc;
   always_ff @(posedge clk) begin
