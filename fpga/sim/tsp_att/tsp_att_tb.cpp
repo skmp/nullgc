@@ -695,7 +695,11 @@ int main(int argc, char** argv)
 	Verilated::commandArgs(argc, argv);
 	tb_argc = argc;
 	tb_argv = argv;
-	T = new tb<V>;
+	//(no span , no state word in the reset : random inputs in the x random variant)
+	T = new tb<V>([](V* v) {
+		v->sp_v = 0;
+		v->bp_v = 0;
+	});
 	R = new tb_rng(A.seed);
 	//the state slots from the reset (fog off , no z texture) : the x random variant's registers start random
 	if (ngv)

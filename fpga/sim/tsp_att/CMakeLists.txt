@@ -31,6 +31,10 @@ tsp_att_test(tsp_att_d1_s90 tsp_att_d1 --iters 300 --seed 6 --stall 90)
 tsp_att_test(tsp_att_d4n2 tsp_att_d4n2 --iters 600 --seed 4 --stall 30)
 tsp_att_test(tsp_att_d4n2_s90 tsp_att_d4n2 --iters 300 --seed 7 --stall 90)
 tsp_att_test(tsp_att_xr tsp_att_xr --iters 300 --seed 8 --stall 30 +verilator+rand+reset+2 +verilator+seed+8)
+#(seeds that start w/ valids up)
+foreach(s 7013 7019)
+	tsp_att_test(tsp_att_xr_s${s} tsp_att_xr --iters 100 --seed ${s} --stall 30 +verilator+rand+reset+2 +verilator+seed+${s})
+endforeach()
 tsp_att_test(tsp_att_dl tsp_att_dl --iters 2000000 --seed 1)
 #the golden unit test's vectors : every span the model walks
 add_test(NAME tsp_att_unit COMMAND sh -c "NGC_GOLD_OUT=\"$2\" \"$1\" gx_golden > /dev/null && \"$3\" --ngv \"$2\"" sh
