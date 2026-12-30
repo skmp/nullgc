@@ -223,7 +223,7 @@ reset benches and `glue_lint` it is 112, all passing (Verilator 5.032, gcc 15, `
 | pe | `pe_fuzz`, `_stall`, `_nostall`, `pe_fuzz_xr_s1` `_s2`, `pe_sim_fuzz`, `pe_sim_unit`, `_cube_tex`, `_fbo`, `_3D_Light1`, `_240p_menu` (+ 2 lint) | `mdl_pe_px` and the late z, the store / BEGIN / SWAP protocol, sim_main's vectors w/ crl_pe4 in place of crl_tpe |
 
 | fog | `fog_fuzz`, `_stall`, `_nostall`, `fog_rate`, `fog_unit`, `fog_xr_s1` `_s2` (+ 2 lint) | `mdl_fog_factor` on random states and quads, the rate |
-| copy | `copy_fuzz_f0` `_f1`, `_dir_f0` `_f1`, `_nostall`, `_px2`, `_xr_s1` `_s2`, `copy_gold_unit`, `_cube_tex`, `_fbo` (+ 3 lint) | `mdl_copy` on random tiles, every format, clears, both guest byte orders |
+| copy | `copy_fuzz_f0` `_f1`, `_dir_f0` `_f1`, `_nostall`, `copy_chain` `_dir`, `copy_fuzz_px2`, `_xr_s1` `_s2`, `copy_gold_unit`, `_cube_tex`, `_fbo` (+ 3 lint) | `mdl_copy` on random tiles, every format, clears, both guest byte orders |
 | cp | `cp_unit`, `cp_rand_*`, `cp_directed`, `_lat`, `cp_s8_*`, `cp_xr`, `_directed`, `cp_cube_tex`, `_fbo`, `_3D_Light1`, `cp_240pSuite-1.10b` (+ 3 lint) | the ring, segments and the tile sequence against the golden vectors' tables (BEGIN / LOAD / SWAP / STORE order, a SWAP or BEGIN while a STORE reads fails) |
 | mem | `mem_fuzz_s1`-`s5`, `mem_deep_*`, `mem_stray`, `mem_rate`, `mem_xr_*` (+ 2 lint) | the arbiter and the tile engine against a DDR3 model |
 | board | `board_lw`, `board_irq`, `board_vi_*`, `board_480p_*`, `board_576p_*`, `board_switch*`, `board_totals*`, `board_vi_skew`, `board_lock*`, `board_aud`, `board_xr`, `board_xfb_*` (+ 2 lint) | crl_board w/ its core stub: the bridge, the VI in the three HDMI modes, w/ the game's totals and switched between them, audio and its count, irq |

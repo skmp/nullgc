@@ -1027,6 +1027,8 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     read through `ts_*`) and the last decision that reads the slot's old row (the slot is written once that
     decision passed the walker's S0). The writer merges each pixel `(w & ~CMASK) | (CVAL & CMASK)` with its tile's
     CPEND, ZVAL with ZPEND (`mdl_efb_rd`); the row file is 4 slots x 9 pairs x 48 bits (MLAB, 3 async read ports).
+    The load record's FIFO has its head in a register (the writer's x and the read FIFO's pop start there, not at an
+    MLAB). Which pairs take the stale line comes from registers of the strip and of the row.
     Reads go into a 32 beat FIFO (`crl_copy_fq`, MLAB) and are issued only with room for all their beats. A request goes to the port's
     registers when no command stands there, else into a holding register; its ack never waits for the port's ready.
   - **Memories.** M10K: the ring (2) and the gamma ROM (1). Async read MLABs: the read FIFO, the row file and the
@@ -1047,8 +1049,9 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     unknown formats write nothing), blocks of 32 bytes (RGBA8 64: the AR half at +0, GB at +32).
   - **XFB lines.** A strip's output line i lerps grid lines `pos >> 8` and the next (`pos` 19 bits, `s` from
     YSCALE when bit 10, else 256; the 9 x 8 lerp a byte), field modes 0-3 as `copy_xfb`; it is the strip's 32
-    bytes of the line (16 pixels of YUYV), at `dst + k stride + 32 g` (k the written line's number). Lines are
-    counted first: the copy stops at the first written line not in RAM (`mdl_ram_ok(la, 2 gw)`).
+    bytes of the line (16 pixels of YUYV), at `dst + k stride + 32 g` (k the written line's number). The copy
+    stops at the first written line not in RAM (`mdl_ram_ok(la, 2 gw)`). A line's tests (it and the next written one
+    in RAM, the last line) are registers made at the step from the line before, against the limits a line less.
   - **Write order.** The model writes XFB lines row-major and texture blocks in 16-output-pixel strips; the walk
     writes XFB strip-major and, with the box filter, a texture strip as two halves (an output strip is 2 grid
     strips). The bytes differ only where two writes hit one 32-byte line: (a) XFB with `S = stride / 32` < `gw /
@@ -1060,13 +1063,18 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
     without the box filter already write in the model's order. The fuzz draws these strides (a quarter of its
     copies), so both paths are tested.
   - **Rows in RAM.** Texture: the block rows written are the first `nr` with `mdl_ram_ok(dst + r stride, nbx
-    bsz)`, counted first; after each written row an invalidate kind 3 of `[dst + r stride, + nbx bsz)` (they may
-    all go after the last write: texturing is idle during a COPY). XFB: invalidate kind 4 before the first write.
+    bsz)`, counted first (a row a clock in two steps: its end, then the compare); after each written row an
+    invalidate kind 3 of `[dst + r stride, + nbx bsz)` (they may all go after the last write: texturing is idle during a
+    COPY). XFB: invalidate kind 4 before the first write.
   - **Clear** (BP_COPY bit 11), after the copy's writes: the rect and the odd-height / odd-y row shapes of
     `copy_clear`; a tile wholly inside (and z not written or the z function `always`) merges into its state
     (`ts_we`: CVAL / CMASK under the write mask, ZPEND / ZVAL); any other tile it touches is flushed (`fl_*`) and
     its cleared pixels written in DDR3: colour `(w & ~wm) | (cv & wm)` (read-modify-write when wm is not
     0xFFFFFF), z with the z test of the clear (`mdl_ztest(zfn, zv, old)`).
+  - **Setup.** A command word is taken into a register, a clock later it stands in its place; after the last one a
+    clock each for that, the output size, the blocks and the static state, then the filter tables (16 clocks, the
+    rows in RAM beside them): the walk starts 21 clocks after the last word, later only w/ more than 13 block rows or
+    a slow `inv_rdy`. The clear's rows are made of the words in steps too, long before it starts.
   - Guest RAM byte order: lines reversed for GUEST_FWD 0 (COMMANDS.md 3.3): a 32-byte guest line L is the two
     beats at `guest_top - 32 - L`, bytes reversed; every guest write of the copy is a whole aligned 32-byte line.
   - **Output order.** XFB: a strip's rows go into a 4-row line buffer (MLAB) and `crl_copy_xfb` makes the lines
@@ -1128,7 +1136,7 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
   failure), random `inv_rdy`; after each copy the bench compares every guest
   RAM byte the model changed or the DUT wrote, every EFB tile and tile state, the ring, and the invalidates (as a
   multiset) with `mdl_copy` on the same state; GUEST_FWD 0 and 1 (`copy_fuzz_f0` / `_f1`, 300 copies each,
-  `copy_fuzz_nostall`). Directed (`--directed`, 567 copies): XFB strides S 0, 1, 2, 3 and 5 at gw 48, odd x,
+  `copy_fuzz_nostall`). Directed (`--directed`, 845 copies): XFB strides S 0, 1, 2, 3 and 5 at gw 48, odd x,
   odd and even heights with each filter clamp (the stale lines), y scales 1, 255, 256, 257, 511, 1024 lines at
   s 255 / 256 (the 19-bit position), field modes 1-3, copies reaching the end of RAM (also w/ S 1-3 under gw /
   16 and field modes: rule (a) where line k + 1 is past RAM), S 1-3 w/ field modes 2 / 3 and y scales 200 / 256
@@ -1136,17 +1144,29 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
   under a row (staging), clears of every shape (odd h, odd y, the bottom clamp, partial and whole tiles) w/ 5 z
   modes, every z function w/ z update, and clears whose whole rows end on a tile's last row (yf = 31, 63, 527: the
   whole tile test's edge). A z test at equality is not a case: a pass or a fail there writes the word it read.
+  Then clears of 1 to 18 rows from odd and even y up to the EFB's last row, the stale line on each block shape at
+  heights 3 to 47 w/ and w/o the box filter, XFB copies of odd widths and heights at strides 0, 1, 3, 7, and texture
+  rows that end at the end of RAM or a line past it. `--chain n`: n copies back to back, the next one's words offered
+  while one runs, compared after the last (`copy_chain`, `copy_chain_dir`). Simulation assertions compare every
+  registered form with the one it came from (the stale line's lanes, the lerp, the rows' ends, a line's tests, the
+  clear's rows, the blocks).
   `--rate`: the rates above. Golden (`--gold`, recorded
   at test time): `copy_gold_unit` (7 copies, GUEST_FWD 1 and 0), `copy_gold_fbo` (6), `copy_gold_cube_tex` (2):
   the model runs the vector, each COPY goes through the DUT with the model's state loaded; 0 differences.
   `copy_fuzz_px2` / `copy_dir_px2` (PX 2, LL 4), `copy_fuzz_xr_s1` / `_s2` (random initial state), `copy_lint`.
-  Planted bugs (`plant.py`, failures out of 60 random / 567 directed copies): ring tile parity 58 / 567, the
-  chroma's left not carried across a strip 20 / 409, the filter sum w/o the 255 clamp 41 / 59, the sum cut to
-  14 bits 41 / 59, CMASK inverted 25 / 232, an 18-bit line position 0 / 2, the overlap predicate g > S 0 / 26,
-  the clear's pair parity 4 / 134, the box filter `>> 1` 12 / 38, box filter overlap w/o staging 0 / 7, the
-  invalidate range a line short 27 / 131, `cy_done` w/o `wr_idle` 41 / 509, the staging copy-back w/o its write
-  wait 0 / 9, the clear's z test greater as less 0 / 8, the whole tile's rows to `yf >= by1` 0 / 24, rule (a)
-  w/o the end of RAM 0 / 6, rule (a)'s next line w/o the field step 0 / 9.
+  Planted bugs (`plant.py`, failures out of 60 random / 845 directed copies): ring tile parity 58 / 781, the
+  chroma's left not carried across a strip 20 / 518, the filter sum w/o the 255 clamp 40 / 58, the sum cut to
+  14 bits 41 / 57, CMASK inverted 27 / 363, an 18-bit line position 0 / 0 (the line tests' assertion sees it, twice),
+  the overlap predicate g > S 0 / 32, the clear's pair parity 4 / 164, the box filter `>> 1` 12 / 94, box filter
+  overlap w/o staging 0 / 7, the invalidate range a line short 27 / 270, `cy_done` w/o `wr_idle` 42 / 744, the
+  staging copy-back w/o its write wait 0 / 9, the clear's z test greater as less 0 / 8, the whole tile's rows to
+  `yf >= by1` 0 / 24, rule (a) w/o the end of RAM 0 / 6, rule (a)'s next line w/o the field step 0 / 9. In the
+  registered forms: the stale line's last pairs of a strip 3 / 49, its pair 1 in an 8 pair tile 0 / 26, a row early
+  5 / 107; the lerp w/o its rounding 12 / 42; a row's end compared before its sum 6 / 26, the last copy's compare kept
+  5 / 15, no block row count 24 / 246; the load record's head taken only on its pop, or valid after the last one:
+  hangs; the copy-back's line a word late 0 / 10, its word not held 0 / 10; a line's end of RAM a line late 2 / 7, the
+  last line a line late: hangs; a clear's 2 rows from an odd y w/ the bottom clamp 0 / 5, its last row of 16 0 / 33;
+  the setup not waiting for the last word 13 / 15, for the blocks 13 / 15, a word's place a clock late 60 / 845.
 - **Deviations:** `PX` 1 (above); gamma 3 PX clocks an item plus one (one ROM read port); the chroma's left by
   pair 0, not a column buffer; texture output after each tile, not overlapped; EFB staging copy-back waits
   `wr_idle` once a block row (the port keeps one master's order, so it is a margin; the bench's write queue,
@@ -2193,7 +2213,9 @@ tap word's width). The delay lines are no longer merged between units (`clipper.
 (DSP.md): 37,988 -> 38,059 ALMs, 46,080 -> 46,624 registers, 38 DSP blocks as before, 2,188,955 -> 2,190,619 memory bits (the
 span queue is 169 bits wide, still 5 M10K). `core_sim` over
 five vectors at two DDR3 speeds: +0.02% clocks in sum. isp_hsr alone, fitted (seeds 1 / 2 / 3, worst setup slack): 1.75 / 1.35 / 1.62 ns
-before, 2.69 / 2.49 / 2.83 now, 1,880 -> 1,865 ALMs. Simulation assertions compare the
+before, 2.69 / 2.49 / 2.83 now, 1,880 -> 1,865 ALMs. The copy alone, fitted at 8.333 ns (seeds 1 / 2): 101.3 / 97.4 MHz before its
+setup, load record, stale line, lerp, line tests and clear rows were taken in registers (6.11), 129.1 / 124.3 MHz now, 3,580 / 3,562 ->
+3,653 / 3,661 ALMs, 3,704 / 3,712 -> 4,218 / 4,188 registers; 3 clocks a copy more. Simulation assertions compare the
 registered forms with the old ones (the prim's address, the type's flags, the slot's flags, the FIFO's room, the credits,
 `wr_idle`, tex_addr's coordinates and take, the payload's room, the span's pixel count).
 

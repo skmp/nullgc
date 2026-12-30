@@ -14,6 +14,8 @@
 //  copy_fuzz [--iters n] [--seed s] [--stall p] [--fwd 0|1]   random copies (mdl_fz_copy) on random efb / pending
 //                                                              states / ring / guest ram
 //  copy_fuzz --directed [--fwd 0|1]                            the corner cases (dir_cases)
+//  copy_fuzz --chain n [..]                                    either of them n copies at a time , the next copy's words
+//                                                              on cy_* while one runs , compared after the last
 //  copy_fuzz --gold file.ngv [--fwd 0|1]                       a golden vector's copies : the model runs the
 //                                                              vector , before each COPY its state goes into the dut
 //  copy_fuzz --rate [--stall p]                                full screen copies , clocks each (RTL.md 6.11's rates)
@@ -82,7 +84,7 @@ struct bench
 		}
 	}
 	u64 clocks = 0, copies = 0, cyc_max = 0;
-	u32 fails = 0;
+	u32 fails = 0, hangs = 0;
 
 	bench(u64 seed, bool f, u32 s, u32 ram) : r(seed), fwd(f), stall(s), rb(ram)
 	{
@@ -211,8 +213,8 @@ struct bench
 		s->cpend = s->zpend = false;
 	}
 
-	//one copy . false : a failure
-	bool run(const gx_snap* st, const char* tag)
+	//n copies back to back . false : a failure
+	bool run(const gx_snap* st, const char* tag, u32 n = 1)
 	{
 		Vcrl_copy* v = t->v;
 		efb_load();
@@ -221,21 +223,22 @@ struct bench
 		m_inv.clear();
 		d_inv.clear();
 		gw.clear();
-		mdl_copy(m, st);
+		for (u32 k = 0; k < n; k++)
+			mdl_copy(m, st + k);
 		//the dut
-		u32 wi = 0;
+		u32 wi = 0, dn = 0;
 		bool done = false;
 		u32 tsq_t[3] = {}, tsq_v = 0;//the reads of the last clocks
 		s32 fl_t = -1;
 		u32 fl_wait = 0;
 		bool fl_pulse = false;
 		u32 idle_cnt = 0, idle_need = 0;
-		u64 c0 = t->clk, lim = 20000000ull;
+		u64 c0 = t->clk, c1 = c0, lim = 20000000ull;
 		while (!done)
 		{
 			//inputs
-			v->cy_v = wi < 14 && !r.pct(stall);
-			v->cy_d = st->bp[cy_regs[wi < 14 ? wi : 0]];
+			v->cy_v = wi < 14 * n && !r.pct(stall);
+			v->cy_d = wi < 14 * n ? st[wi / 14].bp[cy_regs[wi % 14]] : 0;
 			if (tsq_v >> 1 & 1)
 				ts_pack(ts[tsq_t[1]], v->ts_rd);
 			v->fl_rdy = fl_t < 0 && !r.pct(stall);
@@ -314,20 +317,25 @@ struct bench
 				idle_cnt++;
 			if (v->cy_done)
 			{
-				done = true;
+				done = ++dn == n;
+				cyc_max = t->clk - c1 > cyc_max ? t->clk - c1 : cyc_max;
+				c1 = t->clk;
+				if (wi < 14 * dn || wi > 14 * dn + 1)
+					d->err("cy_done and the words taken don't fit");
 				if (!wq.empty() || v->m_wr)
 					d->err("cy_done w/ a write not taken by the port");
 			}
 			d->post(i);
 			t->tick();
-			if (t->clk - c0 > lim)
+			if (t->clk - c1 > lim)
 			{
-				const u32* bp = st->bp;
+				const u32* bp = st[dn < n ? dn : 0].bp;
 				printf("copy_fuzz: %s : no cy_done in %llu clocks : src %u,%u size %ux%u dst %08x stride %u ys %u copy %05x pe %u\n", tag,
 				       (unsigned long long)lim, bp[BP_COPY_SRC] & 0x3FF, bp[BP_COPY_SRC] >> 10 & 0x3FF, (bp[BP_COPY_SIZE] & 0x3FF) + 1,
 				       (bp[BP_COPY_SIZE] >> 10 & 0x3FF) + 1, bp[BP_COPY_DST] << 5, bp[BP_COPY_STRIDE] << 5, bp[BP_COPY_YSCALE], bp[BP_COPY],
 				       bp[BP_PE_CTRL]);
 				fails++;
+				hangs++;
 				//a reset for the next copy
 				v->cy_v = 0;
 				v->rst = 1;
@@ -341,11 +349,9 @@ struct bench
 			}
 		}
 		wq_run(~0ull);
-		u64 cyc = t->clk - c0;
-		clocks += cyc;
-		cyc_max = cyc > cyc_max ? cyc : cyc_max;
-		copies++;
-		return check(st, tag);
+		clocks += t->clk - c0;
+		copies += n;
+		return check(st + n - 1, tag);
 	}
 
 	bool check(const gx_snap* st, const char* tag)
@@ -588,6 +594,48 @@ static void dir_cases(std::vector<gx_snap>& v)
 				s.bp[BP_ZMODE] = zm;
 				v.push_back(s);
 			}
+	//clears of a few rows (2 rows from an odd y w/ the clamp : one above the rect) , and past the efb's last row
+	for (u32 cb = 0; cb < 2; cb++)
+		for (u32 y0 : { 1u, 6u, 31u, 511u, 525u, 527u })
+			for (u32 h : { 1u, 2u, 3u, 16u, 17u, 18u })
+			{
+				set(&s, 5, y0, 38, h, D, 8, X | 1 << 11 | cb << 1);
+				s.bp[BP_ZMODE] = 0x1F;
+				v.push_back(s);
+			}
+	//the stale line (odd heights w/ a filter) on every block shape , 8 pair tiles (h 15 , 31 , 47) and less , narrow ones
+	for (u32 tf : { 0u, 1u, 3u, 6u })
+		for (u32 bx = 0; bx < 2; bx++)
+			for (u32 cl : { 0u, 3u })
+				for (auto sh : { std::make_tuple(1u, 3u), std::make_tuple(6u, 7u), std::make_tuple(9u, 15u), std::make_tuple(18u, 19u),
+				                 std::make_tuple(37u, 31u), std::make_tuple(29u, 35u), std::make_tuple(22u, 47u) })
+				{
+					set(&s, 6, 3, std::get<0>(sh), std::get<1>(sh), D, 12, tf << 4 | bx << 9 | cl);
+					s.bp[BP_COPY_FILTER0] = 0x0C30C3;
+					s.bp[BP_COPY_FILTER1] = 0x30C3;
+					v.push_back(s);
+				}
+	//xfb : odd widths and heights , strides around a line's bytes
+	for (u32 w : { 1u, 15u, 17u, 47u })
+		for (u32 h : { 1u, 3u, 18u, 31u })
+			for (u32 S : { 0u, 1u, 3u, 7u })
+			{
+				set(&s, 7, 9, w, h, D, S, X | (w & 2) << 9);
+				s.bp[BP_COPY_YSCALE] = 219;
+				s.bp[BP_COPY_FILTER0] = 0x0C30C3;
+				s.bp[BP_COPY_FILTER1] = 0x30C3;
+				v.push_back(s);
+			}
+	//texture rows up to the end of ram , one block row to 64
+	for (u32 tf : { 0u, 4u, 6u })
+		for (u32 k : { 0u, 1u, 8u, 31u, 64u })
+			for (u32 e : { 0u, 1u })
+			{
+				u32 rb = tf == 6 ? 8 * 64 : tf == 4 ? 8 * 32
+				                                    : 4 * 32;
+				set(&s, 0, 0, 32, 256, RAM_BYTES - rb - 64 * k + 32 * e, 2, tf << 4);
+				v.push_back(s);
+			}
 }
 
 //full screen copies for the rates : {name , copy registers}
@@ -687,7 +735,7 @@ int main(int argc, char** argv)
 	const char* gold = 0;
 	u32 fwd = 1;
 	bool pa = false;
-	u32 from = 0;
+	u32 from = 0, chain = 1;
 	//strip our args , then tb_parse
 	std::vector<char*> av;
 	for (int i = 0; i < argc; i++)
@@ -700,6 +748,8 @@ int main(int argc, char** argv)
 			fwd = (u32)strtoul(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--from"))
 			from = (u32)strtoul(argv[++i], 0, 0);
+		else if (i + 1 < argc && !strcmp(argv[i], "--chain"))
+			chain = std::max((u32)strtoul(argv[++i], 0, 0), 1u);
 		else if (i + 1 < argc && !strcmp(argv[i], "--gold"))
 			gold = argv[++i];
 		else if (argv[i][0] == '+' && strncmp(argv[i], "+verilator+", 11))
@@ -743,21 +793,25 @@ int main(int argc, char** argv)
 	if (dir)
 		dir_cases(cs);
 	u32 n = dir ? (u32)cs.size() : a.iters;
-	for (u32 it = from; it < n; it++)
+	std::vector<gx_snap> st;
+	for (u32 it = from; it < n && b.hangs < 3; it += chain)
 	{
-		gx_snap st;
-		if (dir)
-			st = cs[it];
-		else
-			mdl_fz_copy(a.seed * 100003u + it, &st);
+		st.resize(std::min(chain, n - it));
+		for (u32 k = 0; k < st.size(); k++)
+			if (dir)
+				st[k] = cs[it + k];
+			else
+				mdl_fz_copy(a.seed * 100003u + it + k, &st[k]);
 		if (it % 8 == 0 || dir || it == from)
 			b.rnd_efb();
 		snprintf(tag, sizeof(tag), "%s %u", dir ? "case" : "iter", it);
-		b.run(&st, tag);
+		b.run(st.data(), tag, (u32)st.size());
 		if (a.verbose)
 			printf("copy_fuzz: %s done , %llu clocks\n", tag, (unsigned long long)b.clocks);
 	}
 	b.d->stats("copy_fuzz");
+	if (b.hangs)
+		printf("copy_fuzz: %u copies hung\n", b.hangs);
 	printf("copy_fuzz: %u copies (%s , GUEST_FWD %u) , %llu clocks (longest %llu) : %u failures\n", n, dir ? "directed" : "random", fwd,
 	       (unsigned long long)b.clocks, (unsigned long long)b.cyc_max, b.fails);
 	return b.fails != 0;
