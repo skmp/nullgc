@@ -167,6 +167,8 @@ module crl_copy
   logic [11:0] ap, ac, an;
   logic [8:0]  nr;
   logic [27:0] ra;
+  logic [32:0] re_r;               // the rows' ends in two steps, a row a clock: the sum, its compare
+  logic        re_v, rk_r, rk_v;
   logic        nr_done, go_run, go_clr;
   logic        i4;                 // the kind 4 invalidate is out
   logic        walk_done, clr_done;
@@ -201,6 +203,8 @@ module crl_copy
           ac      <= '0;
           an      <= '0;
           nr      <= '0;
+          re_v    <= 1'b0;
+          rk_v    <= 1'b0;
           ra      <= {2'd0, cn.dst};
           nr_done <= cn.xfb;
           i4      <= !cn.xfb;
@@ -214,10 +218,16 @@ module crl_copy
             an <= an + 12'(cfg.wn);
           end
           if (!nr_done) begin
-            if (nr != cfg.nby && {5'd0, ra} + 33'(rowb_r) <= {1'b0, guest_size}) begin
-              nr <= nr + 9'd1;
-              ra <= ra + 28'(cfg.stride);
-            end else nr_done <= 1'b1;
+            re_v <= 1'b1;
+            re_r <= {5'd0, ra} + 33'(rowb_r);
+            ra   <= ra + 28'(cfg.stride);
+            rk_v <= re_v;
+            rk_r <= re_r <= {1'b0, guest_size};
+            // row nr's; the rows behind it are dropped at the last one (ra is set again for the invalidates)
+            if (rk_v) begin
+              if (nr != cfg.nby && rk_r) nr <= nr + 9'd1;
+              else nr_done <= 1'b1;
+            end
           end
           if (!i4 && !inv_v) begin
             inv_v    <= 1'b1;
@@ -483,6 +493,11 @@ module crl_copy
   end
 
 `ifndef SYNTHESIS
+  // the rows in RAM: row nr's end
+  always_ff @(posedge clk)
+    if (!rst && ps == P_PRE && !nr_done && rk_v &&
+        rk_r != (33'(cfg.dst) + 33'(nr) * 33'(cfg.stride) + 33'(rowb_r) <= {1'b0, guest_size}))
+      $error("crl_copy: row %0d's end", nr);
   // a copy ends w/ no read held or on its way, and its data held while the port waits
   logic         h_q;
   logic [127:0] h_d;
