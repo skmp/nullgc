@@ -2169,7 +2169,7 @@ uncertainty on the core clock in the fitter only (`clipper.sdc`: the sign-off is
 ns short (2.20 to 2.76 at `LANES` 2, whose seed 1 misses hold on one path, a setup store word into isp_raster's DSP). Nearest after: cp_mm's credits to cp_list's `lr_ok` (0.117), isp_raster's divide (0.300), tex_addr's level (0.363).
 
 What fails hold from one seed to another at `LANES` 2 is one kind of path: a register placed right by the MLAB whose write address it is (crl_su_pl's `u_sd`,
-the cp's small `crl_fifo`s), 0.02 to 0.08 ns short at the slow corners. The fitter's margin (0.1, then 0.15 ns) does not cure it: a build tries more than one seed.
+the cp's small `crl_fifo`s), 0.02 to 0.08 ns short at the slow corners. The fitter's margin (0.1, then 0.15, now 0.2 ns) does not cure it: a build tries more than one seed.
 
 **The slow paths by hand** (`skmp/timing-paths`; **no full fit yet**, so no slack on the chip is known). Synthesis' timing
 before placement (it charges a flat 5 ns for a net of about 200 loads or more: good for comparing, not a slack), 10 ns:
