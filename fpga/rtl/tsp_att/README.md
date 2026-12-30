@@ -62,7 +62,8 @@ is tested (`tsp_att_d4n2`).
   colours) and a task per coordinate. What a slot does (an entry, a task, the last one) and the entry FIFO's room are
   registers, set with the slot they are for.
 - **Quad path:** per plane `v + qx dx + r dy` (a 3:2 compressor and an adder), then the 4 pixel offsets (bits
-  45-14 / 29-14), the clamps. Stores in M10K, read a clock ahead.
+  45-14 / 29-14; the fog z's + 1 is the adder's carry in), the clamps. Stores in M10K, read two clocks ahead (the
+  read, then the M10K's output register: no adder is behind a memory's output).
 - **Texcoord path:** `NF = ceil(3 / NG)` fronts (`NG = 4 / DIV`), plane j of a task in front j % NF, a plane a
   clock: `v + qx X + r Y` from the stored steps (no products), the offsets' bits 57-12, the uncovered pixels from
   `c0`, bits 59-14 of each pixel. Then `DIV` pixels a clock of s, t, q into the lanes.
@@ -75,7 +76,7 @@ is tested (`tsp_att_d4n2`).
 
 ## Latency and rate
 
-- Quad: 5 clocks from its issue; a span's first quad about 10 clocks after it is accepted when its context is
+- Quad: 6 clocks from its issue; a span's first quad about 11 clocks after it is accepted when its context is
   started.
 - Coordinate: 21 clocks from its task's issue, + 1 through the coordinate FIFO.
 - Quads: one a clock for prims w/o texcoords (`NCOL` 1: 2 clocks for 2 colours). Textured: `ntex x PER` clocks a
@@ -147,6 +148,9 @@ bench found left in the DUT at the end (a hang):
 | fog z: the pixels' + 1 (0x4000 of `gx_fz_set`) dropped (`quad`) | 1 | 28 |
 | colour clamp: overflow from bits 12-8, not 13-8 (`pkg`) | 15 | 16 |
 | quad path's credit returned a stage early (`u_v` at a, not b; `quad`) | hang | hang |
+| the offsets read a stage late (`rx` from c; `quad`) | 64 | 28 |
+| the z offsets' output register not held in a stall (`quad`) | 6 | 5 |
+| the z steps' output register not held in a stall (`quad`) | 4 | 4 |
 | texcoord front: the offsets' carry from bit 32 dropped (`md`, `tf`) | 169 | 268 |
 | texcoord group 0: s taken from the front without q (`gs` bypass, `tc`) | 240 | 23 |
 | coordinate FIFO credit never taken (`top`) | hang | hang |

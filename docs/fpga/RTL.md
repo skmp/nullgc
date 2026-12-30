@@ -582,7 +582,7 @@ The TSP's front: span -> quads, the attributes of every quad, texcoords with the
 - **How:** at a prim's first span in a tile, `pl_start` / `pl_ofs` / `pl_ofs_t` for every plane, texcoords too
   (products in a `(* multstyle = "dsp" *)` start unit, a plane every 2 clocks; its jobs overlap: the next prim's
   record is read while the last one's planes are in its pipe). Started planes in plane stores (M10K: the value,
-  the steps, the offsets). Per quad: `pl_quad` and `pl_px` adders, the clamps. Texcoords: a texcoord front a
+  the steps, the offsets; read through the M10K's output register). Per quad: `pl_quad` and `pl_px` adders, the clamps. Texcoords: a texcoord front a
   plane a clock (`ceil(3 / NG)` of them, `NG = 4 / DIV`), per pixel the 60-bit uncovered value from a covered
   one (`pl_px` with `c0`) as `b' + o[i] - 2^47 M` (one add a pixel), `>> 14`; then a divide lane a pixel a
   clock: the leading one, `mdl_rcp21` (32 x 12 table, an 8 x 7 in logic, a 21 x 13 and a 13 x 13 product),
@@ -591,7 +591,7 @@ The TSP's front: span -> quads, the attributes of every quad, texcoords with the
   so a span whose prim is not started yet holds the ones behind it: the start is hidden behind the span queue.
 - **Params:** `DIV` 2 (divides a clock, pixels of one coordinate), `NCOL` 1 (colour lanes of 4 channels: a 2
   colour prim takes 2 clocks a quad, which the TEV takes anyway: it needs a stage for each colour, 12), `NTC` 8,
-  `TYW` 5. **Latency:** a quad 5 clocks after its issue, about 9 after its span when the prim is started; a
+  `TYW` 5. **Latency:** a quad 6 clocks after its issue, about 10 after its span when the prim is started; a
   coordinate 21. **Rate:** a divided coordinate takes 4 / `DIV` clocks a quad whatever its mask (the LOD needs all
   4 pixels; 1 at `DIV` 4, 5 at `DIV` 1, whose one front takes 3 clocks for a task's planes), where CACHES.md 10's
   sampler takes one clock a covered quad row: quads with one covered row are divide-bound at `DIV` 2 (section 12).

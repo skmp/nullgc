@@ -15,7 +15,7 @@
 //   out     the quad stream (4.6) from crl_tsp_att_quad, the coordinate stream (4.7) from a FIFO
 // A span with an empty mask (end of tile) gives one quad word w/ m 0 and eot. eot and last_prim ride on a span's last
 // quad. The state port gives the fog type and the z texture op of each state slot: sm = fm when both, else m.
-// Latency: a quad 5 clocks after its issue, its coordinates 21 (DIV 2); a span's first quad about 9 clocks after it
+// Latency: a quad 6 clocks after its issue, its coordinates 21 (DIV 2); a span's first quad about 10 clocks after it
 // is taken when its context is started; a start is 2 clocks a plane + about 5.
 module crl_tsp_att #(
   parameter  int DIV    = 2,
