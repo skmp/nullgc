@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 #the planted bugs of crl_copy (docs/fpga/RTL.md 6.11 / 7.3) : each one a one-line change of the rtl , then copy_fuzz
-#(60 random copies) and copy_fuzz --directed , GUEST_FWD 1 ; prints the table of RTL.md 6.11 . the rtl is restored after
+#(60 random copies) , copy_fuzz --directed and 60 random ones cut by a reset first in a small guest ram w/ a short ddr3
+#latency , GUEST_FWD 1 ; prints the table of RTL.md 6.11 . the rtl is restored after
 #each bug . a bug the rtl's assertions see too : their count behind the failures (they don't stop the run) .
 #  fpga/sim/copy/plant.py build_dir [bug index ...]
 import os, re, shutil, subprocess, sys
@@ -44,6 +45,11 @@ bugs = [
  ('setup : the last word not waited for', 'crl_copy.sv', "P_WD: ps <= P_WH;", "P_WD: ps <= P_NB;"),
  ('setup : the blocks not waited for', 'crl_copy.sv', "P_WH: ps <= P_NB;", "P_WH: ps <= P_SET;"),
  ('setup : a word\'s place a clock late', 'crl_copy.sv', "case (cd_i)", "case (wi)"),
+ ('reset : the beats to come still counted', 'crl_copy.sv', "      out  <= '0;\n", ""),
+ ('reset : the words taken still counted', 'crl_copy.sv', "      ps      <= P_IDLE;\n      wi      <= '0;\n", "      ps      <= P_IDLE;\n"),
+ ('reset : the line writer\'s groups kept', 'crl_copy.sv', "if (rst) lr_cnt <= '0;\n    else if (lr_take)", "if (lr_take)"),
+ ('row end : ram always 24 mb', 'crl_copy.sv', "rk_r <= re_r <= {1'b0, guest_size};", "rk_r <= re_r <= 33'h1800000;"),
+ ('line test : ram always 24 mb', 'crl_copy_xfb.sv', "{1'b0, guest_size[27:0]} - {17'd0, cfg.gw, 1'b0}", "29'h1800000 - {17'd0, cfg.gw, 1'b0}"),
 ]
 ND = 845
 E = '+verilator+error+limit+1000000000'
@@ -61,8 +67,8 @@ def num(o):
 	return (m.group(1) if m else '?') + (f' ({a} a)' if a else '') + (' (hang)' if 'copies hung' in o else '')
 
 
-print('| bug | copy_fuzz (60) | directed (%d) |' % ND)
-print('|-----|---------------:|--------------:|')
+print('| bug | copy_fuzz (60) | directed (%d) | reset , 64 kb (60) |' % ND)
+print('|-----|---------------:|--------------:|-------------------:|')
 for i in sel:
 	name, f, a, b = bugs[i]
 	p = R + f
@@ -77,7 +83,8 @@ for i in sel:
 			continue
 		fz = run(f'timeout 1200 {P}copy_fuzz --iters 60 --seed 3 {E}')
 		dr = run(f'timeout 1200 {P}copy_fuzz --directed --seed 4 {E}')
-		print('| %s | %s | %s |' % (name, num(fz), num(dr)))
+		rs = run(f'timeout 1200 {P}copy_fuzz --iters 60 --seed 6 --reset 100 --ram 65536 --lat 1:3 {E}')
+		print('| %s | %s | %s | %s |' % (name, num(fz), num(dr), num(rs)))
 		sys.stdout.flush()
 	finally:
 		shutil.move(p + '.orig', p)

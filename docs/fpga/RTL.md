@@ -1155,7 +1155,10 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
   Then clears of 1 to 18 rows from odd and even y up to the EFB's last row, the stale line on each block shape at
   heights 3 to 47 w/ and w/o the box filter, XFB copies of odd widths and heights at strides 0, 1, 3, 7, and texture
   rows that end at the end of RAM or a line past it. `--chain n`: n copies back to back, the next one's words offered
-  while one runs, compared after the last (`copy_chain`, `copy_chain_dir`). Simulation assertions compare every
+  while one runs, compared after the last (`copy_chain`, `copy_chain_dir`). `--reset p`: p % of the runs are cut by a
+  reset at a random clock first, what was on the port dropped, then run whole (`copy_reset`: 90 of its 150 copies);
+  `--ram`, `--lat`: a small guest RAM with the copies in it and around its end, DDR3's latency (`copy_small_ram`:
+  64 KB, 1 to 3 clocks, chains of 3). Simulation assertions compare every
   registered form with the one it came from (the stale line's lanes, the lerp, the rows' ends, a line's tests, the
   clear's rows, the blocks).
   `--rate`: the rates above. Golden (`--gold`, recorded
@@ -1175,6 +1178,9 @@ EFB copies to the XFB and to textures, and the clears after them (COMMANDS.md 7.
   hangs; the copy-back's line a word late 0 / 10, its word not held 0 / 10; a line's end of RAM a line late 2 / 7, the
   last line a line late: hangs; a clear's 2 rows from an odd y w/ the bottom clamp 0 / 5, its last row of 16 0 / 33;
   the setup not waiting for the last word 13 / 15, for the blocks 13 / 15, a word's place a clock late 60 / 845.
+  Seen only by the third run (60 random copies, each run cut by a reset first, 64 KB of RAM, a latency of 1 to 3; 0 / 0
+  in the others): after a reset the beats to come still counted 3 (hangs), the words taken 5, the line writer's groups
+  3 (hangs); RAM always 24 MB in the rows' ends 7, in the line tests 18.
 - **Deviations:** `PX` 1 (above); gamma 3 PX clocks an item plus one (one ROM read port); the chroma's left by
   pair 0, not a column buffer; texture output after each tile, not overlapped; EFB staging copy-back waits
   `wr_idle` once a block row (the port keeps one master's order, so it is a margin; the bench's write queue,
