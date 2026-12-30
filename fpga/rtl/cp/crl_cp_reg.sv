@@ -1,7 +1,8 @@
 // crl_cp_reg: the cp's registers (docs/fpga/RTL.md 4.10, 4.15; COMMANDS.md 2) behind the register port: a single-beat
 // Avalon slave, a read's data a clock later (rg_rdv), APER_DATA and DBG_DATA through the executor (sl_*: the access
-// waits, rg_wait high until it is done). The base registers (RING_BASE / SIZE, GUEST_TOP / SIZE, TMEM_BASE, EFB_BASE)
-// ignore writes while RUN; IRQ_STATUS is write 1 to clear; PERF_CTRL 0x0BAD0000 clears the counters; a SOFT_RESET (CTRL
+// waits, rg_wait high until it is done). An access is decoded in the clock before it is taken (the master holds it while
+// rg_wait is up: one clock at least): rg_wait and each register's write enable are flops, the bus comes from far away.
+// The base registers (RING_BASE / SIZE, GUEST_TOP / SIZE, TMEM_BASE, EFB_BASE) ignore writes while RUN; IRQ_STATUS is write 1 to clear; PERF_CTRL 0x0BAD0000 clears the counters; a SOFT_RESET (CTRL
 // bit 1, self-clearing) clears WPTR, PERF and IRQ_STATUS here. r0's PERF set (4.10): 0 busy clocks, 1 segments, 2
 // tiles, 3 prim refs, 26 copies, 27 TMEM loads, 28 setup drains, 29 state drains, 30 drain clocks, 31 mem's beats on
 // the port (its beat); the others read 0. The counters live in a 16 x 32 LUT RAM, one updated a clock in turn from a
@@ -93,15 +94,18 @@ module crl_cp_reg (
   logic [3:0] pr;
   assign pq = pr == 4'd15 ? 32'd0 : (pz[pr] ? 32'd0 : pm[pr]) + 32'(pa[pr]);
   always_ff @(posedge clk) pm[pt] <= (pz[pt] ? 32'd0 : pm[pt]) + 32'(5'(pa[pt]) + 5'(pv[pt]));
-  logic             acc, sl;
-  assign acc = (rg_rd || rg_wr) && !rg_wait;
-  assign sl  = rg_a == 8'h15 || rg_a == 8'h17;  // APER_DATA , DBG_DATA
+  // ph : the access is taken in this clock , ph_n in the next . what is registered w/ it : re a read of a register's , sle APER_DATA or
+  // DBG_DATA , we_* a write of that register (the bases' only while not RUN)
+  logic             ph, ph_n, sl, re, sle;
+  logic             we_ctrl, we_rb, we_rs, we_wp, we_fa, we_is, we_im, we_gt, we_gs, we_tm, we_eb, we_ap, we_db, we_pz;
+  assign ph_n = (rg_rd || rg_wr) && !ph && !sl_v && (!rg_rd || pi == 4'd15 || pw == 2'd1);
+  assign sl   = rg_a == 8'h15 || rg_a == 8'h17;
   assign run    = ctrl[0];
   assign fwd    = ctrl[2];
   assign irq_en = ctrl[4];
   logic [1:0]  pw;
   logic [31:0] pq_r;
-  assign rg_wait = sl_v || (rg_rd && pi != 4'd15 && pw != 2'd2);
+  assign rg_wait = !ph;
   assign irq = |(ist & imk) && ctrl[4];
 
   logic [31:0] rv;
@@ -153,11 +157,30 @@ module crl_cp_reg (
       pt         <= '0;
       rg_rdv     <= 1'b0;
       pw         <= 2'd0;
+      {ph, re, sle} <= '0;
+      {we_ctrl, we_rb, we_rs, we_wp, we_fa, we_is, we_im, we_gt, we_gs, we_tm, we_eb, we_ap, we_db, we_pz} <= '0;
       sl_v       <= 1'b0;
       sr         <= 1'b0;
     end else begin
       sr     <= 1'b0;
-      rg_rdv <= 1'b0;
+      ph      <= ph_n;
+      re      <= ph_n && rg_rd && !sl;
+      sle     <= ph_n && sl;
+      we_ctrl <= ph_n && rg_wr && rg_a == 8'h02;
+      we_rb   <= ph_n && rg_wr && rg_a == 8'h04 && !run;
+      we_rs   <= ph_n && rg_wr && rg_a == 8'h05 && !run;
+      we_wp   <= ph_n && rg_wr && rg_a == 8'h06;
+      we_fa   <= ph_n && rg_wr && rg_a == 8'h09;
+      we_is   <= ph_n && rg_wr && rg_a == 8'h0A;
+      we_im   <= ph_n && rg_wr && rg_a == 8'h0B;
+      we_gt   <= ph_n && rg_wr && rg_a == 8'h0C && !run;
+      we_gs   <= ph_n && rg_wr && rg_a == 8'h0D && !run;
+      we_tm   <= ph_n && rg_wr && rg_a == 8'h0E && !run;
+      we_eb   <= ph_n && rg_wr && rg_a == 8'h0F && !run;
+      we_ap   <= ph_n && rg_wr && rg_a == 8'h14;
+      we_db   <= ph_n && rg_wr && rg_a == 8'h16;
+      we_pz   <= ph_n && rg_wr && rg_a == 8'h1F && rg_wd == 32'h0BAD0000;
+      rg_rdv <= re;
       pw     <= rg_rd && pi != 4'd15 && pw != 2'd2 ? pw + 2'd1 : 2'd0;
       pr     <= pi;
       pq_r   <= pq;
@@ -165,11 +188,9 @@ module crl_cp_reg (
       for (int i = 0; i < 10; i++) pa[i] <= 4'(i) == pt ? 4'd0 : pa[i] + 4'(pv[i]);
       pz[pt] <= 1'b0;
       ist <= ist | irq_set;
-      if (acc && rg_rd && !sl) begin
-        rg_rdv  <= 1'b1;
-        rg_rd_d <= rv;
-      end
-      if (acc && sl) begin
+      // (loaded every clock : looked at only w/ rg_rdv)
+      rg_rd_d <= sl_done ? sl_rd : rv;
+      if (sle) begin
         sl_v   <= 1'b1;
         sl_wr  <= rg_wr;
         sl_dbg <= rg_a == 8'h17;
@@ -177,46 +198,37 @@ module crl_cp_reg (
       end
       if (sl_done) begin
         sl_v <= 1'b0;
-        if (!sl_wr) begin
-          rg_rdv  <= 1'b1;
-          rg_rd_d <= sl_rd;
-        end
+        if (!sl_wr) rg_rdv <= 1'b1;
         // AUTOINC : x + 1 ; DBG : the index + 1 , every access
         if (sl_dbg) dbg[15:0] <= dbg[15:0] + 16'd1;
         else if (aper[31]) aper[9:0] <= aper[9:0] + 10'd1;
       end
-      if (acc && rg_wr)
-        case (rg_a)
-          8'h02: begin
-            ctrl <= {rg_wd[9:8], 3'd0, rg_wd[4:2], 1'b0, rg_wd[0]};
-            sr   <= rg_wd[1];
-          end
-          8'h04: if (!run) rb_r <= rg_wd[27:12];
-          8'h05:
-            if (!run) begin
-              rsz       <= rg_wd[24:0];
-              ring_mask <= 24'(rg_wd[24:0] - 25'd1);
-            end
-          8'h06: wptr <= {rg_wd[23:2], 2'd0};
-          8'h09: begin
-            fa_r <= rg_wd[27:2];
-            fa_v <= rg_wd[31:2] != 0;
-          end
-          8'h0A: ist <= (ist | irq_set) & ~rg_wd[1:0];
-          8'h0B: imk <= rg_wd[1:0];
-          8'h0C: if (!run) gt_r <= rg_wd[27:0];
-          8'h0D: if (!run) guest_size <= rg_wd;
-          8'h0E: if (!run) tm_r <= rg_wd[27:20];
-          8'h0F: if (!run) eb_r <= rg_wd[27:22];
-          8'h14: aper <= rg_wd;
-          8'h16: dbg <= rg_wd;
-          8'h1F:
-            if (rg_wd == 32'h0BAD0000) begin
-              pa <= '0;
-              pz <= '1;
-            end
-          default: ;
-        endcase
+      if (we_ctrl) begin
+        ctrl <= {rg_wd[9:8], 3'd0, rg_wd[4:2], 1'b0, rg_wd[0]};
+        sr   <= rg_wd[1];
+      end
+      if (we_rb) rb_r <= rg_wd[27:12];
+      if (we_rs) begin
+        rsz       <= rg_wd[24:0];
+        ring_mask <= 24'(rg_wd[24:0] - 25'd1);
+      end
+      if (we_wp) wptr <= {rg_wd[23:2], 2'd0};
+      if (we_fa) begin
+        fa_r <= rg_wd[27:2];
+        fa_v <= rg_wd[31:2] != 0;
+      end
+      if (we_is) ist <= (ist | irq_set) & ~rg_wd[1:0];
+      if (we_im) imk <= rg_wd[1:0];
+      if (we_gt) gt_r <= rg_wd[27:0];
+      if (we_gs) guest_size <= rg_wd;
+      if (we_tm) tm_r <= rg_wd[27:20];
+      if (we_eb) eb_r <= rg_wd[27:22];
+      if (we_ap) aper <= rg_wd;
+      if (we_db) dbg <= rg_wd;
+      if (we_pz) begin
+        pa <= '0;
+        pz <= '1;
+      end
       if (sr_clr) begin
         wptr <= '0;
         pa   <= '0;
@@ -225,4 +237,19 @@ module crl_cp_reg (
       end
     end
   end
+`ifndef SYNTHESIS
+  // the bus stands still while it waits , and the enables are the access's
+  logic        seen, bw;  // seen : a reset was (the registers are random before it)
+  logic [41:0] bus;
+  initial seen = 1'b0;
+  always_ff @(posedge clk) begin
+    if (rst) seen <= 1'b1;
+    bw  <= (rg_rd || rg_wr) && rg_wait;
+    bus <= {rg_rd, rg_wr, rg_a, rg_wd};
+    if (seen && !rst && bw && bus != {rg_rd, rg_wr, rg_a, rg_wr ? rg_wd : bus[31:0]}) $error("crl_cp_reg: the access moved while it waits");
+    if (seen && !rst && ph && ((sl_v || !(rg_rd || rg_wr)) || sle != sl || re != (rg_rd && !sl) ||
+        we_gs != (rg_wr && rg_a == 8'h0D && !run) || we_wp != (rg_wr && rg_a == 8'h06) || we_ctrl != (rg_wr && rg_a == 8'h02) ||
+        we_pz != (rg_wr && rg_a == 8'h1F && rg_wd == 32'h0BAD0000))) $error("crl_cp_reg: the decode isn't the access's");
+  end
+`endif
 endmodule

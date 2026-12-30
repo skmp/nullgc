@@ -1053,6 +1053,15 @@ static void dut_reset_regs()
 	wait_idle(10000000, false);
 	inv_chk = true;
 	reg_wr(R_CTRL, 1 | (fwd ? 4 : 0) | 0x10);
+	//the bases stand while RUN
+	const u32 b[6][2] = { { R_RBASE, RING_BASE }, { R_RSIZE, RING_SZ }, { R_GTOP, GTOP }, { R_GSIZE, GSIZE }, { R_TMEM, TMEM_B }, { R_EFB, EFB_B } };
+	for (auto& i : b)
+	{
+		const u32 o = reg_rd(i[0]);
+		reg_wr(i[0], ~i[1]);
+		if (o != i[1] || reg_rd(i[0]) != o)
+			fail("register %02X : %08X , then %08X written w/ RUN ; expected %08X", i[0], o, reg_rd(i[0]), i[1]);
+	}
 	wp = 0;
 	zd_next = false;
 	for (u32 i = 0; i < 4096; i++)
