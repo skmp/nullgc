@@ -7,7 +7,7 @@
 // c[7]) , or (a - b)(c + c[7]) for a sub; t6 u = (e << 8 | rk) + P , the shift and the clamp. scale 0-2: d' 2^sc +
 // ((+-l 2^sc + 128) >> 8) = u >> (8 - sc) w/ rk = 128 >> sc (l = a 256 + P , the low 8 bits of e << 8 are 0). scale 3
 // (half): d' +- (l >> 8) = u >> 8 w/ rk 0 , or 255 for a sub (the floor of -P / 256 is minus the ceiling of P / 256) ,
-// then >> 1. The comparator is the sign and the zero of b - a (a > b , a == b); the compare's d + (hit ? c : 0) is the
+// then >> 1. The comparator is the sign of b - a and a == b (a flag of t4's: the zero of the difference is two levels); the compare's d + (hit ? c : 0) is the
 // same sum (e = d , c << 8 for P , rk 0 , >> 8). op: BP_TEV_COLOR / ALPHA >> 16: bias 0-1 , sub (the compare's ==) 2 ,
 // clamp 3 , scale (the compare's width) 4-5; bias 3 is the compare. op3c / op3a come in w/ the operands' t3 (the
 // alu registers them w/ a, b, c, d); every component keeps its own copy of the controls a stage (t4_o , t5_o , t6_k:
@@ -51,6 +51,7 @@ module crl_tev_alu (
   logic [3:0][8:0]  t5_ba, t5_cp;
   logic [3:0][11:0] t5_e;
   logic [3:0][7:0]  t5_c;
+  logic [3:0]       t5_eq, t5_ng;  // a == b ; the difference is a - b (a sub)
   always_ff @(posedge clk) if (en) begin
     for (int k = 0; k < 4; k++) begin
       logic [5:0]  o;
@@ -71,20 +72,20 @@ module crl_tev_alu (
       t5_cp[k] <= {1'b0, c[k]} + {8'd0, c[k][7]};
       t5_e[k]  <= e2[12:1];
       t5_c[k]  <= c[k];
+      t5_eq[k] <= a[k] == b[k];
+      t5_ng[k] <= neg;
     end
   end
 
   // ------------------------------------------------------------------------------------------------ t5
-  // the comparator: a > b is the sign of b - a (a - b > 0 w/ a sub) , a == b its zero ; r | g << 8 | b << 16 (the alpha
+  // the comparator: a > b is the sign of b - a (a - b > 0 w/ a sub) , a == b from t4 ; r | g << 8 | b << 16 (the alpha
   // compare reads the colour components)
   logic [3:0] gt, eq, hit;
   always_comb begin
     logic g16, e16, g24, e24;
     for (int k = 0; k < 4; k++) begin
-      logic [5:0] o;
-      o     = t5_o[k];
-      eq[k] = t5_ba[k] == 9'd0;
-      gt[k] = o[2] && o[1:0] != 2'd3 ? !t5_ba[k][8] && !eq[k] : t5_ba[k][8];
+      eq[k] = t5_eq[k];
+      gt[k] = t5_ng[k] ? !t5_ba[k][8] && !eq[k] : t5_ba[k][8];
     end
     g16 = gt[1] || (eq[1] && gt[0]);
     e16 = eq[1] && eq[0];
@@ -103,6 +104,16 @@ module crl_tev_alu (
       hit[k] = o[2] ? e : g;
     end
   end
+`ifndef SYNTHESIS
+  logic t5_l;  // t5 has been loaded
+  initial t5_l = 1'b0;
+  always_ff @(posedge clk) begin
+    if (en) t5_l <= 1'b1;
+    for (int k = 0; k < 4; k++)
+      if (t5_l && (t5_eq[k] != (t5_ba[k] == 9'd0) || t5_ng[k] != (t5_o[k][2] && t5_o[k][1:0] != 2'd3)))
+        $error("crl_tev_alu: the comparator's flags");
+  end
+`endif
   logic [3:0][17:0] t6_p;
   logic [3:0][11:0] t6_e;
   always_ff @(posedge clk) if (en) begin
