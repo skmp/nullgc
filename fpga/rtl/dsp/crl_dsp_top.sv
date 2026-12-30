@@ -41,6 +41,14 @@ module crl_dsp_top #(
   crl_dsp #(.SETS(SETS), .GUEST_TOP(GUEST_TOP), .ARAM_BASE(ARAM_BASE)) u_dsp (.clk, .rst, .h_we(we), .h_re(re), .h_a(a), .h_d(d[15:0]), .h_q(q),
     .h_irq(irq), .ld_we, .ld_c(d[28]), .ld_a(d[27:16]), .ld_d(d[15:0]), .iv, .iv_rdy, .iv_a(d[17:0]), .iv_n(d[31:24]), .mem_a, .mem_n,
     .mem_rd, .mem_wr, .mem_wd, .mem_be, .mem_wait, .mem_rv, .mem_q, .mem_last(last), .st);
-  crl_dsp_cnt u_cnt (.clk, .rst, .i_rd(mem_rd && !mem_wait), .i_wait((mem_rd || mem_wr) && mem_wait), .i_rv(mem_rv), .i_last(last), .i_wr(mem_wr && !mem_wait),
+  // what the port did, a clock old: its ready and valid are late, the counting is long (last is that old already)
+  logic        n_rd, n_wait, n_rv, n_wr;
+  always_ff @(posedge clk) begin
+    n_rd   <= !rst && mem_rd && !mem_wait;
+    n_wait <= !rst && (mem_rd || mem_wr) && mem_wait;
+    n_rv   <= !rst && mem_rv;
+    n_wr   <= !rst && mem_wr && !mem_wait;
+  end
+  crl_dsp_cnt u_cnt (.clk, .rst, .i_rd(n_rd), .i_wait(n_wait), .i_rv(n_rv), .i_last(last), .i_wr(n_wr),
     .i_run(st[6]), .i_poll(st[7]), .idle, .clr(c_clr), .dl_we(c_dl), .dl_d(d[9:0]), .c_rd, .c_a(d[4:0]), .c_rdy, .c_q);
 endmodule
