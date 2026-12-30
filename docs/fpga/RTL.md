@@ -28,7 +28,7 @@ of section 9, but for the Quartus fits of the whole core and of board + core (9.
 - **Products.** 8-bit-ish products (TEV, bilinear, mip, fog, blend, the texel address, indirect matrices) go in
   ALM logic, never in DSP blocks (about 23 ALMs for 8x8 in Quartus, and it routes better). DSP blocks only for
   the texture divide (perspective) and the plane start products. Section 3.6 says how the RTL marks them.
-  **Exception, on trial:** the pe's 44 factor products (12 of the fog, 32 of the blend, `crl_pe4`) go in DSP blocks,
+  **Exception (an owner decision, 2026-12-30):** the pe's 44 factor products (12 of the fog, 32 of the blend, `crl_pe4`) go in DSP blocks,
   to free ALMs in the full chip (6.8).
 - **Fit.** Every module has an ALM / M10K / DSP budget (section 5). The sum with the board reserve stays at or
   under 85% of the ALMs and within the M10K and DSP blocks. `fpga/synth/ledger.py` checks it.
@@ -884,7 +884,7 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
   (x >> 2), so that both a quad and 4 pixels of a row (a 16-byte beat of the DDR3 tile, COMMANDS.md 3.2) are one
   word of every bank: (x & 1, y & 1) banks would put a beat in 2 banks and halve the load / store rate. z in 8
   banks by (x & 3, y & 1) (4.5). Clears at bank width. The fog blend as one product a channel
-  (`s + ((c - s) f + 128 >> 8)`, the same bits as `crl_pe`'s two). The factor products in DSP blocks (a trial, 1):
+  (`s + ((c - s) f + 128 >> 8)`, the same bits as `crl_pe`'s two). The factor products in DSP blocks (1):
   crl_pe4 alone at 8.333 ns, seed 1, in logic -> in DSP blocks: 4,538 -> 3,272 ALMs, 3,521 -> 3,203 registers, 0 -> 44
   blocks (one a product: Quartus doesn't pair them while blocks are left), 113.8 -> 114.2 MHz. Both factors of a product
   are in the block's own input registers: the fog factor is a copy a product (one word for the 12 became the output
@@ -893,7 +893,7 @@ WMASK; the two ping-pong tile buffers with their load, store and clear.
   stages A .. D (nothing in F .. S the clock before) and at F's valid.
 - **Params:** `LANES` 4 (the quad of the PE input: no other value is built). **Latency:** 7 stages; a quad a
   clock.
-- **Budget:** 5,800 ALM, 24 M10K, 0 DSP (44 in Quartus with the trial).
+- **Budget:** 5,800 ALM, 24 M10K, 0 DSP (44 in Quartus).
 - **Tests:** the existing `crl_sim` flow with this DUT behind the hooks (`tile_begin`, `pe_px`, `tile_end`, and
   `isp_z` through the z port): `sim_unit` and the program vectors, 0 mismatches; a fuzz like `sim_fuzz` with
   quads (random states and quads against `mdl_pe_px`, many quads on one pixel back to back, random stalls), and
