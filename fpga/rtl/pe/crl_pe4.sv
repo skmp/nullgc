@@ -223,13 +223,16 @@ module crl_pe4
 
   // the fog products (fog colour - s) f, bits 15-7: s + ((..) + 128 >> 8) is s + bits 15-8 + bit 7 (a 16 bit sum: the
   // model's cuts(.., 16) >> 8, of which the 8 bit add to s keeps 8 bits). f is 0..256: f 256 is a shift, its other
-  // bits 0
+  // bits 0. The 8 bit products of the unit , these and the blend's , go in DSP blocks (the mark on their own nets : the
+  // module's other arithmetic stays logic)
+  (* multstyle = "dsp" *) logic [3:0][2:0][16:0] f_pr;
   logic [3:0][2:0][8:0] f_fp;
   always_comb
     for (int k = 0; k < 4; k++)
       for (int c = 0; c < 3; c++) begin
         logic [16:0] p;
-        p = 17'($signed(f_df[k][c]) * $signed({1'b0, f_f[7:0]})) | (f_f[8] ? 17'($signed(f_df[k][c])) << 8 : 17'd0);
+        f_pr[k][c] = 17'($signed(f_df[k][c]) * $signed({1'b0, f_f[7:0]}));
+        p = f_pr[k][c] | (f_f[8] ? 17'($signed(f_df[k][c])) << 8 : 17'd0);
         f_fp[k][c] = p[15:7];
       end
 
@@ -405,13 +408,16 @@ module crl_pe4
 
   // blend: the products s sf, d df (a factor 256 has its other bits 0); the logic op (or s) bit by bit from its truth
   // table
+  (* multstyle = "dsp" *) logic [3:0][3:0][15:0] c_pr1, c_pr2;
   logic [3:0][3:0][15:0] c_p1, c_p2;
   logic [3:0][3:0][7:0]  c_l;
   always_comb
     for (int k = 0; k < 4; k++)
       for (int c = 0; c < 4; c++) begin
-        c_p1[k][c] = 16'(c_s[k][8 * c +: 8] * c_sfa[k][c][7:0]) | (c_sfa[k][c][8] ? 16'(c_s[k][8 * c +: 8]) << 8 : 16'd0);
-        c_p2[k][c] = 16'(c_d[k][8 * c +: 8] * c_dfa[k][c][7:0]) | (c_dfa[k][c][8] ? 16'(c_d[k][8 * c +: 8]) << 8 : 16'd0);
+        c_pr1[k][c] = 16'(c_s[k][8 * c +: 8] * c_sfa[k][c][7:0]);
+        c_pr2[k][c] = 16'(c_d[k][8 * c +: 8] * c_dfa[k][c][7:0]);
+        c_p1[k][c] = c_pr1[k][c] | (c_sfa[k][c][8] ? 16'(c_s[k][8 * c +: 8]) << 8 : 16'd0);
+        c_p2[k][c] = c_pr2[k][c] | (c_dfa[k][c][8] ? 16'(c_d[k][8 * c +: 8]) << 8 : 16'd0);
         for (int j = 0; j < 8; j++) c_l[k][c][j] = c_st.lt[{c_s[k][8 * c + j], c_d[k][8 * c + j]}];
       end
 

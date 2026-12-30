@@ -17,6 +17,9 @@ The z write is registered in B : the compare drives no bank address / data mux (
 path : rb1 -> pz_rd mux -> 24 bit compare -> the z bank's write address mux).
 Colour banks by (x + 2 (y & 1)) & 3 , z banks by (x & 3) + 4 (y & 1) : a quad hits each bank once.
 
+The 44 factor products (F's 12 , C's 32) are marked for DSP blocks on their nets (RTL.md 1 : a trial) ; yosys' numbers
+below have them in ALMs.
+
 A quad with a pixel that a quad in B .. D writes waits in A , 1 to 4 clocks (registered hazard test) : a hot pixel
 takes a quad every 5 clocks . There is no forward (the r8 p2_pp_blend P10 forward was tried : its mux sat on the
 critical path) . This is the deviation from RTL.md 6.8's "never stalls" . pe_sim prints what a back to back input
