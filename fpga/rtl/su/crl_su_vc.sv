@@ -71,7 +71,9 @@ module crl_su_vc #(
   assign age  = lu_ap - jd;
   assign busy = vld[ap] && age <= 4'(jn - jd);
   assign miss = st == S_ACT && hit == 0;
-  assign go   = miss && !busy && (!rq_v || rq_rdy) && !fq_full;
+  // (not in the clock the last request is taken : the ready comes from crl_cp_mm , go has 150 loads ; a client's turn there comes
+  // every 6 clocks , so the next request is up in time all the same)
+  assign go   = miss && !busy && !rq_v && !fq_full;
   assign adv  = st == S_ACT && (hit != 0 || go);
   assign sn   = hit != 0 ? hs : ap;
   assign full = 4'(jn - jf) >= 4'd8;

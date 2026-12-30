@@ -77,7 +77,9 @@ module crl_cp_list
   logic [3:0]  ldl;
   // lr_ok : lres <= 12 , a flop ; lres's change : 4 a chunk asked , less the beats w/o refs and the beats of refs gone
   logic        lr_ok;
-  logic        ch_rq, en_rq, ci_full, ci_v, ci_lt;
+  logic        ch_s, ch_rq, en_rq, ci_full, ci_v, ci_lt;
+  logic        cg;     // a chunk asked , counted a clock late (the next one isn't asked before : cwait , or cw down)
+  logic [2:0]  nl;     // the beats of the next entries' read , as old as e_ok
   logic [1:0]  cb;
   logic [23:0] ci_q;
   logic [3:0]  rc, bj, nr;
@@ -101,29 +103,25 @@ module crl_cp_list
 
   assign rc    = crem > 32'd15 ? 4'd15 : crem[3:0];
   // (u_ci can't fill : lres holds 4 a chunk until its beats are used , 4 chunks at most)
-  assign ch_rq = st == S_RUN && go && cw && !cwait && lr_ok;
+  assign ch_s  = cw && !cwait && lr_ok;
+  assign ch_rq = st == S_RUN && go && ch_s;
   assign en_rq = st == S_RUN && go && !ch_rq && e_ok;
   assign ne_n  = ne + (eg ? 9'(en_q) : 9'd0);
   assign ert_n = ert + (eg ? 4'(en_q) : 4'd0) - 4'(tq_pop && tq_v);
   assign erc_n = erc + (eg ? 4'(en_q) : 4'd0) - 4'(ce_pop);
-  always_comb begin
-    rq_v = 1'b0;
-    rq_a = '0;
-    rq_n = '0;
+  // (the address and the count w/o go : looked at only w/ rq_v)
+  assign rq_v = st == S_PRE ? go : ch_rq || en_rq;
+  always_comb
     if (st == S_PRE) begin
-      rq_v = go;
       rq_a = tt[27:0] + {15'd0, ca, 4'd0};
       rq_n = pn;
-    end else if (ch_rq) begin
-      rq_v = 1'b1;
+    end else if (ch_s) begin
       rq_a = {cc[27:6], 6'd0};
       rq_n = 6'd4;
-    end else if (en_rq) begin
-      rq_v = 1'b1;
+    end else begin
       rq_a = tt[27:0] + {15'd0, ne, 4'd0};
-      rq_n = ntiles - ne > 9'd4 ? 6'd4 : 6'(ntiles - ne);
+      rq_n = 6'(nl);
     end
-  end
 
   crl_fifo #(.W(4), .LG(4)) u_rk (.clk, .rst, .push(rq_v && rq_rdy && st == S_RUN), .d({ch_rq, rq_n[2:0]}),
     .full(rk_full), .pop(rv_v && st == S_RUN && rb + 3'd1 == rk_n), .v(rk_v), .q({rk_q, rk_n}));
@@ -140,7 +138,7 @@ module crl_cp_list
     if (cb == 2'd3 && nr > 4'd3) nr = 4'd3;
     lb = ci_q[19] && {1'b0, ci_q[23:20]} <= {1'b0, cb, 2'd0} + 5'd4;
   end
-  assign ldl = (ch_rq && rq_rdy ? 4'd4 : 4'd0) - 4'(chb && nr == 0) - 4'(lpop);
+  assign ldl = (cg ? 4'd4 : 4'd0) - 4'(chb && nr == 0) - 4'(lpop);
   crl_fifo #(.W(136), .LG(4)) u_lq (.clk, .rst, .push(chb && nr != 0), .d({rv_d[123:96], rv_d[91:64], rv_d[59:32],
     rv_d[27:0], nr[2:0], lb, ci_q[18:0], ci_lt}), .full(lq_full), .pop(lpop), .v(lq_v), .q(lq_q));
   assign r_v   = lq_v;
@@ -190,6 +188,7 @@ module crl_cp_list
       erc    <= '0;
       e_ok   <= 1'b0;
       eg     <= 1'b0;
+      cg     <= 1'b0;
       lres   <= '0;
       lr_ok  <= 1'b1;
       cb     <= '0;
@@ -249,6 +248,8 @@ module crl_cp_list
       erc  <= erc_n;
       eg   <= !start && en_rq && rq_rdy;
       en_q <= rq_n[2:0];
+      nl   <= ntiles - ne > 9'd4 ? 3'd4 : 3'(ntiles - ne);
+      cg   <= ch_rq && rq_rdy;
       // (not 2 clocks after a read taken : ne , ert , erc have every read before)
       e_ok <= !start && !(en_rq && rq_rdy) && !eg && ne != ntiles && ert <= 4'd4 && erc <= 4'd4;
       if (enb) ek <= ek + 9'd1;
@@ -278,4 +279,14 @@ module crl_cp_list
       if (r_v && r_rdy) ln <= lpop ? 2'd0 : ln + 2'd1;
     end
   end
+`ifndef SYNTHESIS
+  logic seen;  // a reset was (the registers are random before it)
+  initial seen = 1'b0;
+  always_ff @(posedge clk)
+    if (rst) seen <= 1'b1;
+    else if (seen) begin
+      if (en_rq && 9'(nl) != (ntiles - ne > 9'd4 ? 9'd4 : ntiles - ne)) $error("crl_cp_list: the entries' read isn't what is left");
+      if (cg && ch_rq) $error("crl_cp_list: a chunk asked for w/ the last one not counted");
+    end
+`endif
 endmodule
