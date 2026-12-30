@@ -933,15 +933,18 @@ The fog factor of a quad, between the TEV and the PE (4.17).
 budget: 1,319 estimated ALMs against 700** (below).
 
 - **Shape:** the quad's other fields (247 bits) go into a FIFO of 32 (`QLG` 5) as it is taken, in MLAB; tile x, qx
-  and zf go down a free running pipe of `LAT` 18 (s0 - s17, the steps in the file's header: a product a stage, the
-  normalizers, fsub in 3, the curve in 3), whose factor goes into a 9 bit FIFO in order. The output register takes
+  and zf go down a free running pipe of `LAT` 20 (s0 - s17, s4r and s10a, the steps in the file's header: a product a
+  stage, the reciprocal's M10K w/ its output register, the normalizers, fsub in 4, the curve in 3), whose factor goes into a 9 bit FIFO in order. The output register takes
   the head word once its factor is in; `i_rdy` is a flop (free words), so the input waits only on the output. No
-  `crl_skid`: the FIFO and the output register are the skid. A quad a clock (`fog_rate`: 4,096 quads in 4,115
-  clocks), 19 clocks from a quad taken to `in_v`. `idle` (4.16): no quad in the FIFO or the output register.
-- **LAT 18, not 4-6:** with the payload in the FIFO a stage costs only its own registers (about 30 bits), so the
+  `crl_skid`: the FIFO and the output register are the skid. A quad a clock (`fog_rate`: 4,096 quads in 4,117
+  clocks), 21 clocks from a quad taken to `in_v`. `idle` (4.16): no quad in the FIFO or the output register.
+- **LAT 20, not 4-6:** with the payload in the FIFO a stage costs only its own registers (about 30 bits), so the
   8 level rule sets `LAT`, not the payload. 6 stages would put two products or a product and its normalize in one.
-  What the core sees: 19 clocks more from the TEV to the PE and up to 32 quads between them (31 in the FIFO, 1 in
-  the output register; the bench checks the bound). Nothing in the core counts on a fixed latency there: the cp's
+  What the core sees: 21 clocks more from the TEV to the PE and up to 32 quads between them (31 in the FIFO, 1 in
+  the output register; the bench checks the bound). The FIFO holds every quad in the pipe for any `LAT`: a quad has its
+  place from the clock it is taken, `i_rdy` counts the places (`nq` = the quads in the pipe + the factors in, an
+  assertion; proven for every input sequence by induction, yosys `sat -tempinduct`), and the pipe never waits. What
+  `LAT` asks of `QLG` is only the rate: 2^`QLG` of at least `LAT` + 4 (24 of 32). Nothing in the core counts on a fixed latency there: the cp's
   drains (6.12) wait for `pipe_idle`, which has the fog's `idle` (4.16), and the late-z drain counts PEZ prims at
   the PE (4.5: `pez_em` / `pez_rn`), so the deeper buffer only makes those waits longer.
 - **Memories:** the reciprocal table is one M10K (256 x 36 of a 256 x 40 block: rom(i), the slope and 3 times the
@@ -966,7 +969,9 @@ budget: 1,319 estimated ALMs against 700** (below).
     leaving them out is not the model's bits for other programs.
 - **fmax** (nextpnr-mistral, its approximate model, 9.1): 91.6 MHz, the median of the seeds 1-3 (91.6, 88.1, 94.3).
 - **Tests:** `fog_fuzz` (4,000,000 quads), `fog_fuzz_stall` (`--stall` 70), `fog_fuzz_nostall`, `fog_xr_s1` /
-  `_s2` (random initial registers and inputs), `fog_rate`, `fog_unit` (golden, below), `fog_lint`, `fog_xr_lint`;
+  `_s2` (random initial registers and inputs), `fog_rate`, `fog_press` (the output's ready in every pattern of 12
+  clocks and every stall / run of 1 - 48 clocks, the input never waiting: 1,023,840 quads, none lost, no clock w/o a
+  quad at the output once the first is out, 32 in the unit seen), `fog_unit` (golden, below), `fog_lint`, `fog_xr_lint`;
   `glue_lint` wires it between the TEV and the PE port to port (6.15). States from `mdl_fz_fog`
   (fuzz_fog's registers; `rfog` moved out of fuzz_fog, the model fuzz's output byte for byte the same), every 4th w/
   range fog, plus edges it seldom makes together: a small exponent, a's mantissa 0, b under 2^(24 - bsh) (den of
@@ -989,12 +994,15 @@ budget: 1,319 estimated ALMs against 700** (below).
   the TEV's, which the hook doesn't give and the bench would need the texture unit for: the fuzz covers them, the
   unit doesn't tell the two apart). The homebrew programs (cube_tex, gl2gears, fbo, 3D_Light1, unlimited3d,
   3D_CubedTileDemo: 2 frames each) draw no fog.
-- **Planted bugs** (`fpga/sim/fog/plant.py`, 400,000 quads, failures): the sticky bit dropped 2307; a R's exponent
-  not held at 255 2015; x | 1 as x 1224; the rom slope's sign 1702; types 6 / 7 as 4 / 5 16296; e 0 w/ m 2048 kept
-  120; the round w/o the carry 2700; no 2047 when the difference wraps 2307; ortho m kept at e <= 0 300; k 0 as 1
-  764; the lerp w/o its + 16 326; k[2j + 2] from word j + 1 23828; c read from slot 0 88082; bsh 24-31 as bsh & 15
-  4572; F + (F >> 7) w/o the >> 7 115631; no 0 on a carry out of exponent 255 3815; the wrap to 2047 only at he
-  under 11 27; `idle` w/o the output register 1842; `i_rdy` a word late (the FIFO overruns) 20286. The carry and
+- **Planted bugs** (`fpga/sim/fog/plant.py`, 400,000 quads, failures): the sticky bit dropped 2750; a R's exponent
+  not held at 255 2159; x | 1 as x 992; the rom slope's sign 1797; types 6 / 7 as 4 / 5 18281; e 0 w/ m 2048 kept
+  124; the round w/o the carry 3113; no 2047 when the difference wraps 1894; ortho m kept at e <= 0 490; k 0 as 1
+  586; the lerp w/o its + 16 272; k[2j + 2] from word j + 1 22156; c read from slot 0 88202; bsh 24-31 as bsh & 15
+  4104; F + (F >> 7) w/o the >> 7 113070; no 0 on a carry out of exponent 255 2862; the wrap to 2047 only at he
+  under 11 84; `idle` w/o the output register 1751; the rom w/o its output register 4196; k[i] of the quad after 8704;
+  the aligned smaller of the quad after 12558. `i_rdy` a word late (the FIFO overruns) and the factor's valid a stage
+  early stop at the simulation assertions; w/o them 23913 and 171836, in `fog_press` 282503 and 275627. A FIFO of 16
+  (`QLG` 4, less than `LAT` + 4) loses nothing but leaves 90362 clocks of `fog_press` w/o a quad. The carry and
   wrap rules were 0 and 2 at this size before the carry and step probes (the full `fog_fuzz` caught the first), the
   2048 rule 0 before the tiny probe's c and k edges, `idle` 1 before the pauses. `fog_unit` also catches x | 1 as x
   (320).
@@ -1786,7 +1794,7 @@ Who drives what between the units, in crl_core (6.16). Every port below is named
 
 What the wave 1 units assume and the cp now guarantees: a state slot is loaded only with none of its words in any
 unit (4.2: the drains, 6.12); a slot's words at least 3 clocks before its first quad reaches the TEV (a ref goes
-out after its load, and a quad is many clocks behind its ref); the fog adds 19 clocks and up to 32 quads between
+out after its load, and a quad is many clocks behind its ref); the fog adds 21 clocks and up to 32 quads between
 the TEV and the PE (6.10), which only the drains see (through its `idle`), not a fixed latency; the other buffer's order store, BEGIN, load, then
 the z port (6.12's tile sequence); `pf_flush` only when the cp needs isp_hsr to close its batch.
 
@@ -2195,6 +2203,11 @@ five vectors at two DDR3 speeds: +0.02% clocks in sum. isp_hsr alone, fitted (se
 before, 2.69 / 2.49 / 2.83 now, 1,880 -> 1,865 ALMs. Simulation assertions compare the
 registered forms with the old ones (the prim's address, the type's flags, the slot's flags, the FIFO's room, the credits,
 `wr_idle`, tex_addr's coordinates and take, the payload's room, the span's pixel count).
+
+Units alone asked for 8.333 ns (the board's settings, virtual pins, seeds 1 / 2, the worst slow corner), before -> after: fog 123.0 / 123.1 ->
+139.5 / 140.3 MHz (the reciprocal's M10K w/ its output register, fsub's shift and sum a stage each: 2 clocks more a quad, the
+same rate); isp_hsr 137.9 / 126.9 -> 140.4 / 130.3 MHz (the forwards' compares a clock ahead); isp_raster 118.2 / 121.5 -> 119.8 / 129.1
+MHz (the record's constants read ahead into the RAM's output register; its limit is S2, the edge signs to `rb_v` and `sent`).
 
 ## 10. What comes from polly2-rtl
 

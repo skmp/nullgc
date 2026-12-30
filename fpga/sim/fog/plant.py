@@ -28,6 +28,7 @@ bugs = [
  ('i_rdy a word late (the fifo overruns)', 'crl_fog.sv', "i_rdy <= nq + (QLG+1)'(acc) - (QLG+1)'(pop) <= (QLG+1)'(D - 2);", "i_rdy <= nq + (QLG+1)'(acc) - (QLG+1)'(pop) <= (QLG+1)'(D);"),
  ('the rom w/o its output register', 'crl_fog_rcp.sv', "rd <= rq;", "rd <= mem[ra];"),
  ('k0 of the quad after', 'crl_fog.sv', "s4_k0 <= s4r_k0;", "s4_k0 <= k04;"),
+ ('the aligned smaller of the quad after', 'crl_fog.sv', "- {1'b0, s10a_y} :", "- {1'b0, y11} :"),
  ('the factor\'s valid a stage early', 'crl_fog.sv', "assign fv = sv[LAT-2];", "assign fv = sv[LAT-3];"),
 ]
 sel = [int(x) for x in sys.argv[2:]] if len(sys.argv) > 2 else range(len(bugs))

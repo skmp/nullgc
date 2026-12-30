@@ -7,8 +7,8 @@
 // in here uses). Out: the PE input (4.8) with in_f (0 .. 256); tile and zf end here, the rest passes unchanged.
 //
 // How: the quad's other fields (247 bits) go into a FIFO of 2^QLG words as it is taken (MLAB, in 10 bit slices: a
-// slice is under yosys' M10K floor); its tile x, qx and zf go down a free running pipe of LAT = 19 clocks (s0 - s17
-// and s4r, a product a stage), whose factor goes into a second FIFO (9 bits) in order. The output register takes
+// slice is under yosys' M10K floor); its tile x, qx and zf go down a free running pipe of LAT = 20 clocks (s0 - s17,
+// s4r and s10a, a product a stage), whose factor goes into a second FIFO (9 bits) in order. The output register takes
 // the head word once its factor is in. i_rdy is a flop: the FIFO holds every quad in the pipe, so the input waits only on the output.
 //   s0  the quad as taken: x, zf, slot
 //   s1  z >> bsh; ofs_x - center
@@ -23,14 +23,15 @@
 //   s8  m k (12 x 12); e - 12 (k 0) or e + bits(k) - 9
 //   s9  m, e of m k; e held at >= 0, e 0 w/ m 2048 is 0
 //   s10 fsub: which is larger, the exponent difference
-//   s11 the smaller aligned (2 guard bits, a sticky), the 16-bit sum
+//   s10a the smaller aligned (2 guard bits, a sticky)
+//   s11 the 16-bit sum
 //   s12 the round, the 0 / 2047 cases
 //   s13 r: the sum at 2^(he - 130), held at 2047
 //   s14 r or 2047 - r (backexp); r + (r >> 10)
 //   s15 the square (exp2, 11 x 12)
 //   s16 E: the 256 x 7 exp table (logic), the shift
 //   s17 the curve's F, F + (F >> 7) into the FIFO
-// Products in logic, no DSP. Latency LAT + 1 clocks from a quad taken to in_v (20); a quad a clock under any stall
+// Products in logic, no DSP. Latency LAT + 1 clocks from a quad taken to in_v (21); a quad a clock under any stall
 // pattern.
 (* multstyle = "logic" *)
 module crl_fog #(
@@ -74,7 +75,7 @@ module crl_fog #(
   output logic           in_eot,
   output logic           idle
 );
-  localparam int D = 1 << QLG, LAT = 19;
+  localparam int D = 1 << QLG, LAT = 20;
   // 2^-x (x 8 fraction bits) w/o its bit 7 (set but for the last entry): gx_fog_exp
   localparam logic [255:0][6:0] EXP = {
     7'h7F, 7'h00, 7'h01, 7'h01, 7'h01, 7'h02, 7'h02, 7'h02, 7'h03, 7'h03, 7'h03, 7'h04, 7'h04, 7'h04, 7'h05, 7'h05,
@@ -464,8 +465,8 @@ module crl_fog #(
     s10_dg <= d10[7:4] != 4'd0;
   end
 
-  // s11: the smaller w/ 3 low bits (the last sticky: its bits under 2^(d - 3)) at the larger's exponent (past 15 only
-  // the sticky), the 16-bit sum ; he's cases
+  // s10a: the smaller w/ 3 low bits (the last sticky: its bits under 2^(d - 3)) at the larger's exponent (past 15 only
+  // the sticky)
   logic [14:0] al11, y11;
   logic [11:0] lk11;
   logic        st11;
@@ -473,23 +474,39 @@ module crl_fog #(
   always_comb for (int j = 0; j < 12; j++) lk11[j] = 5'(j) + 5'd3 < {1'b0, s10_d};
   assign st11 = s10_dg ? s10_lm != 12'd0 : (s10_lm & lk11) != 12'd0;
   assign y11  = (s10_dg ? 15'd0 : al11) | 15'(st11);
+  logic [14:0] s10a_y;
+  logic [11:0] s10a_hm;
+  logic [7:0]  s10a_he;
+  logic        s10a_hs, s10a_ls, s10a_ln;
+  logic [2:0]  s10a_ty;
+  always_ff @(posedge clk) begin
+    s10a_ty <= s10_ty;
+    s10a_y  <= y11;
+    s10a_hm <= s10_hm;
+    s10a_he <= s10_he;
+    s10a_hs <= s10_hs;
+    s10a_ls <= s10_ls;
+    s10a_ln <= s10_lm != 12'd0;
+  end
+
+  // s11: the 16-bit sum ; he's cases
   logic [15:0] s11_s;
   logic [7:0]  s11_he;
   logic [4:0]  s11_sh;
   logic        s11_hz, s11_hs, s11_ls, s11_ln, s11_hf, s11_lo, s11_hi;
   logic [2:0]  s11_ty;
   always_ff @(posedge clk) begin
-    s11_ty <= s10_ty;
-    s11_he <= s10_he;
-    s11_hs <= s10_hs;
-    s11_ls <= s10_ls;
-    s11_hz <= s10_hm == 12'd0;
-    s11_ln <= s10_lm != 12'd0;
-    s11_hf <= s10_he == 8'hFF;
-    s11_lo <= s10_he < 8'd114;
-    s11_hi <= s10_he > 8'd141;
-    s11_sh <= 5'(8'd141 - s10_he);
-    s11_s  <= s10_ls ? {1'b0, s10_hm, 3'd0} - {1'b0, y11} : {1'b0, s10_hm, 3'd0} + {1'b0, y11};
+    s11_ty <= s10a_ty;
+    s11_he <= s10a_he;
+    s11_hs <= s10a_hs;
+    s11_ls <= s10a_ls;
+    s11_hz <= s10a_hm == 12'd0;
+    s11_ln <= s10a_ln;
+    s11_hf <= s10a_he == 8'hFF;
+    s11_lo <= s10a_he < 8'd114;
+    s11_hi <= s10a_he > 8'd141;
+    s11_sh <= 5'(8'd141 - s10a_he);
+    s11_s  <= s10a_ls ? {1'b0, s10a_hm, 3'd0} - {1'b0, s10a_y} : {1'b0, s10a_hm, 3'd0} + {1'b0, s10a_y};
   end
 
   // s12: rounded up only on a carry w/ all 3 low bits set. 0: no larger, a carry out of 255, a 0 sum, negative, he
