@@ -398,15 +398,16 @@ module crl_tev #(
         s1_tb   <= t_ap[TLG-1:0];
         s1_ta   <= t_ap[TLG-1:0] + TLG'(sl_ni[h_slot]);
         s1_pl   <= h_pl;
-      end
-      if (adm) begin
-        c_rem[cs]  <= h_n - 5'd1;
+        // a context without a quad takes the head's fields whether it enters or not: adm is in c_rem's data alone
+        c_rem[cs]  <= adm ? h_n - 5'd1 : 5'd0;
         c_si[cs]   <= 4'd1;
         c_slot[cs] <= h_slot;
         c_h[cs]    <= hh;
         c_fi[cs]   <= q_ap[QLG-1:0];
         c_tb[cs]   <= t_ap[TLG-1:0];
         c_pl[cs]   <= h_pl;
+      end
+      if (adm) begin
         hh         <= !hl;
         if (hl) begin
           q_ap  <= q_ap1;
