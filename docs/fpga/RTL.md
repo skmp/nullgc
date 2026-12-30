@@ -304,7 +304,7 @@ A quad a word, as the model's `gx_quad` after `mdl_att_quad`, without the texcoo
   order (the fetch plan's, indirect ones included). Flow control by credits: tex_addr issues a request only with
   a free word in the TEV's texel FIFO (and in its own `itx` buffer for an indirect one), so tex_filt never
   blocks; the FIFO holds at least `TEV_FETCH_MAX` (20) words so one quad can always complete. The credits cover
-  the round trip (the request, tex_addr's 12 clocks to its first tap, tex_l1, tex_filt, the TEV's read): at
+  the round trip (the request, tex_addr's 13 clocks to its first tap, tex_l1, tex_filt, the TEV's read): at
   tex_addr's best, a request every 2 clocks, 32 credits keep it busy for a round trip of up to 64 clocks.
   The credit port is `cr` (TEV `tx_cr` -> tex_addr `cr_v`), one bit: a pulse gives one word back, at most one
   a clock; tex_addr starts with the FIFO's size (32).
@@ -379,6 +379,8 @@ Avalon-MM, as 4.9 named it, with the F2SDRAM port's rules:
   until its last beat is taken. Reads may be issued back to back, several in flight.
 - `wr_idle` (mem -> cp, copy): every write beat any master gave mem has been taken by the port.
 - Masters are listed with their priority in 6.13. tex_l1's port is wave 1's (read only, `m_n` 2).
+- `m_rd_d` is one register for masters all over the chip: each registers it once more next to where it is used (cp_mm, tex_l1's
+  fills, the tile engine, the board's VI), `dont_merge` (Quartus sees the same register in each and would make one of them).
 
 ### 4.12 Tile engine port (cp -> mem)
 
@@ -628,18 +630,23 @@ Texture requests and addresses: the fetch plan, the quad's LOD, filter and level
   built when the slot loads, in registers or MLAB.
   The level table (4 slots x 8 maps x 11 levels, about 70 bits each) is an M10K read once or twice a request,
   not flip-flops (3.4).
-- **Params:** `PIPES` 2. **Latency:** about 6 clocks request to first tap (built: 12).
+- **Params:** `PIPES` 2. **Latency:** about 6 clocks request to first tap (built: 13).
 - **Budget:** 2,800 ALM, 4 M10K, 0 DSP.
 - **Built (r0):** `fpga/rtl/tex_addr` (README there), bench `fpga/sim/tex_addr`. 3,285 ALM (485 over budget, paid
   as in 5; the README has the blocks and the ways down), 29 M10K, 0 DSP, 9 LUT levels; nextpnr-mistral
   (approximate) 76.3 MHz routed at seed 1, 35 .. 76 over 5 seeds (82 .. 105 post-place; the worst paths router
-  detours around a congested spot): below the 80 MHz rule, open until a Quartus run (README). Latency 12 clocks request to first tap. The chain runs a component a clock w/ the next step issued
+  detours around a congested spot): below the 80 MHz rule, open until a Quartus run (README). Latency 13 clocks request to first tap. The chain runs a component a clock w/ the next step issued
   while one drains: 9 clocks a step back to back, 11.3 on average in the bench; a stage whose coordinate is its
   `tc` and an indirect fetch w/o a scale a clock for all 4 pixels. The level builder rebuilds a dirty map in the
   background (11 clocks a map, 14 a level), the map a request waits for first.
   Tags in flight (`tg_n`) are counted a clock late, from registers: the limit is `TAGS` - 1, compared with < (the
   late take can step the count over it), and `idle` includes the late take. The plan makes a request every other
-  clock at most and the stages hold 12, so 16 tags are never used up; the bench has a build with `TAGS` 6.
+  clock at most and the stages hold 14, so 16 tags are never used up; the bench has a build with `TAGS` 6.
+  tex_l1's ready stops at the pixel stages' enable (`pen`): E and the R stages move by `e_rdy`, a flop, and the word that
+  leaves X (E's word registered, its pixels' coordinates shifted) in the clock the pixel stages stop waits in a register
+  of its own (`pw_s`), about 120 bits, where the tap word is 500; a word a clock as before. In tex_l1's ready (`t_rdy`) the
+  fill credits go in last. The contexts' RAMs are read with `pen` as their enable, and a map's last fields (`u_wd`, MLAB)
+  a stage before they are used.
 - **Tests:** random maps from random TEX words (as `mdl_fuzz`'s texture rounds: every format, sizes including
   non-2^n, wraps, filters, mips, LOD bias, min > max, levels outside RAM, TMEM maps) and random quads of
   coordinates over a wide range of LODs; every tap (line address, second line, n, bx, by, weights, level) and the
@@ -690,6 +697,8 @@ from DDR3. Not GameCube exact (CACHES.md 6); the data it returns must equal memo
   opaque payload `t_pl` (`PLW` 64, packed by tex_addr, unpacked by tex_filt); `inv_rdy` (an invalidate is taken
   when the tag side is idle), `idle` (nothing in flight: a copy waits for it before it writes memory, a fill may
   be reading), `guest_top`, `guest_fwd`, `tmem_base` (the fill addresses, COMMANDS.md 3.3).
+- A fill's beat is written into the line buffer a clock after `m_rv` (4.11), while its slot counts from `m_rv`: the head reads
+  beat 0, then beat 1, so a miss takes no clock more. A range invalidate takes a clock to look up its last lines.
 - **Budget:** 2,600 ALM, 52 M10K (data 32, tags 8, tap queue about 280 bits x `QD` and line buffers 12), 0 DSP.
 - **Tests:** a bench with a C DDR3 model (random latency 20-200 clocks, random wait states) over a random image
   that changes between invalidates (as a copy would); random tap streams (a sliding footprint, random strides,
@@ -1508,7 +1517,8 @@ The DDR3 side: the arbiter of the F2SDRAM port, the tile engine, and the C++ DDR
     not wait for DDR3. A write burst starts only with 32 words in the FIFO (no gap holds the port); a FLUSH's colour
     read-merge-write reserves its read bursts' room first (8 bursts in flight). The engine issues a read command
     every other clock (32-beat bursts) and has one dead clock between its write bursts (32 / 33). FLUSH gives
-    `te_tbf` with `te_done`. One op at a time (4.12): a LOAD after a STORE waits for the STORE's `te_done`.
+    `te_tbf` with `te_done`. The read beats are registered in front of the merge: a word is
+    written into `tb` 2 clocks after its `m_rv`. One op at a time (4.12): a LOAD after a STORE waits for the STORE's `te_done`.
   - **Rate** (`mem_rate`: latency 40, no wait states, every master busy, the VI a line every 1,000 clocks or so):
     0.955-0.962 beats a clock over seeds 1-4. The loss is a read command's clock when no read beat comes back (4.9%
     of the clocks: tb_ddr3 lets a command and a read beat share a clock, not a command and a write beat). Masking new
@@ -2231,8 +2241,8 @@ before placement (it charges a flat 5 ns for a net of about 200 loads or more: g
 | tex_l1's ready into tex_addr's take | a `pen` of its own for the take and the next word, no adder in the payload's room | -9.16 | -4.09 |
 
 Still long: the port's ready into cp_mm's write data (-4.83 before, -4.70 now), and tex_l1's ready through tex_addr's
-`pen` and `ren` into the R stages' registers (-10.21 before, -8.88 now), two wide nets in a row (a register stage there costs the
-tap word's width). The delay lines are no longer merged between units (`clipper.qsf`). Whole chip, synthesis, with the DSP's changes
+`pen` and `ren` into the R stages' registers (-10.21 before, -8.88 now), two wide nets in a row (since cut between E and the
+pixel stages, 6.4). The delay lines are no longer merged between units (`clipper.qsf`). Whole chip, synthesis, with the DSP's changes
 (DSP.md): 37,988 -> 38,059 ALMs, 46,080 -> 46,624 registers, 38 DSP blocks as before, 2,188,955 -> 2,190,619 memory bits (the
 span queue is 169 bits wide, still 5 M10K). `core_sim` over
 five vectors at two DDR3 speeds: +0.02% clocks in sum. isp_hsr alone, fitted (seeds 1 / 2 / 3, worst setup slack): 1.75 / 1.35 / 1.62 ns

@@ -21,6 +21,10 @@ bugs = [
  ('idle w/ an op running', 'crl_mem.sv', "assign idle = nv_idle && wr_idle && te_rdy;", "assign idle = nv_idle && wr_idle;"),
  ('the gate w/o the burst it is inside', 'crl_mem_arb.sv', "assign gm     = {NM{gate}} & GM & ~lmo;", "assign gm     = {NM{gate}} & GM;"),
  ('the gate only on the next grant', 'crl_mem_arb.sv', "assign rqv    = ((m_wr & WRM) | (m_rd & ~m_wr)) & ~gm;", "assign rqv    = (m_wr & WRM) | (m_rd & ~m_wr);"),
+ ('a read beat merged a clock before its valid', 'crl_mem_te.sv', ": rdq[24 * j +: 24];", ": m_rd_d[32 * j +: 24];"),
+ ('a burst started w/ 31 words', 'crl_mem_te.sv', "if (mg_ff && !pop) wc32 <= wc[SW:5] != '0 || &wc[4:0];", "if (mg_ff && !pop) wc32 <= wc[SW:5] != '0 || &wc[4:1];"),
+ ('32 words still there after one went', 'crl_mem_te.sv', "wc32 <= wc[SW:5] != '0 && wc != (SW + 1)'(32);", "wc32 <= wc[SW:5] != '0;"),
+ ('a write burst at the read side\'s row', 'crl_mem_te.sv', "wgo ? wb : sb[7:5], 9'd0", "sb[7:5], 9'd0"),
  ('beat w/o the write beats', 'crl_mem_arb.sv', "beat <= av_rv || (av_wr && !av_wait);", "beat <= av_rv;"),
 ]
 sel = [int(x) for x in sys.argv[2:]] if len(sys.argv) > 2 else range(len(bugs))
@@ -46,7 +50,7 @@ for i in sel:
 	shutil.copy(p, p + '.orig')
 	try:
 		open(p, 'w').write(src.replace(a, b))
-		o = run(f'nice make -C {B} mem_fuzz 2>&1 | grep -E " error"')
+		o = run(f'nice cmake --build {B} --target mem_fuzz -j 4 2>&1 | grep -E " error"')
 		if o.strip():
 			print(name, 'BUILD', o[:300])
 			continue
@@ -57,4 +61,4 @@ for i in sel:
 	finally:
 		shutil.move(p + '.orig', p)
 		os.utime(p)
-run(f'nice make -C {B} mem_fuzz')
+run(f'nice cmake --build {B} --target mem_fuzz -j 4')

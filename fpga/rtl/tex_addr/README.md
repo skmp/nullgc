@@ -11,7 +11,7 @@ and level table `mdl_tex_setup` (`fpga/model/mdl_tex.cpp`).
 
 | File | What |
 |---|---|
-| `crl_tex_addr.sv` | top: the map records, the request's R stages (rho, max, leading one, lod, pick, level read), E (the words), the pixel stages' contexts by tag (M10K), P (the level shift) |
+| `crl_tex_addr.sv` | top: the map records, the request's R stages (rho, max, leading one, lod, pick, level read), E (the words), X (the level shift), the waiting word, the pixel stages' contexts by tag (M10K), P |
 | `crl_tex_addr_pkg.sv` | the level, map, tap and tap word types; block shapes, good formats |
 | `crl_tex_addr_st.sv` | the state slots: GENMODE, IND_*, TEV_ORDER, FIELD_MODE; the TEX words of 8 maps (one M10K, a word an entry), dirty maps, the level table (2 x M10K, even / odd levels) |
 | `crl_tex_addr_lvl.sv` | the level builder (`mdl_tex_setup`): a dirty map's record and levels, in the background, 14 clocks a level, 11 a map |
@@ -55,16 +55,16 @@ the adds) and `tex_uvmap.sv`.
   issued while this one's drain): 9 clocks a step when the next one is ready, 11.3 on average in the bench (a lone
   step drains 6 more, a dependent stage waits for its indirect texel). RTL.md 6.4 asks a pixel a clock (4 clocks a
   step): that is a second chain, about 550 ALM (RTL.md 12).
-- Latency: 12 clocks from a request taken to its first tap word. The step generator reads a quad's slot state a
+- Latency: 13 clocks from a request taken to its first tap word. The step generator reads a quad's slot state a
   clock before its first step, then a step a clock, 2 steps ahead of the walker. The TEV's texel FIFO credits
-  (`CREDITS`) cover the round trip: the request, these 12 clocks, tex_l1, tex_filt and the TEV's read; at a
+  (`CREDITS`) cover the round trip: the request, these 13 clocks, tex_l1, tex_filt and the TEV's read; at a
   request every 2 clocks, 32 credits keep it full for a round trip of up to 64 clocks.
 - The level builder: 14 clocks a level and 11 a map (a map of 11 levels: 165 clocks); a request of a dirty map
   waits, and the map a request waits for is built next (else the lowest dirty one), so it waits for the build
   under way and its own: at most 338 clocks (the bench checks it; it saw 2,154 w/ the lowest first). A slot
   loaded w/ all 8 maps rebuilds all of them (a TEX word is not compared w/ the slot's old one): about 1,300 clocks
   of the builder, behind the requests' own maps (RTL.md 12).
-- 16 request tags: at most 12 are in flight (R1-R5, E, 6 pixel stages), so the tag guard never binds; it stays.
+- 16 request tags: at most 14 are in flight (R1-R5, E, X, the word waiting, 6 pixel stages), so the tag guard never binds; it stays.
 - `CREDITS` 32, `RAM_SZ` 24 MB (`mdl_ram_ok`'s ram).
 
 ## Area and timing (`fpga/synth/results/tex_addr.txt`)

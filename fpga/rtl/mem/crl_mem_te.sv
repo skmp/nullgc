@@ -60,12 +60,21 @@ module crl_mem_te #(
   logic [4:0]  wi;
   // the FIFO
   logic [SW:0] occ, wc, wp, rp;
+  logic        wc32;  // wc >= 32
   logic        hv, re, pop, popd;
   logic [95:0] fq;
   // the 3-clock tb read pipe (tb_re, then TB_LAT) and the merge stage
   logic [2:0]  pv, pzp;
   logic        mg_tb, mg_ff;
   logic [95:0] mg_d;
+  // the read beat , registered here first (a clock more a LOAD): the arbiter's register feeds every master , all over
+  // the chip , and the way to the merge was a clock
+  logic        rvq;
+  (* dont_merge *) logic [95:0] rdq;  // (cp_mm , tex_l1 and the vif have the same one)
+  always_ff @(posedge clk) begin
+    rvq <= !rst && m_rv;
+    for (int j = 0; j < 4; j++) rdq[24 * j +: 24] <= m_rd_d[32 * j +: 24];
+  end
 
   assign te_rdy = !busy;
   assign m_n    = 8'd32;
@@ -81,7 +90,7 @@ module crl_mem_te #(
   assign srd   = ld || (fl && !sz && !kc);
   assign spush = busy && !sf && !srd && occ < (SW + 1)'(SF) && rf;
   assign rdgo  = busy && !sf && srd && !m_rd && !wact && !wgo && (ld || occ <= (SW + 1)'(SF - 32));
-  assign wgo   = busy && !wf && !m_rd && !wact && wc >= (SW + 1)'(32);
+  assign wgo   = busy && !wf && !m_rd && !wact && wc32;
   assign pop   = m_wr && !m_wait;
   assign re    = (!hv || pop) && wp != rp;
   assign lst   = bot ? wb[1:0] == 2'd3 : wb == 3'd7;
@@ -124,7 +133,7 @@ module crl_mem_te #(
         end else sb <= rdgo ? sb + 8'd32 : sb + 8'd1;
       end
       // R
-      if (m_rv) begin
+      if (rvq) begin
         if (lastb(rb, bot)) begin
           rb <= '0;
           if (!rz && ld && pz) rz <= 1'b1;
@@ -140,7 +149,8 @@ module crl_mem_te #(
         end else wb <= wb + 1'b1;
       end
     end
-    if (rdgo || wgo) m_a <= {efb_base[31:22], rdgo ? sz : wz, t, rdgo ? sb[7:5] : wb, 9'd0};
+    // loaded in every clock w/o a command: rdgo and wgo start one only then
+    if (!m_rd && !wact) m_a <= {efb_base[31:22], wgo ? wz : sz, t, wgo ? wb : sb[7:5], 9'd0};
     if (pop) wi <= wi + 1'b1;
     if (wgo) wi <= '0;
     if (rst) begin
@@ -166,13 +176,13 @@ module crl_mem_te #(
     logic        pl;
     pl = pv[2] ? pzp[2] : rz;
     for (int j = 0; j < 4; j++) begin
-      d[24 * j +: 24] = st ? tb_rd[32 * j +: 24] : m_rd_d[32 * j +: 24];
+      d[24 * j +: 24] = st ? tb_rd[32 * j +: 24] : rdq[24 * j +: 24];
       mg_d[24 * j +: 24] <= (d[24 * j +: 24] & ~(pl ? mz : mc)) | ((pl ? vz : vc) & (pl ? mz : mc));
     end
     if (spush) begin
       tb_a <= sb;
       tb_z <= sz;
-    end else if (m_rv) begin
+    end else if (rvq) begin
       tb_a <= rb;
       tb_z <= rz;
     end
@@ -185,8 +195,8 @@ module crl_mem_te #(
     end else begin
       pv    <= {pv[1:0], spush};
       tb_re <= spush && st;
-      mg_tb <= m_rv && ld;
-      mg_ff <= pv[2] || (m_rv && !ld);
+      mg_tb <= rvq && ld;
+      mg_ff <= pv[2] || (rvq && !ld);
     end
   end
   assign tb_we = mg_tb;
@@ -202,6 +212,7 @@ module crl_mem_te #(
     if (rst || !busy) begin
       occ <= '0;
       wc  <= '0;
+      wc32 <= 1'b0;
       wp  <= '0;
       rp  <= '0;
       hv  <= 1'b0;
@@ -210,6 +221,9 @@ module crl_mem_te #(
       popd <= pop;
       occ <= occ + (rdgo && !ld ? (SW + 1)'(32) : (SW + 1)'(spush)) - (SW + 1)'(popd);
       wc  <= wc + (SW + 1)'(mg_ff) - (SW + 1)'(pop);
+      // the next wc's: a word more reaches 32 from 31 , a word less leaves it from 32
+      if (mg_ff && !pop) wc32 <= wc[SW:5] != '0 || &wc[4:0];
+      else if (pop && !mg_ff) wc32 <= wc[SW:5] != '0 && wc != (SW + 1)'(32);
       if (mg_ff) wp <= wp + 1'b1;
       if (re) rp <= rp + 1'b1;
       if (re) hv <= 1'b1;
@@ -222,9 +236,10 @@ module crl_mem_te #(
   initial seen = 1'b0;
   always_ff @(posedge clk)
     if (rst) seen <= 1'b1;
-    else if (seen && !busy && (m_rd || wact || m_rv || hv || popd || mg_ff || mg_tb ||
+    else if (seen && !busy && (m_rd || wact || rvq || hv || popd || mg_ff || mg_tb ||
         spush || pv != '0 || te_tbf || te_done))
       $error("crl_mem_te: something moves w/o an op");
+    else if (seen && wc32 != (wc >= (SW + 1)'(32))) $error("crl_mem_te: the words for a burst");
 `endif
 
   // done: S, R, W walked, nothing in the pipe or the FIFO, the last write beat taken by the port

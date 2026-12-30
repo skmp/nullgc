@@ -102,6 +102,7 @@ module crl_board_vif (
   logic [6:0]  nb1, left, j;
   logic [8:0]  r4k;
   logic [5:0]  n;
+  (* dont_merge *) logic [127:0] vdq;  // (cp_mm , tex_l1 and the te have the same one)
   always_comb begin
     r4k = 9'd256 - 9'(wa[11:4]);
     n = 6'd32;
@@ -154,8 +155,11 @@ module crl_board_vif (
       default: ;
     endcase
     lb_wa <= {bf, lf ? j : nb1 - j};
-    for (int i = 0; i < 16; i++) lb_wd[8 * i +: 8] <= lf ? vi_d[8 * i +: 8] : vi_d[8 * (15 - i) +: 8];
+    vdq <= vi_d;
   end
+  // the bytes turned round behind the register (the way from mem's is a long one , a load a bit and no logic on it) ; lf
+  // stands till the next line's S_A0 , 2 clocks after the last beat's write
+  always_comb for (int i = 0; i < 16; i++) lb_wd[8 * i +: 8] = lf ? vdq[8 * i +: 8] : vdq[8 * (15 - i) +: 8];
 
   always_ff @(posedge clk) begin
     if (rst) begin
