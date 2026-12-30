@@ -97,6 +97,8 @@ module crl_copy_tex
   logic        a_gl, b_gl;
   logic [25:0] a_la, b_la;         // the line's address, w/ the item
   logic        a_lg, b_lg, a_ln, b_ln;
+  logic        ca_v;               // the copy back's word, beside stage A (a_gl, a_la are its line's)
+  logic [31:0] ca_d;
   assign en    = !g_v || g_rdy;
   assign busy  = st != T_IDLE;
   assign issue = st == T_GEN && en;
@@ -169,6 +171,7 @@ module crl_copy_tex
       tt_done <= 1'b0;
       rq_v    <= 1'b0;
       ra_v    <= 1'b0;
+      ca_v    <= 1'b0;
       b_v     <= 1'b0;
       g_v     <= 1'b0;
     end else begin
@@ -272,8 +275,9 @@ module crl_copy_tex
       // the pipe's valids
       if (en) begin
         ra_v <= issue;
+        ca_v <= st == T_CBD && fq_v;
         b_v  <= ra_v && (!cfg.half || a_h4 == 2'd3);
-        g_v  <= (b_v && b_last) || (st == T_CBD && fq_v);
+        g_v  <= (b_v && b_last) || ca_v;
       end
     end
   end
@@ -287,6 +291,7 @@ module crl_copy_tex
       a_la   <= line_r;
       a_lg   <= line_g;
       a_ln   <= ln;
+      ca_d   <= fq_d[32 * q[1:0] +: 32];
       if (ra_v) begin
         if (!cfg.half) begin
           bp     <= {r_rdo, r_rde};
@@ -329,11 +334,19 @@ module crl_copy_tex
           g_guest <= b_lg;
         end
       end
-      if (st == T_CBD && fq_v) begin
-        g_d     <= fq_d[32 * q[1:0] +: 32];
-        g_last  <= q == 3'd7;
-        g_a     <= line_r;
+      if (ca_v) begin
+        g_d     <= ca_d;
+        g_last  <= a_gl;
+        g_a     <= a_la;
         g_guest <= 1'b1;
       end
     end
+
+`ifndef SYNTHESIS
+  // the copy back's words and the ring's don't meet
+  always_ff @(posedge clk)
+    if (!rst && ca_v && ra_v) $error("crl_copy_tex: a word of the copy back and a ring read in stage A");
+  always_ff @(posedge clk)
+    if (!rst && ca_v && b_v && b_last) $error("crl_copy_tex: a word of the copy back and a group in stage C");
+`endif
 endmodule
