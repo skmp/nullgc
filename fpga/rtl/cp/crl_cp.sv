@@ -354,10 +354,10 @@ module crl_cp
     .idle(st_ldidle), .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .p_drain(sp_drain), .p_dclk(sp_dclk),
     .err_v(s_err_v), .err_c(s_err_c), .err_d(s_err_d));
   // issue
-  logic        is_idle, ip_ref, ip_sdrain, ip_dclk;
+  logic        is_idle, pidle, ip_ref, ip_sdrain, ip_dclk;
   crl_cp_iss #(.SETUP_SLOTS(SETUP_SLOTS), .TYW(TYW)) u_iss (.clk, .rst(ir), .go, .iq_v, .iq_d, .iq_full, .wr_cnt,
     .loading, .ld_cnt, .pf_v, .pf_rdy, .pf_prim, .pf_slot, .pf_tile, .pf_eot, .pf_flush, .front_idle, .pipe_idle, .batch_only,
-    .sd_req, .fr_p, .dr_req, .sr_go, .sb_re(prb_re), .sb_p(prb_slot), .pe_v, .pe_p, .dn, .idle(is_idle), .p_ref(ip_ref), .p_sdrain(ip_sdrain), .p_dclk(ip_dclk));
+    .sd_req, .fr_p, .dr_req, .sr_go, .sb_re(prb_re), .sb_p(prb_slot), .pe_v, .pe_p, .dn, .pidle, .idle(is_idle), .p_ref(ip_ref), .p_sdrain(ip_sdrain), .p_dclk(ip_dclk));
   // tile sequencer
   logic        q_ts_re, q_ts_we, q_te_v, q_te_c, q_te_z, q_done, q_tile;
   logic [8:0]  q_ts_ra, q_ts_wa, q_te_t;
@@ -642,9 +642,7 @@ module crl_cp
     if (seen_w && !ir && wdone && w_own) $error("crl_cp: wdone w/ the cp's write in mem");
   end
 `endif
-  // pipe_idle a clock old , for a COPY : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE)
-  logic        pidle;
-  always_ff @(posedge clk) pidle <= !ir && pipe_idle;
+  // (a COPY takes pipe_idle a clock old , pidle : the last ref went out more than a clock before E_CPY0 (its SEGMENT's E_RET , E_IDLE))
   always_ff @(posedge clk)
     if (ir) wq_q <= '0;
     else if (m_wr && !m_wait) wq_q <= 2'd3;
