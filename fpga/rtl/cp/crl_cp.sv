@@ -571,10 +571,12 @@ module crl_cp
   end
   // the guest beat in guest byte order : DDR3 beat wb of the line is guest beat wg (GUEST_FWD 0 : the line reversed)
   logic [127:0] gq, px;
+  (* dont_merge *) logic fwd_x;  // guest_fwd again , for the data alone (static while a load runs)
+  always_ff @(posedge clk) fwd_x <= guest_fwd;
   assign wg   = w_ok && !guest_fwd ? !wb : wb;
   assign w_in = !w_ok || (dq_ov && dq_tag == 2'd2);
   always_comb begin
-    for (int b = 0; b < 16; b++) gq[8*b+:8] = !w_ok ? 8'd0 : guest_fwd ? dq_od[8*b+:8] : dq_od[8*(15-b)+:8];
+    for (int b = 0; b < 16; b++) gq[8*b+:8] = !w_ok ? 8'd0 : fwd_x ? dq_od[8*b+:8] : dq_od[8*(15-b)+:8];
     // pre_nib's nibbles (mdl_cmd.cpp tmem_load) , nibble s at byte s >> 1 , high when s even : type 1 inside the beat ;
     // type 0 : TMEM beat wk's nibbles h (both halves) from the beat's {h[2] , wk , h[3] , h[1:0]}
     for (int n = 0; n < 32; n++) begin

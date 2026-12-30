@@ -91,7 +91,10 @@ module crl_copy_xfb
   logic [2:0]  qg;
   logic [31:0] ea, eb;
   assign en    = !g_v || g_rdy;
-  assign qg    = fwd ? q : 3'd7 - q;
+  // (fwd from a register of its own , static while a copy runs : the cp's has loads all over the chip)
+  (* dont_merge *) logic fwd_r;
+  always_ff @(posedge clk) fwd_r <= fwd;
+  assign qg    = fwd_r ? q : 3'd7 - q;
   assign ea    = lb[{l0[1:0], qg}];
   assign eb    = lb[{l1[1:0], qg}];
   assign issue = xs == X_GEN && en && lb_rows > l1;
@@ -201,7 +204,7 @@ module crl_copy_xfb
         if (p_byp) a2 = p_a;
         acc <= a2;
         if (p_byp || p_j == 2'(C - 1)) begin
-          g_d    <= fwd ? a2 : {a2[7:0], a2[15:8], a2[23:16], a2[31:24]};
+          g_d    <= fwd_r ? a2 : {a2[7:0], a2[15:8], a2[23:16], a2[31:24]};
           g_last <= p_gl;
           g_a    <= la[25:0] + {15'd0, g, 5'd0};
         end
