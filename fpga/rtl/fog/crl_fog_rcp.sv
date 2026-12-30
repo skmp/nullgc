@@ -1,5 +1,6 @@
 // crl_fog_rcp: the fog's reciprocal table (docs/fpga/RTL.md 6.10), mdl_fog.cpp's rcp_rom as one M10K (256 x 36 of a
-// 256 x 40 block), a registered read a clock. Entry i: 3 times the slope (11 bits), rom(i)'s low 16 bits (bit 16 is
+// 256 x 40 block), a read a clock, the data 2 clocks after the address (the block's output register: its
+// bare output is about 2 ns of the clock behind it). Entry i: 3 times the slope (11 bits), rom(i)'s low 16 bits (bit 16 is
 // ~bit 15) and the slope rom(i) - rom(i + 1) (9 bits; rom(256) = 32775), so rcp12's interpolation takes one read and
 // its slope product (9 x 3) is two picks and a sum.
 module crl_fog_rcp (
@@ -54,5 +55,9 @@ module crl_fog_rcp (
   };
   (* ramstyle = "M10K" *) logic [35:0] mem [256];
   initial for (int i = 0; i < 256; i++) mem[i] = ROM[i];
-  always_ff @(posedge clk) rd <= mem[ra];
+  logic [35:0] rq;
+  always_ff @(posedge clk) begin
+    rq <= mem[ra];
+    rd <= rq;
+  end
 endmodule

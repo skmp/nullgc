@@ -26,6 +26,10 @@ bugs = [
  ('the wrap to 2047 only at he under 11', 'crl_fog.sv', "assign w12  = s11_ln && s11_ls && s11_he < 8'd14 &&", "assign w12  = s11_ln && s11_ls && s11_he < 8'd11 &&"),
  ('idle w/o the output register', 'crl_fog.sv', "assign idle = !in_v && nq == '0;", "assign idle = nq == '0;"),
  ('i_rdy a word late (the fifo overruns)', 'crl_fog.sv', "i_rdy <= nq + (QLG+1)'(acc) - (QLG+1)'(pop) <= (QLG+1)'(D - 2);", "i_rdy <= nq + (QLG+1)'(acc) - (QLG+1)'(pop) <= (QLG+1)'(D);"),
+ ('the rom w/o its output register', 'crl_fog_rcp.sv', "rd <= rq;", "rd <= mem[ra];"),
+ ('k0 of the quad after', 'crl_fog.sv', "s4_k0 <= s4r_k0;", "s4_k0 <= k04;"),
+ ('the aligned smaller of the quad after', 'crl_fog.sv', "- {1'b0, s10a_y} :", "- {1'b0, y11} :"),
+ ('the factor\'s valid a stage early', 'crl_fog.sv', "assign fv = sv[LAT-2];", "assign fv = sv[LAT-3];"),
 ]
 sel = [int(x) for x in sys.argv[2:]] if len(sys.argv) > 2 else range(len(bugs))
 
@@ -43,10 +47,11 @@ for i in sel:
 		s = open(p).read()
 		assert s.count(a) == 1, name
 		open(p, 'w').write(s.replace(a, b))
-		o = run('cd %s && nice make -j6 fog_tb 2>&1 | grep -E "error|Error" ; fpga/sim/fog/fog_tb --iters 400000' % B)
+		o = run('cd %s && nice cmake --build . --target fog_tb -j 4 2>&1 | grep -E "error|Error" ; fpga/sim/fog/fog_tb --iters 400000' % B)
 		m = re.search(r'crl_fog: .* : (\d+) failures', o)
-		print('%2d | %s | %s' % (i, name, m.group(1) if m else 'no summary: ' + o.strip().split('\n')[-1]), flush=True)
+		e = re.search(r'%Error: .*?(crl_fog: .*)', o)#a simulation assertion of the rtl stops the bench
+		print('%2d | %s | %s' % (i, name, m.group(1) if m else 'stops: ' + e.group(1) if e else 'no summary: ' + o.strip().split('\n')[-1]), flush=True)
 	finally:
 		shutil.move(p + '.plant', p)
 		os.utime(p)#newer than the planted build's
-run('cd %s && nice make -j6 fog_tb' % B)
+run('cd %s && nice cmake --build . --target fog_tb -j 4' % B)

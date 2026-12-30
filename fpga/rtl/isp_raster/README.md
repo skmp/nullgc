@@ -29,6 +29,9 @@ registered ram port) and `TYW` (tile y bits, default 5: ty 0-16 of a 528 line EF
   12 in 2 lanes (`(e - bias) / 12` floored with the bias folded into the constant, `dx / 12`, `dy / 12`), the edge
   start products and the z plane start (`pl_start`, `mulw` 43 x 11 as a 27x27 and an 18x18 product) in the dsp
   module, the z steps (3 sx, 3 sy) and the pixel offsets (`pl_ofs`, GX_PL_Z). Two-operand adders only.
+- **Record:** the constants of the walk (steps, offsets, bbox) are one RAM word a record, the next record's read ahead
+  and moved into the RAM's output register as that record loads, so the walk's adders don't have the RAM's bare
+  output (about 2 ns) in front of them. No clock more, a load every clock too.
 - **Walk:** S0 holds the edges at the block's pixel 0 and the z of its first quad, one adder each for the three
   moves (load, next block + 4 dx, next quad row + 2 dy from the row start). S1 the second row's base (low 21 bits
   only) and the second quad's z. S2 the 24 edge signs (the low 19 bits of the base plus r dy + c dx in 21 bits,
@@ -108,6 +111,10 @@ its first mismatch, so they include the cascade):
 | 3 dx as 2 dx in S2 (q3 = q2) | 94 | 286 |
 | the model's s32 floor back (vs the dut's true floor at the s32 end of e) | 52 | 0 |
 | `--lat 15` at PR_LAT 2 | 1 | - |
+
+The record read ahead (150k refs, no stall, w/o the simulation assertions, which stop the bench at once on each; a run
+counts one failure): `kn` read at `kp`, not `kp + ld` 4384; `kc` takes `kn` every clock 4384; `kp` steps as a record
+ends, not as one loads 4384.
 
 ## Not done
 

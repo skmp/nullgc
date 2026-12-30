@@ -7,14 +7,15 @@
 // in here uses). Out: the PE input (4.8) with in_f (0 .. 256); tile and zf end here, the rest passes unchanged.
 //
 // How: the quad's other fields (247 bits) go into a FIFO of 2^QLG words as it is taken (MLAB, in 10 bit slices: a
-// slice is under yosys' M10K floor); its tile x, qx and zf go down a free running pipe of LAT = 18 clocks (s0 - s17, a
-// product a stage), whose factor goes into a second FIFO (9 bits) in order. The output register takes the head word
-// once its factor is in. i_rdy is a flop: the FIFO holds every quad in the pipe, so the input waits only on the output.
+// slice is under yosys' M10K floor); its tile x, qx and zf go down a free running pipe of LAT = 20 clocks (s0 - s17,
+// s4r and s10a, a product a stage), whose factor goes into a second FIFO (9 bits) in order. The output register takes
+// the head word once its factor is in. i_rdy is a flop: the FIFO holds every quad in the pipe, so the input waits only on the output.
 //   s0  the quad as taken: x, zf, slot
 //   s1  z >> bsh; ofs_x - center
 //   s2  den = b - (z >> bsh) (24 bits, wraps), or z (ortho); d = (x | 1) + ofs_x - center
 //   s3  n = bits(den); |d| held at 320
-//   s4  dm = den's top 12 bits (the reciprocal's address to the M10K); the exponent; k[i], k[i + 1]
+//   s4r dm = den's top 12 bits (the reciprocal's address to the M10K); the exponent's terms; k[i], k[i + 1]
+//   s4  the M10K's output register; the exponent; k[i + 1] - k[i]
 //   s5  R = rcp12(dm) (the table's base less its slope times dm & 7: two picks of s, 2s, 3s, 4s), or dm (ortho), or
 //       2^12 (den 0) as the same sum; (k[i + 1] - k[i]) t (13 x 5)
 //   s6  a R (12 x 13); k
@@ -22,14 +23,15 @@
 //   s8  m k (12 x 12); e - 12 (k 0) or e + bits(k) - 9
 //   s9  m, e of m k; e held at >= 0, e 0 w/ m 2048 is 0
 //   s10 fsub: which is larger, the exponent difference
-//   s11 the smaller aligned (2 guard bits, a sticky), the 16-bit sum
+//   s10a the smaller aligned (2 guard bits, a sticky)
+//   s11 the 16-bit sum
 //   s12 the round, the 0 / 2047 cases
 //   s13 r: the sum at 2^(he - 130), held at 2047
 //   s14 r or 2047 - r (backexp); r + (r >> 10)
 //   s15 the square (exp2, 11 x 12)
 //   s16 E: the 256 x 7 exp table (logic), the shift
 //   s17 the curve's F, F + (F >> 7) into the FIFO
-// Products in logic, no DSP. Latency LAT + 1 clocks from a quad taken to in_v (19); a quad a clock under any stall
+// Products in logic, no DSP. Latency LAT + 1 clocks from a quad taken to in_v (21); a quad a clock under any stall
 // pattern.
 (* multstyle = "logic" *)
 module crl_fog #(
@@ -73,7 +75,7 @@ module crl_fog #(
   output logic           in_eot,
   output logic           idle
 );
-  localparam int D = 1 << QLG, LAT = 18;
+  localparam int D = 1 << QLG, LAT = 20;
   // 2^-x (x 8 fraction bits) w/o its bit 7 (set but for the last entry): gx_fog_exp
   localparam logic [255:0][6:0] EXP = {
     7'h7F, 7'h00, 7'h01, 7'h01, 7'h01, 7'h02, 7'h02, 7'h02, 7'h03, 7'h03, 7'h03, 7'h04, 7'h04, 7'h04, 7'h05, 7'h05,
@@ -265,7 +267,7 @@ module crl_fog #(
     s3_d   <= ad3 > 12'd320 ? 9'd320 : ad3[8:0];
   end
 
-  // s4: the top 12 bits (the reciprocal's address); the exponent: ortho ae + n - 25, den 0 ae + 127 (as 2^12: the
+  // s4r: the top 12 bits (the reciprocal's address); the exponent: ortho ae + n - 25, den 0 ae + 127 (as 2^12: the
   // product's carry adds the 1), else ae + 24 - n ; the k pair: k[0] = 256, k[2j + 1] the low half of RANGE_K j,
   // k[2j + 2] its high half (k[i + 1] at i 10 is any: t is 0 there)
   logic [23:0] nv4;
@@ -281,6 +283,32 @@ module crl_fog #(
   assign hi4 = m_khi[{s3_sl, i4[3:1] - 3'(!i4[0])}];
   assign k04 = i4 == 4'd0 ? 12'd256 : i4[0] ? lo4 : hi4;
   assign k14 = i4[0] ? hi4 : lo4;
+  logic [1:0]  s4r_sl;
+  logic [11:0] s4r_dm, s4r_am, s4r_k0, s4r_k1;
+  logic [4:0]  s4r_t;
+  logic [7:0]  s4r_ae;
+  logic [9:0]  s4r_ea;
+  logic        s4r_n0, s4r_as, s4r_or, s4r_rg;
+  logic [2:0]  s4r_ty;
+  logic [35:0] rom_q;
+  crl_fog_rcp u_rcp (.clk(clk), .ra(nv4[22:15]), .rd(rom_q));
+  always_ff @(posedge clk) begin
+    s4r_sl <= s3_sl;
+    s4r_or <= s3_or;
+    s4r_rg <= s3_rg;
+    s4r_ty <= s3_ty;
+    s4r_dm <= nv4[23:12];
+    s4r_n0 <= s3_n == 5'd0;
+    s4r_am <= ae4 != 8'd0 ? {1'b1, m_a[s3_sl][10:0]} : 12'd0;
+    s4r_as <= m_a[s3_sl][19];
+    s4r_ae <= ae4;
+    s4r_ea <= ea4;
+    s4r_k0 <= k04;
+    s4r_k1 <= k14;
+    s4r_t  <= s3_d[4:0];
+  end
+
+  // s4: the table's output register ; the exponent ; k[i + 1] - k[i]
   logic [1:0]  s4_sl;
   logic [11:0] s4_dm, s4_am, s4_k0;
   logic [12:0] s4_kd;
@@ -288,21 +316,19 @@ module crl_fog #(
   logic [9:0]  s4_e0;
   logic        s4_n0, s4_as, s4_or, s4_rg;
   logic [2:0]  s4_ty;
-  logic [35:0] rom_q;
-  crl_fog_rcp u_rcp (.clk(clk), .ra(nv4[22:15]), .rd(rom_q));
   always_ff @(posedge clk) begin
-    s4_sl <= s3_sl;
-    s4_or <= s3_or;
-    s4_rg <= s3_rg;
-    s4_ty <= s3_ty;
-    s4_dm <= nv4[23:12];
-    s4_n0 <= s3_n == 5'd0;
-    s4_am <= ae4 != 8'd0 ? {1'b1, m_a[s3_sl][10:0]} : 12'd0;
-    s4_as <= m_a[s3_sl][19];
-    s4_e0 <= {2'd0, ae4} + ea4;
-    s4_k0 <= k04;
-    s4_kd <= {1'b0, k14} - {1'b0, k04};
-    s4_t  <= s3_d[4:0];
+    s4_sl <= s4r_sl;
+    s4_or <= s4r_or;
+    s4_rg <= s4r_rg;
+    s4_ty <= s4r_ty;
+    s4_dm <= s4r_dm;
+    s4_n0 <= s4r_n0;
+    s4_am <= s4r_am;
+    s4_as <= s4r_as;
+    s4_e0 <= {2'd0, s4r_ae} + s4r_ea;
+    s4_k0 <= s4r_k0;
+    s4_kd <= {1'b0, s4r_k1} - {1'b0, s4r_k0};
+    s4_t  <= s4r_t;
   end
 
   // s5: R = rcp12(dm) = (8 rom(i) - slope f) >> 7 , slope f = {0, s, 2s, 3s}[f & 3] + (f & 4 ? 4s : 0) ; ortho dm , den 0
@@ -439,8 +465,8 @@ module crl_fog #(
     s10_dg <= d10[7:4] != 4'd0;
   end
 
-  // s11: the smaller w/ 3 low bits (the last sticky: its bits under 2^(d - 3)) at the larger's exponent (past 15 only
-  // the sticky), the 16-bit sum ; he's cases
+  // s10a: the smaller w/ 3 low bits (the last sticky: its bits under 2^(d - 3)) at the larger's exponent (past 15 only
+  // the sticky)
   logic [14:0] al11, y11;
   logic [11:0] lk11;
   logic        st11;
@@ -448,23 +474,39 @@ module crl_fog #(
   always_comb for (int j = 0; j < 12; j++) lk11[j] = 5'(j) + 5'd3 < {1'b0, s10_d};
   assign st11 = s10_dg ? s10_lm != 12'd0 : (s10_lm & lk11) != 12'd0;
   assign y11  = (s10_dg ? 15'd0 : al11) | 15'(st11);
+  logic [14:0] s10a_y;
+  logic [11:0] s10a_hm;
+  logic [7:0]  s10a_he;
+  logic        s10a_hs, s10a_ls, s10a_ln;
+  logic [2:0]  s10a_ty;
+  always_ff @(posedge clk) begin
+    s10a_ty <= s10_ty;
+    s10a_y  <= y11;
+    s10a_hm <= s10_hm;
+    s10a_he <= s10_he;
+    s10a_hs <= s10_hs;
+    s10a_ls <= s10_ls;
+    s10a_ln <= s10_lm != 12'd0;
+  end
+
+  // s11: the 16-bit sum ; he's cases
   logic [15:0] s11_s;
   logic [7:0]  s11_he;
   logic [4:0]  s11_sh;
   logic        s11_hz, s11_hs, s11_ls, s11_ln, s11_hf, s11_lo, s11_hi;
   logic [2:0]  s11_ty;
   always_ff @(posedge clk) begin
-    s11_ty <= s10_ty;
-    s11_he <= s10_he;
-    s11_hs <= s10_hs;
-    s11_ls <= s10_ls;
-    s11_hz <= s10_hm == 12'd0;
-    s11_ln <= s10_lm != 12'd0;
-    s11_hf <= s10_he == 8'hFF;
-    s11_lo <= s10_he < 8'd114;
-    s11_hi <= s10_he > 8'd141;
-    s11_sh <= 5'(8'd141 - s10_he);
-    s11_s  <= s10_ls ? {1'b0, s10_hm, 3'd0} - {1'b0, y11} : {1'b0, s10_hm, 3'd0} + {1'b0, y11};
+    s11_ty <= s10a_ty;
+    s11_he <= s10a_he;
+    s11_hs <= s10a_hs;
+    s11_ls <= s10a_ls;
+    s11_hz <= s10a_hm == 12'd0;
+    s11_ln <= s10a_ln;
+    s11_hf <= s10a_he == 8'hFF;
+    s11_lo <= s10a_he < 8'd114;
+    s11_hi <= s10a_he > 8'd141;
+    s11_sh <= 5'(8'd141 - s10a_he);
+    s11_s  <= s10a_ls ? {1'b0, s10a_hm, 3'd0} - {1'b0, s10a_y} : {1'b0, s10a_hm, 3'd0} + {1'b0, s10a_y};
   end
 
   // s12: rounded up only on a carry w/ all 3 low bits set. 0: no larger, a carry out of 255, a 0 sum, negative, he
@@ -537,4 +579,20 @@ module crl_fog #(
   assign r17 = s16_ty[1] ? ~s16_u : s16_u;
   assign o17 = !s16_ty[2] ? (s16_ty == 3'd0 ? 8'd0 : r17[10:3]) : s16_ty[1] ? s16_v : ~s16_v;
   assign f17 = {1'b0, o17} + {8'd0, o17[7]};
+
+`ifndef SYNTHESIS
+  // every quad taken and not out is in the pipe or has its factor in, its word's place in the FIFO held till it is out;
+  // so neither FIFO can overrun, however many stages the pipe has and whatever in_rdy does
+  logic [QLG:0] np;
+  always_comb begin
+    np = '0;
+    for (int i = 0; i < LAT - 1; i++) np = np + (QLG+1)'(sv[i]);
+  end
+  always_ff @(posedge clk)
+    if (!rst) begin
+      if (nq != np + nf || nf > nq || nq > (QLG+1)'(D - 1)) $error("crl_fog: the quads in the pipe and the FIFO");
+      if (i_rdy && nq > (QLG+1)'(D - 2)) $error("crl_fog: ready w/o a free word");
+      if (wp != rp + QLG'(nq) || dp != rp + QLG'(nf)) $error("crl_fog: the FIFO's pointers");
+    end
+`endif
 endmodule

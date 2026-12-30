@@ -158,8 +158,9 @@ module crl_isp_raster #(
   logic [6:0]  r_s0 [NE];             // bx0 , r0
   logic        r_emp [NE], r_eot [NE], r_fl [NE];  // bbox x tile empty , an eot / flush ref (r_eot set for both)
   logic [TW+7:0] r_id [NE];           // tile , slot , prim
-  // const fields (read at rp , the record being walked): one mlab word a record , written at A+7 , read a clock ahead
-  // into kc (registered , at rp's next value)
+  // const fields: one word a record , written at A+7. kn: the record the walker loads next (read at kp's next value) ;
+  // kc: the one being walked , from kn on a load. kn and kc are the ram's own two registers: the walk's adders start
+  // from its output register
   typedef struct packed {
     logic [19:0] bb;                  // x0l , x1l , y0l , y1l
     logic [17:0] dx0, dx1, dx2, dy0, dy1, dy2;  // / 12 , 18 bits as the dsp's
@@ -171,7 +172,7 @@ module crl_isp_raster #(
   // edges' adders through them was a critical path)
   logic [2:0]  r_x1 [NE];
   logic [3:0]  r_y1 [NE];
-  kst_t kw, kc;
+  kst_t kw, kn, kc;
 
   // ============================================================================================ start
   logic [31:0] w0, w1, w2, w3;
@@ -333,7 +334,9 @@ module crl_isp_raster #(
 
   // ============================================================================================ walk
   logic          adv, wk, ld, lastp, ceot, cfl, cemp, sent;
-  logic [1:0]    ip;
+  logic [1:0]    ip;                 // the next record to load: the one after rp's in a walk , else rp's
+  logic [1:0]    kp;                 // ip as a flop , for kn only: read by it , Quartus makes M10Ks of the start fields too ,
+                                     // their bare output in front of the edges' adders
   logic [2:0]    bx;
   logic [3:0]    r;
   logic [25:0]   ec [3], er [3], kdx [3], kdy [3];
@@ -349,8 +352,10 @@ module crl_isp_raster #(
   assign ip  = wk ? rp + 2'd1 : rp;
   assign kdx = '{26'(signed'(kc.dx0)), 26'(signed'(kc.dx1)), 26'(signed'(kc.dx2))};
   assign kdy = '{26'(signed'(kc.dy0)), 26'(signed'(kc.dy1)), 26'(signed'(kc.dy2))};
-  // the const word of the record walked next clock
-  always_ff @(posedge clk) kc <= r_k[fr ? rp + 2'd1 : rp];
+  always_ff @(posedge clk) begin
+    kn <= r_k[kp + 2'(ld)];
+    if (ld) kc <= kn;
+  end
   assign s0  = r_s0[ip];
   assign fl  = {r_emp[ip], r_eot[ip]};
   assign lastp = ceot || cemp || (re && rl);
@@ -403,9 +408,11 @@ module crl_isp_raster #(
     if (rst) begin
       wk   <= 1'b0;
       rp   <= '0;
+      kp   <= '0;
       done <= '0;
     end else begin
       if (fr) rp <= rp + 2'd1;
+      kp <= kp + 2'(ld);
       if (ld) wk <= 1'b1;
       else if (fr) wk <= 1'b0;
       for (int e = 0; e < NE; e++) begin
@@ -519,6 +526,13 @@ module crl_isp_raster #(
   end
 
 `ifndef SYNTHESIS
+  // kp against ip , kc against the record's word read at rp's next value
+  kst_t kr;
+  always_ff @(posedge clk) begin
+    kr <= r_k[fr ? rp + 2'd1 : rp];
+    if (!rst && kp != ip) $error("crl_isp_raster: the next record");
+    if (!rst && wk && !ceot && kc != kr) $error("crl_isp_raster: the record's const word");
+  end
   always_ff @(posedge clk)
     if (!rst && wk && !cemp && !ceot && (re != (bx == kc.bb[14:12]) || rl != (r == kc.bb[4:1])))
       $error("crl_isp_raster: the last block / row registers");
