@@ -1023,6 +1023,18 @@ void crl_enc_fence_from(u32 v)
 	s_fence = v;
 }
 
+void crl_enc_at(u32* id, u32* set, bool load)
+{
+	if (load)
+	{
+		s_id = *id;
+		s_set = *set;
+		return;
+	}
+	*id = s_id;
+	*set = s_set;
+}
+
 void crl_enc_mark_eof(u32 v)
 {
 	u32 w[2] = { GV_CMD_HDR(GV_OP_MARK, GV_MARK_EOF, 1), v };

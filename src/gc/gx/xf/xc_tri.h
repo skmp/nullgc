@@ -274,12 +274,16 @@ static __attribute__((noinline)) u32 xc_new(u32 i)
 		const u32 h = v[0] * 0x9E3779B1u ^ v[1] * 0x85EBCA77u;
 		xc_vh* e = &xe_h[h / (0x80000000u / (XC_VH / 2))];
 		if (e->h == h && e->ep == xe_ep && xc_same(e->s, s, xe.sz))
+		{
+			GXC(gxc_new(i, true));
 			return xw.at[i] = e->at;
+		}
 		e->h = h;
 		e->ep = xe_ep;
 		e->s = s;
 		e->at = xe.at;
 	}
+	GXC(gxc_new(i, false));
 	u32 a = xe.at;
 	u8* o = xe.o;
 	xe.at = a + xe.vw / 2;
@@ -300,6 +304,7 @@ static void xc_forget()
 {
 	memset(xw.at, 0xFF, sizeof(xw.at));
 	xe_ep++;
+	GXC(gxc_empty(true));
 }
 
 //room for np prims and nv vertices w/ nr references , then the prims go to the words from the returned place on (*o : its
@@ -342,6 +347,7 @@ static void xc_attrs(u8* o)
 static INLINE void xc_put(u32 np, u32 nr)
 {
 	xs_put = true;
+	GXC(gxc_put((u32)((u32*)xe.o - xs->w), np, nr));
 	xs->put(xs, (u32)((u32*)xe.o - xs->w), np, nr);
 }
 

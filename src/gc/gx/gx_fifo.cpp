@@ -29,6 +29,8 @@
 #include "platform/plat.h"
 #include "platform/plat_pin.h"
 #include "prof/prf.h"
+#include "meas/gx_rec.h"
+#include "meas/gx_count.h"
 
 #define sh (gc_ctx()->gx)
 
@@ -511,6 +513,7 @@ static bool gx_drain_run()
 	src.base = base;
 	src.top = top;
 	src.dl = false;
+	GXR(gxr_ring(base, size, rd));
 	for (;;)
 	{
 		if (__atomic_load_n(&sh.park, __ATOMIC_RELAXED) || __atomic_load_n(&sh.stop, __ATOMIC_RELAXED))
@@ -521,7 +524,11 @@ static bool gx_drain_run()
 			w = ld(&sh.wptr);
 		u32 avail = ring_to(w);
 		if (avail == ~0u || !avail || (stall && fp == w))
+		{
+			if (!avail)
+				GXR(gxr_idle());
 			break;
+		}
 
 		src.pos = rd;
 		src.avail = avail;
@@ -540,8 +547,10 @@ static bool gx_drain_run()
 				src.lim = tobp;
 		}
 
+		GXR(gxr_pre(rd, draw_flag));
 		u32 n = gx_cp_exec(&src);
 		bool dp = gx_cp_draw_pending();
+		GXR(gxr_exec(n, w, dp));
 		if (dp != draw_flag)
 		{
 			draw_flag = dp;
@@ -568,6 +577,10 @@ static bool gx_drain_run()
 		if (rd >= top)
 			rd -= size;
 		xmoved += n;
+#if NGC_GX_REC
+		if (__builtin_expect(gxr_xfb, 0) && !dp)
+			gxr_frame(rd, base, size);
+#endif
 		//the line w/ the last byte executed is fetched
 		if (n > a)
 		{
@@ -1183,17 +1196,27 @@ bool gx_idle_wait()
 
 //+ the queued triangles to the backend : the efb has everything sent so far
 //(threaded : under the lock w/ the consumer idle , it can't start before the unlock)
+//the triangles that are left in the batch
+static void sync_tris()
+{
+	const u32 n = gx_stats.tris;
+	(void)n;
+	gx_tri_flush();
+	if (gx_stats.tris != n)
+		GXR(gxr_sync());
+}
+
 void gx_sync()
 {
 	if (gx_inline || !gx_running)
 	{
 		gx_poll();
-		gx_tri_flush();
+		sync_tris();
 		return;
 	}
 	gp_settle();
 	idle_wait();
-	gx_tri_flush();
+	sync_tris();
 	plat_mutex_unlock(gx_mtx);
 	fq_take(false);
 	pe_sync();
@@ -1220,6 +1243,7 @@ u32 gx_efb_read(u32 addr, u32 sz)
 	if (gx_prf)
 		gx_prf_efb(false);
 	bool z = (addr >> 22) & 1;
+	GXR(gxr_efb(((addr >> 2) & 0x3FF) | ((addr >> 12) & 0x3FF) << 10 | (u32)z << 20));
 	u32 v = gx_be->peek((addr >> 2) & 0x3FF, (addr >> 12) & 0x3FF, z);
 	if (z && !(gc_ctx()->pe.cfg[4] & PE_AR_ZRAW))
 		v = 0x3F800000 | (v & 0xFFFFFF) >> 1;
@@ -1237,6 +1261,7 @@ void gx_efb_write(u32 addr, u32 v, u32 sz)
 		gx_prf_efb(true);
 	u32 x = (addr >> 2) & 0x3FF, y = (addr >> 12) & 0x3FF;
 	bool z = (addr >> 22) & 1;
+	GXR(gxr_efb(x | y << 10 | (u32)z << 20));
 	if (sz != 4)
 	{
 		u32 o = gx_be->peek(x, y, z);
@@ -1322,6 +1347,12 @@ void gx_term()
 {
 	gx_stop();
 	gx_prf_close();
+#if NGC_GX_REC
+	gxr_close();
+#endif
+#if NGC_GX_COUNT
+	gxc_close();
+#endif
 	gx_cp_term();
 	if (gx_be)
 		gx_be->term();
@@ -1337,3 +1368,45 @@ void gx_term()
 	cpu_cv = gx_cv = 0;
 	gx_mtx = 0;
 }
+
+#if NGC_GX_REC
+//---- a recording again (meas/gx_rec.h) : this side's loop w/o the other one . the loads and stores as w/ the thread
+void gx_rp_open()
+{
+	gx_inline = false;
+	pi_irq_thread_async();
+}
+
+void gx_rp_ring(u32 base, u32 size, u32 at)
+{
+	sh.base = base;
+	sh.end = base + size - 32;
+	sh.size = size;
+	sh.hiwm = FIFO_ADDR;
+	sh.lowm = 0;
+	sh.bp = ~0u;
+	sh.cr = CP_CR_RD_EN | CP_CR_LINK;
+	st(&sh.dist, 0);
+	st(&sh.rptr, at);
+	st(&sh.xrd, at);
+	st_sc(&sh.wptr, at);
+	draw_flag = gx_cp_draw_pending();
+	st(&sh.status, draw_flag ? GXS_DRAW : 0);
+}
+
+void gx_rp_run(u32 w)
+{
+	add_sc(&sh.dist, ring_dist(sh.wptr, w));
+	st_sc(&sh.wptr, w);
+	gx_drain_run();
+}
+
+void gx_rp_fences()
+{
+	if (fq_empty())
+		return;
+	plat_mutex_lock(fq_mx);
+	fq_pop(gx_be->fence_done());
+	plat_mutex_unlock(fq_mx);
+}
+#endif

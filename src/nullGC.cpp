@@ -3,6 +3,14 @@
 #include "types.h"
 #include "gc/gc.h"
 #include "gc/mem/gmem.h"
+#include "gc/gx/meas/gx_rec.h"
+#if NGC_GX_REC && defined(__linux__)
+#include "gc/gx/meas/gx_ideal.h"
+#include "gc/gx/clipper/clipper.h"
+#include "gc/host/fpga_irq.h"
+#define GX_IDEAL
+#endif
+#include "gc/gx/meas/gx_count.h"
 #include "gc/gc_config.h"
 #include "gc/host/video_out.h"
 #include "gc/host/shot.h"
@@ -54,6 +62,15 @@ static int hdmi_mode_arg(const char* s)
 			return i;
 	return -1;
 }
+
+#ifdef GX_IDEAL
+static void* ideal_open()
+{
+	static gx_ideal io;
+	io.done = [] { fpga_irq_raise(FPGA_IRQ_GX); };
+	return io.open() ? &io : 0;
+}
+#endif
 
 static void usage()
 {
@@ -121,6 +138,18 @@ static void usage()
 	printf("                      setup unit , COMMANDS.md 5.4) ; w/ a core its VERSION says which\n");
 	printf("  --gx-profile file   gx workload profile + fpga cache models , report there (gx/prof/prf.h , implies --gx-inline)\n");
 	printf("  --gx-profile-from F --gx-profile-to G  profile vi fields F..G (G 0 : to the end)\n");
+#if NGC_GX_REC
+	printf("  --gx-rec file       clipper backend : record what the gx thread does there (gx/meas/gx_rec.h , gxreplay runs it)\n");
+	printf("  --gx-rec-frames s:n  after s xfb copies , n of them (default 0:30)\n");
+	printf("  --gx-rec-go file    the file that starts a recording when it appears , in it 'n [file]' (default /tmp/gxrec.go)\n");
+	printf("  --gx-rec-max mb     a recording ends before it gets bigger (default 120 , less when there's no room)\n");
+#ifdef GX_IDEAL
+	printf("  --gx-ideal          --clipper-io sim w/ a core that is through w/ everything at once , w/o a board (gx/meas/gx_ideal.h)\n");
+#endif
+#endif
+#if NGC_GX_COUNT
+	printf("  --gx-count file     vertex reuse , draws , what changes between them (gx/meas/gx_count.h) , the report there (- : here)\n");
+#endif
 	printf("  --xf-fast           transform/lighting in plain f32 (faster , not the hw's bits ; the default on 32 bit arm)\n");
 	printf("  --xf-exact          transform/lighting w/ the hw's bits (the default elsewhere)\n");
 	printf("  --gx-sw-generic     sw backend : no fast paths (the same bits , slower , to check them)\n");
@@ -474,6 +503,31 @@ int main(int argc, char* argv[])
 			cfg->gx_profile_to = (u32)n;
 			i++;
 		}
+#if NGC_GX_REC
+		else if (strcmp(a, "--gx-rec") == 0 && more)
+			gxr_file = argv[++i];
+		else if (strcmp(a, "--gx-rec-frames") == 0 && more && sscanf(argv[i + 1], "%u:%u", &gxr_skip, &gxr_count) == 2 && gxr_count)
+			i++;
+		else if (strcmp(a, "--gx-rec-go") == 0 && more)
+			gxr_go = argv[++i];
+#ifdef GX_IDEAL
+		else if (strcmp(a, "--gx-ideal") == 0)
+		{
+			gx_clipper_sim_open = ideal_open;
+			cfg->clipper_io = "sim";
+			cfg->clipper_mem = "window";
+		}
+#endif
+		else if (strcmp(a, "--gx-rec-max") == 0 && more && num_arg(argv[i + 1], &n) && n >= 1 && n <= 2000)
+		{
+			gxr_max_mb = (u32)n;
+			i++;
+		}
+#endif
+#if NGC_GX_COUNT
+		else if (strcmp(a, "--gx-count") == 0 && more)
+			gxc_file = argv[++i];
+#endif
 		else if (strcmp(a, "--gx-sw-generic") == 0)
 			cfg->gx_sw_generic = true;
 		else if (strcmp(a, "--xf-fast") == 0)
@@ -731,6 +785,11 @@ int main(int argc, char* argv[])
 	sig_live = 1;
 	if (sig_seen)
 		gc_stop();
+#endif
+
+#if NGC_GX_COUNT
+	if (gxc_file)
+		gxc_open();
 #endif
 
 	//emulation on its own thread , the window (if any) on this one

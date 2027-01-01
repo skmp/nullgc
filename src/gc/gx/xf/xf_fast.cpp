@@ -6,6 +6,7 @@ bool xf_no_raw;
 #include "xf_prim.cpp"
 #ifdef __ARM_NEON
 #include "gc/gx/gx_stream.h"
+#include "gc/gx/meas/gx_count.h"
 #include "gc/gx/vtx/vtx.h"
 #include "xf_dir.h"
 #if HOST_BIG_ENDIAN
@@ -55,6 +56,19 @@ void xf_reset()
 	else
 		xf_x_reset();
 }
+
+#if NGC_GX_REC
+void xf_x_save(u8 o[160]);
+void xf_x_load(const u8 o[160]);
+void xf_save(u8 o[160])
+{
+	fast ? xf_f_save(o) : xf_x_save(o);
+}
+void xf_load(const u8 o[160])
+{
+	fast ? xf_f_load(o) : xf_x_load(o);
+}
+#endif
 
 void xf_fifo_reset()
 {
