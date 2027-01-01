@@ -20,7 +20,8 @@ static struct
 	alignas(16) u32 w[XC_TRI][2];//the prim's words 0 , 1 (w/o its state header)
 	alignas(16) u32 t[XC_TRI];//its first tile
 	alignas(16) u32 d[XC_TRI];//tiles more in x , y (halfwords)
-	u32 k[XC_TRI / 4];//4 triangles , a byte each : 1 drawn , 2 for the clipper
+	alignas(16) u32 b[XC_TRI + 8];//(xc_test W 2) its tiles : x0 , x1 , y0 , y1 , a byte each
+	u32 k[XC_TRI / 4 + 2];//4 triangles , a byte each : 1 drawn , 2 for the clipper
 	u32 n, nd, nc;//triangles , drawn , for the clipper
 	u32 rej, cull;
 } xk;
@@ -44,7 +45,8 @@ static INLINE int16x8_t xg_v(const s16* p)
 
 //T : XT_* , C : BP_GENMODE's cull (0 none , 1 : area < 0 goes , 2 : area > 0)
 //cp , xp : codes and x | y << 16 from the first vertex on , nt triangles , odd : a strip's first one is an odd one
-template<u32 T, u32 C>
+//W : 1 the prims' words , their tiles , 2 the tiles as bytes (xc_rec.h)
+template<u32 T, u32 C, u32 W = 1>
 XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 {
 	const int16x8_t lo_b = xg_v(xg.lo_b), hi_b = xg_v(xg.hi_b), sc_l = xg_v(xg.lo), sc_h = xg_v(xg.hi), row = xg_v(xg.sh);
@@ -58,7 +60,7 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 		ca = vld1q_dup_u32(xw.code);
 		xa = vld1q_dup_u32(xw.xy);
 	}
-	u32 *w = xk.w[0], *tp = xk.t, *dp = xk.d, *kp = xk.k;
+	u32 *w = xk.w[0], *tp = xk.t, *dp = xk.d, *kp = xk.k, *bp = xk.b;
 	const u32* jp = xw.tr + XC_FIRST;
 	for (s32 n = (s32)nt; n > 0; n -= 4)
 	{
@@ -155,19 +157,30 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 		on = vbicq_u32(on, vtstq_u32(em, em));
 		ndr = vsubq_u32(ndr, on);
 		//words 0 , 1 : x0 y0 x1 y1 , 10 bits each
-		vu4 lu = vreinterpretq_u32_s16(l), hu = vreinterpretq_u32_s16(h);
-		vu4 wl = vsliq_n_u32(lu, vshrq_n_u32(lu, 16), 10), wh = vsliq_n_u32(hu, vshrq_n_u32(hu, 16), 10);
-		uint32x4x2_t o;
-		o.val[0] = vsliq_n_u32(wl, wh, 20);
-		o.val[1] = vshrq_n_u32(vshlq_n_u32(wh, 12), 24);
-		vst2q_u32(w, o);
-		w += 8;
+		if (W == 1)
+		{
+			vu4 lu = vreinterpretq_u32_s16(l), hu = vreinterpretq_u32_s16(h);
+			vu4 wl = vsliq_n_u32(lu, vshrq_n_u32(lu, 16), 10), wh = vsliq_n_u32(hu, vshrq_n_u32(hu, 16), 10);
+			uint32x4x2_t o;
+			o.val[0] = vsliq_n_u32(wl, wh, 20);
+			o.val[1] = vshrq_n_u32(vshlq_n_u32(wh, 12), 24);
+			vst2q_u32(w, o);
+			w += 8;
+		}
 		//tiles
-		int16x8_t tl = vshrq_n_s16(l, 5), td = vsubq_s16(vshrq_n_s16(h, 5), tl);
-		vst1q_s32((s32*)tp, vpaddlq_s16(vmulq_s16(tl, row)));
-		vst1q_s16((s16*)dp, td);
-		tp += 4;
-		dp += 4;
+		if (W == 2)
+		{
+			vst1q_s16((s16*)bp, vorrq_s16(vshrq_n_s16(l, 5), vshlq_n_s16(vshrq_n_s16(h, 5), 8)));
+			bp += 4;
+		}
+		else
+		{
+			int16x8_t tl = vshrq_n_s16(l, 5), td = vsubq_s16(vshrq_n_s16(h, 5), tl);
+			vst1q_s32((s32*)tp, vpaddlq_s16(vmulq_s16(tl, row)));
+			vst1q_s16((s16*)dp, td);
+			tp += 4;
+			dp += 4;
+		}
 		//1 or 2
 		vu4 kk = vorrq_u32(vshrq_n_u32(on, 31), vshlq_n_u32(vshrq_n_u32(cl, 31), 1));
 		uint8x8_t kb = vmovn_u16(vcombine_u16(vmovn_u32(kk), vmovn_u32(kk)));
@@ -184,14 +197,33 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 }
 
 #define XT_C(T) { xc_test<T, 0>, xc_test<T, 1>, xc_test<T, 2> }
+#define XT_CB(T) { xc_test<T, 0, 2>, xc_test<T, 1, 2>, xc_test<T, 2, 2> }
 typedef void xc_test_fn(const u32* cp, const u32* xp, u32 nt, u32 odd);
 static xc_test_fn* const xt_test[XT_N][3] = { XT_C(0), XT_C(1), XT_C(2), XT_C(3), XT_C(4) };
+static xc_test_fn* const xt_testb[XT_N][3] = { XT_CB(0), XT_CB(1), XT_CB(2), XT_CB(3), XT_CB(4) };//x1_gbin's
 
 //---- the arm's side
 static gx_csink* xs;//the draw's , 0 : no triangle yet , or nothing is drawn
 static bool xs_on;//cbegin was called (this piece)
 static bool xs_put;//the draw has a prim already
 static u32 xs_seg;//the segment at[] is about
+//a prim's reference (gx_csink recs) : the word it's at << xs_rs | xs_r1
+static u32 xs_rs, xs_r1;
+//triangles in the arena , w/ recs : in records of 8 , alone and why
+enum
+{
+	XR_REC,
+	XR_TODAY,//lines , points , no kernel
+	XR_CLIP,//their window has one for the clipper , or the lists are near their end
+	XR_STATE,//multisampling , a scissor above line 32 (COMMANDS.md 5.4.2)
+	XR_ONE,//one that isn't in a strip
+	XR_FAN,//the first vertex is too far away
+	XR_KEPT,//a strip's two kept vertices aren't behind each other
+	XR_FEW,//their window has a position kernel , the one before was mostly rejected
+	XR_N
+};
+static u64 xs_rn[XR_N];
+static u32 xs_why = XR_TODAY;//xc_put's
 static struct
 {
 	u32 vw, vb;//words , bytes a vertex
@@ -291,11 +323,11 @@ static INLINE u32 xc_place(u32 i)
 //vertex i isn't in the segment : a place for it , or another one w/ the same bytes
 static __attribute__((noinline)) u32 xc_new(u32 i)
 {
-	const u32* v = xw.v[i];
 	const u8* s = xw.s[i];
 	if (xe.hash)
 	{
-		const u32 h = v[0] * 0x9E3779B1u ^ v[1] * 0x85EBCA77u;
+		//(xw.v isn't always there : x1_whole)
+		const u32 h = xw.xy[i] * 0x9E3779B1u ^ ((const u32*)xw.p[i / 4][2])[i & 3] * 0x85EBCA77u;
 		xc_vh* e = &xe_h[h / (0x80000000u / (XC_VH / 2))];
 		if (e->h == h && e->ep == xe_ep && xc_same(e->s, s, xe.sz))
 		{
@@ -352,7 +384,10 @@ static u32* xc_open_run(u32 np, u32 nv, u32 nr, u32* o)
 	return w;
 }
 //the attributes of the vertices so far , the first one at o
-static const xc_st* xc_steps;
+static const xc_st* xc_steps;//0 : not built yet
+static const xc_st* xc_dsteps();//xc_sel.h : builds them
+static bool x1_whole;//the rest of the draw has a vertex kernel (xc_one.h) : it does all of a vertex , xw.v isn't looked at
+static void x1_attrs(const u8* const* s, u32 n, u8* o);
 static void xc_attrs(u8* o)
 {
 	u32 n = xe.n;
@@ -360,7 +395,10 @@ static void xc_attrs(u8* o)
 		return;
 	for (u32 i = n; i & 3; i++)
 		xe.s[i] = xe.s[n - 1];
-	xc_run(xc_steps, xe.s, (n + 3) & ~3u, o);
+	if (x1_whole)
+		x1_attrs(xe.s, n, o);
+	else
+		xc_run(xc_dsteps(), xe.s, (n + 3) & ~3u, o);
 }
 //more than XC_WIN of them : as many at once as the steps' buffers hold
 static __attribute__((noinline)) void xc_attrsl(u8* o)
@@ -368,18 +406,30 @@ static __attribute__((noinline)) void xc_attrsl(u8* o)
 	const u32 n = xe.n;
 	for (u32 i = n; i & 3; i++)
 		xe.s[i] = xe.s[n - 1];
+	if (x1_whole)
+	{
+		x1_attrs(xe.s, n, o);
+		return;
+	}
+	const xc_st* const l = xc_dsteps();
 	for (u32 i = 0; i < n; i += XC_WIN, o += XC_WIN * xe.vb)
-		xc_run(xc_steps, xe.s + i, n - i < XC_WIN ? (n - i + 3) & ~3u : XC_WIN, o);
+		xc_run(l, xe.s + i, n - i < XC_WIN ? (n - i + 3) & ~3u : XC_WIN, o);
 }
 //all of it to the arena
 static INLINE void xc_put(u32 np, u32 nr)
 {
 	xs_put = true;
+	xs_rn[xs_why] += np;
 	GXC(gxc_put((u32)((u32*)xe.o - xs->w), np, nr));
 	xs->put(xs, (u32)((u32*)xe.o - xs->w), np, nr);
 }
 
-//the prim in the lists of its tiles , how many
+//the reference of the prim at word o
+static INLINE u32 xc_rf(u32 o)
+{
+	return o << xs_rs | xs_r1;
+}
+//the prim w/ the reference o in the lists of its tiles , how many
 static INLINE u32 xc_bin(gx_csink* k, u32 t, u32 d, u32 o)
 {
 	if (__builtin_expect(!d, 1))
@@ -485,7 +535,9 @@ XC_FN xc_emit(u32 v, u32 odd)
 			{
 				u32 o, nr = 0, *w = xc_open_run(np, np * 3 < nv ? np * 3 : nv, xc_refs(g, h + 1 < ng ? h + 1 : ng), &o), *p = w;
 				gx_csink* k = xs;
-				for (u32 left = np; left; left--, p += 4, o += 4)
+				u32 rf = xc_rf(o);
+				const u32 rn = 4u << xs_rs;
+				for (u32 left = np; left; left--, p += 4, rf += rn)
 				{
 					while (!m)
 						m = xk.k[++g];
@@ -497,7 +549,7 @@ XC_FN xc_emit(u32 v, u32 odd)
 					b = xc_at<T>(b);
 					c = xc_at<T>(c);
 					xc_prim(p, xk.w[i][0], xk.w[i][1] | k->st, a, b, c);
-					nr += xc_bin(k, xk.t[i], xk.d[i], o);
+					nr += xc_bin(k, xk.t[i], xk.d[i], rf);
 				}
 				(T & XT_LIST ? xc_attrsl : xc_attrs)((u8*)(w + np * 4));
 				xc_put(np, nr);
@@ -522,10 +574,11 @@ XC_FN xc_emit(u32 v, u32 odd)
 		rm = xc_refs(0, ng);
 	u32 o, nr = 0, *w = xc_open_run(np, np * 3 < nv ? np * 3 : nv, rm, &o), *p = w;
 	gx_csink* k = xs;
-	const u32 st = k->st;
+	const u32 st = k->st, rn = 4u << xs_rs;
+	u32 rf = xc_rf(o);
 	for (; g < ng; m = xk.k[++g])
 	{
-		for (; m; m &= m - 1, p += 4, o += 4)
+		for (; m; m &= m - 1, p += 4, rf += rn)
 		{
 			u32 i = g * 4 + ((u32)__builtin_ctz(m) >> 3), a, b, c;
 			xc_ix<(T & ~(u32)XT_LIST)>(v, i, odd, &a, &b, &c);
@@ -534,7 +587,7 @@ XC_FN xc_emit(u32 v, u32 odd)
 			b = xc_at<T>(b);
 			c = xc_at<T>(c);
 			xc_prim(p, xk.w[i][0], xk.w[i][1] | st, a, b, c);
-			nr += xc_bin(k, xk.t[i], xk.d[i], o);
+			nr += xc_bin(k, xk.t[i], xk.d[i], rf);
 		}
 	}
 	(T & XT_LIST ? xc_attrsl : xc_attrs)((u8*)(w + np * 4));

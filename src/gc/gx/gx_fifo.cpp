@@ -13,6 +13,7 @@
 #include "gx_fifo.h"
 #include "gx_act.h"
 #include "backend.h"
+#include "xf/xk.h"
 #include "gc/gc_config.h"
 #include "gc/gc_context.h"
 #include "gc/cp/cp.h"
@@ -634,20 +635,51 @@ static bool gx_drain()
 		} \
 	} while (0)
 
+//the vertex kernels are made while a thread waits (xk.h) : there is one to make , looked at every XW_LOOK turns (some 10 us on the a9) ;
+//the maker stops as soon as still() is false , and after XW_STOPS looks at it (about 100 us) : the loop's other jobs
+#define XW_LOOK 256
+#define XW_STOPS 128
+template<typename C>
+struct xw_wait
+{
+	const C* still;
+	u32 n;
+	static bool on(void* p)
+	{
+		xw_wait* const w = (xw_wait*)p;
+		return --w->n && (*w->still)();
+	}
+};
+//false : nothing was made . (one cpu : who is waited for needs it , a field's share has to do)
+template<typename C>
+static INLINE bool wait_make(const C& still)
+{
+	if (!xk_work() || !spin_us)
+		return false;
+	xw_wait<C> w = { &still, XW_STOPS };
+	return xk_idle(xw_wait<C>::on, &w);
+}
+
 //NO_SLEEP : until cond is false , the core offered now and then (every time w/ one cpu : spin_us 0) ; then : done there
-#define WAIT_WHILE(cond, then) \
-	do \
-	{ \
-		for (u32 i_ = 1; (cond); i_++) \
-		{ \
-			plat_cpu_relax(); \
-			if (!spin_us || !(i_ & 4095)) \
-			{ \
-				plat_thread_yield(); \
-				then; \
-			} \
-		} \
-	} while (0)
+template<typename C, typename T>
+static INLINE void wait_while(const C& cond, const T& then)
+{
+	for (u32 i = 1; cond(); i++)
+	{
+		plat_cpu_relax();
+		while (!(i & (XW_LOOK - 1)) && wait_make(cond) && cond())
+		{
+			plat_thread_yield();
+			then();
+		}
+		if (!spin_us || !(i & 4095))
+		{
+			plat_thread_yield();
+			then();
+		}
+	}
+}
+#define WAIT_WHILE(cond, then) wait_while([&] { return (cond); }, [&] { then; })
 
 //the cpu thread , w/ the lock : till cpu_cv , w/ --audio-stretch for 5 ms , the sound goes on . the caller looks again
 #define CPU_SLEEP() \
@@ -1112,6 +1144,12 @@ void gx_poll(bool look)
 	pe_sync();
 }
 
+void gx_field()
+{
+	if (xk_work())
+		xk_field();
+}
+
 void gx_poll_irq()
 {
 	if (gc_cfg.gx_relaxed && gx_running)
@@ -1170,7 +1208,9 @@ bool gx_idle_wait()
 		if (act)
 		{
 			plat_cpu_relax();
-			if (!spin_us || !(i & 255))
+			//(a turn is longer here . it goes on for what ends it above , too)
+			const bool made = !(i & 63) && wait_make([&] { return gx_active() && !fpga_irq_pending(FPGA_IRQ_GX) && !(ee && (pi_irq_active() || fpga_irq_pending(FPGA_IRQ_DSP))); });
+			if (made || !spin_us || !(i & 255))
 			{
 				plat_thread_yield();
 				audio_wait();
@@ -1310,7 +1350,11 @@ bool gx_init()
 	gx_be_failed = false;
 	if (!gx_be->init())
 		return false;
-	gx_cp_init();
+	if (!gx_cp_init())
+	{
+		printf("gx: the transform unit didn't start\n");
+		return false;
+	}
 	//the profiler's hooks run in stream order on one thread , its texture sampler is the trace's / golden's slot , its
 	//pixel / texture / bin counts come from the sw renderer
 	if (gc_cfg.gx_profile && (!gc_cfg.gx_inline || gc_cfg.gx_trace || gc_cfg.gx_golden || gx_be != &gx_be_sw))

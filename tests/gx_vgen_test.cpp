@@ -315,7 +315,7 @@ static void today(const vtx_plan* p, const u8* const* s, u32 n, const xk_out* o)
 	}
 	memcpy(o->xy, &xw.xy[XC_FIRST], n * 4);
 	memcpy(o->p, xw.p[XC_FIRST / 4], n * 16);
-	xc_run(xl_draw, s, n, o->o);
+	xc_run(xc_dsteps(), s, n, o->o);
 #ifdef VG_PC
 	np_end(cs);
 #endif
@@ -729,7 +729,7 @@ static void decode_now()
 	//a * 1 + b * 0 + 0 is a , unless b is inf or a nan (then today's is a nan , 0 in the vertex) . no such numbers for these
 	v_fin = false;
 	bool two = false;
-	for (const vg::xc_st* q = vg::xl_draw; q->fn; q += q->skip)
+	for (const vg::xc_st* q = vg::xc_dsteps(); q->fn; q += q->skip)
 		two = two || q->skip == 2;
 	if (!two || vg::xt_k[0].t.id == vg::xt_k[1].t.id)
 		return;

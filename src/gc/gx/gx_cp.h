@@ -57,7 +57,7 @@ void gx_tri_flush();
 bool gx_ram_ok(u32 pa, u32 n);
 
 //command processor , called by the fifo consumer (gx_fifo.cpp)
-void gx_cp_init();
+bool gx_cp_init();
 void gx_cp_reset();
 void gx_cp_term();
 

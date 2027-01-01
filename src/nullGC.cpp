@@ -22,6 +22,7 @@
 #include "gc/gx/backend.h"
 #include "gc/gx/clipper/crl_enc.h"
 #include "gc/gx/xf/xf.h"
+#include "gc/gx/xf/xk.h"
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
 #include "platform/plat_a9_timer.h"
@@ -137,6 +138,9 @@ static void usage()
 	printf("  --gx-golden file    sw backend : write fpga golden vectors there (docs/fpga/GOLDEN.md)\n");
 	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --gx-verts v        compact prims : fast (default , neon) , single (each draw alone) or old (one vertex at a time)\n");
+	printf("  --gx-kernels v      w/ --gx-verts fast , 32 bit arm : on (default there) : code for each type of vertex , made while\n");
+	printf("                      the threads wait , drawn the other way until then (what was made is in the log at the end) , or\n");
+	printf("                      off ; tests : sync (the draw waits for it)\n");
 	printf("  --gx-prims f        the prims of --gx-golden and --clipper-io tape: : records (default) , compact (the core's\n");
 	printf("                      setup unit , COMMANDS.md 5.4) or strips (records of up to 8 triangles , 5.4.2) ; w/ a core its\n");
 	printf("                      VERSION says which\n");
@@ -349,6 +353,9 @@ int main(int argc, char* argv[])
 	u32 known_cnt = 0;
 	gc_config* cfg = &gc_cfg;
 	gc_config_init(cfg);
+#ifdef __arm__
+	xk_mode = XKM_ON;
+#endif
 	//t&l : plain f32 by default on 32 bit arm (mister , rpi) , the hw's bits elsewhere and for --test (the hw tests
 	//check the hw's results) ; --xf-fast / --xf-exact say which
 	s32 xf = -1;
@@ -557,6 +564,8 @@ int main(int argc, char* argv[])
 			cfg->gx_old_verts = !strcmp(argv[++i], "old");
 			xf_no_join = !strcmp(argv[i], "single");
 		}
+		else if (strcmp(a, "--gx-kernels") == 0 && more && xk_mode_by(argv[i + 1]))
+			i++;
 		else if (strcmp(a, "--gx-prims") == 0 && more && (!strcmp(argv[i + 1], "records") || !strcmp(argv[i + 1], "compact") || !strcmp(argv[i + 1], "strips")))
 		{
 			i++;

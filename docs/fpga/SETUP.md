@@ -345,6 +345,8 @@ triangles in between:
   slower code: near clipping, lines and points have their own (`xc_clip.h`).
 - A vertex is shared by its index in strips and fans, and by its bytes in the stream (256 places by hash) over a whole piece of a draw.
 - q is 1 when the matrix row says so (0 0 0 1); any other row sets QO. No vertex is looked at for it.
+- Kernels made at run time for each type of vertex (`--gx-kernels`, docs/dynarec/VERTEX-KERNELS.md) do a window's vertices in one pass
+  instead, where there is one: then the vertices come first, all of the window's, and the prims behind them.
 - In a run the prims come first and the vertices they use after them (COMMANDS.md 5.4.1).
 - x, y, culling, boxes and lists are those of the scalar path. z, colours, coordinates and rcp(w) can differ by the rounding of f32.
 

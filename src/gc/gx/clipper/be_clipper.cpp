@@ -1462,8 +1462,7 @@ static bool cb_init()
 	}
 #endif
 	gx_be_clipper.pbegin = knd == CRL_RECORDS ? cb_pbegin : 0;
-	//(the windows write compact prims , records of 8 triangles come from the vertex at a time)
-	gx_be_clipper.cbegin = knd == CRL_COMPACT && !gc_cfg.gx_old_verts ? cb_cbegin : 0;
+	gx_be_clipper.cbegin = knd != CRL_RECORDS && !gc_cfg.gx_old_verts ? cb_cbegin : 0;
 	st_ok = false;
 	ep = ep_n = ow_n = n_xfb = 0;
 	sb = {};

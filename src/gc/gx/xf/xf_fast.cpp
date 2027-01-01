@@ -12,6 +12,7 @@ bool xf_no_raw, xf_no_join, xf_no_reuse;
 #if HOST_BIG_ENDIAN
 #error the kernels read the stream as le hosts have it
 #endif
+#include "xk.h"
 #include "xc.h"
 #include "xc_rd.h"
 #include "xc_pos.h"
@@ -45,6 +46,9 @@ bool xf_init()
 	xf_x_changed(XF_REG_BASE, XF_REG_SIZE);
 #ifdef __ARM_NEON
 	if (fast && !dir_init())
+		return false;
+	x1_reset();
+	if (fast && !xk_init())
 		return false;
 #endif
 	return fast ? xf_f_init() : xf_x_init();
@@ -83,7 +87,12 @@ void xf_term()
 {
 #ifdef __ARM_NEON
 	if (fast)
+	{
 		dir_term();
+		x1_log();
+		xk_term();
+		x1_reset();
+	}
 #endif
 	if (fast)
 		xf_f_term();

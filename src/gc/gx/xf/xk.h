@@ -80,7 +80,7 @@ static INLINE u32 xk_state(const xk_ent* e)
 }
 //bytes of a piece , XKC_*
 u32 xk_pc_size(u32 k);
-//what was made , how long it took , each type that has no kernel : its name , why , its vertices . then a line for the config of each one made
+//what was made , how long it took , each type that has no kernel : its name , why , its vertices . then a line for the config of each one made (NGC_AOT_RUN)
 void xk_log();
 
 //---- the making in idle time (docs/dynarec/VERTEX-KERNELS.md 5.1 ; the maker's side : xk_poll.h)
