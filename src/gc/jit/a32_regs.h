@@ -68,11 +68,11 @@ inline constexpr hdesc kA32 = {
 	5,
 	{ { "gpr", 16, A32_GALLOC, A32_GCALLEE }, { "vfp", 64, A32_VALLOC, A32_VCALLEE, A32_VLOW }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 	{ { "g", 0, 1, 16, a32_gname }, { "s", 1, 1, 32, a32_sname }, { "d", 1, 2, 32, a32_dname }, { "q", 1, 4, 16, a32_qname }, { "p", 1, 2, 16, a32_pname }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } },
-	//none i1 i8 i16 i32 i64 f32 f64 v2f64 v2f32 cr4 ptr any unk (i64 : no class , a32_legal fails a region holding one)
-	{ HC_NONE, A32C_G, A32C_G, A32C_G, A32C_G, HC_NONE, A32C_S, A32C_D, A32C_Q, A32C_P, A32C_G, A32C_G, HC_NONE, HC_NONE },
+	//none i1 i8 i16 i32 i64 f32 f64 v2f64 v2f32 cr4 ptr , the 4 of a q , the 4 of a d , any unk (i64 : no class , a32_legal fails a region holding one)
+	{ HC_NONE, A32C_G, A32C_G, A32C_G, A32C_G, HC_NONE, A32C_S, A32C_D, A32C_Q, A32C_P, A32C_G, A32C_G, A32C_Q, A32C_Q, A32C_Q, A32C_Q, A32C_D, A32C_D, A32C_D, A32C_D, HC_NONE, HC_NONE },
 	(A32C_G << 5) | A32_BASE,
 	(A32C_G << 5) | A_SP,
 	{ HR_NONE, (A32C_D << 5) | 31, HR_NONE, HR_NONE },
 	64
 };
-static_assert(T_COUNT == 14, "kA32.ty_cls has a class per type");
+static_assert(T_COUNT == 22, "kA32.ty_cls has a class per type");

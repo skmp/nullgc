@@ -21,6 +21,7 @@ Debug: `NGC_JIT_VALIDATE=1` validates after every pass, `NGC_JIT_DUMP=form,lift,
 | `nir_ops.inc`, `ops_core.def` | core | the op row list; core rows: `nop const copy select phi ld_slot st_slot add cmpeq crbit crins gblk interp br cbr exit exit_npc exit_ind` (`add` and `cmpeq` are shared: effective addresses, update forms, CTR) |
 | `nir_slot.cpp` | core | guest slots (`S_*`): names, context offsets, `slot_ld`/`slot_st` |
 | `nir_print.cpp`, `nir_parse.cpp`, `nir_valid.cpp` | core | text form (round-trips), validator |
+| `nir_vec.h`, `nir_vec.cpp`, `ops_a32_vec.def` | core | vectors in nir and their A32 rows, for the GX vertex kernels only (`docs/dynarec/VERTEX-KERNELS.md`) |
 | `pass.h`, `pass.cpp` | core | pass manager, profiles (`kIrint`, `kIrintNoOpt`, `kIrintInterp`, `kIrintFull`) |
 | `region.h`, `region.cpp` | core | region former (G-IR) |
 | `lift.h`, `lift.cpp` | core | lifter core: drives the module lifters, interp fallback, block ends, builder API (`l_*`) |
@@ -37,6 +38,7 @@ Debug: `NGC_JIT_VALIDATE=1` validates after every pass, `NGC_JIT_DUMP=form,lift,
 | `cpu_jit.h`, `cpu_jit.cpp`, `lockstep.h`, `lockstep.cpp` | core (P2) | `--cpu jit` (translated code , irint only for a region that fails to compile), `--jit-lockstep` |
 | `cbuf.h` | core | the code buffer (`cbuf`, `cb_*`), every host |
 | `x64_enc.h`, `x64_enc.def`, `x64_enc.cpp` | core (P2) base, x64 extends | constexpr encoding rows, typed emitters |
+| `a32_vec.h`, `a32_vec.cpp` | core | the encoder of `ops_a32_vec.def` (NEON, a few core rows) |
 | `a32_enc.h`, `a32_enc.def`, `a32_enc.cpp` | enc (P4) | A32 encoding rows (`kAenc`), modimm, typed emitters, the literal pool (`apool`) |
 | `x64.h`, `x64_sel.cpp`, `x64_emit.cpp`, `ops_x64.def` | x64 | `P_x64_legal`, `P_x64_sel` (M -> H), `P_x64_peep`, `x64_emit` (H -> bytes) |
 | `a32.h`, `a32_sel.cpp`, `a32_emit.cpp`, `ops_a32.def` | sel (P4; enc wrote the rows) | `P_a32_legal`, `P_a32_sel`, `P_a32_peep`, `a32_emit` (`a32_emit_t`: the tests' run modes) |

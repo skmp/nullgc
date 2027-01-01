@@ -1,5 +1,6 @@
 //nir validator (design sec. 3.6) . the pass manager runs it between passes (NGC_JIT_VALIDATE=1 , tests)
 #include "hreg.h"
+#include "nir_vec.h"
 #include <stdarg.h>
 
 struct vst
@@ -108,6 +109,8 @@ static void v_use(vst& v, u32 id, u32 k, opnd o, u8 ak, u8 at, bool phi_ok)
 	}
 	if (kind != K_VAL)
 		return;
+	if (val_sel(o))
+		verr(v, "%%%u %s: operand %u is a half or a lane , no vertex kernel", id, op_name(n.op), k);
 	u32 d = val_id(o);
 	if (d >= f.nn || v.blk[d] == NIR_NOBLK)
 	{
@@ -167,6 +170,8 @@ static void v_phi(vst& v, u32 id, u32 b)
 
 bool nir_validate(const nfn& f, char* err, u32 errcap)
 {
+	if (f.props & P_VEC)
+		return xv_valid(f, err, errcap);
 	static vst v;
 	v.f = &f;
 	v.err = err;

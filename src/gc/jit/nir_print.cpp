@@ -8,8 +8,10 @@
 //    %6 = cbr %7, b0, b1 gi=3
 //H level : rgn host=x64 nspill=N , results' registers hr=rax[,rcx] ('-' none) , sm=<pool list> a state map ,
 //a K_HREG operand @rax
+//a vertex kernel's (P_VEC , nir_vec.h) : %3.lo %3.hi a half , %3[1] a lane
 //every node prints its id (garbage nodes , not in seq , don't print) , attributes only when not 0 . ';' starts a comment
 #include "hreg.h"
+#include "nir_vec.h"
 #include <stdarg.h>
 
 struct pbuf
@@ -29,7 +31,7 @@ static void pf(pbuf& b, const char* fmt, ...)
 		b.len += n;
 }
 
-static const char* const ty_names[T_COUNT] = { "none", "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v2f64", "v2f32", "cr4", "ptr", "any", "unk" };
+static const char* const ty_names[T_COUNT] = { "none", "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v2f64", "v2f32", "cr4", "ptr", "v4f32", "v4i32", "v8i16", "v16i8", "d2f32", "d2i32", "d4i16", "d8i8", "any", "unk" };
 const char* nir_ty_name(u32 t)
 {
 	return t < T_COUNT ? ty_names[t] : "?";
@@ -47,7 +49,10 @@ static void p_opnd(pbuf& b, const nfn& f, opnd o, u8 ak)
 		pf(b, "_");
 		break;
 	case K_VAL:
-		pf(b, "%%%u%s%s%s", val_id(o), val_res(o) ? ".1" : "", (o & OV_KILL) ? "^" : "", (o & OV_WEAK) ? "~" : "");
+		pf(b, "%%%u%s", val_id(o), val_res(o) ? ".1" : "");
+		if (const u32 s = val_sel(o))
+			s < XS_LANE ? pf(b, s == XS_LO ? ".lo" : ".hi") : pf(b, "[%u]", s - XS_LANE);
+		pf(b, "%s%s", (o & OV_KILL) ? "^" : "", (o & OV_WEAK) ? "~" : "");
 		break;
 	case K_SLOT:
 		pf(b, "%s", slot_name(slot_of(o), sn));
@@ -161,7 +166,7 @@ u32 nir_print(const nfn& f, char* buf, u32 cap)
 	pbuf b = { buf, cap, 0 };
 	if (cap)
 		buf[0] = 0;
-	pf(b, "rgn @%08X mtag=0x%04X props=0x%X", f.pc0, f.mtag, f.props & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR | P_RA));
+	pf(b, "rgn @%08X mtag=0x%04X props=0x%X", f.pc0, f.mtag, f.props & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR | P_RA | P_VEC));
 	if (f.hd)
 		pf(b, " host=%s", f.hd->name);
 	if (f.nspill)

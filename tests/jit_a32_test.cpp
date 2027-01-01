@@ -961,8 +961,12 @@ static void t_desc()
 //---- the A32 rows (ops_a32.def) ----
 static void t_rows()
 {
-	//after every x64 row (their ids don't move) , the last rows of the table (the fp rows last)
-	CHECK(OP_a32_add > OP_x64_evcallv && OP_a32_fd3 == OP_COUNT - 1);
+	//after every x64 row (their ids don't move) , the last rows of the table (the fp rows , the aot's , the vertex kernels')
+	CHECK(OP_a32_add > OP_x64_evcallv);
+#if !NGC_AOT
+	CHECK(OP_a32_fd3 + 1 == OP_a32_vadd);
+#endif
+	CHECK(OP_a32_xpld == OP_COUNT - 1);
 	u32 n = 0;
 	for (u32 op = OP_H_FIRST; op < OP_COUNT; op++)
 	{
