@@ -13,9 +13,6 @@
 #if NGC_JIT_A32
 #include <sys/mman.h>
 #endif
-//native code here runs from the runtime on : an arm does until then what other hosts do
-#undef NGC_JIT_A32
-#define NGC_JIT_A32 0
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d : %s\n",__FILE__,__LINE__,#c); } } while(0)

@@ -25,6 +25,9 @@
 #include "gc/host/fpga_irq.h"
 #include "gc/sched.h"
 #include "platform/plat_pin.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#endif
 
 gc_config gc_cfg;
 
@@ -91,7 +94,7 @@ void gc_reset(u32 reset_vector)
 	//the hle ipl's stores (mem_reset's fill too) : the cpu's , the cached view (gmem.h)
 	gmem_ipl_begin();
 	mem_reset();
-	cpu->reset(reset_vector);
+	gc_reset_cpu(reset_vector);
 
 	gc_context* c = gc_ctx();
 	memset(&c->cp, 0, sizeof(c->cp));
@@ -166,6 +169,9 @@ void gc_waitend()
 void gc_stop()
 {
 	*cpu->cpu_running = false;
+#if NGC_AOT_RUN
+	an_want();
+#endif
 }
 void gc_stop_emu()
 {
@@ -179,6 +185,12 @@ bool gc_running()
 void gc_reset_cpu(u32 reset_vector)
 {
 	cpu->reset(reset_vector);
+#if NGC_AOT_RUN
+	//(it clears the sprs)
+	gmem_fast_ctx();
+	//(a stop may have come before that)
+	an_want();
+#endif
 }
 
 extern bool int_stop_on_self_branch;

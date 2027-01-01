@@ -7,6 +7,9 @@
 #include "jit_hint.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#endif
 
 rt_stats rt_st;
 
@@ -174,6 +177,9 @@ bool rt_init()
 	rt_iflush(rt.tcb, rt.stub_end);
 	rt_perfmap_stubs();
 	rt.used = dirty = rt.stub_end;
+#if NGC_AOT_RUN
+	rt.aot_lo = rt.aot_hi = 0;
+#endif
 	rt_tcb_wrote(rt.used);
 	rt.nblk = rt.nrec = rt.nlnk = rt.nwd = rt.nsite = rt.nsm = 0;
 	rt.maxng = 1;
@@ -259,10 +265,42 @@ void rt_flush()
 	rt_tcb_trap(rt_base(), dirty);
 	rt.used = dirty = rt_base();
 	rt.flush_pend = 0;
+#if NGC_AOT_RUN
+	//(those it hasn't looked at yet)
+	if (aot_armed())
+		gmem_dirty_drain([](u32 pa, u32 len) { aot_code_changed(pa, len, "a store"); });
+#endif
 	//no code pages , nothing pending on them
 	gmem_code_clear();
 	gmem_dirty_drain(0);
+#if NGC_AOT_RUN
+	aot_mark();
+#endif
 }
+
+#if NGC_AOT_RUN
+u32 rt_reserve_max()
+{
+	const u32 lo = (rt.stub_end + 31) & ~31u;
+	return lo + RT_AOT_LEFT < RT_TCB_SIZE ? RT_TCB_SIZE - RT_AOT_LEFT - lo : 0;
+}
+bool rt_reserve(u32 n)
+{
+	if (!rt.ready || rt.in_code)
+		return false;
+	const u32 lo = (rt.stub_end + 31) & ~31u, hi = n ? (lo + n + 31) & ~31u : 0;
+	if (n > RT_TCB_SIZE || hi + RT_AOT_LEFT > RT_TCB_SIZE)
+		return false;
+	rt_tcb_trap(rt.stub_end, rt_base());
+	rt.aot_lo = rt.aot_hi = 0;
+	rt_flush();
+	rt.aot_lo = n ? lo : 0;
+	rt.aot_hi = hi;
+	rt.used = rt_base();
+	rt_tcb_wrote(rt.used);
+	return true;
+}
+#endif
 
 //---- dispatch ----
 void rt_set_end(u64 end)

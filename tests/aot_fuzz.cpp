@@ -37,9 +37,6 @@
 #include <ucontext.h>
 #include <unistd.h>
 #endif
-//native code here runs from the runtime on : an arm does until then what other hosts do
-#undef NGC_JIT_A32
-#define NGC_JIT_A32 0
 
 #define P_CODE 0x80004000u
 #define P_STOP 0x80003F00u//where the entry returns to

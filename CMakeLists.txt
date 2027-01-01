@@ -51,6 +51,8 @@ option(NGC_FASTMEM_WINDOW "reserve the 512MB guest physical window (needs mmap P
 #whole program analysis for ahead of time code (docs/dynarec/AOT.md , src/gc/aot , nullGC --analyze) : the ir holds whole
 #functions . off : the jit as it is
 option(NGC_AOT "nullGC --analyze , ir capacities for whole functions" OFF)
+#only what runs such code (docs/dynarec/AOT-FILE.md 9) , the ir's sizes stay the jit's . NGC_AOT has it too
+option(NGC_AOT_RUN "ahead of time code runs , w/o the analyser" OFF)
 #tools for the gx thread's speed (src/gc/gx/meas) , compiled out else : a recorder in it and gxreplay , which runs a recording again
 option(NGC_GX_REC "record what the gx thread does (--gx-rec) , tools/gxreplay" OFF)
 #counters in it (vertex reuse , draws) , --gx-count . not for a build that takes times
@@ -69,7 +71,12 @@ file(GLOB_RECURSE NGC_CORE_SRC CONFIGURE_DEPENDS
 	src/gc/*.cpp src/gc/*.h src/platform/*.cpp src/platform/*.h)
 list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/gekko/rec_v1/")
 if(NOT NGC_AOT)
+	set(ngc_aot_run ${NGC_CORE_SRC})
+	list(FILTER ngc_aot_run INCLUDE REGEX "/gc/aot/aot_(run|file|sha|ccall|regs|patch)\\.")
 	list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/aot/")
+	if(NGC_AOT_RUN)
+		list(APPEND NGC_CORE_SRC ${ngc_aot_run})
+	endif()
 endif()
 if(NOT NGC_GX_WEBGPU)
 	list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/gx/webgpu/")
@@ -315,6 +322,62 @@ if(NGC_AOT AND NGC_HW_TEST_DOLS AND Python3_Interpreter_FOUND AND NOT CMAKE_CROS
 	endif()
 	add_test(NAME cli_aot COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_run.py $<TARGET_FILE:nullGC_headless> ${CMAKE_SOURCE_DIR}/tools/aot_diff.py ${NGC_AOT_DOLS})
 	set_tests_properties(cli_aot PROPERTIES LABELS "full;jit;aot")
+	#programs all of has to compile . the repository's , and what this has (nbench , .. : dols or disc images)
+	set(NGC_AOT_PROGRAMS "" CACHE STRING "more programs for cli_aot_compiles")
+	set(NGC_AOT_ALL ${NGC_AOT_PROGRAMS})
+	if(EXISTS ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/grrlib/3D_sample5/3D_sample5.dol)
+		list(APPEND NGC_AOT_ALL ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/grrlib/3D_sample5/3D_sample5.dol)
+	endif()
+	if(NGC_AOT_ALL)
+		add_test(NAME cli_aot_compiles COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_compiles.py $<TARGET_FILE:nullGC_headless> ${NGC_AOT_ALL})
+		set_tests_properties(cli_aot_compiles PROPERTIES LABELS "full;jit;aot")
+	endif()
+endif()
+#homebrew by its aot file next to the interpreter and the jit , on ARM or under the emulator . the file by a pc's build of the same
+#sources (NGC_AOT_BUILDER , minutes less) or by this one
+if(NGC_AOT AND Python3_Interpreter_FOUND AND CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR))
+	set(NGC_AOT_BUILDER "" CACHE FILEPATH "a pc's nullGC_headless of these sources , makes the files for hb_aot_*")
+	set(bld $<TARGET_FILE:nullGC_headless>)
+	if(NGC_AOT_BUILDER)
+		set(bld ${NGC_AOT_BUILDER})
+	endif()
+	#(3D_sample5 : interrupts , threads ; cube_tex : it prints , a function that jumps out w/ its frame there)
+	foreach(d grrlib/3D_sample5/3D_sample5 opengx/cube_tex/cube_tex)
+		get_filename_component(n ${d} NAME)
+		if(EXISTS ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/${d}.dol)
+			add_test(NAME hb_aot_${n} COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_run2.py ${bld} $<TARGET_FILE:nullGC_headless>
+				${CMAKE_CROSSCOMPILING_EMULATOR} -- ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/${d}.dol 31)
+			set_tests_properties(hb_aot_${n} PROPERTIES LABELS "full;jit;aot" TIMEOUT 3000)
+		endif()
+	endforeach()
+	set(d ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/grrlib/3D_sample5/3D_sample5.dol)
+	if(EXISTS ${d})
+		#(the launcher's other choice , its code is another one)
+		add_test(NAME hb_aot_options COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_run2.py --with "--gx-sync strict"
+			${bld} $<TARGET_FILE:nullGC_headless> ${CMAKE_CROSSCOMPILING_EMULATOR} -- ${d} 31)
+		set_tests_properties(hb_aot_options PROPERTIES LABELS "full;jit;aot" TIMEOUT 3000)
+		if(NGC_AOT_BUILDER)
+			add_test(NAME hb_aot_same COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_same.py ${NGC_AOT_BUILDER} $<TARGET_FILE:nullGC_headless>
+				${CMAKE_CROSSCOMPILING_EMULATOR} -- ${d})
+			set_tests_properties(hb_aot_same PROPERTIES LABELS "full;jit;aot" TIMEOUT 3000)
+		endif()
+	endif()
+	#a benchmark , by the jit and by its file (docs/dynarec/AOT.md) : on an ARM it may not be slower than the jit , under an emulator only
+	#that it runs and says the same is looked at
+	set(NGC_NBENCH "" CACHE STRING "nbench's dols (nbench-gc.dol , nbenchf-gc.dol) for bench_aot")
+	if(NGC_NBENCH)
+		if(CMAKE_CROSSCOMPILING)
+			set(o --cycles 2000000000)
+		else()
+			set(o --rounds 3 --most 1)
+		endif()
+		if(NGC_AOT_BUILDER)
+			list(APPEND o --build ${bld})
+		endif()
+		add_test(NAME bench_aot COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_bench.py ${o} $<TARGET_FILE:nullGC_headless>
+			${CMAKE_CROSSCOMPILING_EMULATOR} -- ${NGC_NBENCH})
+		set_tests_properties(bench_aot PROPERTIES LABELS "bench;jit;aot" TIMEOUT 3000 RUN_SERIAL TRUE)
+	endif()
 endif()
 #the wii probe of the pe interrupt register (docs/hw/PE.md) on nullGC
 if(NGC_HW_TESTS AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)

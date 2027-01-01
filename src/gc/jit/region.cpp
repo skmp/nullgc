@@ -4,6 +4,9 @@
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
 #include "gc/mem/mem.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#endif
 
 #define I_B_SELF 0x48000000
 
@@ -252,6 +255,11 @@ void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags)
 		//an idle loop is a region of its own (its back edge goes to C , idle_exit)
 		if ((flags & RF_IDLE) && bpc != pc && rgn_idle_len(bpc))
 			continue;
+#if NGC_AOT_RUN
+		//the aot's
+		if (bpc != pc && aot_stop_at(bpc, f.mtag))
+			continue;
+#endif
 		//a block that doesn't fit whole stays out : cut short it would end where the interpreter's doesn't
 		if (f.nb && f.ng + blk_len(bpc, pc, cap, flags) > maxi)
 			continue;
@@ -279,6 +287,9 @@ void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags)
 				x.fpc = a;
 				break;
 			}
+#if NGC_AOT_RUN
+			aot_seen(a, w);
+#endif
 			u32 gop = gisa::decode(w);
 			u16 gi = f.ng++;
 			ginsn& g = f.g[gi];

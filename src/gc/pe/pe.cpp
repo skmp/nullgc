@@ -7,6 +7,9 @@
 #include "gc/pi/pi.h"
 #include "gc/gx/gx.h"
 #include "gc/gx/gx_bbox.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#endif
 
 #define pe (gc_ctx()->pe)
 
@@ -80,7 +83,12 @@ void pe_draw_done()
 	if (pe_gate_on)
 		pe_gate_put(PEG_FINISH, 0, pe_gate_seq());
 	else
+	{
 		__atomic_add_fetch(&pe.fin_req, 1, __ATOMIC_ACQ_REL);
+#if NGC_AOT_RUN
+		an_busy();
+#endif
+	}
 	if (pe_obs)
 		pe_obs(PE_OBS_FINISH, (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
 }

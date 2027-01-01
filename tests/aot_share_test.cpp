@@ -17,9 +17,6 @@
 #include "gc/aot/aot_run.h"
 #include <sys/mman.h>
 #endif
-//native code here runs from the runtime on : an arm does until then what other hosts do
-#undef NGC_JIT_A32
-#define NGC_JIT_A32 0
 
 void dspif_mail_set(u32 mail);
 extern u32 rmk_bad;

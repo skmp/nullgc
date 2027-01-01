@@ -1,5 +1,10 @@
 #include "fpga_irq.h"
 #include "gc/gc_config.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#include "gc/gc_context.h"
+#include "gc/mem/gmem.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #ifdef NGC_CLIPPER_DRV
@@ -43,6 +48,15 @@ static struct
 	u64 wait_ns;
 } L[FPGA_IRQ_N];
 
+//(a program w/o a guest , the simulators' tests , has no context)
+static INLINE void wake()
+{
+#if NGC_AOT_RUN
+	if (mem_base)
+		an_busy();
+#endif
+}
+
 //atomics only . somebody's kill is taken for one too : a take w/ nothing new (the kernel's own can come w/o its si_code ,
 //when it had no memory for that)
 static void on_irq(int sig)
@@ -50,6 +64,7 @@ static void on_irq(int sig)
 	u32 l = sig == sigs[FPGA_IRQ_GX] ? FPGA_IRQ_GX : FPGA_IRQ_DSP;
 	L[l].n.fetch_add(1, std::memory_order_relaxed);
 	fpga_irq_flags.fetch_or(1u << l, std::memory_order_release);
+	wake();
 }
 
 static void unblock(u32 l)
@@ -141,8 +156,10 @@ bool fpga_irq_on(u32 l)
 
 void fpga_irq_raise(u32 l)
 {
-	if (fpga_irq_on(l))
-		fpga_irq_flags.fetch_or(1u << l, std::memory_order_release);
+	if (!fpga_irq_on(l))
+		return;
+	fpga_irq_flags.fetch_or(1u << l, std::memory_order_release);
+	wake();
 }
 
 static INLINE void relax()
