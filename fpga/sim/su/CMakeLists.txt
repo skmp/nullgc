@@ -9,6 +9,12 @@ add_test(NAME su_slow COMMAND su --iters 20000 --stall 80 --seed 3)
 crl_bench(su_xr TOP crl_su LINT su_xr_lint RTL ${su_rtl} SRCS su_tb.cpp su_vec.cpp su_vec.h VARGS --x-initial unique)
 add_test(NAME su_xr COMMAND su_xr --iters 20000 --stall 30 --seed 4 +verilator+rand+reset+2 +verilator+seed+4)
 set_tests_properties(su su_full_rate su_slow su_xr PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "su: 0 failures")
+#STRIPS : the boxes made by the unit
+crl_bench(su_st TOP crl_su LINT su_st_lint RTL ${su_rtl} SRCS su_tb.cpp su_vec.cpp su_vec.h VARGS -GSTRIPS=1 --x-initial unique)
+target_compile_definitions(su_st PRIVATE STRIPS=1)
+add_test(NAME su_st COMMAND su_st --iters 100000 --stall 30 --seed 5 +verilator+rand+reset+2 +verilator+seed+5)
+add_test(NAME su_st_full_rate COMMAND su_st --iters 100000 --stall 0 --seed 6 +verilator+rand+reset+2 +verilator+seed+6)
+set_tests_properties(su_st su_st_full_rate PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS_REGULAR_EXPRESSION "su: 0 failures")
 add_test(NAME su_rate COMMAND su --rate)
 set_tests_properties(su_rate PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 60 PASS_REGULAR_EXPRESSION "su rate: 0 failures")
 

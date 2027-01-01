@@ -1,5 +1,6 @@
 //the verilated crl_core's io (core_io.h) : out of core_tb.cpp , the same clocks
 #include "core_io.h"
+#include <stdlib.h>
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -170,6 +171,10 @@ struct sim_io : clipper_io
 	u32 rd(u32 r) override
 	{
 		call c(this);
+		//NGC_SIM_VERSION : another one than the rtl's (tests : the first trial bitstreams take strips and say 2)
+		static const char* const ver = getenv("NGC_SIM_VERSION");
+		if (ver && r == CLIPPER_VERSION)
+			return (u32)atoi(ver);
 		return r < 0x100 ? core_reg_rd(r >> 2) : 0;
 	}
 	void wr(u32 r, u32 v) override

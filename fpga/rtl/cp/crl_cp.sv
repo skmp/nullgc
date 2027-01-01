@@ -17,7 +17,8 @@ module crl_cp
   parameter int PRIM_OUT    = 8,
   parameter int PR_LAT      = 2,
   parameter int TS_LAT      = 2,
-  parameter int TYW         = 5
+  parameter int TYW         = 5,
+  parameter int STRIPS      = 0   // refs and records of strips (1) , of lists too (2) : crl_cp_rec
 ) (
   input  logic          clk,
   input  logic          rst,
@@ -157,7 +158,7 @@ module crl_cp
   logic [1:0]  irq_set;
   logic [9:0]  pv;
   logic        st_busy, st_idle;
-  crl_cp_reg u_reg (.clk, .rst, .rg_a, .rg_rd, .rg_wr, .rg_wd, .rg_wait, .rg_rdv, .rg_rd_d, .irq, .run, .sr(sr_w),
+  crl_cp_reg #(.VER(STRIPS == 2 ? 3 : 2)) u_reg (.clk, .rst, .rg_a, .rg_rd, .rg_wr, .rg_wd, .rg_wait, .rg_rdv, .rg_rd_d, .irq, .run, .sr(sr_w),
     .sr_clr, .fwd(guest_fwd), .irq_en, .ring_base, .ring_mask, .wptr, .fence_addr, .guest_top, .guest_size,
     .tmem_base, .efb_base, .aper, .dbg, .sl_v, .sl_wr, .sl_dbg, .sl_wd, .sl_done, .sl_rd, .rptr, .fence_done,
     .busy(st_busy), .idle(st_idle), .err, .err_info, .err_data, .irq_set, .pv);
@@ -313,10 +314,10 @@ module crl_cp
   logic [8:0]  tq_t;
   logic [9:0]  tq_xy;
   logic        lr_v, lr_rdy, lr_lr, lr_lt;
-  logic [27:0] lr_ref;
+  logic [28:0] lr_ref;
   logic [8:0]  lr_k;
   logic [9:0]  lr_xy;
-  crl_cp_list u_list (.clk, .rst(ir), .go(go_r), .start(seg_go), .tt_i(s_tt), .nt_i(s_nt), .pre_ok(l_pre_ok),
+  crl_cp_list #(.RW(STRIPS == 2 ? 29 : 28)) u_list (.clk, .rst(ir), .go(go_r), .start(seg_go), .tt_i(s_tt), .nt_i(s_nt), .pre_ok(l_pre_ok),
     .err_v(l_err_v), .err_c(l_err_c), .err_d(l_err_d), .rq_v(rq_v[0]), .rq_rdy(rq_rdy[0]), .rq_a(rq_a[0]),
     .rq_n(rq_n[0]), .rv_v(rv_v && rv_c == 3'd0), .rv_d, .tq_v, .tq_pop, .tq_t, .tq_xy, .tq_last, .r_v(lr_v),
     .r_rdy(lr_rdy),
@@ -334,7 +335,7 @@ module crl_cp
   logic [7:0]  wr_cnt;
   logic [3:0]  r_err_c;
   logic [31:0] r_err_d;
-  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT)) u_rec (.clk, .rst(ir), .go(go_r),
+  crl_cp_rec #(.SETUP_SLOTS(SETUP_SLOTS), .PRIM_OUT(PRIM_OUT), .PR_LAT(PR_LAT), .STRIPS(STRIPS)) u_rec (.clk, .rst(ir), .go(go_r),
     .seg(seg_go), .state_base(s_sb), .loading, .sr_go, .tx(st_tx),
     .prim_base(s_pb), .prim_size(s_ps), .r_v(lr_v), .r_rdy(lr_rdy), .r_ref(lr_ref), .r_k(lr_k), .r_xy(lr_xy),
     .r_lr(lr_lr), .r_lt(lr_lt), .p_rq_v(rq_v[1]), .p_rq_rdy(rq_rdy[1]), .p_rq_a(rq_a[1]), .p_rq_n(rq_n[1]),
@@ -348,7 +349,7 @@ module crl_cp
   logic        dr_req, s_err_v, sp_drain, sp_dclk, st_ldidle;
   logic [3:0]  s_err_c;
   logic [31:0] s_err_d;
-  crl_cp_st u_st (.clk, .rst(ir_st), .go, .seg(seg_go), .state_base(s_sb), .state_size(s_ss), .sr_v, .sr_st,
+  crl_cp_st #(.STRIPS(STRIPS)) u_st (.clk, .rst(ir_st), .go, .seg(seg_go), .state_base(s_sb), .state_size(s_ss), .sr_v, .sr_st,
     .sr_done, .sr_slot, .dn, .dr_req, .rq_v(rq_v[2]), .rq_rdy(rq_rdy[2]), .rq_a(rq_a[2]),
     .rq_n(rq_n[2]), .dq_free, .dq_v(dq_ov && dq_tag == 2'd0), .dq_d(dq_od[127:0]), .dq_pop(dq_pop_s), .tx(st_tx), .loading,
     .idle(st_ldidle), .bp_v, .bp_h, .bp_slot, .bp_d, .st_isp, .st_wmask, .p_drain(sp_drain), .p_dclk(sp_dclk),

@@ -33,17 +33,24 @@ set(CORE_THREADS 2 CACHE STRING "core_sim's verilator threads (1 , 2 or 4 : RTL.
 #nullGC_clipsim : crl_bench's flags , a library
 set(core_vargs -O3 --threads ${CORE_THREADS})
 list(TRANSFORM core_rtl PREPEND ${CRL_RTL}/ OUTPUT_VARIABLE core_rtl_abs)
-add_library(core_vl STATIC core_io.cpp core_io.h)
-target_link_libraries(core_vl PUBLIC clipper)
-target_include_directories(core_vl PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/fpga/sim)
-target_include_directories(core_vl SYSTEM PUBLIC ${VERILATOR_ROOT}/include ${VERILATOR_ROOT}/include/vltstd)
-verilate(core_vl SOURCES ${core_rtl_abs} TOP_MODULE crl_core PREFIX Vcrl_core
-	VERILATOR_ARGS ${CRL_VFLAGS} --x-assign fast --x-initial fast ${core_vargs})
-get_target_property(core_srcs core_vl SOURCES)
-foreach(f ${core_srcs})
-	if(NOT f MATCHES "core_io")
-		set_source_files_properties(${f} TARGET_DIRECTORY core_vl PROPERTIES COMPILE_OPTIONS -w)
+foreach(st 0 2)
+	#(_st2 : STRIPS 2 , nullGC_clipsim_st2's)
+	set(l core_vl)
+	if(st)
+		set(l core_vl_st${st})
 	endif()
+	add_library(${l} STATIC core_io.cpp core_io.h)
+	target_link_libraries(${l} PUBLIC clipper)
+	target_include_directories(${l} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/fpga/sim)
+	target_include_directories(${l} SYSTEM PUBLIC ${VERILATOR_ROOT}/include ${VERILATOR_ROOT}/include/vltstd)
+	verilate(${l} SOURCES ${core_rtl_abs} TOP_MODULE crl_core PREFIX Vcrl_core
+		VERILATOR_ARGS ${CRL_VFLAGS} --x-assign fast --x-initial fast -GSTRIPS=${st} ${core_vargs})
+	get_target_property(core_srcs ${l} SOURCES)
+	foreach(f ${core_srcs})
+		if(NOT f MATCHES "core_io")
+			set_source_files_properties(${f} TARGET_DIRECTORY ${l} PROPERTIES COMPILE_OPTIONS -w)
+		endif()
+	endforeach()
 endforeach()
 add_test(NAME core_lint COMMAND ${VERILATOR_BIN} --lint-only ${CRL_VFLAGS} ${core_vargs} --top-module crl_core ${core_rtl_abs}
 	WORKING_DIRECTORY ${CRL_RTL})
@@ -88,6 +95,72 @@ foreach(c "unit|core_sim|" "unit4|core_sim4|" "unit_slow|core_sim|--ddr-lat 100:
 		$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/core_${n}.ngv $<TARGET_FILE:${b}> "${a}")
 	set_tests_properties(core_${n} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
 		PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "core_sim: [^\n]* checks , [1-9][0-9]* mismatches")
+endforeach()
+
+#STRIPS (crl_cp_rec) : the same vectors w/ their prims made strip and list records (ngv_strips) : the same checks
+crl_bench(core_st2 TOP crl_core LINT core_st2_lint RTL ${core_rtl} SRCS core_tb.cpp core_io.cpp VARGS -O3 -GSTRIPS=2 --x-initial unique
+	--threads ${CORE_THREADS})
+target_link_libraries(core_st2 PRIVATE clipper)
+add_executable(ngv_strips ngv_strips.cpp)
+target_link_libraries(ngv_strips PRIVATE fpga_model)
+foreach(c "unit|--model" "unit_slow|--ddr-lat 100:200 --ddr-wait 30 --ddr-bw 0.5" "unit_fwd|--fwd 1" "unit_sr|--sr 500000:2 --seed 2")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 a)
+	add_test(NAME core_st2_${n} COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2.c\" \"$1\" gx_golden > /dev/null && \"$5\" \"$2.c\" \"$2\" && \"$3\" \"$2\" -q $4" sh
+		$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/core_st2_${n}.ngv $<TARGET_FILE:core_st2> "${a}" $<TARGET_FILE:ngv_strips>)
+	set_tests_properties(core_st2_${n} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900
+		PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "core_sim: [^\n]* checks , [1-9][0-9]* mismatches")
+endforeach()
+
+#these streams in the c++ readers and model : the compact vector's triangles (gold_cmp -near) , the same pictures (gx_model , gold_replay) ;
+#and homebrew's , the model beside the core
+set(st2_rd "\"$1\" \"$2.c\" \"$2\" && \"$3\" -near \"$2.c\" \"$2\" && \"$4\" \"$2\" && \"$5\" \"$2\" -q")
+add_test(NAME strips_unit COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2.c\" \"$6\" gx_golden > /dev/null && ${st2_rd} && echo strips: ok" sh
+	$<TARGET_FILE:ngv_strips> ${CMAKE_CURRENT_BINARY_DIR}/strips_unit.ngv $<TARGET_FILE:gold_cmp> $<TARGET_FILE:gx_model> $<TARGET_FILE:gold_replay>
+	$<TARGET_FILE:ngc_unit>)
+add_test(NAME strips_wii COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_WII=\"$2.c\" \"$6\" gx_wii > /dev/null && ${st2_rd} && echo strips: ok; rm -f \"$2.c\" \"$2\"" sh
+	$<TARGET_FILE:ngv_strips> ${CMAKE_CURRENT_BINARY_DIR}/strips_wii.ngv $<TARGET_FILE:gold_cmp> $<TARGET_FILE:gx_model> $<TARGET_FILE:gold_replay>
+	$<TARGET_FILE:ngc_unit>)
+set_tests_properties(strips_unit strips_wii PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 900 PASS_REGULAR_EXPRESSION "strips: ok"
+	FAIL_REGULAR_EXPRESSION "checks : [1-9][0-9]* mismatches")
+foreach(c "cube_tex|opengx/cube_tex/cube_tex|31|20:2|--ddr-lat 20:200 --ddr-wait 20" "3D_Light1|grrlib/3D_Light1/3D_Light1|31|20:2|--model"
+		"gl2gears|opengx/gl2gears/gl2gears|31|20:2|--model" "240p_menu|240p/240pSuite-1.10b|141|60:2|--fwd 1 --ddr-wait 30")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 dol)
+	list(GET c 2 nf)
+	list(GET c 3 fr)
+	list(GET c 4 a)
+	if(EXISTS ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/${dol}.dol)
+		add_test(NAME core_st2_${n} COMMAND sh -c "\"$6\" --gx-inline --rtc 0 --halt-on-invalid --xf-exact --fp exact --frames $8 --gx-prims compact --gx-golden \"$2.c\" --gx-golden-frames $9 \"$7\" > /dev/null && ${st2_rd} && \"\${10}\" \"$2\" -q \${11}" sh
+			$<TARGET_FILE:ngv_strips> ${CMAKE_CURRENT_BINARY_DIR}/core_st2_${n}.ngv $<TARGET_FILE:gold_cmp> $<TARGET_FILE:gx_model> $<TARGET_FILE:gold_replay>
+			$<TARGET_FILE:nullGC_headless> ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/${dol}.dol ${nf} ${fr} $<TARGET_FILE:core_st2> "${a}")
+		set_tests_properties(core_st2_${n} PROPERTIES LABELS "full;fpga;sim" TIMEOUT 1800
+			PASS_REGULAR_EXPRESSION "core_sim: .* checks , 0 mismatches" FAIL_REGULAR_EXPRESSION "checks (,|:) [1-9][0-9]* mismatches")
+	endif()
+endforeach()
+
+#the kinds and the cores , each wrong pair said and not run (the vector's kind : GV_SI_RECS) ; and what stops one that nobody checked
+#(NGC_SIM_VERSION : a core that says another VERSION) : error 0x04 at the first SEGMENT , the run ends . then the start's probe : a trial
+#that says 2 (auto , on) , the released core (on)
+set(st2_v "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$4.c\" \"$1\" gx_golden > /dev/null && \"$2\" \"$4.c\" \"$4\" > /dev/null &&")
+foreach(c "wrong_old|\"$3\" \"$4\" -q|core_sim|the vector has strip and list records , the core .VERSION 2. doesn't take them .* --gx-prims compact"
+		"wrong_new|\"$3\" \"$4.c\" -q|core_st2|the vector has compact prims , the core .VERSION 3. doesn't take them .* --gx-prims strips"
+		"stop_old|NGC_SIM_VERSION=3 \"$3\" \"$4\" -q|core_sim|error 0x04 .ERR_INFO"
+		"stop_new|NGC_SIM_VERSION=2 \"$3\" \"$4.c\" -q|core_st2|error 0x04 .ERR_INFO"
+		"trial_auto|NGC_SIM_VERSION=2 \"$3\" --dumpload \"$4\" -q|core_st2|VERSION 2 , --gx-prims strips.*clipper-dumpload: [^\n]* checks , 0 mismatches"
+		"trial_on|NGC_SIM_VERSION=2 \"$3\" --dumpload \"$4\" -q --clipper-strips on|core_st2|VERSION 2 , --gx-prims strips .--clipper-strips on..*clipper-dumpload: [^\n]* checks , 0 mismatches"
+		"dumpload|\"$3\" --dumpload --selftest && \"$3\" --dumpload \"$4\" -q|core_st2|selftest : [0-9]* checks , 0 mismatches.*VERSION 3 , --gx-prims strips.*clipper-dumpload: [^\n]* checks , 0 mismatches"
+		"released_on|\"$3\" --dumpload \"$4.c\" -q --clipper-strips on|core_sim|this core has no strip and list records")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 s)
+	list(GET c 2 b)
+	list(GET c 3 p)
+	add_test(NAME core_st2_${n} COMMAND sh -c "${st2_v} ${s}" sh $<TARGET_FILE:ngc_unit> $<TARGET_FILE:ngv_strips> $<TARGET_FILE:${b}>
+		${CMAKE_CURRENT_BINARY_DIR}/core_st2_${n}.ngv)
+	set_tests_properties(core_st2_${n} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "${p}")
 endforeach()
 
 #a vector of prim records on this core (VERSION 2) : said at its first SEGMENT , not run
@@ -155,6 +228,10 @@ set_tests_properties(core_irq PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 300 PASS
 add_executable(nullGC_clipsim ${CMAKE_SOURCE_DIR}/src/nullGC.cpp clipsim.cpp)
 target_compile_definitions(nullGC_clipsim PRIVATE NGC_CLIPPER_SIM=1)
 target_link_libraries(nullGC_clipsim core_vl ngc_core)
+#the same w/ a core that takes strip and list records (VERSION 3 ; NGC_SIM_VERSION=2 : the first trial bitstream)
+add_executable(nullGC_clipsim_st2 ${CMAKE_SOURCE_DIR}/src/nullGC.cpp clipsim.cpp)
+target_compile_definitions(nullGC_clipsim_st2 PRIVATE NGC_CLIPPER_SIM=1)
+target_link_libraries(nullGC_clipsim_st2 core_vl_st2 ngc_core)
 #its frame crcs vs the sw backend's , every field (measured : 0.2-0.27 M core clocks a second alone , cube_tex 24.9 M
 #clocks , 3D_Light1 19.7 M , fbo 89.3 M , 240p_menu 56.5 M) : name , dol , fields , label .
 #the sim run's exit status 0 and no core error (the driver's 'stopped' , the backend's recovery) , not only the crcs : an
@@ -175,6 +252,33 @@ foreach(c "smoke|opengx/cube_tex/cube_tex|8|unit;fpga;sim" "cube_tex|opengx/cube
 			PASS_REGULAR_EXPRESSION "clipsim: ${nf} fields the same" FAIL_REGULAR_EXPRESSION "clipsim: differ")
 	endif()
 endforeach()
+#the core w/ strip and list records , as it says itself (VERSION 3) and as the first trial (2 , --clipper-strips on) : name , dol , fields ,
+#more args , VERSION , label ; the trial needs no option (st2_auto)
+foreach(c "st2_smoke|opengx/cube_tex/cube_tex|8||3|unit;fpga;sim" "st2_trial|opengx/cube_tex/cube_tex|8|--clipper-strips on|2|unit;fpga;sim"
+		"st2_window|opengx/cube_tex/cube_tex|8|--clipper-mem window|3|unit;fpga;sim" "st2_3D_Light1|grrlib/3D_Light1/3D_Light1|31||3|full;fpga;sim"
+		"st2_240p_menu|240p/240pSuite-1.10b|141||3|full;fpga;sim")
+	string(REPLACE "|" ";" c "${c}")
+	list(GET c 0 n)
+	list(GET c 1 dol)
+	list(GET c 2 nf)
+	list(GET c 3 x)
+	list(GET c 4 v)
+	list(SUBLIST c 5 -1 lb)
+	if(EXISTS ${NGC_HB}/${dol}.dol)
+		add_test(NAME gx_clipper_sim_${n} COMMAND sh -c "${cs_cmp}" sh $<TARGET_FILE:nullGC_clipsim_st2> $<TARGET_FILE:nullGC_headless>
+			${nf} ${NGC_HB}/${dol}.dol "${x}")
+		set_tests_properties(gx_clipper_sim_${n} PROPERTIES LABELS "${lb}" TIMEOUT 1800 ENVIRONMENT "NGC_SIM_VERSION=${v}"
+			PASS_REGULAR_EXPRESSION "clipsim: ${nf} fields the same" FAIL_REGULAR_EXPRESSION "clipsim: differ")
+	endif()
+endforeach()
+if(EXISTS ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
+	add_test(NAME gx_clipper_sim_st2_auto COMMAND nullGC_clipsim_st2 --gx-inline --frames 1 --gx-backend clipper --clipper-io sim ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
+	set_tests_properties(gx_clipper_sim_st2_auto PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120 ENVIRONMENT "NGC_SIM_VERSION=2"
+		PASS_REGULAR_EXPRESSION "gx: clipper : VERSION 2 , --gx-prims strips")
+	add_test(NAME gx_clipper_sim_strips_on COMMAND nullGC_clipsim --gx-inline --frames 1 --gx-backend clipper --clipper-io sim --clipper-strips on ${NGC_HB}/opengx/cube_tex/cube_tex.dol)
+	set_tests_properties(gx_clipper_sim_strips_on PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 120
+		PASS_REGULAR_EXPRESSION "gx: clipper : not started : --clipper-strips on : this core has no strip and list records")
+endif()
 #window mode (--clipper-mem window , DE10.md 3.1) : the model's ddr3 is guest ram's second view , not coherent w/ gmem
 #(the cached one : only the guest's maintenance moves lines , core_io.cpp) , no uploads or read backs : the sw backend's
 #crcs still ; on the jit too (the cache ops lifted to the interpreter , 0xC through the slow path) : name , dol ,

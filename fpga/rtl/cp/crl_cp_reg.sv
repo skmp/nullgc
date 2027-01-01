@@ -11,7 +11,9 @@
 // accesses that wait).
 // r0's DDR3 window (RTL.md 4.10): the address registers keep bits 0-27 (bits 28-31 read 3; FENCE_ADDR 0 still 0),
 // TMEM_BASE bits 20-27, EFB_BASE 22-27.
-module crl_cp_reg (
+module crl_cp_reg #(
+  parameter int VER = 2         // VERSION (COMMANDS.md 2) : 2 compact prims , 3 strip and list records
+) (
   input  logic        clk,
   input  logic        rst,
   input  logic [7:0]  rg_a,
@@ -113,7 +115,7 @@ module crl_cp_reg (
     rv = '0;
     case (rg_a)
       8'h00: rv = 32'h4E475831;
-      8'h01: rv = 32'h00000002;  // compact prims (COMMANDS.md 2)
+      8'h01: rv = VER;
       8'h02: rv = {22'd0, ctrl[9:8], 3'd0, ctrl[4:2], 1'b0, ctrl[0]};
       8'h03: rv = {16'd0, err, 5'd0, err != 0, idle, busy};
       8'h04: rv = ring_base;

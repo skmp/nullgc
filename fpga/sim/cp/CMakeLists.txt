@@ -48,6 +48,23 @@ add_test(NAME cp_s8_unit COMMAND sh -c "NGC_GOLD_COMPACT=1 NGC_GOLD_OUT=\"$2\" \
 	$<TARGET_FILE:ngc_unit> ${CMAKE_CURRENT_BINARY_DIR}/cp_s8_unit.ngv $<TARGET_FILE:cp_s8>)
 set_tests_properties(cp_s8_unit PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb gold .* : 0 failures")
 
+#STRIPS (crl_cp_rec) : strip records , list records too : what their triangles give vs gx_prim_setup's (the box as xc_test makes it)
+foreach(s 1 2)
+	crl_bench(cp_st${s} TOP crl_cp LINT cp_st${s}_lint RTL ${cp_rtl} SRCS cp_tb.cpp VARGS -GSTRIPS=${s} --x-initial unique)
+	target_compile_definitions(cp_st${s} PRIVATE STRIPS=${s})
+	foreach(c "s1|--rand 300 --seed 1 --stall 30" "s2|--rand 200 --seed 2 --stall 0" "long|--rand 100 --seed 2 --long" "big|--rand 20 --seed 5 --big" "lat|--rand 200 --seed 3 --lat 20:200 --wait 30"
+			"s80|--rand 60 --seed 101 --stall 80" "bw|--rand 60 --seed 4 --bw 0.12")
+		string(REPLACE "|" ";" c "${c}")
+		list(GET c 0 n)
+		list(GET c 1 a)
+		separate_arguments(a)
+		add_test(NAME cp_st${s}_${n} COMMAND cp_st${s} ${a} +verilator+rand+reset+2 +verilator+seed+${s})
+		set_tests_properties(cp_st${s}_${n} PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb rand: .* : 0 failures")
+	endforeach()
+	add_test(NAME cp_st${s}_directed COMMAND cp_st${s} --directed --seed 7 --stall 20)
+	set_tests_properties(cp_st${s}_directed PROPERTIES LABELS "unit;fpga;sim" TIMEOUT 600 PASS_REGULAR_EXPRESSION "cp_tb directed: .* : 0 failures")
+endforeach()
+
 #random initial registers and inputs
 crl_bench(cp_xr TOP crl_cp LINT cp_xr_lint RTL ${cp_rtl} SRCS cp_tb.cpp VARGS --x-initial unique)
 add_test(NAME cp_xr COMMAND cp_xr --rand 150 --seed 9 --stall 20 +verilator+rand+reset+2 +verilator+seed+9)

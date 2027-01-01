@@ -21,6 +21,7 @@
 module crl_board #(
   parameter int          SYNTH_1CLK = 0,
   parameter int          CORE_STUB  = 0,
+  parameter int          STRIPS     = 0,
   parameter logic [31:0] KHZ0       = 32'd75000,
   parameter logic [31:0] KHZ1       = 32'd105000,
   parameter logic [31:0] DSP_KHZ    = 32'd0
@@ -152,7 +153,7 @@ module crl_board #(
       .guest_fwd(guest_fwd), .dbg_ev_v(ev_v), .dbg_ev_op(ev_op), .dbg_ev_end(ev_end)
     );
   end else begin : g_core
-    crl_core u_core (
+    crl_core #(.STRIPS(STRIPS)) u_core (
       .clk(clk), .rst(rst_core), .rg_a(rg_a), .rg_rd(rg_rd), .rg_wr(rg_wr), .rg_wd(rg_wd), .rg_wait(rg_wait),
       .rg_rdv(rg_rdv), .rg_rd_d(rg_rd_d), .irq(irq), .av_a(av_a), .av_n(av_n), .av_rd(av_rd), .av_wr(av_wr),
       .av_wd(av_wd), .av_be(av_be), .av_wait(av_wait), .av_rv(av_rv), .av_rd_d(av_rd_d), .vi_rd(vi_rd),

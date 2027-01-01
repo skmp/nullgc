@@ -4,10 +4,10 @@
 #.qpf) in the build dir , quartus_sh --flow compile , the rbf (quartus_cpf , compressed : the de10-nano's msel) ,
 #then each corner's worst slack per clock (setup , hold , recovery , removal) , the clocks' fmax and the
 #unconstrained paths
-#  build.sh [--clk "100.0 MHz"] [--oc "140.0 MHz"] [--seed n] [--report] [--check] [-o dir]
+#  build.sh [--clk "100.0 MHz"] [--oc "140.0 MHz"] [--seed n] [--strips n] [--report] [--check] [-o dir]
 #--clk : the base core clock (crl_de10's CLK_FREQ , altera_pll's form , the one the sdc signs off) . --oc : the
 #overclock , the pll's second output (CLK_OC , never timing closed ; default the base * 1.4 , rounded to what one vco
-#makes w/ the base : 50 MHz * m / n in 600-1300 MHz , both outputs vco / c) . --seed : the fitter's seed (1) . --report : the
+#makes w/ the base : 50 MHz * m / n in 600-1300 MHz , both outputs vco / c) . --seed : the fitter's seed (1) . --strips : crl_core's STRIPS (0 ; w/ 2 the core says VERSION 3) . --report : the
 #timing summary of the compile already in the dir , again . --check : quartus only reads the rtl and elaborates it (under a
 #minute , no bitstream) . -o : the build dir (else $NGC_BOARD_OUT , else
 #/tmp/ngc-board-$USER) . QUARTUS_SH as fpga/synth/quartus.sh . results : <dir>/result.txt , timing.txt ,
@@ -17,6 +17,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 clk="100.0 MHz"
 seed=1
+strips=0
 report=0
 check=0
 oc=
@@ -26,6 +27,7 @@ while [ $# -gt 0 ]; do
 	--clk) clk=$2; shift 2 ;;
 	--oc) oc=$2; shift 2 ;;
 	--seed) seed=$2; shift 2 ;;
+	--strips) strips=$2; shift 2 ;;
 	--report) report=1; shift ;;
 	--check) check=1; shift ;;
 	-o) out=$2; shift 2 ;;
@@ -85,6 +87,7 @@ cd "$out"
 		echo "set_parameter -name CLK_OC \"$oc\""
 		echo "set_parameter -name KHZ0 $khz0"
 		echo "set_parameter -name KHZ1 $khz1"
+		[ $strips = 0 ] || echo "set_parameter -name STRIPS $strips"
 		echo "set_global_assignment -name SEED $seed"
 	} > clipper.qsf
 	#a name used before its declaration in a port list is a 1 bit wire of its own to quartus , only a warning

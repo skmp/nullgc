@@ -2,9 +2,12 @@
 // takes the next slot in ring order no job in the queue needs and reads the vertex (2.2, up to 15 pairs of words from an 8
 // byte address), a beat into the 64 bit wide store in 2 clocks. The job goes on to crl_su_rd w/ its 3 slots and the count
 // of fills it has to see done. 2 clocks a vertex + 2.
+// STRIPS: a job says too whether its prim is one of a strip or list record (j_new : the box is the scissor , crl_su_geo makes the
+// real one) and its tile.
 // inval: forget every vertex (a new segment), only while idle.
 module crl_su_vc #(
   parameter  int VS = 16,
+  parameter int STRIPS = 0,
   parameter int VL = $clog2(VS)
 ) (
   input  logic          clk,
@@ -21,6 +24,8 @@ module crl_su_vc #(
   input  logic          j_qo,
   input  logic [10:0]   j_ox,
   input  logic [10:0]   j_oy,
+  input  logic          j_new,
+  input  logic [9:0]    j_xy,
   // memory: beats of 16 bytes, in order
   output logic          rq_v,
   input  logic          rq_rdy,
@@ -38,7 +43,7 @@ module crl_su_vc #(
   input  logic            fin,     // a job's last word is out
   // the prim's fields, by job number
   input  logic [2:0]    cx_a,
-  output logic [87:0]   cx_d,      // tz , st , nc , nt , slot , oy / 2 , ox / 2 , y1 , x1 , y0 , x0
+  output logic [98:0]   cx_d,      // (STRIPS) new , xy , tz , st , nc , nt , slot , oy / 2 , ox / 2 , y1 , x1 , y0 , x0
   input  logic [2:0]    sl_a,
   output logic [5:0]    sl_d,      // slot again
   // the store's read port, 2 clocks
@@ -140,7 +145,16 @@ module crl_su_vc #(
   crl_mlab #(.W(4), .D(VS)) u_lu (.clk, .we(adv), .wa(sn), .wd(jn), .ra(ap), .rd(lu_ap));
   crl_fifo #(.W(3 * VL + 13), .LG(3)) u_jq (.clk, .rst, .push, .d({sl0, sl1, sl2, nc, nt, qo, fi}), .full(jq_full),
     .pop(q_pop), .v(q_v), .q(q_d));
-  crl_mlab #(.W(88), .D(8)) u_cx (.clk, .we(push), .wa(jn[2:0]), .wd(cx), .ra(cx_a), .rd(cx_d));
+  generate
+  if (STRIPS != 0) begin : g_cx
+    logic [10:0] cn;
+    always_ff @(posedge clk) if (j_v && j_rdy) cn <= {j_new, j_xy};
+    crl_mlab #(.W(99), .D(8)) u_cx (.clk, .we(push), .wa(jn[2:0]), .wd({cn, cx}), .ra(cx_a), .rd(cx_d));
+  end else begin : g_cx
+    crl_mlab #(.W(88), .D(8)) u_cx (.clk, .we(push), .wa(jn[2:0]), .wd(cx), .ra(cx_a), .rd(cx_d[87:0]));
+    assign cx_d[98:88] = '0;
+  end
+  endgenerate
   crl_mlab #(.W(6), .D(8)) u_sl (.clk, .we(push), .wa(jn[2:0]), .wd(cx[65:60]), .ra(sl_a), .rd(sl_d));
 
   // the fills: a pair a clock
