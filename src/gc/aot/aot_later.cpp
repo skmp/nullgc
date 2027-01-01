@@ -4,13 +4,29 @@
 #include "aot_opt.h"
 #include "aot_nat.h"
 #include "aot_late.h"
+#include "aot_flow.h"
+#include "aot_alloc.h"
+#include "aot_conv.h"
+#include "aot_hle.h"
+#include "aot_hsave.h"
+#include "aot_share.h"
+#include "aot_regs.h"
 #include "aot_run.h"
 #include "aot_file.h"
+
+//---- aot_a32.cpp
+bool aot_ir_final(nfn& f, char* err, u32 errcap, u32 nopass)
+{
+	return false;
+}
 
 //---- aot_access.cpp
 bool a32_sel_access(sctx& S, u32 op, opnd ea, opnd v, opnd* r)
 {
 	return false;
+}
+void aot_lines(aot_prog& p)
+{
 }
 void ev_iord16(u64* r, const u64* a, u32 aux)
 {
@@ -54,6 +70,16 @@ void ev_iord16s(u64* r, const u64* a, u32 aux)
 {
 }
 
+//---- aot_conv.cpp
+void aot_conv_make(aot_prog& p)
+{
+}
+
+//---- aot_enter.cpp
+void an_points(const nfn& f, avec<an_pt>& pt)
+{
+}
+
 //---- aot_frame.cpp
 bool aot_frame_valid(const nfn& f, char* err, u32 errcap)
 {
@@ -61,6 +87,20 @@ bool aot_frame_valid(const nfn& f, char* err, u32 errcap)
 }
 
 //---- aot_hle.cpp
+const aot_hle* aot_hle_at(const aot_prog& p, const aot_site& s)
+{
+	return 0;
+}
+void aot_hle_mark(aot_prog& p)
+{
+}
+const aot_hle* aot_hle_no(u32 i)
+{
+	return 0;
+}
+void aot_hle_set(const char* w, sset* s)
+{
+}
 void ev_fsqrt(u64* r, const u64* a, u32 aux)
 {
 }
@@ -91,14 +131,29 @@ void ev_hpval(u64* r, const u64* a, u32 aux)
 {
 }
 
+//---- aot_hsave.cpp
+void aot_hsaves(aot_prog& p)
+{
+}
+
 //---- aot_ir.cpp
 aot_curt aot_cur;
+bool aot_ir(nfn& f, const aot_prog& p, u32 i, u32 v, u32 what, char* err, u32 errcap)
+{
+	return false;
+}
 
 //---- aot_late.cpp
+void aot_late_regs(aot_prog& p)
+{
+}
 bool aot_late_valid(const nfn& f, char* err, u32 errcap)
 {
 	return true;
 }
+
+//---- aot_main.cpp
+void (*aot_step)(const char* what);
 
 //---- aot_nat.cpp
 void an_begin(ectx& E)
@@ -175,6 +230,11 @@ void ev_gp_put32(u64* r, const u64* a, u32 aux)
 {
 }
 void ev_gp_put8(u64* r, const u64* a, u32 aux)
+{
+}
+
+//---- aot_rep.cpp
+void aot_say(const char* fmt, ...)
 {
 }
 
