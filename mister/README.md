@@ -29,7 +29,7 @@ MiSTer, and the games. Picking a game opens its settings (each one
 |---|---|---|
 | CPU Core | JIT (default) / Interpreter / IR Interpreter | `--cpu jit` / none / `--cpu irint` (a store written before the JIT keeps its `Cpu = interp`) |
 | Idle Skip | Normal (default) / Aggressive / Off | `--idle-skip`: a loop that only waits skips to the next event; Aggressive also jumps ahead in loops that count or poll the video position (faster, not exact). Safe: Normal, or Off when a game hangs or runs at a wrong speed |
-| CPU Float | Fast (default) / Exact | `--fp`: Fast is the A9's own floating point, not the GameCube's to the bit. Safe: Exact (slower), for wrong physics, geometry or cameras |
+| CPU Float | Fast (default) / Safe / Exact | `--fp`: Fast is the A9's own floating point, not the GameCube's to the bit. Safe is that without the shortcuts that may change a last bit, a zero's sign or a NaN. For wrong physics, geometry or cameras try Safe, then Exact (slower). |
 | Code Checks | On Flush (default) / Full / None | `--smc`: when the JIT looks whether the game changed its code: when it flushes its icache, at every block, or never. Safe: Full (slower), for crashes after a load |
 | JIT Regions | On (default) / Off | `--jit-regions`: hot loops compiled as a whole. Safe: Off |
 | Cycle Checks | Reduced (default) / Full | `--cycle-checks`: JIT regions look for interrupts where they start and at loops, or at every block. Safe: Full (slower), for hangs |

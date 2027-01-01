@@ -223,7 +223,8 @@ SMC_OPT = Option("Code Checks", "Smc",
                  [("flush", "On Flush"), ("full", "Full"), ("none", "None")],
                  "flush")
 # the cpu's floating point (nullGC --fp)
-FP_OPT = Option("CPU Float", "Fp", [("fast", "Fast"), ("exact", "Exact")],
+FP_OPT = Option("CPU Float", "Fp",
+                [("fast", "Fast"), ("safe", "Safe"), ("exact", "Exact")],
                 "fast")
 # times the real drive's speed (nullGC --disc-speed)
 DISC_OPT = Option("Disc Speed", "DiscSpeed",
@@ -415,6 +416,9 @@ def _store_parser():
     parser = configparser.ConfigParser(interpolation=None, strict=False,
                                        delimiters=("=",))
     parser.optionxform = str
+    # a game's path is a section's name: up to the line's last "]" (Python
+    # 3.9's own goes to the first, "Game [!].iso" lost its settings)
+    parser.SECTCRE = re.compile(r"\[(?P<header>.+)\]")
     return parser
 
 

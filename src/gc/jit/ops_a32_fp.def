@@ -40,7 +40,7 @@ HA(fpev1,   "unk? unk? unk? > *",     OF_SIDE,              "r r r > r",        
 //---- --fp fast ---- the ff* M ops one to one , aux as theirs , no tails . singles : vcvt to s14 and back
 HA(ff2,     "unk unk > *",           OF_PURE,                "r r > r ! d7",             0,      12)
 HA(ff3,     "unk unk unk > *",       OF_PURE,                "r r r > r ! d7",           0,      20)
-HA(ff1,     "unk > *",               OF_PURE,                "r > r ! d7",               0,      20)
+HA(ff1,     "unk > *",               OF_PURE,                "r > r ! d7",               0,      16)
 HA(ffsel,   "unk unk unk > *",       OF_PURE,                "r r r > r",                HF_WF,  20)
 HA(ffcmp,   "unk unk > *",           OF_PURE,                "r r > r",                  HF_WF,  24)
 HA(ffctiw,  "unk > *",               OF_PURE,                "r > r ! r12 d7",           0,      20)
@@ -88,3 +88,5 @@ HA(fmld,    "unk > *",               OF_SIDE,                "r > r ! r12",     
 HA(fmst,    "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR | HF_MEM, 12)
 HA(fmld2,   "unk > *",               OF_SIDE,                "r > r ! r12",              HF_SCR | HF_MEM, 12)
 HA(fmst2,   "unk unk >",             OF_SIDE,                "r r > ! r12",              HF_SCR | HF_MEM, 12)
+//--fp fast alone (jit_fp_loose) : ff3 of doubles in one insn , the sum in c's register
+HA(fd3,     "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      4)

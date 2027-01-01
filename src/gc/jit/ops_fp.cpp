@@ -3,6 +3,7 @@
 //(MT_FPX0) , the host rounds to nearest then (fpscr_sync_host)
 //(the interpreter's register macros come in w/ the headers : no locals named d ra rb rd rs pc lr ctr .. here)
 #include "nir.h"
+#include "pass.h"
 #include "gc/gekko/cpu_ops_ps.h"
 #include "gc/gekko/cpu_ops.h"
 
@@ -321,7 +322,12 @@ void ev_ff3(u64* r, const u64* a, u32 aux)
 {
 	f64 p = bits_f64(a[0]) * bits_f64(a[1]), y = bits_f64(a[2]);
 	f64 v = (aux & 1) ? p - y : p + y;
-	fret(r, (aux & 2) ? fp_neg(v) : v, (aux & 4) != 0);
+	//(as vmls vnmla do it : 0 is +0)
+	if ((aux & 2) && jit_fp_loose)
+		v = (aux & 1) ? y - p : -y - p;
+	else if (aux & 2)
+		v = fp_neg(v);
+	fret(r, v, (aux & 4) != 0);
 }
 void ev_ff1(u64* r, const u64* a, u32 aux)
 {

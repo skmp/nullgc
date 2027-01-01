@@ -138,6 +138,13 @@ class CommandLineTests(Sandbox):
         self.assertEqual(L.TIMEREC_OPT.current(g), "video")
         self.assertEqual(L.FPS_OPT.current(g), "auto")
 
+    def test_fp(self):
+        self.assertEqual([k for k, _ in L.FP_OPT.choices],
+                         ["fast", "safe", "exact"])
+        for fp in ("fast", "safe", "exact"):
+            cmd = L.nullgc_command(self.view(FP_OPT=fp), GAME, "75", 1)
+            self.assertEqual(cmd[cmd.index("--fp") + 1], fp)
+
     def test_smc_and_disc_speed(self):
         cmd = L.nullgc_command(self.view(SMC_OPT="none", DISC_OPT="1"), GAME,
                                "75", 1)

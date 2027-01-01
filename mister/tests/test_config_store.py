@@ -1,3 +1,5 @@
+import configparser
+import re
 import unittest
 from unittest import mock
 
@@ -72,6 +74,24 @@ class ConfigStoreTests(Sandbox):
         self.assertEqual(store.game_flat(GAME), {"nullgc.GxThread": "threaded"})
         self.assertEqual(store.global_flat()["nullgc.GxThread"], "inline")
         self.assertEqual(L.GX_OPT.current(L.game_view(store, OTHER)), "inline")
+
+    def test_a_path_with_brackets(self):
+        # Python 3.9's section pattern (the MiSTer's) ends at the first "]"
+        old = re.compile(r"\[(?P<header>[^]]+)\]")
+        with mock.patch.object(configparser.RawConfigParser, "SECTCRE", old):
+            store = L.open_store()
+            games = ["/g/X [!].iso", "/g/X [!] (Disc 2).iso", "/g/X [!",
+                     "/g/[a] b]", "/g/plain.iso"]
+            values = ["safe", "exact", "safe", "exact", "safe"]
+            for game, value in zip(games, values):
+                v = L.game_view(store, game)
+                L.set_option_value(v, L.FP_OPT, value)
+                self.assertTrue(L.save_cfg(v))
+            store = L.open_store()
+            self.assertEqual(sorted(store.games()), sorted(games))
+            for game, value in zip(games, values):
+                self.assertEqual(L.FP_OPT.current(L.game_view(store, game)),
+                                 value)
 
     def test_back_to_use_global_drops_the_section(self):
         store = self.open()
