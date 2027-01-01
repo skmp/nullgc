@@ -3,6 +3,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "plat.h"
 #include "plat_a9_timer.h"
+#include "plat_pin.h"
 #include <stdlib.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -26,9 +27,19 @@ struct plat_thread
 	u32 rv;
 };
 
+#ifdef __linux__
+static cpu_set_t pin_all;//what the process had
+#endif
+static bool pins;
+
 static void* plat_thread_tramp(void* p)
 {
 	plat_thread* t = (plat_thread*)p;
+#ifdef __linux__
+	//(a thread has its maker's)
+	if (pins)
+		sched_setaffinity(0, sizeof(pin_all), &pin_all);
+#endif
 	//the fpga's interrupts (host/fpga_irq.h) : the thread that wants them unblocks them
 	sigset_t s;
 	sigemptyset(&s);
@@ -72,6 +83,25 @@ bool plat_thread_urgent()
 	sched_param sp = {};
 	sp.sched_priority = 1;
 	return pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;
+}
+bool plat_pins_on()
+{
+#ifdef __linux__
+	pins = sched_getaffinity(0, sizeof(pin_all), &pin_all) == 0 && CPU_COUNT(&pin_all) == 2 && CPU_ISSET(0, &pin_all) && CPU_ISSET(1, &pin_all);
+#endif
+	return pins;
+}
+void plat_thread_pin(u32 cpu)
+{
+#ifdef __linux__
+	if (!pins)
+		return;
+	cpu_set_t cs;
+	CPU_ZERO(&cs);
+	CPU_SET(cpu, &cs);
+	if (sched_setaffinity(0, sizeof(cs), &cs) != 0)
+		printf("plat: no pinning to cpu %u (%s)\n", cpu, strerror(errno));
+#endif
 }
 void plat_thread_background()
 {
@@ -228,7 +258,9 @@ u32 plat_cpu_count()
 	long n = sysconf(_SC_NPROCESSORS_ONLN);
 #ifdef __linux__
 	cpu_set_t cs;
-	if (sched_getaffinity(0, sizeof(cs), &cs) == 0)
+	if (pins)
+		n = CPU_COUNT(&pin_all);//(not the caller's one)
+	else if (sched_getaffinity(0, sizeof(cs), &cs) == 0)
 		n = CPU_COUNT(&cs);
 #endif
 	u32 q = cgroup_cpus();

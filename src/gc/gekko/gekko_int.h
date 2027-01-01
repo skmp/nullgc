@@ -8,8 +8,9 @@
 bool check_interrupts();//exceptions.h
 
 extern cpu_if cpu_interpreter;
-//the timeslice event (CPU_SLICE , bounds a run) : the idle skip goes past it when nothing can raise
-u64 cpu_slice_id();
+//a timeslice w/ --gx-sync relaxed : the gx's interrupts come whenever its thread is done anyway . (ANT_TIME , gc/aot/aot_ccall.cpp ,
+//goes from one to the next)
+#define CPU_SLICE_RELAXED (16384)
 //between runs , after the blocks that ran till the next event : the time (--time-rec audio) , the events , the interrupts
 static INLINE void cpu_events()
 {

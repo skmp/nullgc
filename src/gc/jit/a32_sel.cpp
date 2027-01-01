@@ -166,10 +166,10 @@ opnd s_op(sctx& S, opnd o)
 			S.map[id][0] = m0;
 			S.map[id][1] = m1;
 			S.dfr[id] = 1;
-			return v & ~(OV_KILL | OV_WEAK);
+			return o_bare(v);
 		}
 	}
-	return S.map[id][r] & ~(OV_KILL | OV_WEAK);
+	return o_bare(S.map[id][r]);
 }
 //operand 1 of row op : an imm it encodes , else a register
 static opnd s_in(sctx& S, u16 op, opnd o, u32 ty)

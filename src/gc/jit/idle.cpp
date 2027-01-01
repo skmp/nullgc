@@ -53,7 +53,7 @@ void idle_exit(gc_context* c)
 			t = c->snext;
 			if (quiet && c->scyc < t)
 			{
-				u64 o = sched_first_except(cpu_slice_id());
+				u64 o = sched_first();
 				if (o > t && o != ~(u64)0)
 					t = o;
 			}

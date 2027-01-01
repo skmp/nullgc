@@ -15,10 +15,9 @@
 
 //core cycles per instruction , flat for now
 #define CPU_CPI (1)
-//longest run w/o returning to the loop (stop flag , max cycles , interrupts raised on other threads)
+//longest run w/o returning to the loop (stop flag , max cycles , interrupts raised on other threads) , CPU_SLICE_RELAXED
+//w/ --gx-sync relaxed
 #define CPU_SLICE (2048)
-//--gx-sync relaxed : the gx's interrupts come whenever its thread is done anyway
-#define CPU_SLICE_RELAXED (16384)
 
 std::atomic<bool> b_cpu_run(true);
 
@@ -28,7 +27,6 @@ u64 int_max_cycles = 0;
 //events after every instruction (the pre block rule timing) , --cpu-exact-events
 bool int_exact_events = false;
 
-static u64 slice_ev;
 
 u32 RotMask[32][32];
 bool int_cpu_init()
@@ -49,17 +47,6 @@ bool int_cpu_init()
 void int_cpu_term()
 {
 	ngc_log("cpu term");
-}
-
-u64 cpu_slice_id()
-{
-	return slice_ev;
-}
-
-//bounds a run , the loop then sees gc_stop and pi_irq_raise from other threads
-static void slice_event(u32 param, u32 late)
-{
-	slice_ev = sched_in(gc_cfg.gx_relaxed ? CPU_SLICE_RELAXED : CPU_SLICE, slice_event, 0);
 }
 
 void int_cpu_reset(u32 reset_vector)
@@ -95,8 +82,8 @@ void int_cpu_reset(u32 reset_vector)
 	trec_reset();
 	mtag_reset();
 
-	sched_cancel(slice_ev);
-	slice_ev = sched_in(gc_cfg.gx_relaxed ? CPU_SLICE_RELAXED : CPU_SLICE, slice_event, 0);
+	//(the loop then sees gc_stop and pi_irq_raise from other threads)
+	sched_slices(gc_cfg.gx_relaxed ? CPU_SLICE_RELAXED : CPU_SLICE);
 }
 
 void int_cpu_thread_init()

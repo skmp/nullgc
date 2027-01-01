@@ -105,7 +105,7 @@ static opnd s_op(sctx& S, opnd o)
 	u32 id = val_id(o), r = val_res(o);
 	if (!S.map[id][r] && S.dfr[id])
 		s_mat(S, id);
-	return S.map[id][r] & ~(OV_KILL | OV_WEAK);
+	return o_bare(S.map[id][r]);
 }
 //an operand that may be an imm (a 64 bit one that doesn't sign extend from 32 goes into a register)
 static opnd s_in(sctx& S, opnd o, u32 ty)

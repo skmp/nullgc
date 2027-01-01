@@ -210,7 +210,7 @@ u32 slot_find(const char* name, u32 len)
 	if (t[0] == 's' && t[1] >= '0' && t[1] <= '9')
 	{
 		u32 v = (u32)atoi(t + 1);
-		if (v < S_SYN_END - S_SYN0)
+		if (v < (u32)(S_SYN_END - S_SYN0))
 			return S_SYN0 + v;
 	}
 	return S_SYN_END;

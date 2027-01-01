@@ -111,12 +111,15 @@ static void ai_w32(u32 off, u32 v)
 		//the counter restarts from its value when play/rate change , other writes leave its phase alone
 		if ((v ^ ai.cr) & (AI_CR_PSTAT | AI_CR_AISFR))
 			ai_rebase();
-		if ((v ^ ai.cr) & AI_CR_AFR)
+		const bool rate = ((v ^ ai.cr) & AI_CR_AFR) != 0;
+		if (rate)
 			dsp_aid_flush();
 		u32 cr = (ai.cr & ~AI_CR_RW) | (v & AI_CR_RW);
 		if (v & AI_CR_AIINT)
 			cr &= ~AI_CR_AIINT;
 		ai.cr = cr;
+		if (rate)
+			dsp_aid_rate();
 		ais_update();
 		if (v & AI_CR_SCRESET)
 		{

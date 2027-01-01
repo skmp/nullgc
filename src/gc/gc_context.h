@@ -222,6 +222,15 @@ CTX_REACH(resv_addr, 4, 4095);
 CTX_REACH(tb_ofs, 4, 4095);
 CTX_REACH(dec_tick, 4, 4095);
 CTX_REACH(dec_base, 0, 4095);
+//two more of the scheduler's (gc/sched.h) , in words of spr[] nobody uses : a new field would move the ones behind it , and the a32 jit's
+//code would be another one . (spr[2] - spr[66] : gc/aot/aot_run.h's , aot_regs.h's)
+#define CTX_SSLICE 69
+#define CTX_SFREE 67
+static INLINE u64* ctx_spr64(u32 i)
+{
+	return (u64*)&gc_ctx()->spr[i];
+}
+static_assert(offsetof(gc_context, spr[CTX_SSLICE]) % 8 == 0 && offsetof(gc_context, spr[CTX_SFREE]) % 8 == 0, "sched u64s aligned");
 static_assert(offsetof(gc_context, scyc) % 8 == 0 && offsetof(gc_context, snext) % 8 == 0, "sched u64s aligned");
 static_assert(offsetof(gc_context, tb_ofs) % 8 == 0 && offsetof(gc_context, dec_tick) % 8 == 0, "tb u64s aligned");
 CTX_REACH(gp_fill, 0, 4095);

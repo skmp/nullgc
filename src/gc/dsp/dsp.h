@@ -57,8 +57,9 @@
 u32 dsp_read(u32 off, u32 sz);
 void dsp_write(u32 off, u32 v, u32 sz);
 
-//ai dma output : the ai calls it when its dma sample rate changes , queued samples go out first
+//ai dma output : the ai calls it before its dma sample rate changes , what has played goes out first , and dsp_aid_rate behind it
 void dsp_aid_flush();
+void dsp_aid_rate();
 //the ai dma plays
 bool dsp_aid_runs();
 

@@ -104,6 +104,8 @@ bool gmem_init()
 
 void gmem_term()
 {
+	//(a stop's signal may look for the context)
+	mem_base = 0;
 	if (gmem_block)
 	{
 		if (gmem_window)
@@ -113,7 +115,6 @@ void gmem_term()
 	}
 	gmem_block = 0;
 	gmem_window = 0;
-	mem_base = 0;
 }
 
 bool gmem_has_window()

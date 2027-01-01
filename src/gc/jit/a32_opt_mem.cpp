@@ -61,14 +61,14 @@ enum : u8
 static opnd root_of(const nfn& f, opnd o, u32* k)
 {
 	*k = 0;
-	o &= ~(OV_KILL | OV_WEAK);
+	o = o_bare(o);
 	while (okind(o) == K_VAL && !val_res(o))
 	{
 		u32 id = val_id(o);
 		const irn& n = f.n[id];
 		if (n.op == OP_h_copy)
 		{
-			o = n.a[0] & ~(OV_KILL | OV_WEAK);
+			o = o_bare(n.a[0]);
 			continue;
 		}
 		if ((n.op != OP_a32_add && n.op != OP_a32_sub) || f.aux[id])
@@ -84,7 +84,7 @@ static opnd root_of(const nfn& f, opnd o, u32* k)
 		else
 			break;
 		*k += n.op == OP_a32_add ? v : 0 - v;
-		o = n.a[0] & ~(OV_KILL | OV_WEAK);
+		o = o_bare(n.a[0]);
 	}
 	return o;
 }

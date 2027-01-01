@@ -27,6 +27,7 @@
 #include "gc/host/time_rec.h"
 #include "gc/host/audio_out.h"
 #include "platform/plat.h"
+#include "platform/plat_pin.h"
 #include "prof/prf.h"
 
 #define sh (gc_ctx()->gx)
@@ -648,6 +649,7 @@ static bool gx_drain()
 //gx thread
 static u32 gx_thread(void* param)
 {
+	plat_thread_pin(PIN_GX);
 	pi_irq_thread_async();
 	plat_mutex_lock(gx_mtx);
 	for (;;)
@@ -1103,8 +1105,13 @@ void gx_poll_irq()
 	{
 		//what was sent so far starts now at the latest
 		gp_settle();
-		fq_take(false);
-		pe_sync();
+		if (gc_cfg.gx_wait)
+			gx_poll();
+		else
+		{
+			fq_take(false);
+			pe_sync();
+		}
 	}
 	else
 		gx_poll();

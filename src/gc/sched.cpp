@@ -12,6 +12,7 @@ struct sched_ev
 static sched_ev sched_evs[SCHED_MAX];
 static u64 sched_gen;
 static u32 sched_top;//slots ever used , the scans stop there
+static u32 slice_len;
 
 //id = gen<<8 | slot+1 , gen counts adds (56 bits , no wrap) , so a stale id never matches a reused slot
 //and ids grow in add order (same cycle ties run fifo)
@@ -31,6 +32,8 @@ u64 sched_add(u64 when, sched_cb* cb, u32 param)
 		e->param = param;
 		if (when < sched_next)
 			sched_next = when;
+		if (when < sched_free)
+			sched_free = when;
 		return e->id;
 	}
 	die("sched: out of event slots");
@@ -60,19 +63,29 @@ bool sched_pending(u64 id)
 	return sched_find(id) != 0;
 }
 
-u64 sched_first_except(u64 id)
+u64 sched_first()
 {
 	u64 n = ~(u64)0;
 	for (u32 i = 0; i < sched_top; i++)
 	{
-		if (sched_evs[i].id && sched_evs[i].id != id && sched_evs[i].when < n)
+		if (sched_evs[i].id && sched_evs[i].when < n)
 			n = sched_evs[i].when;
 	}
 	return n;
 }
 
+void sched_slices(u32 cycles)
+{
+	slice_len = cycles;
+	sched_slice = sched_cyc + cycles;
+	if (sched_slice < sched_next)
+		sched_next = sched_slice;
+}
+
 void sched_run_due()
 {
+	if (sched_slice <= sched_cyc)
+		sched_slice = slice_len ? sched_cyc + slice_len : ~(u64)0;
 	for (;;)
 	{
 		sched_ev* f = 0;
@@ -92,7 +105,8 @@ void sched_run_due()
 		}
 		if (!f)
 		{
-			sched_next = n;
+			sched_free = n;
+			sched_next = n < sched_slice ? n : sched_slice;
 			return;
 		}
 		//free the slot first , the callback may re add itself
@@ -109,5 +123,5 @@ void sched_reset()
 	memset(sched_evs, 0, sizeof(sched_evs));
 	sched_top = 0;
 	sched_cyc = 0;
-	sched_next = ~(u64)0;
+	sched_next = sched_slice = sched_free = ~(u64)0;
 }
