@@ -93,10 +93,70 @@ XC_FN xl_amb(const xc_st* q, const u8* const*, u32 n, u8*)
 	}
 }
 
+//xl_light<2, 2> of a light whose color is k k k (a : k or 0) , as most are : one factor , one product , 8 vertices at once (an a9
+//waits for the root's steps otherwise) . the same math in the same order
+static __attribute__((noinline)) void xl_grey(const xc_st* q, u32 n)
+{
+	const xf_light* lt = q->lt;
+	const xc_v3 *ep = xb_eye, *en = xb_n;
+	const vf4 lx = vdupq_n_f32(lt->pos[0]), ly = vdupq_n_f32(lt->pos[1]), lz = vdupq_n_f32(lt->pos[2]);
+	const vf4 k = vdupq_n_f32(q->lc[0]), f0 = vdupq_n_f32(0), mn = vdupq_n_f32(0x1p-126f), mx = vdupq_n_f32(0x1.fffffep127f);
+	const int16x4_t am = vdup_n_s16(q->lc[3] != 0 ? -1 : 0);
+	const int16x8_t hi = vdupq_n_s16(255);
+	for (u32 i = 0; i < n; i += 8, ep += 2, en += 2)
+	{
+		const f32 *e = ep[0][0], *m = en[0][0], *rn = xb_rn[i / 4];
+		vf4 a = vsubq_f32(lx, vld1q_f32(e)), b = vsubq_f32(lx, vld1q_f32(e + 12));
+		vf4 la = vmulq_f32(a, a), lb = vmulq_f32(b, b), na = vmulq_f32(vld1q_f32(m), a), nb = vmulq_f32(vld1q_f32(m + 12), b);
+		a = vsubq_f32(ly, vld1q_f32(e + 4));
+		b = vsubq_f32(ly, vld1q_f32(e + 16));
+		la = vmlaq_f32(la, a, a);
+		lb = vmlaq_f32(lb, b, b);
+		na = vmlaq_f32(na, vld1q_f32(m + 4), a);
+		nb = vmlaq_f32(nb, vld1q_f32(m + 16), b);
+		a = vsubq_f32(lz, vld1q_f32(e + 8));
+		b = vsubq_f32(lz, vld1q_f32(e + 20));
+		la = vmlaq_f32(la, a, a);
+		lb = vmlaq_f32(lb, b, b);
+		na = vmlaq_f32(na, vld1q_f32(m + 8), a);
+		nb = vmlaq_f32(nb, vld1q_f32(m + 20), b);
+		//v_rsq
+		la = vminq_f32(vmaxq_f32(vabsq_f32(la), mn), mx);
+		lb = vminq_f32(vmaxq_f32(vabsq_f32(lb), mn), mx);
+		na = vmulq_f32(na, vld1q_f32(rn));
+		nb = vmulq_f32(nb, vld1q_f32(rn + 4));
+		vf4 ra = vrsqrteq_f32(la), rb = vrsqrteq_f32(lb);
+		for (u32 j = 0; j < 2; j++)
+		{
+			vf4 ha = vmulq_f32(la, ra), hb = vmulq_f32(lb, rb);
+			ha = vrsqrtsq_f32(ha, ra);
+			hb = vrsqrtsq_f32(hb, rb);
+			ra = vmulq_f32(ra, ha);
+			rb = vmulq_f32(rb, hb);
+		}
+		ra = vmulq_f32(vmaxq_f32(vmulq_f32(na, ra), f0), k);
+		rb = vmulq_f32(vmaxq_f32(vmulq_f32(nb, rb), f0), k);
+		//(not below 0 , a nan is 0)
+		int16x8_t c = vminq_s16(vcombine_s16(vqmovn_s32(vcvtq_s32_f32(ra)), vqmovn_s32(vcvtq_s32_f32(rb))), hi);
+		int16x4_t ca = vget_low_s16(c), cb = vget_high_s16(c);
+		s16* o = xb_sum[i / 4];
+		vst1q_s16(o, vminq_s16(vaddq_s16(vld1q_s16(o), vcombine_s16(ca, ca)), hi));
+		vst1q_s16(o + 8, vminq_s16(vaddq_s16(vld1q_s16(o + 8), vcombine_s16(ca, vand_s16(ca, am))), hi));
+		vst1q_s16(o + 16, vminq_s16(vaddq_s16(vld1q_s16(o + 16), vcombine_s16(cb, cb)), hi));
+		vst1q_s16(o + 24, vminq_s16(vaddq_s16(vld1q_s16(o + 24), vcombine_s16(cb, vand_s16(cb, am))), hi));
+	}
+}
+
 //a light . DF : CC_DIFF (3 is 1) , AT : CC_ATTN , CC_SPOT as bits 0 , 1
 template<u32 DF, u32 AT>
 XC_FN xl_light(const xc_st* q, const u8* const*, u32 n, u8*)
 {
+	const f32* const co = q->lc;
+	if (DF == 2 && AT == 2 && co[0] == co[1] && co[0] == co[2] && (co[3] == 0 || co[3] == co[0]) && !xf_no_reuse)
+	{
+		xl_grey(q, n);
+		return;
+	}
 	const xf_light* lt = q->lt;
 	const bool spot = AT & 2, attn = AT & 1;
 	const xc_v3 *ep = xb_eye, *en = xb_n;

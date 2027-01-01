@@ -161,7 +161,8 @@ void gxr_exec(u32 n, u32 w, bool draw)
 		}
 	r_rd = wrap(x_rd + n);
 	//a piece of a draw that isn't its last : it ends here again
-	if ((x_draw && draw) || n > cap)
+	//(the first one comes w/ the draw's command , 3 bytes)
+	if ((draw && (x_draw || n > 3)) || n > cap)
 		run_to(r_rd);
 	if (c_n >= CB_CLOSE || n > cap)
 		c_close();

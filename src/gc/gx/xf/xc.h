@@ -9,6 +9,7 @@
 //  xc_tg.h    colors and texcoords into the packed vertices
 //  xc_tri.h   triangles : 4 at a time cull , box , prim words ; then vertices and tile lists
 //  xc_clip.h  the clipper ; lines and points
+//  xc_list.h  triangles , quads : the vertices that are there more than once
 //  xc_sel.h   which kernels a state needs , the draw
 //a draw goes in windows of up to XF_CHUNK vertices : positions of all , the triangles' tests , then the attributes of the
 //ones a drawn triangle has , each once a window (at[]) . everything is chosen when the state changes (xc_sel.h) : a list of
@@ -18,7 +19,10 @@
 
 #define XC_WIN 64//window : up to 4 kept ones , then the new ones from 4 on
 #define XC_FIRST 4
+#define XQ_N 144//vertices of the stream a list's window takes , whole triangles and quads (more : they don't fit the l1)
+#define XC_SLOTS (XQ_N + 4)//places in the window , only a list's has more than XC_WIN
 #define XC_NONE 0xFFFFFFFFu
+#define XC_ODD 0x80000001u//xw.tr
 #define XC_VW 30//words a vertex , at most (2 colors , 8 texcoords w/ a q each)
 //codes , both kinds in the order of xf_vert's oc and rj
 #define XC_OC 0x3F
@@ -27,17 +31,18 @@
 
 //4 vertices' x y z (or s t q)
 typedef f32 xc_v3[3][4];
-#define XC_BLK (XC_WIN / 4 + 1)
+#define XC_BLK (XC_WIN / 4 + 1)//what the kernels do at once
 
 //the window . v : a vertex's first words but the color
 static struct
 {
-	alignas(64) u32 v[XC_WIN][4];
-	alignas(16) u32 code[XC_WIN + 4];
-	alignas(16) u32 xy[XC_WIN + 4];
-	alignas(16) f32 p[XC_BLK][4][4];//clip space , x y z w of 4
-	const u8* s[XC_WIN + 4];//the end of its bytes in the stream (le : they go down from here) , or in ks
-	u32 at[XC_WIN];//its place in the arena , 8 bytes units , XC_NONE : not there
+	alignas(64) u32 v[XC_SLOTS][4];
+	alignas(16) f32 p[XC_SLOTS / 4][4][4];//clip space , x y z w of 4
+	alignas(16) u32 code[XC_SLOTS];
+	alignas(16) u32 xy[XC_SLOTS];
+	const u8* s[XC_SLOTS];//the end of its bytes in the stream (le : they go down from here) , or in ks
+	u32 at[XC_SLOTS];//its place in the arena , 8 bytes units , XC_NONE : not there
+	alignas(16) u32 tr[XC_WIN + 4];//strips in a row (XT_JOIN) : the triangle that starts here , 1 , an odd one of its strip XC_ODD , 0 : none
 } xw;
 //the kept vertices' bytes at the end of a piece (their stream goes away) , two sets in turn
 #define XC_SZ 144//9 indices , nbt , 2 colors , 8 texcoords : 141
@@ -74,10 +79,10 @@ struct xc_st
 
 //what the steps leave for each other
 alignas(16) static xc_v3 xb_pos[XC_BLK], xb_nrm[XC_BLK], xb_bin[XC_BLK], xb_tan[XC_BLK], xb_tex[8][XC_BLK];
-alignas(16) static xc_v3 xb_eye[XC_BLK], xb_n[XC_BLK], xb_bt[XC_BLK], xb_tt[XC_BLK], xb_cf[2][XC_BLK];
-alignas(16) static f32 xb_rn[XC_BLK][4];
+alignas(16) static xc_v3 xb_eye[XC_BLK + 1], xb_n[XC_BLK + 1], xb_bt[XC_BLK], xb_tt[XC_BLK], xb_cf[2][XC_BLK];
+alignas(16) static f32 xb_rn[XC_BLK + 1][4];
 alignas(16) static u32 xb_clr[2][XC_WIN + 4], xb_lit[2][XC_WIN + 4];//r g b a , r the low byte
-alignas(16) static s16 xb_sum[XC_BLK][16];//r g b a of 4
+alignas(16) static s16 xb_sum[XC_BLK + 1][16];//r g b a of 4 (+ 1 : xl_grey does 8 at a time)
 alignas(16) static xc_v3 xb_out[8];//the clipper's texcoords , 4 vertices
 
 //out of line , each of its own

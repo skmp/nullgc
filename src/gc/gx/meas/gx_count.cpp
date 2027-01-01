@@ -7,6 +7,7 @@
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/gx_stream.h"
 #include "gc/gx/vtx/vtx.h"
+#include "gc/gx/xf/xf.h"
 #include "gc/gx/sw/sw_gold_fmt.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -733,6 +734,7 @@ void gxc_frame()
 	fr_n = 0;
 }
 
+static bool o_nj, o_nr;
 void gxc_open()
 {
 	vm = (u8*)malloc(V_MAX * V_SZ + 16) + 16;
@@ -750,6 +752,11 @@ void gxc_open()
 	gxc_on = cid && pid && wid && pe_ && need && nq && ne && t_c && t_p && fr;
 	if (!gxc_on)
 		printf("gx count: no memory\n");
+	//(each draw is looked at alone , all of its vertices asked for)
+	o_nj = xf_no_join;
+	o_nr = xf_no_reuse;
+	if (gxc_on)
+		xf_no_join = xf_no_reuse = true;
 }
 
 static f64 pc(u64 a, u64 b)
@@ -1124,6 +1131,8 @@ void gxc_close()
 	if (!gxc_on)
 		return;
 	gxc_on = false;
+	xf_no_join = o_nj;
+	xf_no_reuse = o_nr;
 	for (u32 k = 0; k < 3; k++)
 		run_end(k);
 	rf = !gxc_file || !strcmp(gxc_file, "-") ? stdout : fopen(gxc_file, "w");

@@ -211,6 +211,8 @@ static int gx_rec_tests()
 	gc_cfg.xf_fast = true;
 	gc_cfg.gx_compact = true;
 	gc_cfg.clipper_io = tape;
+	//(which draws go together depends on where the bytes ended)
+	xf_no_join = true;
 	xf_init();
 	xf_reset();
 	CHECK(gx_be_clipper.init());

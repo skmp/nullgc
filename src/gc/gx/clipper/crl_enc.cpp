@@ -279,8 +279,12 @@ void crl_enc_close(const s32* zr)
 		{
 			u32* c = lst.w + lst.n;
 			lst.n += 16;
-			for (u32 j = 0; j < GV_CHUNK_REFS; j++)
-				c[j] = i + j < n ? l->w[i + j] : 0;
+			//(16 : c[15] is the link)
+			if (i + 16 <= n)
+				memcpy(c, l->w + i, 64);
+			else
+				for (u32 j = 0; j < GV_CHUNK_REFS; j++)
+					c[j] = i + j < n ? l->w[i + j] : 0;
 			c[15] = i + GV_CHUNK_REFS < n ? lb + lst.n * 4 : 0;
 		}
 		tl[nt] = (u16)t;

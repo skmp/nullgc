@@ -6,6 +6,8 @@
 //  vertex reuse : what xc_new (xf/xc_tri.h) is asked for , finds , and why not
 //  the same w/ other tables (models on the same vertices) , their time on this host : gxc_bench
 //  draws : sizes , what was written since the one before , runs that could be one
+//while it counts each draw goes alone and lists w/o their search (xf_no_join , xf_no_reuse) : it's about the game's draws and xc_new's
+//table , not about what xf/xc_list.h finds
 //the part about xc_new needs the neon kernels (32 bit arm , --xf-fast , clipper w/ compact prims) , the rest runs everywhere
 
 #ifndef NGC_GX_COUNT

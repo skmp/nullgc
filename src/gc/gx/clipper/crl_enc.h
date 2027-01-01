@@ -41,7 +41,7 @@ struct crl_tot
 //compact : the segments have compact prims (GV_SEG_COMPACT , setup/compact.h) , crl_enc_cbegin then ; else records , crl_enc_pbegin
 void crl_enc_init(const crl_sink* s, bool compact);
 void crl_enc_term();
-//the tests' : a segment ends at w prim words (GX_CS_ROOM at least) , c chunks (2 * GV_TILES) , 0 : the arenas' sizes
+//the tests' : a segment ends at w prim words (GX_CS_ROOM at least) , c chunks (what a window's triangles can ask for at once has to fit : XC_TRI * GV_TILES references for ones as large as the screen) , 0 : the arenas' sizes
 void crl_enc_limit(u32 w, u32 c);
 //drops the open segment (reset) , no command
 void crl_enc_drop();
