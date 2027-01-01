@@ -695,14 +695,14 @@ static void run_dl(u32 addr, u32 size)
 	}
 }
 
-void gx_cp_init()
+bool gx_cp_init()
 {
 	vmem = calloc(GX_MAX_VTX * sizeof(gx_vtx) + 32, 1);
 	verify(vmem != 0);
 	vbuf = (gx_vtx*)(((uintptr_t)vmem + 31) & ~(uintptr_t)31);
 	vtx_init();
 	vtx_buf(vbuf, GX_MAX_VTX);
-	xf_init();
+	return xf_init();
 }
 
 void gx_cp_reset()

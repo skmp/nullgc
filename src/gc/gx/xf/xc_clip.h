@@ -20,7 +20,7 @@ static void xc_full(const u32* ix, u32 n, xf_vert* o)
 		o->rj = c >> XC_RJ_SH & 63;
 		o->x = (s16)xw.xy[i];
 		o->y = (s32)xw.xy[i] >> 16;
-		o->z = (f32)(xw.v[i][1] >> 1);
+		o->z = (f32)(xw.v[i][1] >> 1);//(nobody reads it of a vertex that isn't new , and it isn't there w/ x1_whole)
 		o->src = 0;
 		for (u32 j = 0; j < 2; j++)
 		{
@@ -165,7 +165,7 @@ static __attribute__((noinline)) void xc_clip3(u32 a, u32 b, u32 c)
 	for (u32 j = 0; j < np; j++)
 	{
 		xc_prim(w + j * 4, q[j].w[0], q[j].w[1] | k->st, at[0], at[q[j].i], at[q[j].i + 1]);
-		xc_bin(k, q[j].t, q[j].d, o + j * 4);
+		xc_bin(k, q[j].t, q[j].d, xc_rf(o + j * 4));
 	}
 	xc_put(np, nr);
 }
@@ -237,7 +237,7 @@ static __attribute__((noinline)) void xi_flush(u32 en, u32 of16)
 			const u8* x = t->ix + j * 3;
 			on |= 1;
 			xc_prim(p, xk.w[q][0], xk.w[q][1] | k->st, at + x[0] * vw / 2, at + x[1] * vw / 2, at + x[2] * vw / 2);
-			nr += xc_bin(k, xk.t[q], xk.d[q], o);
+			nr += xc_bin(k, xk.t[q], xk.d[q], xc_rf(o));
 			p += 4;
 			o += 4;
 		}
@@ -283,7 +283,7 @@ static void xi_pack(const u32* nd, u32 v, u32 n)
 		return;
 	for (u32 i = m; i & 3; i++)
 		s[i] = s[m - 1];
-	xc_run(xc_steps, s, (m + 3) & ~3u, (u8*)xi_w);
+	xc_run(xc_dsteps(), s, (m + 3) & ~3u, (u8*)xi_w);
 }
 
 static const u8 xi_off[8] = { 0, 1, 2, 4, 8, 16, 16, 16 };//tc_off , in 1/16

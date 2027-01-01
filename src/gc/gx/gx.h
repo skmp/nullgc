@@ -64,6 +64,8 @@ void gx_cp_clear(u16 bits);
 //--fpga-irq async (gx_async) : no wait . the pe's part of the draw dones / tokens whose fence has retired , the rest as it
 //is now ; look : the fpga is asked , not only the interrupt's flag looked at
 void gx_poll(bool look = false);
+//cpu thread , once a field : the vertex kernels' share of it (xf/xk.h)
+void gx_field();
 //the interrupt checks' (every timeslice , ee on) : gx_poll , or (threaded , --gx-sync relaxed) no wait : the thread's
 //raises are seen when it gets there , as from a gp that takes time . the rest still waits : register reads , the idle
 //skip , every vi field , so the gx is a field behind at most . when is the host's timing : not deterministic

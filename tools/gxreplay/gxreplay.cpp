@@ -12,6 +12,7 @@
 #include "gc/gx/gx_fifo.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/xf/xf.h"
+#include "gc/gx/xf/xk.h"
 #include "gc/gx/clipper/clipper.h"
 #include "gc/gx/clipper/crl_enc.h"
 #include "gc/gx/meas/gx_rec.h"
@@ -288,6 +289,9 @@ static void pass(std::vector<frame>& out)
 			}
 			out.push_back(f);
 			f = {};
+			//(nobody waits here : the vertex kernels of the types so far , not in the times)
+			while (xk_work())
+				xk_field();
 			i0 = qio.n;
 			s0 = gx_stats;
 			break;
@@ -316,6 +320,7 @@ static void usage()
 	       "  --xf fast|exact  another transform than it was recorded w/\n"
 	       "  --prims compact|strips  other prims than it was recorded w/\n"
 	       "  --verts v        --gx-verts\n"
+	       "  --kernels v      --gx-kernels (default : off)\n"
 	       "  --each           a line a frame\n");
 #if NGC_GX_COUNT
 	printf("  --gx-count file  the counters (one pass) , the report there (- : here)\n");
@@ -362,6 +367,8 @@ int main(int argc, char** argv)
 			gc_cfg.gx_old_verts = !strcmp(argv[++i], "old");
 			xf_no_join = !strcmp(argv[i], "single");
 		}
+		else if (a == "--kernels" && v && xk_mode_by(v))
+			i++;
 #if NGC_GX_COUNT
 		else if (a == "--gx-count")
 			gxc_file = argv[++i];

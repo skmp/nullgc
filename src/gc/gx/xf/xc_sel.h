@@ -87,15 +87,19 @@ static struct
 	u32 pofs;
 	u32 psz, ln;//bytes of the position in the vertex , a list's window (vertices)
 	xc_find_fn* find;
+	bool rec;//its triangles can be in records of 8 (xc_rec.h)
 	u32 emb[8], nemb;//emboss texgens
 	u32 nk;//texcoords in xt_k
 	u32 xrn;//arrays before the clipper's
+	bool c1;//at_ok of color 1 : the one that is in no list but the draw's steps
 } xo;
 static bool xs_new = true;//written (xf_changed) : something in xs_rows
 static u64 xs_rows;//texture matrix rows whose values were looked at
+static void x1_mem(u32 a, u32 n);//xc_one.h
 //(xf_changed)
 static void xc_mem(u32 addr, u32 n)
 {
+	x1_mem(addr, n);
 	if (addr >= 0x100)
 		return;
 	u32 a = addr / 4, b = (addr + n + 3) / 4;
@@ -120,6 +124,18 @@ static xc_st* st_add(xc_fn* f)
 static bool arr_ok(const xc_arr* a)
 {
 	return (gx_cpr.array_base[a->arr] & GX_PA_MASK) + a->max * gx_cpr.array_stride[a->arr] + a->size <= RAM_SIZE;
+}
+//no index can take attribute t past the end of ram
+static bool at_ok(const xc_at_t& t)
+{
+	const vtx_op* p = t.op;
+	if (!p || p->mode == GX_VA_DIRECT)
+		return true;
+	//(rd_add's)
+	const xc_arr a = { 0, p->arr, 0, p->mode == GX_VA_INDEX8 ? 0xFFu : 0xFFFFu, p->nidx == 3 ? 3u * p->csz : p->kind == VOP_CLR ? p->csz
+	                                                                                                                            : (u32)p->cnt * p->csz,
+	                   false };
+	return arr_ok(&a);
 }
 static void arr_set(const xc_arr* a)
 {
@@ -767,6 +783,8 @@ static void xc_tests()
 		xg.hi[i] = (s16)(y ? rs->sc_y1 : rs->sc_x1);
 		xg.sh[i] = y ? GX_TILES_X : 1;
 	}
+	//(the core's box has no samples past the pixel ; above line 32 a prim is what stops an older core , COMMANDS.md 5.4.2)
+	xo.rec = !rs->aa && rs->sc_y1 >= GX_TILE;
 	xg.lim = rs->by0 <= GX_SC_LIM && rs->by1 >= GX_SC_LIM;
 	u32 cd = xo.cd = clip_dis();
 	xg.oc = cd & 1 ? 0 : XC_OC;
@@ -859,8 +877,8 @@ static __attribute__((noinline)) void xc_build(const vtx_plan* p)
 	xp.nt = nt;
 	xp.qo = xo.flags;
 	xc_sizes();
-	draw_steps();
-	xc_steps = xl_draw;
+	//(made when they're wanted : a draw through its own kernel has none)
+	xc_steps = 0;
 	//positions
 	const vtx_op* o = xa.pos.op;
 	xo.rd = !(o && o->mode == GX_VA_DIRECT && o->fmt >= GX_F_F32 && o->cnt == 3);
@@ -897,9 +915,27 @@ static __attribute__((noinline)) void xc_build(const vtx_plan* p)
 		if (xa.tex[i].op)
 			one_reader(xl_sa, st_l == xl_sa ? st_n : 0, xa.tex[i], 0, xb_tex[i]);
 	xo.xrn = xr_n;
+	xo.c1 = at_ok(xa.clr[1]);
 	xc_tests();
 }
+//the draw's steps , for the state as it is now (what changes later : fx_l , xr_l)
+static __attribute__((noinline)) void xc_dbuild()
+{
+	xr_n = xo.xrn;
+	draw_steps();
+	xo.xrn = xr_n;
+	//(its arrays were behind the ones there)
+	xl_full_ok = false;
+	xc_steps = xl_draw;
+}
+static const xc_st* xc_dsteps()
+{
+	if (__builtin_expect(!xc_steps, 0))
+		xc_dbuild();
+	return xc_steps;
+}
 
+#include "xc_one.h"
 //the state of a draw
 static void xc_state(const vtx_plan* p)
 {
@@ -924,6 +960,8 @@ static void xc_state(const vtx_plan* p)
 		if (!nw && sz)
 		{
 			xc_sizes();
+			x1_dirty(X1_SIZE);
+			x1.seen = 0;
 			for (u32 i = 0; i < fx_n; i++)
 				if (fx_l[i].k == FX_TEX)
 					tk_size(fx_l[i].st, fx_l[i].i);
@@ -937,6 +975,9 @@ static void xc_state(const vtx_plan* p)
 	if (!nw && xo.arr != gx_cpr.arr_gen)
 	{
 		xo.arr = gx_cpr.arr_gen;
+		x1_dirty(X1_ARR);
+		x1.seen = 0;
+		nw = at_ok(xa.clr[1]) != xo.c1;
 		for (u32 i = 0; i < xr_n && !nw; i++)
 			nw = xr_l[i].ptr == arr_ok(&xr_l[i]);
 		for (u32 i = 0; i < xr_n && !nw; i++)
@@ -947,16 +988,22 @@ static void xc_state(const vtx_plan* p)
 		xo.gen = d_gen;
 		xo.ok = true;
 		xc_build(p);
+		x1.look = x1.kd = true;
+		x1.pcd = X1_ALL;
+		x1.seen = 0;
 	}
 	if (d.fill)
 	{
+		bool df = memcmp(&xc_sclr, sv.ring[sv.wp], 4) || memcmp(xc_sv[8], sv.nrm, 12);
 		memcpy(&xc_sclr, sv.ring[sv.wp], 4);
 		for (u32 i = 0; i < 8; i++)
 		{
+			df = df || memcmp(xc_sv[i], sv.tex[i], 8);
 			memcpy(xc_sv[i], sv.tex[i], 8);
 			xc_sv[i][2] = 1;
 		}
 		memcpy(xc_sv[8], sv.nrm, 12);
+		x1_dirty(df ? X1_FILL : 0);
 	}
 }
 
@@ -969,6 +1016,7 @@ static struct
 	u32 odd;//a strip's next triangle is an odd one
 	bool fan;//its first vertex is there
 	xc_test_fn* test;
+	xc_test_fn* testb;//for records
 	xc_emit_fn* emit;
 	xc_limit_fn* limit;
 	xc_lp_fn* lp;
@@ -982,6 +1030,8 @@ static bool xc_begin()
 	if (!xs)
 		return false;
 	xs->cont = xs_put;
+	xs_rs = xs->recs ? GV_REF_AT_SH - 2 : 0;
+	xs_r1 = xs->recs ? GV_REF_PRIM(0) : 0;
 	return true;
 }
 
@@ -1004,11 +1054,13 @@ static u32 xc_open(u32 prim, const vtx_plan* p)
 	xw_d.kn = xw_d.odd = 0;
 	xw_d.fan = false;
 	xs_put = false;
+	x1_whole = x1.pw = false;
 	u32 t = tp[prim];
 	xe.hash = prim != GX_PRIM_STRIP;
 	if (prim < GX_PRIM_LINES)
 	{
 		xw_d.test = xf_st.cull == 3 ? 0 : xt_test[t][xf_st.cull];
+		xw_d.testb = xf_st.cull == 3 ? 0 : xt_testb[t][xf_st.cull];
 		xw_d.emit = xt_emit[t];
 		xw_d.limit = xg.lim ? xt_limit[t] : 0;
 	}
@@ -1089,6 +1141,15 @@ static INLINE void xc_move(u32 a, u32 o)
 		xw.p[o / 4][k][o & 3] = xw.p[a / 4][k][a & 3];
 }
 
+//positions today's way , n (a multiple of 4) to the window from i0 on
+static INLINE void xc_posn(const u8* const* s, u32 n, u32 i0)
+{
+	if (xo.rd)
+		xc_run(xl_pos_rd, s, n, 0);
+	xc_pofs = xo.pofs;
+	XC_MARK(xo.pos);
+	xo.pos(s, n, xb_pos, i0);
+}
 //the window's m new vertices , from XC_FIRST on
 static __attribute__((noinline)) void xc_in(u32 m)
 {
@@ -1098,11 +1159,10 @@ static __attribute__((noinline)) void xc_in(u32 m)
 		xc_stale(&xw.s[XC_FIRST], m);
 	const u8* const* s = &xw.s[XC_FIRST];
 	const u32 r = (m + 3) & ~3u;
-	if (xo.rd)
-		xc_run(xl_pos_rd, s, r, 0);
-	xc_pofs = xo.pofs;
-	XC_MARK(xo.pos);
-	xo.pos(s, r, xb_pos, XC_FIRST);
+	if (x1.pw)
+		x1_prun(s, m, XC_FIRST);
+	else
+		xc_posn(s, r, XC_FIRST);
 	for (u32 i = 0; i < r; i += 4)
 		vst1q_u32(&xw.at[XC_FIRST + i], vdupq_n_u32(XC_NONE));
 	GXC(gxc_window(&xw.s[XC_FIRST], XC_FIRST, m, xe.vb));
@@ -1120,6 +1180,7 @@ static __attribute__((noinline)) void xc_out(u32 v, u32 nt, u32 nr, u32 odd)
 	gx_stats.tris_rej += xk.rej;
 	gx_stats.tris_cull += xk.cull;
 	gx_stats.tris += nr - xk.rej - xk.cull - xk.nc;
+	x1.few = xk.nd * 2 < nr;
 	if (xw_d.limit)
 	{
 		XC_MARK(xw_d.limit);
@@ -1128,8 +1189,86 @@ static __attribute__((noinline)) void xc_out(u32 v, u32 nt, u32 nr, u32 odd)
 	if (xk.nd | xk.nc)
 	{
 		XC_MARK(xw_d.emit);
+		xs_why = x1.pw ? XR_FEW : XR_TODAY;
 		xw_d.emit(v, odd);
+		xs_why = XR_TODAY;
 	}
+}
+//the tests of the n triangles from cp , xp on , as x1_put (or xc_emit) wants them
+static INLINE void x1_tests(u32 why, const u32* cp, const u32* xp, u32 n, u32 v, u32 odd, const u32* xy)
+{
+	xc_test_fn* const f = why == XR_REC ? xw_d.testb : xw_d.test;
+	XC_MARK(f);
+	f(cp, xp, n, odd);
+	if (xw_d.limit)
+		xw_d.limit(xy, v, odd);
+}
+//a window's m new vertices and its triangles in one pass (xc_one.h) : np places from vertex v on , nt of them triangles (XT_JOIN) .
+//false : nothing was done , xc_in and xc_out
+template<u32 T>
+static __attribute__((noinline)) bool x1_win(u32 m, u32 v, u32 np, u32 nt, u32 odd)
+{
+	const bool fan = T == XT_FAN, ctr = fan && v > XC_FIRST;//its first vertex is a new one
+	if (!x1_open(m + XC_FIRST, np))
+		return false;
+	//the kept ones w/o a place are done again , all of them : 4 more . of triangles and quads always , theirs are in a row (x1_prims)
+	u32 i0 = XC_FIRST;
+	for (u32 i = v; i < XC_FIRST; i++)
+		i0 = T == XT_TRIS || T == XT_QUADS || xw.at[i] == XC_NONE ? 0 : i0;
+	if (fan && !ctr && xw.at[0] == XC_NONE)
+		i0 = 0;
+	if (!i0)
+		for (u32 i = fan ? 1 : 0; i < v && i < XC_FIRST; i++)
+			xw.s[i] = xw.s[v];
+	for (u32 i = m; i < m + 3; i++)
+		xw.s[XC_FIRST + i] = xw.s[XC_FIRST + m - 1];
+	const bool rec = xs->recs && xo.rec, near = !fan || ctr || !i0 || (rec && x1_fan(v, m));
+	const u32 e = XC_FIRST + m, nv = e - i0;
+	x1_run(&xw.s[i0], nv, (u8*)xs->w, i0);
+	if (T != XT_JOIN)
+	{
+		//what the next window can keep
+		x1_places(nv, i0);
+	}
+	if (ctr)
+		xc_move(XC_FIRST, 0);
+	const u32 why = !rec                                                    ? XR_STATE
+	                : T == XT_STRIP && xw.at[v + 1] != xw.at[v] + xe.vw / 2 ? XR_KEPT
+	                  : !near                                               ? XR_FAN
+	                    : (fan || T == XT_TRIS || T == XT_QUADS) && nt == 1 ? XR_ONE
+	                                                                        : XR_REC;
+	x1_tests(why, xw.code + v, xw.xy + v, np, v, odd, xw.xy);
+	alignas(16) static const u8 ix[XC_WIN + 8] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63 };
+	if (!x1_put<T>(nv, nt, i0, v, odd, ix, why))
+	{
+		if (why == XR_REC)
+			x1_tests(XR_N, xw.code + v, xw.xy + v, np, v, odd, xw.xy);
+		x1_rest(nv, i0);
+		if (ctr)
+			xc_move(XC_FIRST, 0);
+		XC_MARK(xw_d.emit);
+		xs_why = XR_CLIP;
+		xw_d.emit(v, odd);
+		xs_why = XR_TODAY;
+	}
+	else if (T != XT_JOIN && !xk.nd)
+	{
+		//(they weren't put)
+		for (u32 i = 0; i < nv; i += 4)
+			vst1q_u32(&xw.at[i0 + i], vdupq_n_u32(XC_NONE));
+		if (ctr)
+			xw.at[0] = XC_NONE;
+	}
+	if (xl_sc[0].fn || xl_sa[0].fn)
+		xc_stale(&xw.s[XC_FIRST], m);
+	return true;
+}
+//(what goes today's way stays out of it)
+template<u32 T>
+static INLINE bool x1_try(u32 m, u32 v, u32 np, u32 nt, u32 odd)
+{
+	x1.pw = false;
+	return m && nt && xw_d.test && x1_on(m) && x1_win<T>(m, v, np, nt, odd);
 }
 static INLINE void xc_list_stale(const u8** s, u32 m)
 {
@@ -1152,14 +1291,39 @@ static INLINE void xc_list_win(u32 n, u32 nt)
 	xq.few = (n - nv) * 4 < n;
 	const u8** s = xw.s;
 	s[nv] = s[nv + 1] = s[nv + 2] = s[nv - 1];
-	XC_MARK(xo.pos);
 	xc_coded = false;
+	const bool tri = xw_d.prim == GX_PRIM_TRIS;
+	if (x1_on(nv) && x1_open(nv, nt))
+	{
+		for (u32 i = 0; i < nv; i += XC_WIN)
+			x1_run(s + i, nv - i < XC_WIN ? nv - i : XC_WIN, (u8*)xs->w + i * xe.vb, i);
+		xc_gather(n);
+		const u32 why = !xs->recs || !xo.rec ? XR_STATE : nt == 1 ? XR_ONE
+		                                                          : XR_REC;
+		x1_tests(why, xq.code, xq.xy, nt, 0, 0, xq.xy);
+		if (tri ? x1_put<XT_TRIS>(nv, nt, 0, 0, 0, xq.ix, why) : x1_put<XT_QUADS>(nv, nt, 0, 0, 0, xq.ix, why))
+			return;
+		if (why == XR_REC)
+			x1_tests(XR_N, xq.code, xq.xy, nt, 0, 0, xq.xy);
+		x1_rest(nv, 0);
+		xq_ix = xq.ix;
+		xq_nv = nv;
+		xs_why = XR_CLIP;
+		if (tri)
+			xc_emit<(XT_TRIS | XT_LIST)>(0, 0);
+		else
+			xc_emit<(XT_QUADS | XT_LIST)>(0, 0);
+		xs_why = XR_TODAY;
+		return;
+	}
+	x1_today(nv);
 	for (u32 i = 0; i < nv; i += XC_WIN)
 	{
 		const u32 m = nv - i < XC_WIN ? (nv - i + 3) & ~3u : XC_WIN;
-		if (xo.rd)
-			xc_run(xl_pos_rd, s + i, m, 0);
-		xo.pos(s + i, m, xb_pos, i);
+		if (x1.pw)
+			x1_prun(s + i, nv - i < XC_WIN ? nv - i : XC_WIN, i);
+		else
+			xc_posn(s + i, m, i);
 	}
 	xc_gather(n);
 	XC_MARK(xw_d.test);
@@ -1167,6 +1331,7 @@ static INLINE void xc_list_win(u32 n, u32 nt)
 	gx_stats.tris_rej += xk.rej;
 	gx_stats.tris_cull += xk.cull;
 	gx_stats.tris += nt - xk.rej - xk.cull - xk.nc;
+	x1.few = xk.nd * 2 < nt;
 	if (xw_d.limit)
 	{
 		XC_MARK(xw_d.limit);
@@ -1174,9 +1339,11 @@ static INLINE void xc_list_win(u32 n, u32 nt)
 	}
 	if (xk.nd | xk.nc)
 	{
-		xc_emitl_fn* f = xt_emitl[xw_d.prim != GX_PRIM_TRIS];
+		xc_emitl_fn* f = xt_emitl[!tri];
 		XC_MARK(f);
+		xs_why = x1.pw ? XR_FEW : XR_TODAY;
 		f(nv);
+		xs_why = XR_TODAY;
 	}
 }
 //xf_piece_raw , lists : what's kept from one window to the next are the vertices' places in the stream
@@ -1259,13 +1426,17 @@ static void xc_piece(const gx_stream* st, u32 n, bool last)
 		if (xo.pm > GX_VA_DIRECT)
 			m = xc_skip(&xw.s[XC_FIRST], m);
 		const bool end = last && !n;
-		if (m)
-			xc_in(m);
 		//what there is : [v , e)
 		u32 v = XC_FIRST - kn, e = XC_FIRST + m, nt = 0, keep = 0;
 		if (prim >= GX_PRIM_LINES)
 		{
 			const u32 l = e - v;
+			if (m)
+			{
+				xc_in(m);
+				if (X1_ON)
+					x1.non[X1N_PRIM] += m;
+			}
 			XC_MARK(xw_d.lp);
 			xw_d.lp(v, l);
 			keep = prim == GX_PRIM_LINES ? l & 1 : prim == GX_PRIM_LINESTRIP && l ? 1
@@ -1274,38 +1445,53 @@ static void xc_piece(const gx_stream* st, u32 n, bool last)
 		else
 		{
 			u32 l = e - v, odd = 0;
+			bool ctr = false, one;
 			if (prim == GX_PRIM_STRIP)
 			{
 				nt = l > 2 ? l - 2 : 0;
 				keep = l < 2 ? l : 2;
 				odd = xw_d.odd;
 				xw_d.odd = (odd + nt) & 1;
+				one = x1_try<XT_STRIP>(m, v, nt, nt, odd);
 			}
 			else if (prim == GX_PRIM_FAN)
 			{
-				if (!xw_d.fan && m)
+				ctr = !xw_d.fan && m;
+				if (ctr)
 				{
-					xc_move(v, 0);
 					xw_d.fan = true;
 					v++;
 				}
 				l = e - v;
 				nt = l > 1 ? l - 1 : 0;
 				keep = l ? 1 : 0;
+				one = x1_try<XT_FAN>(m, v, nt, nt, 0);
 			}
 			else if (prim == GX_PRIM_TRIS)
 			{
 				nt = l / 3;
 				keep = l - nt * 3;
+				one = x1_try<XT_TRIS>(m, v, nt, nt, 0);
 			}
 			else
 			{
 				nt = l / 4 * 2;
 				keep = l & 3;
 				nt += end && keep == 3;
+				one = x1_try<XT_QUADS>(m, v, nt, nt, 0);
 			}
-			if (nt)
-				xc_out(v, nt, nt, odd);
+			if (!one)
+			{
+				if (m)
+				{
+					xc_in(m);
+					x1_today(m);
+				}
+				if (ctr)
+					xc_move(XC_FIRST, 0);
+				if (nt)
+					xc_out(v, nt, nt, odd);
+			}
 		}
 		if (end)
 			break;
@@ -1362,7 +1548,8 @@ static u32 xc_join(const gx_stream* st, u32 n, xf_run* r)
 	bool more = true;
 	while (more && o < XC_JOIN)
 	{
-		u32 m = 0, nt = 0;
+		u32 m = 0, nt = 0, od = 0;
+		x1_fl = 0xAAAAAAAAAAAAAAAAull;
 		while (more && m + n <= win)
 		{
 			const u8** s = s0 + m;
@@ -1384,6 +1571,12 @@ static u32 xc_join(const gx_stream* st, u32 n, xf_run* r)
 				u32* t = &xw.tr[XC_FIRST + m];
 				for (u32 i = 0; i < n; i += 4)
 					vst1q_u32(t + i, tr);
+				//(they start on an even one mostly , all of them)
+				if ((m ^ od) & 1)
+				{
+					x1_fl ^= ~0ull << m;
+					od = m;
+				}
 				t[n - 1] = 0;
 				if (n > 1)
 				{
@@ -1419,15 +1612,19 @@ static u32 xc_join(const gx_stream* st, u32 n, xf_run* r)
 				xc_list_win(m, nt);
 			continue;
 		}
-		xc_in(m);
 		u32 np = m - 2;
 		if (strip)
 		{
 			xw_d.test = xf_st.cull == 3 ? 0 : xt_test[XT_JOIN][xf_st.cull];
+			xw_d.testb = xf_st.cull == 3 ? 0 : xt_testb[XT_JOIN][xf_st.cull];
 			xw_d.emit = xt_emit[XT_JOIN];
 			xw_d.limit = xg.lim ? xt_limit[XT_JOIN] : 0;
+			if (x1_try<XT_JOIN>(m, XC_FIRST, np, nt, 0))
+				continue;
 		}
-		else
+		xc_in(m);
+		x1_today(m);
+		if (!strip)
 			np = nt = prim == GX_PRIM_TRIS ? m / 3 : m / 2;
 		if (nt)
 			xc_out(XC_FIRST, np, nt, 0);
@@ -1451,6 +1648,7 @@ static const xc_tab xc_tabs[] = {
 	XT("read clr", xt_clr),
 	XT("pos", xt_pos),
 	XT("test", xt_test),
+	XT("test for records", xt_testb),
 	XT("emit", xt_emit),
 	XT("limit", xt_limit),
 	XT("emit list", xt_emitl),
@@ -1464,6 +1662,8 @@ static const xc_tab xc_tabs[] = {
 	XT("tex id", xt_tid),
 	XT("tex zero", xt_tzero),
 	XT("fuse", xt_fuse),
+	XT("one prims", xt_onep),
+	XT("group boxes", xt_gbin),
 	XT("misc", xt_misc),
 };
 #define XC_TABS (sizeof(xc_tabs) / sizeof(xc_tabs[0]))

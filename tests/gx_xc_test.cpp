@@ -7,6 +7,7 @@
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/xf/xf.h"
+#include "gc/gx/xf/xk.h"
 #include "gc/gx/setup/setup.h"
 #include "gc/gx/setup/compact.h"
 #include "gc/gx/clipper/crl_enc.h"
@@ -15,16 +16,27 @@
 #include "gc/gx/vtx/vtx.h"
 #include "gc/mem/gmem.h"
 #include "gc/gc_config.h"
+#include "platform/plat.h"
 #include <math.h>
 #include <vector>
 #include <algorithm>
 
 #ifdef __ARM_NEON
+#include "gx_recs.h"
 static int fails;
 #define CHECK GXT_CHECK
 #define CHECK_EQ GXT_EQ
 
 static u32 rs_ = 1;
+//the vertex kernels (xf/xk.h) from here on : mode , who makes them
+static void kern(u8 mode, xk_make_fn* by)
+{
+	xf_term();
+	xk_mode = mode;
+	xk_by = by;
+	xf_init();
+	xf_reset();
+}
 static u32 fn(u32 n)
 {
 	rs_ = rs_ * 1664525 + 1013904223;
@@ -785,6 +797,7 @@ static void run(gx_backend* be, bool xc, std::vector<prim>* g, std::vector<gx_tr
 
 //a draw's vertices , a part of them again , some of these w/ one bit of an attribute's last byte changed (the same but for an
 //index)
+static u32 mtx_n = 3;//position matrices the indices name
 static void verts(const attr a[13], u32 lo, u32 nv, std::vector<u8>& b)
 {
 	b.clear();
@@ -793,7 +806,7 @@ static void verts(const attr a[13], u32 lo, u32 nv, std::vector<u8>& b)
 	{
 		for (u32 k = 0; k < 9; k++)
 			if (lo >> k & 1)
-				b.push_back((u8)((k ? 9 + fn(4) * 3 : fn(3) * 3) | (fn(4) ? 0 : 0xC0)));
+				b.push_back((u8)((k ? 9 + fn(4) * 3 : fn(mtx_n) * 3) | (fn(4) ? 0 : 0xC0)));
 		for (u32 k = 0; k < 12; k++)
 		{
 			size_t n = b.size();
@@ -968,9 +981,17 @@ static void t_small(gx_backend* be)
 		format_regs(lo, hi, vat);
 		gxt_flush();
 		u32 k0 = SMALL_N, k1 = SMALL_N;
+		//every other time only the lights' colors : all grey (a kernel may count on it) , one that isn't , ..
+		const bool lt = n % 4 > 1;
 		for (u32 s = 0; s < 8; s++)
 		{
-			if (s)
+			if (lt)
+			{
+				for (u32 t = 0; t < 8; t++)
+					xf_u(XF_LIGHTS + t * 16 + 3, fn(256) * 0x01010101 ^ (s & 1 ? fn(1 << 24) << 8 : 0));
+				gxt_flush();
+			}
+			else if (s)
 			{
 				k0 = fn(SMALL_N + 3);
 				k1 = fn(3) ? SMALL_N : fn(SMALL_N);
@@ -1054,6 +1075,40 @@ static void t_enc(gx_backend* be)
 	CHECK(e.split - e.csplit > 100);
 	CHECK(e.csplit > 10);
 	CHECK_EQ(cnt_bad, 0);
+}
+
+//the vertex xc_one.h has a kernel for (and xc_find9) : position , normal , color , texcoord , and a state it takes
+static void one_fmt(attr a[13], u32* lo, u32* hi, u32 vat[3])
+{
+	memset(a, 0, 13 * sizeof(attr));
+	a[0] = { 1, 4, 3, 0, -0.7f, 0.7f, false, false, false };
+	a[1] = { 1, 4, 3, 0, -1, 1, false, false, false };
+	a[2] = { 1, 5, 1, 0, 0, 0, true, false, false };
+	a[4] = { 1, 4, 2, 0, -2, 2, false, false, false };
+	*lo = 1 << 9 | 1 << 11 | 1 << 13;
+	*hi = 1;
+	vat[0] = 1 | 4 << 1 | 4 << 10 | 1 << 13 | 5 << 14 | 1 << 21 | 4 << 22 | 1u << 30;
+	vat[1] = vat[2] = 0;
+}
+static void one_state()
+{
+	xf_f(XF_PROJ, { 1, 0, 1, 0, -0.5f, -1.5f });
+	xf_u(XF_PROJ_TYPE, 0);
+	for (u32 r = 2; r < 9; r += 3)
+		xf_f(r * 4 + 3, { fr(-3, -1.5f) });
+	for (u32 r = 9; r < 21; r++)
+		xf_f(r * 4, { r % 3 == 0 ? 1.0f : 0, r % 3 == 1 ? 1.0f : 0, 0, r % 3 == 2 ? 1.0f : 0 });
+	xf_u(XF_NUM_COLORS, 1);
+	xf_u(XF_NUM_TEXGENS, 1);
+	xf_u(XF_DUALTEX, 0);
+	xf_u(XF_TEXGEN, 5 << 7);
+	const u32 l = fn(8), all = 0x3F & ~(1u << l) & ~(1u << (l + 1) % 6) & ~(1u << (l + 3) % 6), m = fn(3) ? 7u << fn(6) : all;
+	xf_u(XF_COLOR_CTRL0, (fn(3) ? 0x502u | (m & 15) << 2 | (m >> 4 & 15) << 11 : 0x400) | fn(2) | (u32)!fn(4) << 6);
+	xf_u(XF_ALPHA_CTRL0, 0x400 | fn(2));
+	for (u32 i = 0; i < 8; i++)
+		xf_u(XF_LIGHTS + i * 16 + 3, fn(fn(2) ? 256 : 100) * 0x01010100u | fn(256));
+	gxt_bp(BP_GENMODE, fn(3) << 14 | 1 | 1 << 4);
+	gxt_flush();
 }
 
 //---- draws in a row (xf_join) : a stream of small ones , w/ something written between them or not , through gx_cp_exec w/ its
@@ -1269,6 +1324,14 @@ static void t_join(gx_backend* be)
 		attr a[13];
 		u32 lo, hi, vat[3];
 		formats(easy, a, &lo, &hi, vat);
+		//(each has a table of its own , the first ones today's kernels alone)
+		if (n % 100 == 0)
+			kern(n ? XKM_SYNC : XKM_OFF, 0);
+		if (n % 3 == 1)
+		{
+			one_fmt(a, &lo, &hi, vat);
+			one_state();
+		}
 		arrays(a);
 		//(as the prims' ends are looked at w/ one state)
 		std::vector<u8> b, h;
@@ -1331,6 +1394,7 @@ static void t_join(gx_backend* be)
 		}
 		real = false;
 	}
+	kern(XKM_OFF, 0);
 	crl_enc_limit(0, 0);
 	crl_enc_term();
 	q.blend = false;
@@ -1341,10 +1405,31 @@ static void t_join(gx_backend* be)
 }
 
 //lists of equal vertices (xf/xc_list.h) against the same w/o the search and the loops by hand : the same prims in the same order ,
-//every word of their vertices . equal ones 1 to 300 back , or w/ a bit of any byte changed , in one piece or several , then a
+//every word of their vertices , and by the vertex kernels (how) against today's . equal ones 1 to 300 back , or w/ a bit of any byte changed , in one piece or several , then a
 //draw that leaves attributes out
-static void t_reuse(gx_backend* be)
+enum
 {
+	H_NONE,
+	H_GEN,
+	H_LATE//they come while it's drawn , a reset now and then
+};
+//a wait of n looks of the kernels' maker
+static bool wait_n(void* n)
+{
+	return --*(u32*)n;
+}
+static void late(u32 n)
+{
+	u32 w = 1 + n * 7919 % 5000;
+	xk_idle(wait_n, &w);
+}
+static void t_reuse(gx_backend* be, u32 how)
+{
+	static const char* const hn[] = { "none", "all", "late" };
+	printf("gx_xc : vertex kernels : %s\n", hn[how]);
+	kern(how == H_NONE ? XKM_OFF : how == H_LATE ? XKM_ON
+	                                             : XKM_SYNC,
+	     0);
 	static const u32 back[] = { 1, 2, 3, 3, 3, 4, 4, 4, 5, 6, 7, 8, 9, 12, 17, 33, 63, 64, 65, 100, 143, 144, 145, 200, 300 };
 	u32 wrong = 0, prims = 0, nv0 = 0, nv1 = 0, clipped = 0;
 	for (u32 n = 0; n < 1500; n++)
@@ -1360,18 +1445,14 @@ static void t_reuse(gx_backend* be)
 		attr a[13];
 		u32 lo, hi, vat[3];
 		formats(easy, a, &lo, &hi, vat);
+		//(another table , the old one full or not)
+		if (how > H_NONE && n % 200 == 199)
+			kern(xk_mode, xk_by);
 		if (n % 5 == 0)
 		{
-			//the one w/ a kernel of its own : position , normal , color , texcoord
-			memset(a, 0, sizeof(a));
-			a[0] = { 1, 4, 3, 0, -0.7f, 0.7f, false, false, false };
-			a[1] = { 1, 4, 3, 0, -1, 1, false, false, false };
-			a[2] = { 1, 5, 1, 0, 0, 0, true, false, false };
-			a[4] = { 1, 4, 2, 0, -2, 2, false, false, false };
-			lo = 1 << 9 | 1 << 11 | 1 << 13;
-			hi = 1;
-			vat[0] = 1 | 4 << 1 | 4 << 10 | 1 << 13 | 5 << 14 | 1 << 21 | 4 << 22 | 1u << 30;
-			vat[1] = vat[2] = 0;
+			one_fmt(a, &lo, &hi, vat);
+			if (fn(4))
+				one_state();
 		}
 		arrays(a);
 		format_regs(lo, hi, vat);
@@ -1413,6 +1494,9 @@ static void t_reuse(gx_backend* be)
 		for (u32 f = 0; f < 2; f++)
 		{
 			xf_no_reuse = f;
+			if (how == H_LATE && n % 7 == 3)
+				xf_reset();
+			late(n);
 			rs_ = seed;
 			//(what a draw leaves out is from here)
 			primer();
@@ -1487,18 +1571,28 @@ static void t_reuse(gx_backend* be)
 	CHECK_EQ(wrong, 0);
 	CHECK(prims > 50000 && clipped > 1000);
 	CHECK(nv0 < 150);
+	kern(XKM_OFF, 0);
 }
 
-static int gx_xc_tests()
+//the xf and the backend of these tests , back to what was there
+static struct
 {
+	gx_backend* old;
+	bool fast;
+	u8 km;
+} was;
+static gx_backend* t_begin()
+{
+	static gx_backend be;
 	fails = 0;
-	bool was = gc_cfg.xf_fast;
+	rs_ = 1;
+	was = { gx_be, gc_cfg.xf_fast, xk_mode };
 	gxt_mode(true, 0x00400000, 0x40000);
 	xf_term();
 	gc_cfg.xf_fast = true;
 	xf_init();
 	xf_reset();
-	gx_backend *old = gx_be, be = gx_be_null;
+	be = gx_be_null;
 	be.draw = t_draw;
 	be.pend = q_end;
 	be.pbegin = 0;
@@ -1512,6 +1606,589 @@ static int gx_xc_tests()
 	q.atm = q.s.atm = 8192;
 	q.clm = 3000 + 60 * GX_TILES;
 	q_open();
+	return &be;
+}
+static void t_end()
+{
+	gx_be = was.old;
+	xf_term();
+	gc_cfg.xf_fast = was.fast;
+	xk_mode = was.km;
+	xk_by = 0;
+	xf_init();
+	gxt_mode(true);
+}
+
+//---- records of 8 triangles (CRL_RECS , COMMANDS.md 5.4.2) against prims (CRL_COMPACT) : streams of draws w/ something written between
+//them , each way the xf has , through the encoder ; then triangle by triangle in every tile (gx_recs.h)
+static struct
+{
+	std::vector<rc_seg> s;
+	std::vector<std::vector<u32>> sc;//the draws' scissors
+	std::vector<u32> arena;
+	rc_seg c;
+	bool map;
+	u32 set, prims, split, lc, over;//lc : chunks the lists have , over : segments w/ more
+	u32 st[4];//triangles drawn , rejected , culled , clipped
+} rq;
+static void rq_seginfo(u32 id, u32 flags, u32 nprim, u32, u32 nref, u32)
+{
+	rq.c = rc_seg();
+	rq.c.recs = flags & GV_SI_RECS;
+	rq.c.nprim = nprim;
+	rq.c.nref = nref;
+	rq.set = id & 1;
+	rq.prims += nprim;
+	rq.split += (flags & GV_SI_SPLIT) != 0;
+}
+static u32* rq_map(u32, u32 n)
+{
+	if (!rq.map)
+		return 0;
+	if (rq.arena.empty())
+		rq.arena.resize(n / 4 + 8);
+	return (u32*)(((uintptr_t)rq.arena.data() + 31) & ~(uintptr_t)31);
+}
+static void rq_ddr(u32 phys, const u32* w, u32 n)
+{
+	if (phys == GV_PRIM_BASE(rq.set))
+		rq.c.prim.assign(w, w + n);
+	else if (phys == GV_STATE_BASE(rq.set))
+		rq.c.state.assign(w, w + n);
+	else
+	{
+		rq.c.lb = phys;
+		rq.c.list.assign(w, w + n);
+		rq.over += n > GV_TT_SIZE / 4 + rq.lc * 16;
+	}
+}
+static void rq_mapped(u32 phys, u32 n)
+{
+	rq_ddr(phys, (u32*)(((uintptr_t)rq.arena.data() + 31) & ~(uintptr_t)31), n);
+}
+static void rq_cmd(const u32* w, u32)
+{
+	if (w[0] >> 24 != GV_OP_SEGMENT)
+		return;
+	CHECK_EQ(w[0], GV_CMD_HDR(GV_OP_SEGMENT, GV_SEG_COMPACT, 8));
+	rq.c.nt = w[6] & 0xFFFF;
+	rq.s.push_back(rq.c);
+}
+static const crl_sink rq_sink = { rq_seginfo, rq_ddr, rq_cmd, 0, 0, 0, rq_map, rq_mapped };
+static gx_csink* rq_begin(const gx_snap* st, u32 cnt, u32 flags)
+{
+	gx_rs rs;
+	gx_rs_setup(&rs, st);
+	const std::vector<u32> sc = { (u32)rs.sc_x0, (u32)rs.sc_y0, (u32)rs.sc_x1, (u32)rs.sc_y1 };
+	if (std::find(rq.sc.begin(), rq.sc.end(), sc) == rq.sc.end())
+		rq.sc.push_back(sc);
+	return crl_enc_cbegin(st, cnt, flags, 0);
+}
+//the ways
+enum
+{
+	RW_REC = 1,//.. records
+	RW_OLD = 2,//no kernels
+	RW_ONE = 4,//each draw alone
+	RW_NOFIND = 8,//lists' vertices as they come , no kernels
+	RW_CUT = 16//the stream comes in pieces
+};
+static void rq_run(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 way, u32 lw, u32 lc)
+{
+	rs_ = seed;
+	be->cbegin = 0;
+	be->pend = crl_enc_pend;
+	xf_no_join = true;
+	primer();
+	rq.s.clear();
+	rq.sc.clear();
+	rq.prims = rq.split = rq.over = 0;
+	rq.lc = lc ? lc : (GV_LIST_SIZE - GV_TT_SIZE) / 64;
+	crl_enc_init(&rq_sink, way & RW_REC ? CRL_RECS : CRL_COMPACT);
+	crl_enc_limit(lw, lc);
+	be->cbegin = rq_begin;
+	const gx_stats_t g = gx_stats;
+	const u8 km = xk_mode;
+	xk_mode = way & RW_OLD ? (u8)XKM_OFF : km;
+	xf_no_join = way & RW_ONE;
+	xf_no_reuse = way & RW_NOFIND;
+	const u32 size = 0x001C0000;
+	verify(b.size() < size);
+	for (u32 i = 0; i < b.size(); i++)
+		g_w8(JN_RING + i, b[i]);
+	for (u32 at = 0, e = 0; e < b.size();)
+	{
+		e = way & RW_CUT ? std::min(e + 1 + fn(fn(3) ? 400 : 4000), (u32)b.size()) : (u32)b.size();
+		while (at < e)
+		{
+			gx_src s;
+			s.base = JN_RING;
+			s.top = JN_RING + size;
+			s.pos = JN_RING + at;
+			s.avail = s.lim = e - at;
+			s.dl = false;
+			const u32 n = gx_cp_exec(&s);
+			if (!n)
+				break;
+			at += n;
+		}
+		CHECK(e < b.size() || at == e);
+	}
+	gx_tri_flush();
+	CHECK(!gx_cp_draw_pending());
+	crl_enc_close(0);
+	rq.st[0] = gx_stats.tris - g.tris;
+	rq.st[1] = gx_stats.tris_rej - g.tris_rej;
+	rq.st[2] = gx_stats.tris_cull - g.tris_cull;
+	rq.st[3] = gx_stats.tris_clip - g.tris_clip;
+	xf_no_join = xf_no_reuse = false;
+	xk_mode = km;
+}
+static void rq_bp(std::vector<u8>& b, u32 r, u32 v)
+{
+	jn_reg(b, GXC_LOAD_BP, 0, 0, r << 24 | v);
+}
+//how large the triangles are and where , k : 0 a few pixels .. 3 larger than the screen ; the scissor , the cull mode , multisampling
+static void rq_view(std::vector<u8>& b, u32 k, bool here = false)
+{
+	static const f32 sz[4] = { 60, 400, 2500, 40000 };
+	const bool in = here || fn(5) != 0;
+	const f32 v[6] = { sz[k], -sz[k], 16777215.0f, 342 + (in ? fr(80, 560) : fr(-40, 700)), 342 + (in ? fr(80, 440) : fr(-40, 560)), 16777215.0f };
+	b.push_back(GXC_LOAD_XF);
+	put_n(b, 5 << 16 | XF_VIEWPORT, 4);
+	for (f32 f : v)
+	{
+		u32 w;
+		memcpy(&w, &f, 4);
+		put_n(b, w, 4);
+	}
+}
+static void rq_scis(std::vector<u8>& b)
+{
+	const u32 k = fn(6), x = k < 3 ? 0 : fn(600), y = k < 3 ? 0 : fn(500), w = k < 3 ? 639 : k == 3 ? fn(40)
+	                                                                                                : fn(640),
+	          h = k < 3 ? 527 : k == 3 ? fn(40)
+			                           : fn(528);
+	const u32 of = fn(3) ? 171 | 171 << 10 : (fn(200) + 100) | (fn(200) + 100) << 10;
+	rq_bp(b, BP_SCISSOR_TL, (342 + y) | (342 + x) << 12);
+	rq_bp(b, BP_SCISSOR_BR, (342 + y + h) | (342 + x + w) << 12);
+	rq_bp(b, BP_SCISSOR_OFS, of);
+}
+static void rq_any(std::vector<u8>& b, u32 big)
+{
+	const u32 k = fn(12), g = gx_bp.bp[BP_GENMODE];
+	if (k < 3)
+		jn_state(b, k);
+	else if (k < 6)
+		rq_view(b, fn(big + 1));
+	else if (k < 9)
+		rq_scis(b);
+	else if (k == 9)
+		rq_bp(b, BP_GENMODE, (g & ~(3u << 14 | 1u << 9)) | (fn(2) ? 0 : fn(5) ? fn(3)
+		                                                                      : 3u)
+		                     << 14 | (u32)!fn(3) << 9);
+	else if (k == 10)
+		rq_bp(b, BP_PE_CTRL, fn(4) ? 0 : 2);
+	else
+	{
+		jn_reg(b, GXC_LOAD_XF, XF_CLIP_DISABLE, 4, fn(3) ? 0 : fn(4));
+		b.push_back(GXC_NOP);
+	}
+}
+
+//a stream of the new kind w/ one thing wrong , as it could go wrong : k , where . false : nothing there to change
+#define RQ_PLANTS 16
+static bool rq_plant(std::vector<rc_seg>& v, u32 k)
+{
+	//where a reference's first triangle is
+	auto first = [](const rc_seg* s, u32 x) {
+		const u32* w = &s->prim[(x >> GV_REF_AT_SH & GV_REF_AT) * 4];
+		suc_draw d;
+		suc_prim p;
+		suc_hdr_get(&s->state[suc_rec_st(w) * 8 + 6], &d);
+		if (w[1] >> 30)
+			suc_rec_tri(w, suc_vwords(&d), (u32)__builtin_ctz(x), p.v);
+		else
+			suc_unpack(w, &p);
+		return std::vector<u32>{ s->prim[p.v[0] * 2], s->prim[p.v[1] * 2], s->prim[p.v[2] * 2] };
+	};
+	//every reference , from a random one on
+	struct at
+	{
+		rc_seg* s;
+		u32 i;//its word in list
+	};
+	std::vector<at> r;
+	for (rc_seg& s : v)
+		for (u32 e = 0; e < s.nt; e++)
+		{
+			u32 c = (s.list[e * 4 + 1] - s.lb) / 4;
+			for (u32 i = 0; i < s.list[e * 4 + 2]; i++)
+			{
+				if (i && i % 15 == 0)
+					c = (s.list[c + 15] - s.lb) / 4;
+				r.push_back({ &s, c + i % 15 });
+			}
+		}
+	const u32 n = (u32)r.size(), f = n ? fn(n) : 0;
+	for (u32 j = 0; j < n; j++)
+	{
+		const at &a = r[(f + j) % n], &a1 = r[(f + j + 1) % n];
+		u32 &x = a.s->list[a.i], &y = a1.s->list[a1.i];
+		u32* w = &a.s->prim[(x >> GV_REF_AT_SH & GV_REF_AT) * 4];
+		const u32 kind = w[1] >> 30, low = x & (0 - x) & 255, bit = (u32)__builtin_ctz(x);
+		u32* h = &a.s->state[suc_rec_st(w) * 8];
+		switch (k)
+		{
+		case 0://a triangle is missing
+			if (!(x & 255 & (x - 1)))
+				continue;
+			x &= x - 1;
+			return true;
+		case 1://one too many , another one of the record
+			if (!kind || (x & 255) == 255)
+				continue;
+			x |= ~x & (x + 1) & 255;
+			return true;
+		case 2://a flip
+			if (kind != 2)
+				continue;
+			w[0] ^= low;
+			return true;
+		case 3://two references the other way around
+			if (a1.i != a.i + 1 || a.s != a1.s || (a.i & 15) == 14 || !y || (x ^ y) < 256 || first(a.s, x) == first(a.s, y))
+				continue;
+			std::swap(x, y);
+			return true;
+		case 4://the next record
+			if (!kind)
+				continue;
+			x += (kind == 1 ? 2 : 1) << GV_REF_AT_SH;
+			return true;
+		case 5://not said to be a list
+			if (kind != 1)
+				continue;
+			x ^= GV_REF_LIST;
+			return true;
+		case 6://a strip's third vertex
+			if (kind != 2)
+				continue;
+			w[2] += 1u << 21;
+			return true;
+		case 7: {//a list's place
+			if (kind != 1)
+				continue;
+			const std::vector<u32> was = first(a.s, x);
+			u8* const c = (u8*)(w + 2) + bit * 3 + fn(3);
+			*c ^= 1;
+			if (first(a.s, x) != was)
+				return true;
+			//(the same vertex again)
+			*c ^= 1;
+			continue;
+		}
+		case 8://a list's first vertex
+			if (kind != 1)
+				continue;
+			w[0]--;
+			return true;
+		case 9: {//the scissor , smaller
+			u32 sc[4];
+			suc_sc_get(h, sc);
+			if (!kind || sc[0] == sc[2])
+				continue;
+			sc[2]--;
+			suc_sc_put(sc, h);
+			return true;
+		}
+		case 10://not there at all
+			if (!(h[5] >> 27))
+				continue;
+			h[5] &= 0x07FFFFFF;
+			return true;
+		case 11://a prim w/ a bit of another
+			if (kind)
+				continue;
+			x ^= 3;
+			return true;
+		case 12://a prim's old reference
+			if (kind)
+				continue;
+			x = (x >> GV_REF_AT_SH) * 4;
+			return true;
+		case 13: {//another state
+			const u32 o = suc_rec_st(w) * 8;
+			if (o + 16 > a.s->state.size() || !memcmp(h, h + 8, 20))
+				continue;
+			w[1] += 1 << 8;
+			return true;
+		}
+		case 14://a prim's box
+			if (kind)
+				continue;
+			w[0] ^= 1;
+			return true;
+		case 15: {//a vertex
+			suc_draw d;
+			u32 q[3];
+			if (!kind || !suc_hdr_get(h + 6, &d) || !suc_rec_tri(w, suc_vwords(&d), bit, q))
+				continue;
+			a.s->prim[q[fn(3)] * 2 + 2] ^= 1;
+			return true;
+		}
+		}
+	}
+	return false;
+}
+
+struct rq_sum
+{
+	u64 tris, kind[3], refs[2], words[2], part, twice, vtx, miss[2], segs[2];
+	u32 top, streams, wrong, split, same;
+	u32 plant[RQ_PLANTS], found[RQ_PLANTS];
+};
+static void rq_look(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 lw, u32 lc, u32 plants, rq_sum* z, const char* name, u32 n)
+{
+	static const u8 ways[] = { 0, RW_REC, RW_REC | RW_OLD, RW_REC | RW_CUT, RW_REC | RW_ONE, RW_REC | RW_OLD | RW_NOFIND, RW_OLD };
+	rc_states st;
+	static rc_tiles t[2];
+	char why[160] = "";
+	u32 np = 0, s0[4] = {};
+	z->streams++;
+	//(twice : what the last window left for the first one is then the same for all of them)
+	rq_run(be, b, seed, 0, lw, lc);
+	for (u32 k = 0; k < (lw ? 7u : 6u); k++)
+	{
+		rq.map = fn(2);
+		rq_run(be, b, seed, ways[k], lw, lc);
+		rc_tiles* x = &t[k > 0];
+		rc_open(x, &st);
+		for (const rc_seg& s : rq.s)
+			if (!rc_add(x, &s, &rq.sc))
+				break;
+		np = k ? np : rq.prims;
+		if (!k)
+			memcpy(s0, rq.st, sizeof(s0));
+		if (x->bad || (k && !rc_same(&t[0], x, why)) || np != rq.prims || rq.over || memcmp(s0, rq.st, sizeof(s0)))
+			if (z->wrong++ < 12)
+				printf("recs : %s %u way %u : %u %u prims , %u w/ too many chunks , %s%s\n", name, n, ways[k], np, rq.prims, rq.over, x->bad ? x->why : "", why);
+		if (k < 2)
+		{
+			z->refs[k] += x->refs;
+			z->words[k] += x->words;
+			z->segs[k] += x->segs;
+		}
+		if (k != 1)
+		{
+			//(100s of MB , the next one's run needs the room)
+			if (k)
+				rc_open(x, 0);
+			continue;
+		}
+		z->tris += x->tris;
+		z->vtx += x->vtx;
+		z->part += x->part;
+		z->twice += x->twice;
+		z->split += rq.split;
+		z->top = x->top > z->top ? x->top : z->top;
+		for (u32 i = 0; i < 3; i++)
+			z->kind[i] += x->kind[i];
+		//(where the segments are the same ones)
+		if (t[0].segs == 1 && x->segs == 1)
+		{
+			z->miss[0] += t[0].miss;
+			z->miss[1] += x->miss;
+			z->same += t[0].miss == x->miss;
+			z->same -= t[0].miss != x->miss ? 1000000 : 0;
+		}
+		rc_open(x, 0);
+		for (u32 p = 0; p < plants && !z->wrong; p++)
+		{
+			std::vector<rc_seg> v = rq.s;
+			const u32 q = (n + p) % RQ_PLANTS;
+			if (!rq_plant(v, q))
+				continue;
+			rc_tiles y;
+			rc_open(&y, &st);
+			for (const rc_seg& s : v)
+				if (!rc_add(&y, &s, &rq.sc))
+					break;
+			z->plant[q]++;
+			z->found[q] += y.bad || !rc_same(&t[0], &y, why);
+		}
+	}
+	rc_open(&t[0], 0);
+}
+static void t_recs(gx_backend* be, u32 nn)
+{
+	rs_ = 0x3456789;
+	kern(XKM_SYNC, 0);
+	rq_sum z;
+	memset(&z, 0, sizeof(z));
+	for (u32 n = 0; n < nn; n++)
+	{
+		const bool easy = n % 4 != 0;
+		//small ones w/ few chunks or words , or up to larger than the screen
+		//(near : a window's references are more than the lists have left , before they are full)
+		const bool near = n % 96 == 9;
+		const u32 big = near ? 2 : n % 6 == 3 ? 0
+		                                      : 1 + n % 3;
+		if (n % 100 == 99)
+			kern(XKM_SYNC, 0);
+		gxt_fifo(0x00400000, 0x40000);
+		state(easy);
+		attr a[13];
+		u32 lo, hi, vat[3];
+		formats(easy, a, &lo, &hi, vat);
+		if (n % 5 == 1)
+		{
+			one_fmt(a, &lo, &hi, vat);
+			one_state();
+		}
+		if (n & 3)
+			//all of it in view
+			for (u32 k = 0; k < 3; k++)
+				xf_f(k * 12, { 0.3f, 0, 0, 0, 0, 0.3f, 0, 0, 0, 0, 0.1f, gx_xf_reg(XF_PROJ_TYPE) ? -0.25f : -2 });
+		//no position , a matrix for each vertex (20 , all of them elsewhere) : triangles and quads in pieces are kept from window to window
+		const bool nopos = n % 12 == 7;
+		mtx_n = nopos ? 20 : 3;
+		if (nopos)
+		{
+			a[0].mode = 0;
+			lo = (lo & ~(3u << 9)) | 1;
+			for (u32 k = 0; k < 20; k++)
+				xf_f(k * 12, { 0.3f, 0, 0, fr(-0.5f, 0.5f), 0, 0.3f, 0, fr(-0.5f, 0.5f), 0, 0, 0.1f, gx_xf_reg(XF_PROJ_TYPE) ? -0.25f : -2 });
+		}
+		arrays(a);
+		std::vector<u8> b;
+		for (u32 k = 0; k < 3; k++)
+			jn_reg(b, GXC_LOAD_CP, CPR_VAT_A + 1 + k * 16, 1, vat[k]);
+		jn_reg(b, GXC_LOAD_CP, CPR_VCD_LO, 1, lo);
+		jn_reg(b, GXC_LOAD_CP, CPR_VCD_HI, 1, hi);
+		b.push_back(GXC_NOP);
+		for (u32 k = 0; k < 3; k++)
+			jn_state(b, k);
+		rq_view(b, near ? 2 : fn(big + 1), near);
+		rq_scis(b);
+		if (near)
+		{
+			rq_bp(b, BP_SCISSOR_TL, 342 | 342 << 12);
+			rq_bp(b, BP_SCISSOR_BR, (342 + 527) | (342 + 639) << 12);
+			rq_bp(b, BP_SCISSOR_OFS, 171 | 171 << 10);
+		}
+		//(half of them culled : a window goes by the kernels or not , by chance)
+		rq_bp(b, BP_GENMODE, gx_bp.bp[BP_GENMODE] & ~(near || fn(3) ? 3u << 14 : 0) & ~(near ? 1u << 9 : 0));
+		rq_bp(b, BP_PE_CTRL, gx_bp.bp[BP_PE_CTRL]);
+		jn_reg(b, GXC_LOAD_XF, XF_CLIP_DISABLE, 4, 0);
+		jn_old.clear();
+		const u32 nd = near ? 90 : 2 + fn(40), how = fn(5);
+		u32 pr = GX_PRIM_STRIP;
+		for (u32 i = 0; i < nd; i++)
+		{
+			if (how && !near && !fn(3))
+				rq_any(b, big);
+			pr = how == 0 || fn(2) ? pr : fn(8) ? fn(5)
+			                                    : 5 + fn(3);
+			u32 nv = 3 + fn(fn(3) ? 12 : fn(4) ? 70
+			                                   : 300);
+			if (near)
+				nv += 200;
+			if (nopos && fn(4))
+			{
+				pr = fn(2) ? GX_PRIM_TRIS : GX_PRIM_QUADS;
+				nv += 60;
+			}
+			if (n % 5 == 1)
+			{
+				//(out of view , more or less of them)
+				const bool out = fn(8) < n / 5 % 8;
+				a[0].lo = out ? 8 : -0.7f;
+				a[0].hi = out ? 9 : 0.7f;
+			}
+			if (pr < 3 && fn(8))
+				nv = (nv + 3) / (pr == GX_PRIM_TRIS ? 3 : 4) * (pr == GX_PRIM_TRIS ? 3 : 4);
+			jn_draw(b, a, lo, pr, nv);
+		}
+		const u32 lw = n % 6 == 0 ? 2400 + fn(3000) : 0, lc = near ? 9000 + fn(3000) : n % 6 == 3 ? 700 + fn(200)
+		                                                                                          : 0;
+		rq_look(be, b, rs_, lw, lc, 3, &z, "stream", n);
+	}
+	//a segment as full as they get : 28 words a vertex , one byte in the stream
+	{
+		gxt_fifo(0x00400000, 0x40000);
+		one_state();
+		attr a[13];
+		memset(a, 0, sizeof(a));
+		a[0] = { GX_VA_INDEX8, 4, 3, 0, -0.7f, 0.7f, false, false, false };
+		//(not past the end of ram)
+		do
+			arrays(a);
+		while (at_end != ~0u);
+		xf_u(XF_NUM_TEXGENS, 8);
+		for (u32 i = 0; i < 8; i++)
+			xf_u(XF_TEXGEN + i, 5 << 7);
+		for (u32 k = 0; k < 3; k++)
+			xf_f(k * 12, { 0.3f, 0, 0, 0, 0, 0.3f, 0, 0, 0, 0, 0.1f, -2 });
+		gxt_flush();
+		std::vector<u8> b;
+		jn_reg(b, GXC_LOAD_CP, CPR_VAT_A + 1, 1, 1 | 4 << 1 | 1u << 30);
+		jn_reg(b, GXC_LOAD_CP, CPR_VCD_LO, 1, (u32)GX_VA_INDEX8 << 9);
+		jn_reg(b, GXC_LOAD_CP, CPR_VCD_HI, 1, 0);
+		b.push_back(GXC_NOP);
+		for (u32 k = 0; k < 3; k++)
+			jn_state(b, k);
+		rq_bp(b, BP_SCISSOR_TL, 342 | 342 << 12);
+		rq_bp(b, BP_SCISSOR_BR, (342 + 527) | (342 + 639) << 12);
+		rq_bp(b, BP_SCISSOR_OFS, 171 | 171 << 10);
+		rq_bp(b, BP_PE_CTRL, 0);
+		rq_bp(b, BP_GENMODE, 8 | 2 << 4);
+		rq_view(b, 0, true);
+		for (u32 i = 0; i < 60; i++)
+		{
+			const u32 pr = i & 1 ? GX_PRIM_STRIP : GX_PRIM_TRIS, nv = 3999;
+			b.push_back((u8)(GXC_DRAW | pr << 3 | 1));
+			put_n(b, nv, 2);
+			for (u32 k = 0; k < nv; k++)
+				b.push_back((u8)fn(255));
+		}
+		const u32 w = z.wrong;
+		rq_look(be, b, rs_, 0, 0, 0, &z, "full", 0);
+		CHECK_EQ(z.wrong, w);
+	}
+	mtx_n = 3;
+	crl_enc_limit(0, 0);
+	crl_enc_term();
+	rq.s.clear();
+	rq.arena.clear();
+	rq.arena.shrink_to_fit();
+	printf("gx_xc : records : %u streams , %u wrong , %llu triangles in tiles : %llu in strips , %llu in lists , %llu alone ; %llu references (%llu w/o) , %llu words (%llu) , %llu not whole , %llu twice in a row , the last place %X , segments %llu (%llu) , %u split\n", z.streams, z.wrong, (unsigned long long)z.tris, (unsigned long long)z.kind[1], (unsigned long long)z.kind[2], (unsigned long long)z.kind[0], (unsigned long long)z.refs[1], (unsigned long long)z.refs[0], (unsigned long long)z.words[1], (unsigned long long)z.words[0], (unsigned long long)z.part, (unsigned long long)z.twice, z.top / 4, (unsigned long long)z.segs[1], (unsigned long long)z.segs[0], z.split);
+	printf("gx_xc : records : the core's 16 vertices , asked for %llu , read %llu (%llu w/o) , plants found", (unsigned long long)z.vtx, (unsigned long long)z.miss[1], (unsigned long long)z.miss[0]);
+	for (u32 i = 0; i < RQ_PLANTS; i++)
+		printf(" %u/%u", z.found[i], z.plant[i]);
+	printf("\n");
+	CHECK_EQ(z.wrong, 0);
+	CHECK(z.kind[0] > 1000 && z.kind[1] > 1000 && z.kind[2] > 1000 && z.part > 1000 && z.twice > 10 && z.split > 10);
+	CHECK(z.top / 4 > GV_REF_AT - 1200);
+	CHECK(z.miss[0] == z.miss[1] && z.same < 1000000);
+	for (u32 i = 0; i < RQ_PLANTS; i++)
+	{
+		CHECK(z.plant[i] > nn / 40);
+		CHECK_EQ(z.found[i], z.plant[i]);
+	}
+	kern(XKM_OFF, 0);
+}
+static int gx_xrec_tests()
+{
+	gx_backend* be = t_begin();
+	t_recs(be, 1200);
+	t_end();
+	return fails;
+}
+UNIT_TEST(gx_xrec, gx_xrec_tests);
+
+static int gx_xc_tests()
+{
+	gx_backend& be = *t_begin();
 	memset(&res, 0, sizeof(res));
 	xc_cov = true;
 	u32 stats = 0, shown = 0, raw0 = vtx_stats.raw, draws = 0;
@@ -1583,10 +2260,19 @@ static int gx_xc_tests()
 		}
 	}
 	t_join(&be);
+	t_recs(&be, 300);
+	be.pend = q_end;
 	xc_cov = false;
+	kern(XKM_OFF, 0);
 	t_small(&be);
-	t_reuse(&be);
+	kern(XKM_SYNC, 0);
+	t_small(&be);
+	for (u32 h = H_NONE; h <= H_LATE; h++)
+		t_reuse(&be, h);
 	t_enc(&be);
+	kern(XKM_SYNC, 0);
+	t_enc(&be);
+	kern(XKM_OFF, 0);
 	printf("gx_xc : %u draws , %u prims (%u triangles clipped) , %u segments , off : count %u box %u xy %u z %u color %u st %u w %u , stats %u , arena %u , worst z %g color %g st %g w %g\n", draws, res.prims, res.clipped, q.segs, res.bad[0], res.bad[1], res.bad[2], res.bad[3], res.bad[4], res.bad[5], res.bad[6], stats, q.bad, res.worst[R_Z], res.worst[R_CLR], res.worst[R_ST], res.worst[R_W]);
 	CHECK(res.prims > 10000 && res.clipped > 500 && vtx_stats.raw != raw0);
 	for (u32 i = 0; i < 7; i++)
@@ -1610,12 +2296,491 @@ static int gx_xc_tests()
 		}
 	printf("gx_xc : %u kernels\n", all);
 	CHECK_EQ(none, 0);
-	gx_be = old;
-	xf_term();
-	gc_cfg.xf_fast = was;
-	xf_init();
-	gxt_mode(true);
+	t_end();
 	return fails;
 }
 UNIT_TEST(gx_xc, gx_xc_tests);
+
+//---- the vertex kernels against today's on one state that lasts : each draw twice , all bits the same . what a kernel keeps of the
+//state (x1_mem , xc_state) has to be new after any write
+static u32 tw_draws, tw_wrong;
+static bool twice(gx_backend* be, u8 on, const one* o, const char* say)
+{
+	std::vector<prim> g[2];
+	std::vector<gx_tri> t;
+	u32 st[2][5];
+	const u32 seed = rs_, first = fn(4) == 0;
+	for (u32 i = 0; i < 2; i++)
+	{
+		const u32 m = i ^ first;//0 : kernels
+		rs_ = seed;
+		xk_mode = m ? XKM_OFF : on;
+		run(be, true, &g[m], &t, st[m], o);
+	}
+	xk_mode = on;
+	tw_draws++;
+	const char* bad = memcmp(st[0], st[1], sizeof(st[0])) ? "stats" : g[0].size() != g[1].size() ? "count"
+	                                                                                             : 0;
+	u32 at = 0, w = 0, is = 0, want = 0;
+	for (u32 i = 0; i < g[0].size() && !bad; i++)
+	{
+		const suc_prim &p = g[0][i].p, &r = g[1][i].p;
+		at = i;
+		if (p.x0 != r.x0 || p.y0 != r.y0 || p.x1 != r.x1 || p.y1 != r.y1 || p.st != r.st)
+			bad = "box";
+		for (u32 k = 0; k < 3 && !bad; k++)
+			for (u32 j = 0; j < g[0][i].v[k].size() && !bad; j++)
+				if (g[0][i].v[k][j] != g[1][i].v[k][j])
+				{
+					bad = "word";
+					w = k << 8 | j;
+					is = g[0][i].v[k][j];
+					want = g[1][i].v[k][j];
+				}
+	}
+	if (bad && tw_wrong++ < 12)
+		printf("%s : prim %u nv %u cut %u : %s , prim %u at %X : %08X , today %08X\n", say, o->pr, o->nv, o->cut, bad, at, w, is, want);
+	return !bad;
+}
+static u32 tw_val()
+{
+	const u32 k = fn(6);
+	const f32 f = k == 0 ? 0 : k == 1   ? 1
+	                           : k == 2 ? fr(-4, 4)
+	                                    : fr(-1, 1);
+	u32 w;
+	memcpy(&w, &f, 4);
+	return w;
+}
+static u32 tw_row()
+{
+	return fn(4) ? 9 + fn(4) * 3 : fn(64);
+}
+static u32 tw_rows()
+{
+	return tw_row() | tw_row() << 6 | tw_row() << 12 | tw_row() << 18;
+}
+//a write anywhere in the xf : over the borders of its memories , matrices anywhere in them , all of the regs
+static void wild()
+{
+	u32 w[16], n = 1 + fn(fn(3) ? 4 : 16), a = 0;
+	for (u32 i = 0; i < 16; i++)
+		w[i] = tw_val();
+	const u32 v = fn(65536) << 16 | fn(65536), c = fn(2), k = fn(20);
+	switch (k)
+	{
+	case 0:
+		a = fn(256);
+		break;
+	case 1:
+		a = 0xF8 + fn(16);
+		break;
+	case 2:
+		a = 0x3F8 + fn(12);
+		break;
+	case 3:
+		a = 0x4F8 + fn(12);
+		break;
+	case 4:
+		a = XF_POST_MTX + fn(0x100);
+		break;
+	case 5:
+		a = 0x5F0 + fn(32);
+		break;
+	case 6:
+		a = XF_NRM_MTX + fn(0x68);
+		break;
+	case 7:
+		a = XF_LIGHTS + fn(128);
+		n = 1;
+		if ((a & 15) == 3)
+			w[0] = v;
+		break;
+	case 8:
+		a = XF_LIGHTS + fn(8) * 16 + 3;
+		n = 1;
+		w[0] = fn(2) ? v : (v & 255) * 0x01010101u;
+		break;
+	case 9:
+	case 10:
+		a = (k == 9 ? XF_AMBIENT0 : XF_MATERIAL0) + c;
+		n = 1;
+		w[0] = v;
+		break;
+	case 11:
+		a = XF_COLOR_CTRL0 + fn(4);
+		n = 1;
+		w[0] = fn(0x8000);
+		break;
+	case 12:
+		a = XF_AMBIENT0;
+		n = 8;
+		for (u32 i = 0; i < 4; i++)
+			w[i] = v * (2 * i + 1);
+		for (u32 i = 4; i < 8; i++)
+			w[i] = fn(0x8000);
+		break;
+	case 13:
+		a = XF_MATIDX_A;
+		n = 1 + c;
+		w[0] = (fn(3) ? fn(3) * 3 : fn(64)) | tw_rows() << 6;
+		w[1] = tw_rows();
+		break;
+	case 14: {
+		const f32 s = fr(-1.5f, 1.5f);
+		a = XF_PROJ + fn(4);
+		n = 1;
+		memcpy(w, &s, 4);
+		break;
+	}
+	case 15: {
+		const bool o = fn(2);
+		xf_f(XF_PROJ, { 1, 0, 1, 0, o ? 1 : -0.5f, o ? -0.5f : -1.5f });
+		xf_u(XF_PROJ_TYPE, o);
+		gxt_flush();
+		return;
+	}
+	case 16: {
+		const u32 ty = fn(8);
+		a = XF_TEXGEN + fn(8);
+		n = 1;
+		w[0] = ty == 2 || ty == 3 ? ty << 4 | 2 << 7 : fn(13) << 7 | fn(4) << 1;
+		break;
+	}
+	case 17:
+		a = XF_POST + fn(8);
+		n = 1;
+		w[0] = (fn(3) ? fn(4) * 3 : fn(64)) | (fn(3) == 0) << 8;
+		break;
+	case 18:
+		a = XF_DUALTEX;
+		n = 1;
+		w[0] = fn(3) != 0;
+		break;
+	default: {
+		const u32 nt = fn(9), nc = fn(3);
+		xf_u(XF_NUM_TEXGENS, nt);
+		xf_u(XF_NUM_COLORS, nc);
+		gxt_bp(BP_GENMODE, (gx_bp.bp[BP_GENMODE] & ~0x7Fu) | nt | nc << 4);
+		gxt_flush();
+		return;
+	}
+	}
+	//a row of the identity
+	if (k < 6 && !fn(3))
+	{
+		a &= ~3u;
+		n = 4;
+		for (u32 i = 0, o = fn(3); i < 4; i++)
+			w[i] = i == o ? 0x3F800000 : 0;
+	}
+	gxt_xf(a, n, w);
+	gxt_flush();
+}
+//up to 3 changes between draws
+static void t_wild(gx_backend* be, u8 on, u32 nn)
+{
+	for (u32 n = 0; n < nn; n++)
+	{
+		rs_ = n * 104729 + 7920;
+		if (n % 25 == 0)
+			kern(on, 0);
+		const bool easy = n % 3 == 0;
+		gxt_fifo(0x00400000, 0x40000);
+		state(easy);
+		if (n % 2)
+			xf_u(XF_CLIP_DISABLE, 0);
+		attr a[13];
+		u32 lo, hi, vat[3];
+		formats(easy, a, &lo, &hi, vat);
+		arrays(a);
+		be->cbegin = 0;
+		primer();
+		format_regs(lo, hi, vat);
+		gxt_flush();
+		for (u32 s = 0; s < 24; s++)
+		{
+			xk_mode = on;
+			for (u32 c = s ? fn(4) : 0; c; c--)
+				if (fn(3))
+					wild();
+				else
+					small(fn(SMALL_N), easy, a, &lo, &hi, vat);
+			if (!fn(60))
+				xf_reset();
+			late(s);
+			u32 pr = fn(5) ? 2 + fn(3) : fn(8), nv = 1 + fn(fn(3) ? 40 : 300);
+			pr = pr == 1 ? 0 : pr;
+			if (fn(3))
+				nv = pr == GX_PRIM_TRIS ? (nv + 2) / 3 * 3 : pr == GX_PRIM_QUADS ? (nv + 3) & ~3u
+				                                                                 : nv;
+			std::vector<u8> b;
+			verts(a, lo, nv, b);
+			const one o = { pr, nv, &b, fn(3) };
+			char say[64];
+			snprintf(say, sizeof(say), "wild %u %u vcd %05X %04X", n, s, lo, hi);
+			twice(be, on, &o, say);
+		}
+	}
+}
+//lights grey or not , written in one piece or their color alone , unlit draws between : the type's grey
+static void t_grey(gx_backend* be)
+{
+	kern(XKM_SYNC, 0);
+	for (u32 n = 0; n < 120; n++)
+	{
+		rs_ = n * 7907 + 4001;
+		gxt_fifo(0x00400000, 0x40000);
+		attr a[13];
+		u32 lo, hi, vat[3];
+		state(true);
+		one_fmt(a, &lo, &hi, vat);
+		one_state();
+		xf_f(0, { 0.3f, 0, 0, 0, 0, 0.3f, 0, 0, 0, 0, 0.1f, -2 });
+		xf_u(XF_CLIP_DISABLE, 0);
+		gxt_bp(BP_GENMODE, 1 | 1 << 4);
+		u32 ctl[2];
+		for (u32 i = 0, m = 0, f = fn(4) ? 0x500 : fn(16) << 7; i < 2; i++)
+		{
+			m = i && fn(2) ? m : i ? fn(256)
+			                       : 1 + fn(255);
+			ctl[i] = (m ? 2 | (m & 15) << 2 | (m >> 4) << 11 | f : 0) | fn(2);
+		}
+		xf_u(XF_AMBIENT0, 0x10203040);
+		xf_u(XF_MATERIAL0, 0xF0E0D0FF);
+		format_regs(lo, hi, vat);
+		for (u32 s = 0; s < 14; s++)
+		{
+			const bool g = fn(2);
+			for (u32 l = 0; l < 8; l++)
+			{
+				const u32 k = fn(256), c = g || (fn(3) && l) ? k * 0x01010101u : fn(65536) << 16 | fn(65536);
+				if (s && !fn(3))
+					continue;
+				u32 w[16];
+				memcpy(w, &gx_xf.mem[XF_LIGHTS + l * 16], sizeof(w));
+				w[3] = c;
+				if (fn(2))
+					gxt_xf(XF_LIGHTS + l * 16, 16, w);
+				else
+					xf_u(XF_LIGHTS + l * 16 + 3, c);
+			}
+			for (u32 p = fn(3) ? 1 : 0; p < 2; p++)
+			{
+				xf_u(XF_COLOR_CTRL0, p ? ctl[0] : 0);
+				xf_u(XF_ALPHA_CTRL0, p ? ctl[1] : 0);
+				gxt_flush();
+				std::vector<u8> b;
+				const u32 nv = 3 * (6 + fn(20)), pr = fn(2) ? GX_PRIM_TRIS : GX_PRIM_STRIP;
+				verts(a, lo, nv, b);
+				const one o = { pr, nv, &b, 0 };
+				char say[32];
+				snprintf(say, sizeof(say), "grey %u %u", n, s);
+				twice(be, XKM_SYNC, &o, say);
+			}
+		}
+	}
+}
+//no position in the vertex but a matrix for each : triangles and quads that come in pieces go the windows' way , w/ vertices kept
+static void t_nopos(gx_backend* be)
+{
+	kern(XKM_SYNC, 0);
+	for (u32 n = 0; n < 60; n++)
+	{
+		rs_ = n * 977 + 5;
+		gxt_fifo(0x00400000, 0x40000);
+		state(true);
+		xf_u(XF_CLIP_DISABLE, 0);
+		xf_f(XF_PROJ, { 1, 0, 1, 0, -0.5f, -1.5f });
+		xf_u(XF_PROJ_TYPE, 0);
+		for (u32 r = 0; r < 63; r++)
+			xf_f(r * 4, { 0, 0, 0, r % 3 == 2 ? -2.0f : fr(-1, 1) });
+		gxt_bp(BP_GENMODE, 1 << 4);
+		xf_u(XF_NUM_COLORS, 1);
+		xf_u(XF_NUM_TEXGENS, 0);
+		const u32 vat[3] = { 1u << 30 | 1 << 13 | 5 << 14, 0, 0 };
+		format_regs(1 | 1 << 13, 0, vat);
+		gxt_flush();
+		const u32 nv = 12 * (3 + fn(20));
+		std::vector<u8> b;
+		for (u32 i = 0; i < nv; i++)
+		{
+			b.push_back((u8)(fn(21) * 3));
+			put_n(b, fn(65536) << 16 | fn(65536), 4);
+		}
+		const one o = { (u32)(n & 1 ? GX_PRIM_QUADS : GX_PRIM_TRIS), nv, &b, 2 };
+		twice(be, XKM_SYNC, &o, "no position");
+	}
+}
+//the last post matrices' rows go on in the first light's words
+static void t_postl(gx_backend* be)
+{
+	for (u32 pm = 61; pm < 64; pm++)
+	{
+		kern(XKM_SYNC, 0);
+		rs_ = 77;
+		gxt_fifo(0x00400000, 0x40000);
+		attr a[13];
+		u32 lo, hi, vat[3];
+		state(true);
+		one_fmt(a, &lo, &hi, vat);
+		one_state();
+		xf_u(XF_CLIP_DISABLE, 0);
+		xf_u(XF_COLOR_CTRL0, 0);
+		xf_u(XF_ALPHA_CTRL0, 0);
+		gxt_bp(BP_GENMODE, 1 | 1 << 4);
+		xf_f(0, { 0.3f, 0, 0, 0, 0, 0.3f, 0, 0, 0, 0, 0.1f, -2 });
+		xf_u(XF_MATIDX_A, 9 << 6);
+		xf_u(XF_DUALTEX, 1);
+		xf_u(XF_POST, pm);
+		for (u32 i = 0x5F0; i < 0x608; i++)
+			xf_f(i, { fr(0.1f, 1) });
+		format_regs(lo, hi, vat);
+		for (u32 s = 0; s < 9; s++)
+		{
+			if (s)
+				xf_f(XF_LIGHTS + s - 1, { fr(0.1f, 1) });
+			gxt_flush();
+			std::vector<u8> b;
+			verts(a, lo, 60, b);
+			const one o = { GX_PRIM_TRIS, 60, &b, 0 };
+			char say[32];
+			snprintf(say, sizeof(say), "post matrix %u , %X", pm, XF_LIGHTS + s - 1);
+			twice(be, XKM_SYNC, &o, say);
+		}
+	}
+}
+//positions first (XKK_POS) : a window after one that was mostly rejected . pieces of a draw in view , out of it or across its edges ,
+//sh of 8 out ; every kind of primitive , state that lasts and is written between . rj_n : vertices through the position kernels , all
+static u64 rj_n[2][9];
+static void rj_verts(attr a[13], u32 lo, u32 pr, u32 nv, u32 sh, std::vector<u8>& b)
+{
+	b.clear();
+	while (nv)
+	{
+		u32 n = 12 * (1 + fn(fn(2) ? 4 : 14));
+		n = n < nv ? n : nv;
+		const bool out = fn(8) < sh, x = !fn(8);
+		a[0].lo = out ? 8 : x ? -9
+		                      : -0.7f;
+		a[0].hi = out || x ? 9 : 0.7f;
+		std::vector<u8> v;
+		verts(a, lo, n, v);
+		b.insert(b.end(), v.begin(), v.end());
+		nv -= n;
+	}
+	a[0].lo = -0.7f;
+	a[0].hi = 0.7f;
+}
+static void t_rej(gx_backend* be, u8 on, u32 nn)
+{
+	memset(rj_n, 0, sizeof(rj_n));
+	for (u32 n = 0; n < nn; n++)
+	{
+		rs_ = n * 6101 + 17;
+		if (n % 9 == 0)
+			kern(on, 0);
+		gxt_fifo(0x00400000, 0x40000);
+		attr a[13];
+		u32 lo, hi, vat[3];
+		state(true);
+		one_fmt(a, &lo, &hi, vat);
+		one_state();
+		const bool pm = n / 9 % 3 == 1;
+		lo |= pm;
+		for (u32 k = 0; k < 3; k++)
+			xf_f(k * 12, { 0.3f, 0, 0, k * 0.1f, 0, 0.3f, 0, 0, 0, 0, 0.1f, -2 });
+		xf_u(XF_MATIDX_A, 9 << 6);
+		xf_u(XF_CLIP_DISABLE, 0);
+		if (n % 4)
+			gxt_bp(BP_GENMODE, gx_bp.bp[BP_GENMODE] & ~(3u << 14));
+		format_regs(lo, hi, vat);
+		gxt_flush();
+		xk_key f = {}, k;
+		f.pm = pm;
+		f.pos = { 1, 4, 3, 0, (u8)pm };
+		xk_pos_key(&f, &k);
+		for (u32 s = 0; s < 12; s++)
+		{
+			const u32 pr = fn(4) ? 2 + fn(3) : fn(2) ? 0
+			                                         : 5 + fn(3),
+			          nv = 12 * (2 + fn(fn(3) ? 12 : 50)) + (fn(4) ? 0 : fn(12)), sh = n % 9;
+			if (s && fn(2))
+				switch (fn(5))
+				{
+				case 0:
+					//(a word alone is dropped there)
+					xf_f(fn(3) * 12, { 0.3f, 0, 0, fr(-0.2f, 0.2f) });
+					break;
+				case 1:
+					xf_f(XF_PROJ, { fr(0.9f, 1.1f) });
+					break;
+				case 2:
+					xf_f(XF_LIGHTS + fn(8) * 16 + 10, { fr(-1, 1) });
+					break;
+				case 3:
+					xf_u(XF_MATERIAL0, fn(65536) << 16 | 255);
+					break;
+				default:
+					xf_f(XF_VIEWPORT, { fr(100, 300) });
+				}
+			gxt_flush();
+			late(n * 12 + s);
+			std::vector<u8> b;
+			rj_verts(a, lo, pr, nv, sh, b);
+			const one o = { pr, nv, &b, fn(3) };
+			char say[48];
+			snprintf(say, sizeof(say), "rejected %u of 8 , %u %u", sh, n, s);
+			xk_mode = on;
+			xk_ent* e = xk_get(&k);
+			const u64 w = e->vtx[0];
+			twice(be, on, &o, say);
+			rj_n[0][sh] += e->vtx[0] - w;
+			rj_n[1][sh] += nv;
+		}
+	}
+	printf("gx_xk : %% of the vertices by a position kernel , 0 .. 8 of 8 rejected :");
+	for (u32 i = 0; i < 9; i++)
+		printf(" %u", (u32)(rj_n[0][i] * 100 / (rj_n[1][i] + 1)));
+	printf("\n");
+	//(late ones : as many as there is time for)
+	CHECK(rj_n[0][8] * 20 > rj_n[1][8] * (on == XKM_ON ? 1 : 10) && rj_n[0][4] * (on == XKM_ON ? 50 : 5) > rj_n[1][4]);
+}
+static int gx_xk_tests()
+{
+	gx_backend* be = t_begin();
+	static const char* const nm[] = { "any write between draws", ".. kernels that come late", "grey lights", "no position", "post matrices into the lights", "mostly rejected", ".. kernels that come late" };
+	for (u32 t = 0; t < 7; t++)
+	{
+		tw_draws = tw_wrong = 0;
+		q.bad = 0;
+		switch (t)
+		{
+		case 0:
+			t_wild(be, XKM_SYNC, 400);
+			break;
+		case 1:
+			t_wild(be, XKM_ON, 100);
+			break;
+		case 2:
+			t_grey(be);
+			break;
+		case 3:
+			t_nopos(be);
+			break;
+		case 4:
+			t_postl(be);
+			break;
+		default:
+			t_rej(be, t == 5 ? XKM_SYNC : XKM_ON, t == 5 ? 540 : 108);
+		}
+		printf("gx_xk : %s : %u draws , %u wrong\n", nm[t], tw_draws, tw_wrong);
+		CHECK(tw_draws != 0);
+		CHECK_EQ(tw_wrong, 0);
+		CHECK_EQ(q.bad, 0);
+	}
+	t_end();
+	return fails;
+}
+UNIT_TEST(gx_xk, gx_xk_tests);
 #endif

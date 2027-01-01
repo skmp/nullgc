@@ -241,6 +241,19 @@ XC_FN xc_emitl(u32 nv)
 		const u32 vb = xe.vb, vs = xe.vw / 2;
 		u32 at = xe.at, n = 0;
 		u8* q = xe.o;
+		if (x1_whole)
+		{
+			for (u32 i = 0; i < nv; i++)
+			{
+				const u32 u = 0u - on[i];
+				xe.s[n] = xw.s[i];
+				xw.at[i] = at;
+				n -= u;
+				at += vs & u;
+			}
+			q += n * vb;
+			nv = 0;
+		}
 		for (u32 i = 0; i < nv; i++)
 		{
 			//(one that isn't used is written over)
@@ -257,9 +270,9 @@ XC_FN xc_emitl(u32 nv)
 		xe.o = q;
 	}
 	gx_csink* s = xs;
-	const u32 st = s->st, *at = xw.at;
-	u32 r = o;
-	for (u32 j = 0; j < np; j++, p += 4, r += 4)
+	const u32 st = s->st, *at = xw.at, rn = 4u << xs_rs;
+	u32 r = xc_rf(o);
+	for (u32 j = 0; j < np; j++, p += 4, r += rn)
 	{
 		u32 i = l[j], a, b, c;
 		xc_ix<T>(0, i, 0, &a, &b, &c);

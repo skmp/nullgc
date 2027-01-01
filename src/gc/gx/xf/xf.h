@@ -63,7 +63,7 @@ struct xf_run
 u32 xf_join(const gx_stream* s, u32 n, xf_run* r);
 extern bool xf_no_join;//--gx-verts single : each draw alone , not w/ the ones right behind it (to compare ; not in gc_config.h : the aot version is made from that)
 extern bool xf_no_raw;//tests : XF_LOADED for XF_RAW , w/ compact prims XF_WHOLE (the scalar path's)
-extern bool xf_no_reuse;//tests : lists w/ compact prims as the other prims , every vertex transformed , by the kernels in c++ , any light by xl_light
+extern bool xf_no_reuse;//tests : lists w/ compact prims as the other prims , every vertex transformed , by the kernels in c++ , any light by xl_light , none by xk.h's
 //tests : count the kernels of xc.h that run ; those of group g (0 : there is none)
 extern bool xc_cov;
 u32 xc_cov_get(u32 g, const char** name, u32* n, const u32** hits);
