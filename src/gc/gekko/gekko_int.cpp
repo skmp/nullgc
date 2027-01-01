@@ -70,6 +70,9 @@ void int_cpu_reset(u32 reset_vector)
 	memset(gc_ctx()->sr, 0, sizeof(gc_ctx()->sr));
 
 	//state the ipl leaves for a dol : translation on (bats) , fp on
+#if NGC_AOT_RUN
+	cpu_in_exc = false;
+#endif
 	msr = MSR_FP | MSR_IR | MSR_DR | MSR_RI;
 
 	//stack pointer (?)
