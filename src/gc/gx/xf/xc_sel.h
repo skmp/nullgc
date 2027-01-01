@@ -1066,6 +1066,7 @@ static INLINE void xc_move(u32 a, u32 o)
 	xw.xy[o] = xw.xy[a];
 	xw.s[o] = xw.s[a];
 	xw.at[o] = xw.at[a];
+	GXC(gxc_move(a, o));
 	for (u32 k = 0; k < 4; k++)
 		xw.p[o / 4][k][o & 3] = xw.p[a / 4][k][a & 3];
 }
@@ -1078,6 +1079,7 @@ static void xc_piece(const gx_stream* st, u32 n, bool last)
 	xs = 0;
 	xs_on = false;
 	xe_ep++;
+	GXC(gxc_empty(false));
 	do
 	{
 		u32 m = n < XF_CHUNK ? n : XF_CHUNK, kn = xw_d.kn;
@@ -1106,6 +1108,7 @@ static void xc_piece(const gx_stream* st, u32 n, bool last)
 			xo.pos(s, r, xb_pos, XC_FIRST);
 			for (u32 i = 0; i < r; i += 4)
 				vst1q_u32(&xw.at[XC_FIRST + i], vdupq_n_u32(XC_NONE));
+			GXC(gxc_window(&xw.s[XC_FIRST], XC_FIRST, m, xe.vb));
 		}
 		//what there is : [v , e)
 		u32 v = XC_FIRST - kn, e = XC_FIRST + m, nt = 0, keep = 0;

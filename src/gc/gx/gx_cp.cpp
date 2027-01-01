@@ -9,6 +9,8 @@
 #include "gc/pe/pe.h"
 #include "gc/pe/pe_gate.h"
 #include "prof/prf.h"
+#include "meas/gx_rec.h"
+#include "meas/gx_count.h"
 #include "gx_bbox.h"
 #include <stdint.h>
 
@@ -161,6 +163,7 @@ static INLINE bool src_get(gx_src* s, u32 off, u32 n, gx_stream* out)
 
 static void cp_reg(u32 reg, u32 v)
 {
+	GXC(gxc_cp(reg));
 	switch (reg & 0xF0)
 	{
 	case CPR_MATIDX_A:
@@ -235,10 +238,12 @@ static void xf_indexed(u32 op, u32 v)
 	u32 addr = v & 0xFFF;
 	u32 pa = (gx_cpr.array_base[arr] + idx * gx_cpr.array_stride[arr]) & GX_PA_MASK;
 	bool ok = gx_ram_ok(pa, n * 4);
+	GXR(gxr_mem(pa, pa + n * 4));
 	u32 ch = 0;
 	for (u32 i = 0; i < n; i++)
 		ch |= xf_store(addr + i, ok ? g_r32(pa + i * 4) : 0);
 	gx_stats.xf_words += n;
+	GXC(gxc_xf(addr, n));
 	if (ch)
 		xf_changed(addr, n);
 }
@@ -272,6 +277,7 @@ static void bp_write(u32 v)
 		gx_bp.tevreg[(nv >> 23) & 1][reg & 7] = nv;
 	if (op && gx_prf)
 		gx_prf_bp(&gx_bp, reg);
+	GXC(gxc_bp(reg));
 	switch (reg)
 	{
 	case BP_DRAW_DONE:
@@ -302,6 +308,11 @@ static void bp_write(u32 v)
 		if (nv & 0x4000)
 			pe_gate_xfb();
 		gx_be->op(&gx_bp, reg);
+#if NGC_GX_REC
+		gxr_xfb = gxr_xfb || (nv & 0x4000);
+#endif
+		if (nv & 0x4000)
+			GXC(gxc_frame());
 		break;
 	case BP_PRELOAD:
 	case BP_TLUT_LOAD:
@@ -326,6 +337,7 @@ static void draw_end()
 	gx_stats.draws++;
 	gx_stats.vertices += dr.count;
 	dr.on = false;
+	GXC(gxc_draw_end());
 	lag_end();
 }
 
@@ -389,6 +401,8 @@ static u32 draw_more(gx_src* s)
 			k = c;
 		verify(gx_src_get(s, 0, k * vsz, &st));
 	}
+	GXR(gxr_arrays(vtx_plan_of(dr.vat), &st, k));
+	GXC(gxc_piece(&st, k));
 	dr.done += k;
 	bool last = dr.done == dr.count;
 	if (dr.how == XF_RAW)
@@ -446,6 +460,7 @@ static void draw_begin(u32 op, u32 count, bool lag)
 		return;
 	}
 	vtx_begin(dr.vat);
+	GXC(gxc_draw(dr.prim, dr.vat, count, vtx_plan_of(dr.vat)));
 	//(records don't come from a draw w/o vertex data)
 	dr.how = dr.vsz || gx_be->cbegin ? xf_open(dr.prim, vtx_plan_of(dr.vat)) : XF_WHOLE;
 	vtx_stats.raw += dr.how == XF_RAW;
@@ -517,6 +532,7 @@ u32 gx_cp_exec(gx_src* s)
 				ch |= xf_store(a, w);
 		}
 		gx_stats.xf_words += cnt;
+		GXC(gxc_xf(h & 0xFFFF, cnt));
 		if (ch)
 			xf_changed(h & 0xFFFF, cnt);
 		break;
@@ -589,6 +605,7 @@ bool gx_cp_draw_pending()
 //(the triangles already assembled are kept , they were whole)
 void gx_cp_abort()
 {
+	GXR(gxr_abort());
 	gx_tri_flush();
 	if (dr.on)
 		lag_end();
@@ -604,6 +621,7 @@ static void run_dl(u32 addr, u32 size)
 	gx_stats.dl_calls++;
 	if (!size || !gx_ram_ok(addr, size))
 		return;
+	GXR(gxr_mem(addr, addr + size));
 	gx_src s;
 	s.pos = addr;
 	s.base = addr;
@@ -656,6 +674,41 @@ void gx_cp_reset()
 	vtx_reset();
 	xf_reset();
 }
+
+#if NGC_GX_REC
+//between two commands
+void gx_cp_save(gxr_state* s)
+{
+	s->cpr = gx_cpr;
+	s->xf = gx_xf;
+	s->bp = gx_bp;
+	s->bp_mask = bp_mask;
+	s->vl_on = vl.on;
+	s->vl_vat = vl.vat;
+	s->vl_old = vl.old;
+}
+
+//everything derived from it is made again (another seq , arr_gen)
+void gx_cp_load(const gxr_state* s)
+{
+	gx_tri_flush();
+	dr.on = dr.lag = false;
+	const u32 q = gx_bp.seq > s->bp.seq ? gx_bp.seq : s->bp.seq, g = gx_cpr.arr_gen > s->cpr.arr_gen ? gx_cpr.arr_gen : s->cpr.arr_gen;
+	gx_cpr = s->cpr;
+	gx_cpr.arr_gen = g + 1;
+	gx_xf = s->xf;
+	gx_bp = s->bp;
+	gx_bp.seq = q + 1;
+	memset(gx_bp_chg, 0xFF, sizeof(gx_bp_chg));
+	bp_mask = s->bp_mask;
+	vl.on = s->vl_on != 0;
+	vl.vat = s->vl_vat;
+	vl.old = s->vl_old;
+	vtx_cp_changed(CPR_VCD_LO);
+	xf_changed(0, XF_MEM_SIZE);
+	xf_changed(XF_REG_BASE, XF_REG_SIZE);
+}
+#endif
 
 void gx_cp_term()
 {

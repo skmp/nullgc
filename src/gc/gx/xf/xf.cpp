@@ -13,6 +13,7 @@
 #include "xf_lu.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/prof/prf.h"
+#include "gc/gx/meas/gx_rec.h"
 #include "gc/gx/gx_cp.h"
 #include <stdlib.h>
 #ifdef __ARM_NEON
@@ -632,6 +633,18 @@ void XFN(reset)()
 	xc_reset();
 #endif
 }
+
+#if NGC_GX_REC
+void XFN(save)(u8 o[160])
+{
+	static_assert(sizeof(sv) <= 160, "gxr_state's");
+	memcpy(o, &sv, sizeof(sv));
+}
+void XFN(load)(const u8 o[160])
+{
+	memcpy(&sv, o, sizeof(sv));
+}
+#endif
 
 void XFN(fifo_reset)()
 {

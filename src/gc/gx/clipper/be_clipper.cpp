@@ -30,6 +30,7 @@
 #include "gc/gx/backend.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/gx_bbox.h"
+#include "gc/gx/meas/gx_rec.h"
 #include "gc/gx/sw/sw_int.h"
 #include "gc/mem/gmem.h"
 #include "gc/gc_config.h"
@@ -186,6 +187,11 @@ struct cb_io
 	{
 		return 0;
 	}
+	//a tape's bytes so far
+	virtual u64 tell()
+	{
+		return 0;
+	}
 };
 
 static void lost();
@@ -198,8 +204,10 @@ struct tape_io : cb_io
 	FILE* f;
 	u8 b[1 << 16];
 	u32 n = 0, nrec = 0, nfr = 0;
+	u64 total = 0;//written , w/o b
 	void flush()
 	{
+		total += n;
 		if (n && fwrite(b, 1, n, f) != n)
 			EMUWARN("gx clipper: tape write failed");
 		n = 0;
@@ -227,6 +235,7 @@ struct tape_io : cb_io
 		if (nb > sizeof(b) / 4)
 		{
 			flush();
+			total += nb;
 			if (fwrite(w, 1, nb, f) != nb)
 				EMUWARN("gx clipper: tape write failed");
 			return;
@@ -238,6 +247,10 @@ struct tape_io : cb_io
 	bool compact() override
 	{
 		return gc_cfg.gx_compact;
+	}
+	u64 tell() override
+	{
+		return total + n;
 	}
 	//the prim arenas (mapped) : host memory , like the window's
 	u32* arena[2] = { 0, 0 };
@@ -1027,6 +1040,7 @@ static void down(u32 pa, u32 n, bool tex)
 	if (pa >= RAM_SIZE)
 		return;
 	n = pa + n > RAM_SIZE ? RAM_SIZE - pa : n;
+	GXR(gxr_mem(pa, pa + n));
 	io->down(pa, n);
 	memcpy(shp(pa, n), gptr(pa, n), n);
 	for (u32 a = pa & ~31u; a < pa + n; a += 32)
@@ -1548,6 +1562,7 @@ static void draw_tex(const gx_snap* st)
 			had = ep_r[k].lo == st_lo[i] && ep_r[k].hi == st_hi[i];
 		if (had)
 			continue;
+		GXR(gxr_mem(st_lo[i], st_hi[i], win));
 		sync_range(st_lo[i], st_hi[i]);
 		if (ep_n == ep_cap)
 		{
@@ -1607,6 +1622,9 @@ static void cb_op(const gx_snap* st, u32 reg)
 		crl_enc_close(crl_enc_zdead(st, zr) ? zr : 0);
 		u32 lo, hi, rows, rb, stride;
 		bool rng = crl_copy_range(st, &lo, &hi, &rows, &rb, &stride);
+		//(the window has it , the core writes it)
+		if (rng && !win)
+			GXR(gxr_mem(lo, hi));
 		if (rng)
 			sync_range(lo, hi);
 		crl_enc_copy(st);
@@ -1623,7 +1641,10 @@ static void cb_op(const gx_snap* st, u32 reg)
 		crl_enc_tmem_close();
 		u32 lo, hi;
 		if (crl_tmem_src(st, reg, &lo, &hi))
+		{
+			GXR(gxr_mem(lo, hi, win));
 			sync_range(lo, hi);
+		}
 		crl_enc_tmem(st, reg);
 	}
 	else if (reg == BP_TEX_INVAL)
@@ -1786,6 +1807,54 @@ void* gx_clipper_io()
 {
 	return io ? io->drv() : 0;
 }
+
+#if NGC_GX_REC
+void gx_clipper_save(gxr_clip* c)
+{
+	plat_mutex_lock(mx);
+	crl_enc_at(&c->id, &c->set, false);
+	c->fence = crl_enc_fence_last();
+	c->xfb = n_xfb;
+	c->compact = io->compact();
+	c->window = win;
+	//(each copy adds one after it looked at OW_MAX)
+	static_assert(GXR_OWN > OW_MAX, "the owned ranges");
+	c->nown = ow_n < GXR_OWN ? ow_n : GXR_OWN;
+	for (u32 i = 0; i < c->nown; i++)
+		c->own[i] = { ow[i].lo, ow[i].hi, ow[i].rows, ow[i].rb, ow[i].stride, ow[i].tex };
+	if (!win)
+	{
+		memset(sent, 0, RAM_SIZE / 256);
+		new_epoch();
+		st_ok = false;
+	}
+	plat_mutex_unlock(mx);
+}
+
+void gx_clipper_load(const gxr_clip* c)
+{
+	plat_mutex_lock(mx);
+	u32 id = c->id, set = c->set;
+	crl_enc_drop();
+	crl_enc_at(&id, &set, true);
+	//(async : the numbers go on , the arenas' last fences are of this run)
+	if (!as_ok)
+		crl_enc_fence_from(c->fence);
+	n_xfb = c->xfb;
+	memset(sent, 0, RAM_SIZE / 256);
+	new_epoch();
+	st_ok = false;
+	ow_n = 0;
+	for (u32 i = 0; i < c->nown; i++)
+		own_add(c->own[i].lo, c->own[i].hi, c->own[i].rows, c->own[i].rb, c->own[i].stride, c->own[i].tex);
+	plat_mutex_unlock(mx);
+}
+
+u64 gx_clipper_tape()
+{
+	return io ? io->tell() : 0;
+}
+#endif
 
 gx_backend gx_be_clipper = {
 	"clipper",

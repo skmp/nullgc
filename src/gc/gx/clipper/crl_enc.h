@@ -86,6 +86,8 @@ u32 crl_enc_fence_raw(bool irq);
 //the last one's value ; the next ones count from v (FENCE_DONE outlives a process)
 u32 crl_enc_fence_last();
 void crl_enc_fence_from(u32 v);
+//a recording's (gx/meas/gx_rec.h) : the next segment's number and arena set
+void crl_enc_at(u32* id, u32* set, bool load);
 //MARK EOF w/ v (after an xfb copy)
 void crl_enc_mark_eof(u32 v);
 //EFB_RESET , the open segment dropped
