@@ -175,7 +175,7 @@ struct lsf
 #define LF(f, cnt) { #f, (u32)offsetof(gc_context, f), (u32)(sizeof(((gc_context*)0)->f) / (cnt)), cnt }
 static const lsf lsfields[] = {
 	LF(fpr, 32), LF(fpden, 2), LF(gpr, 32), LF(cr, 8), LF(xer, 1), LF(pc, 1), LF(npc, 1), LF(msr, 1), LF(fpscr, 1), LF(cnt, 1), LF(exc_pending, 1), LF(resv_addr, 1), LF(resv_valid, 1), LF(spr_lr, 1), LF(spr_ctr, 1), LF(spr_srr0, 1), LF(spr_srr1, 1), LF(spr_gqr, 8), LF(spr_hid2, 1), LF(spr_wpar, 1), LF(scyc, 1), LF(snext, 1), LF(mtag, 1), LF(sr, 16), LF(tb_ofs, 1), LF(dec_tick, 1), LF(dec_base, 1), LF(gp_fill, 1), LF(gp_bursts, 1), LF(gp_buf, 1), LF(spr, 1024)
-	//not compared : dc , exc_taken , ileft (bookkeeping , kept differently by the cores)
+	//not compared : dc , exc_taken , ileft , spr[CTX_SFREE] (bookkeeping , kept differently by the cores)
 };
 static u64 fval(const u8* p, u32 size)
 {
@@ -209,6 +209,8 @@ static u32 ls_diff(const u8* a, const u8* b, bool print)
 		for (u32 k = 0; k < f.n; k++)
 		{
 			u32 o = f.ofs + k * f.size;
+			if (o == offsetof(gc_context, spr[CTX_SFREE]) || o == offsetof(gc_context, spr[CTX_SFREE + 1]))
+				continue;
 			if (memcmp(a + o, b + o, f.size) == 0)
 				continue;
 			if (print && n < 16)

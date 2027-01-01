@@ -17,6 +17,13 @@ typedef void sched_cb(u32 param, u32 late);
 //cycle of the earliest event (or sooner , after sched_break) , only the cpu thread writes it
 #define sched_next (gc_ctx()->snext)
 
+//the timeslice : bounds a run , so that the cpu loop sees what other threads want of it . nothing is called for it , the run that is on
+//at its end books the next one , so many cycles from there . it isn't one of the events
+#define sched_slice (*ctx_spr64(CTX_SSLICE))
+//compiled code may do that by itself (ANT_TIME , gc/aot/aot_ccall.cpp) while the next slice ends before or at this cycle : no event is
+//due till there . who enters the code takes something off it (aot_run.cpp)
+#define sched_free (*ctx_spr64(CTX_SFREE))
+
 static INLINE u64 sched_now()
 {
 	return sched_cyc;
@@ -33,12 +40,16 @@ static INLINE u64 sched_in(u64 cycles, sched_cb* cb, u32 param)
 bool sched_cancel(u64 id);
 //true if id is still pending
 bool sched_pending(u64 id);
-//the earliest event's cycle w/o event id (~0 : none)
-u64 sched_first_except(u64 id);
-//return from the cpu loop asap (interrupt check , stop) , next is recomputed by sched_run_due
+//the earliest event's cycle , the slice isn't one (~0 : none)
+u64 sched_first();
+//slices of that many cycles , the first from now on
+void sched_slices(u32 cycles);
+//return from the cpu loop asap (interrupt check , stop) , next and free are recomputed by sched_run_due . (free : at the slice's last
+//cycle next is the slice's end anyway , ANT_TIME would take it for one)
 static INLINE void sched_break()
 {
 	sched_next = sched_cyc;
+	sched_free = 0;
 }
 //runs everything due at sched_cyc , recomputes sched_next
 void sched_run_due();

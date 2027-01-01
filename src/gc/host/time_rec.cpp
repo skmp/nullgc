@@ -137,7 +137,7 @@ static u64 forward(u64 n)
 	while (*cpu->cpu_running)
 	{
 		//(the timeslice's only bounds the runs)
-		u64 e = sched_first_except(cpu_slice_id());
+		u64 e = sched_first();
 		if (e >= to)
 		{
 			sched_cyc = to;
