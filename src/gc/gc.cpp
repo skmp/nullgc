@@ -24,6 +24,7 @@
 #include "gc/host/pad_in.h"
 #include "gc/host/fpga_irq.h"
 #include "gc/sched.h"
+#include "platform/plat_pin.h"
 
 gc_config gc_cfg;
 
@@ -135,6 +136,7 @@ void gc_term()
 //emulation thread
 u32 THREADCALL thread_gc_run(void* param)
 {
+	plat_thread_pin(PIN_CPU);
 	cpu->thread_init();
 	fpga_irq_thread();
 

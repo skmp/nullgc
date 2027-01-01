@@ -2,6 +2,9 @@
 #include "unit.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 static unit_test* unit_list;
 unit_test::unit_test(const char* n, unit_test_fn* f)
@@ -26,6 +29,10 @@ int main(int argc, char** argv)
 {
 	//fails stay visible if a later check crashes
 	setvbuf(stdout, 0, _IONBF, 0);
+#ifdef __GLIBC__
+	//what is large goes back at once , not into the heap's holes : all tests in one 32-bit process w/ the 2 gb window
+	mallopt(M_MMAP_THRESHOLD, 256 << 10);
+#endif
 
 	u32 core = GC_CPU_INTERPRETER;
 	argc--;

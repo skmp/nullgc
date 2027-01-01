@@ -2,6 +2,7 @@
 //
 #include "types.h"
 #include "gc/gc.h"
+#include "gc/mem/gmem.h"
 #include "gc/gc_config.h"
 #include "gc/host/video_out.h"
 #include "gc/host/shot.h"
@@ -14,6 +15,7 @@
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
 #include "platform/plat_a9_timer.h"
+#include "platform/plat_pin.h"
 #include "gc/host/pad_evdev.h"
 #include "gc/jit/idle.h"
 #include "gc/jit/rt.h"
@@ -102,6 +104,8 @@ static void usage()
 	printf("  --gx-inline         run the gx fifo consumer on the cpu thread (deterministic)\n");
 	printf("  --gx-sync m         threaded gx : relaxed (interrupt checks don't wait for the gx thread ; the default on 32 bit\n");
 	printf("                      arm , not w/ --frame-crc) or strict (deterministic , the default elsewhere)\n");
+	printf("  --gx-wait           w/ --gx-sync relaxed : its interrupt checks wait for the gx thread all the same (deterministic)\n");
+	printf("  --pin on|off        A32 w/ 2 cpus , threaded gx : the cpu thread stays on cpu 1 , the gx thread on 0 (default on)\n");
 	printf("  --gx-spin US        threaded gx : spin up to US us (<= 10000) before sleeping on a handoff (default : auto ; A32 never sleeps)\n");
 	printf("  --pe-finish-delay N cycles from a draw done the cpu syncs w/ to the pe finish (default %u , 0 none ; not w/ --fpga-irq async)\n", PE_FINISH_DELAY);
 	printf("  --gx-backend name   gx backend : sw (default) , null , nodraw (null , vertices skipped) , clipper , webgpu , sw+webgpu (compare , webgpu builds)\n");
@@ -254,8 +258,49 @@ static void on_shot()
 	shot_request();
 }
 
+#ifdef __arm__
+#include <signal.h>
+#include <ucontext.h>
+#include <unistd.h>
+extern "C" char __executable_start, etext;
+//a fault nobody takes : where , for addr2line (code of ours : pc < etext , the stack's words that point into it too) , then the
+//default's way (the access faults again)
+static void on_crash(int sig, siginfo_t* si, void* ctx)
+{
+	const mcontext_t& m = ((ucontext_t*)ctx)->uc_mcontext;
+	const u32* r = (const u32*)&m.arm_r0;
+	char b[1200];
+	int n = snprintf(b, sizeof(b), "crash : signal %d , address %08X , pc %08X , lr %08X , ram at %08X\ncrash :", sig, (u32)(uintptr_t)si->si_addr, (u32)m.arm_pc, (u32)m.arm_lr,
+	                 (u32)(uintptr_t)mem_base);
+	for (u32 i = 0; i < 15; i++)
+		n += snprintf(b + n, sizeof(b) - n, " %08X", r[i]);
+	n += snprintf(b + n, sizeof(b) - n, "\ncrash : stack");
+	const u32* sp = (const u32*)(m.arm_sp & ~3u);
+	//(up to its page's end : what is past that may not be there)
+	for (u32 i = 0, k = 0; i < (4096 - ((uintptr_t)sp & 4095)) / 4 && k < 24; i++)
+		if (sp[i] >= (u32)(uintptr_t)&__executable_start && sp[i] < (u32)(uintptr_t)&etext)
+		{
+			n += snprintf(b + n, sizeof(b) - n, " %08X", sp[i]);
+			k++;
+		}
+	n += snprintf(b + n, sizeof(b) - n, "\n");
+	if (write(1, b, n) < 0)
+		n = 0;
+	signal(sig, SIG_DFL);
+}
+#endif
+
 int main(int argc, char* argv[])
 {
+#ifdef __arm__
+	struct sigaction ca;
+	memset(&ca, 0, sizeof(ca));
+	ca.sa_sigaction = on_crash;
+	ca.sa_flags = SA_SIGINFO;
+	sigaction(SIGSEGV, &ca, 0);
+	sigaction(SIGBUS, &ca, 0);
+	sigaction(SIGILL, &ca, 0);
+#endif
 	bool headless = false;
 	bool test = false;
 	bool halt_invalid = false;
@@ -275,6 +320,7 @@ int main(int argc, char* argv[])
 	//--fp , -1 : not given
 	s32 fpf = -1;
 	s32 gxs = -1;
+	bool pin = true;
 	s32 fiq = -1;
 	bool tr_audio = false, exact_ev = false, a_str = true, av_lock = true;
 	u32 fps = 0;
@@ -378,8 +424,12 @@ int main(int argc, char* argv[])
 			cfg->wii_fifo = true;
 		else if (strcmp(a, "--gx-inline") == 0)
 			cfg->gx_inline = true;
+		else if (strcmp(a, "--gx-wait") == 0)
+			cfg->gx_wait = true;
 		else if (strcmp(a, "--gx-sync") == 0 && more && (strcmp(argv[i + 1], "strict") == 0 || strcmp(argv[i + 1], "relaxed") == 0))
 			gxs = strcmp(argv[++i], "relaxed") == 0;
+		else if (strcmp(a, "--pin") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
+			pin = strcmp(argv[++i], "on") == 0;
 		else if (strcmp(a, "--gx-spin") == 0 && more && num_arg(argv[i + 1], &n) && n <= 10000)
 		{
 			cfg->gx_spin = (s32)n;
@@ -586,6 +636,13 @@ int main(int argc, char* argv[])
 		if (why)
 			printf("time : %s\n", why);
 	}
+
+#ifdef __arm__
+	if (pin && !cfg->gx_inline && plat_pins_on())
+		printf("threads : the cpu's on cpu %u , the gx's on cpu %u\n", PIN_CPU, PIN_GX);
+#else
+	(void)pin;
+#endif
 
 	//sw raster threads : the cpus the cpu thread (and the gx consumer) leave , 1 (serial) w/ 1-2 cpus inline ,
 	//1-3 threaded (mister's 2 cores : the sw backend is a fallback there , serial stays lean) ; at most 8 (a frame
