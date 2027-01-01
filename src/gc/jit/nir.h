@@ -27,6 +27,15 @@ enum ir_ty : u8
 	T_V2F32,//a pair of f32 , ps0 the high word , ps1 the low one (guest memory's order)
 	T_CR4,//cr field nibble , lt 8 gt 4 eq 2 so 1 (cr_pack order)
 	T_PTR,//host pointer
+	//vectors (nir_vec.h , vertex kernels only) , the elements of a q register , of any d register
+	T_V4F32,
+	T_V4I32,
+	T_V8I16,
+	T_V16I8,
+	T_D2F32,
+	T_D2I32,
+	T_D4I16,
+	T_D8I8,
 	T_ANY,//op rows only : the node's ty decides
 	T_UNK,//op rows only : a value of any type , not checked (host call rows : helper arguments)
 	T_COUNT
@@ -38,7 +47,7 @@ typedef u32 opnd;
 enum opk : u32
 {
 	K_NONE,
-	K_VAL,//[15:0] node , [16] result # , [17] KILL (last use , ra) , [18] WEAK (state map use)
+	K_VAL,//[15:0] node , [16] result # , [17] KILL (last use , ra) , [18] WEAK (state map use) , [22:19] a half or lane (nir_vec.h)
 	K_SLOT,//[8:0] guest slot or synthetic region name , a use (or st_slot's target) , never a def
 	K_IMM,//[28:0] signed
 	K_POOL,//[15:0] index into the u64 pool : wide imms , f64 consts , lists (phi , call args)
@@ -317,12 +326,17 @@ enum : u32
 };
 
 //---- region ----
-#define NIR_MAXN 8192//nodes
-#define NIR_MAXSEQ 8192
-#define NIR_MAXB 256//blocks
-#define NIR_MAXG 256//guest insns
-#define NIR_MAXPOOL 4096
-#define NIR_MAXPRED 1024
+#define NIR_JIT_MAXN 8192//nodes
+#define NIR_JIT_MAXB 256//blocks
+#define NIR_JIT_MAXG 256//guest insns
+#define NIR_JIT_MAXPOOL 4096
+#define NIR_JIT_MAXPRED 1024
+#define NIR_MAXN NIR_JIT_MAXN
+#define NIR_MAXB NIR_JIT_MAXB
+#define NIR_MAXG NIR_JIT_MAXG
+#define NIR_MAXPOOL NIR_JIT_MAXPOOL
+#define NIR_MAXPRED NIR_JIT_MAXPRED
+#define NIR_MAXSEQ NIR_MAXN
 #define NIR_SCRATCH (256 * 1024)//pass / ssa scratch (nir_scratch)
 #define NIR_NOBLK 0xFFFF
 #define NIR_NOGI 0xFFFF
@@ -373,7 +387,8 @@ enum : u32
 	P_DEADF = 1 << 5,//G : dead flag masks (nfn.dead , NF_NO*) valid
 	P_SLOTMODE = 1 << 6,//slot mode lift (K_SLOT uses , st_slot after every guest write)
 	P_HIR = 1 << 7,//blocks hold H nodes only (after select , hreg.h)
-	P_RA = 1 << 8//registers assigned (nfn.hreg , ra.h)
+	P_RA = 1 << 8,//registers assigned (nfn.hreg , ra.h)
+	P_VEC = 1 << 12//w/ P_HIR : a vertex kernel (nir_vec.h) , rows and rules of its own
 };
 
 struct nir_arena;

@@ -874,6 +874,12 @@ bool ra_run(nfn& f, const hdesc& d)
 	rstate& S = *(rstate*)nir_scratch(f);
 	S.f = &f;
 	S.d = &d;
+	if (f.props & P_VEC)
+	{
+		ra_st.fails++;
+		nir_fail(f, "ra: a vertex kernel , xk_back.cpp has its registers");
+		return false;
+	}
 	if (!f.hd)
 		f.hd = &d;
 	ra_st.regions++;

@@ -1,0 +1,114 @@
+//A32 rows of the vertex kernels (docs/dynarec/VERTEX-KERNELS.md , nir_vec.h has the notation and the check) , near one
+//insn each . only in a region w/ P_VEC : one block , ssa , a round of 4 vertices . the last rows of all : no other's id moves
+//HV(name , "signature" , op flags , "constraints" , "shape" , class , q , d , max bytes)
+//shape : what the operands and results are , by the size of the node's type
+//  v that size    n half of it (a d , or a half %3.lo %3.hi)    w twice    a any vector    d q that size whatever the type
+//  s as v or a lane (%3[1])    l a lane    p ptr    r i32    x either    L a list      a '?' behind it : may be missing
+//class , q , d : the scheduler's (xk_sched.h QC_*) and the neon issue cycles w/ q and d registers . rows for f32 and ints : these are
+//f32's , an int's is class INT (SH for min , max ; MULL for mul) and 1
+//aux : what's in the comment , XVA_U 0x100 : unsigned . elements are by the type (v4f32 .f32 , v8i16 .i16 ..)
+
+//---- arithmetic
+HV(vadd,    "unk unk > *",          OF_PURE | OF_COMM,  "r r > r",      "v v > v",      FP,     2, 1, 4)
+HV(vsub,    "unk unk > *",          OF_PURE,            "r r > r",      "v v > v",      FP,     2, 1, 4)
+//a1 may be a lane (.f32 , .i32 : of d0-d15)
+HV(vmul,    "unk unk > *",          OF_PURE,            "r r > r",      "v s > v",      FP,     2, 1, 4)
+//a0 + a1 * a2
+HV(vmla,    "unk unk unk > *",      OF_PURE,            "r r r > =0",   "v v s > v",    MLA,    2, 1, 4)
+HV(vneg,    "unk > *",              OF_PURE,            "r > r",        "v > v",        FP,     2, 1, 4)
+HV(vabs,    "unk > *",              OF_PURE,            "r > r",        "v > v",        FP,     2, 1, 4)
+//aux XVA_U
+HV(vmin,    "unk unk > *",          OF_PURE | OF_COMM,  "r r > r",      "v v > v",      FP,     2, 1, 4)
+HV(vmax,    "unk unk > *",          OF_PURE | OF_COMM,  "r r > r",      "v v > v",      FP,     2, 1, 4)
+HV(vrecpe,  "unk > *",              OF_PURE,            "r > r",        "v > v",        FP,     2, 1, 4)
+HV(vrecps,  "unk unk > *",          OF_PURE,            "r r > r",      "v v > v",      MLA,    2, 1, 4)
+HV(vrsqrte, "unk > *",              OF_PURE,            "r > r",        "v > v",        FP,     2, 1, 4)
+HV(vrsqrts, "unk unk > *",          OF_PURE,            "r r > r",      "v v > v",      MLA,    2, 1, 4)
+//f32 <- int , int <- f32 (toward zero , saturating , a nan is 0) , aux : fraction bits 0 .. 32 | XVA_U
+HV(vcvtf,   "unk > *",              OF_PURE,            "r > r",        "v > v",        FP,     2, 1, 4)
+HV(vcvti,   "unk > *",              OF_PURE,            "r > r",        "v > v",        FP,     2, 1, 4)
+
+//---- f32 compares , a mask of ints . aux XVC_* ; vcmpz against 0 ; vcabs of |a0| |a1| (ge gt)
+HV(vcmp,    "unk unk > *",          OF_PURE,            "r r > r",      "v v > v",      FP,     2, 1, 4)
+HV(vcmpz,   "unk > *",              OF_PURE,            "r > r",        "v > v",        FP,     2, 1, 4)
+HV(vcabs,   "unk unk > *",          OF_PURE,            "r r > r",      "v v > v",      FP,     2, 1, 4)
+
+//---- bits
+HV(vand,    "unk unk > *",          OF_PURE | OF_COMM,  "r r > r",      "v v > v",      INT,    1, 1, 4)
+HV(vorr,    "unk unk > *",          OF_PURE | OF_COMM,  "r r > r",      "v v > v",      INT,    1, 1, 4)
+HV(veor,    "unk unk > *",          OF_PURE | OF_COMM,  "r r > r",      "v v > v",      INT,    1, 1, 4)
+//a0 & ~a1
+HV(vbic,    "unk unk > *",          OF_PURE,            "r r > r",      "v v > v",      INT,    1, 1, 4)
+HV(vmvn,    "unk > *",              OF_PURE,            "r > r",        "v > v",        INT,    1, 1, 4)
+//a0 ? a1 : a2
+HV(vbsl,    "unk unk unk > *",      OF_PURE,            "r r r > =0",   "v v v > v",    INT,    1, 1, 4)
+//a0 | aux , a0 & ~aux in each word , aux one byte that isn't 0 (xv_imm_orr)
+HV(vorri,   "unk > *",              OF_PURE,            "r > =0",       "v > v",        INT,    1, 1, 4)
+HV(vbici,   "unk > *",              OF_PURE,            "r > =0",       "v > v",        INT,    1, 1, 4)
+
+//---- constants and copies . vimm : aux in each word (xv_imm : a vmov / vmvn has it) . vdup : a lane to all , vdupr : a core register
+HV(vimm,    "> *",                  OF_PURE,            "> r",          "> v",          INT,    1, 1, 4)
+HV(vdup,    "unk > *",              OF_PURE,            "r > r",        "l > v",        DUP,    1, 1, 4)
+HV(vdupr,   "i32 > *",              OF_PURE,            "r > r",        "r > v",        DUP,    1, 1, 4)
+HV(vmov,    "unk > *",              OF_PURE,            "r > r",        "v > v",        DUP,    1, 1, 4)
+//half aux (0 lo , 1 hi) of a0 is a1 . a0 missing : the other half is anything
+HV(vins,    "unk? unk > *",         OF_PURE,            "r r > =0",     "v? n > v",     DUP,    1, 1, 4)
+
+//---- shifts , aux : how far | XVA_U . vsra : a0 + (a1 >> n) , vsli : a0's low n bits , a1 << n above them . vshlv : by a1's (signed) lanes
+HV(vshl,    "unk > *",              OF_PURE,            "r > r",        "v > v",        SH,     1, 1, 4)
+HV(vshr,    "unk > *",              OF_PURE,            "r > r",        "v > v",        SH,     1, 1, 4)
+HV(vsra,    "unk unk > *",          OF_PURE,            "r r > =0",     "v v > v",      SH,     1, 1, 4)
+HV(vsli,    "unk unk > *",          OF_PURE,            "r r > =0",     "v v > v",      SH,     2, 1, 4)
+HV(vshlv,   "unk unk > *",          OF_PURE,            "r r > r",      "v v > v",      SH,     2, 1, 4)
+
+//---- other sizes , elements of the result's type . vshrn : a0 >> aux , its low half . vqmovn : saturating , aux 0 signed , XVA_U unsigned
+//to unsigned , XVA_SU signed to unsigned . vaddw : a0 + a1 widened
+HV(vmovn,   "unk > *",              OF_PURE,            "r > r",        "w > v",        INT,    1, 1, 4)
+HV(vqmovn,  "unk > *",              OF_PURE,            "r > r",        "w > v",        SH,     1, 1, 4)
+HV(vshrn,   "unk > *",              OF_PURE,            "r > r",        "w > v",        SH,     1, 1, 4)
+HV(vmovl,   "unk > *",              OF_PURE,            "r > r",        "n > v",        SH,     1, 1, 4)
+HV(vmull,   "unk unk > *",          OF_PURE | OF_COMM,  "r r > r",      "n n > v",      MULL,   1, 1, 4)
+HV(vaddw,   "unk unk > *",          OF_PURE,            "r r > r",      "v n > v",      INT,    1, 1, 4)
+//saturating , aux XVA_U
+HV(vqadd,   "unk unk > *",          OF_PURE | OF_COMM,  "r r > r",      "v v > v",      SH,     1, 1, 4)
+
+//---- both of them change (two tied operands , two results of the type) . vswp : a0's high half and a1's low one
+HV(vtrn,    "unk unk > * *",        OF_PURE,            "r r > =0 =1",  "v v > v v",    TRN,    2, 1, 4)
+HV(vzip,    "unk unk > * *",        OF_PURE,            "r r > =0 =1",  "v v > v v",    TRN,    3, 1, 4)
+HV(vuzp,    "unk unk > * *",        OF_PURE,            "r r > =0 =1",  "v v > v v",    TRN,    3, 1, 4)
+HV(vswp,    "unk unk > * *",        OF_PURE,            "r r > =0 =1",  "q q > v v",    DUP,    1, 1, 4)
+//the elements in each aux (16 32 64) bits the other way
+HV(vrev,    "unk > *",              OF_PURE,            "r > r",        "v > v",        INT,    1, 1, 4)
+
+//---- memory , aux : XVM(offset from the pointer , x) . the back end moves the pointer (A32 has no offsets here)
+HV(vld1,    "ptr > *",              0,                  "r > r",        "p > v",        LD,     3, 2, 12)
+//half x of a0 , lane x of a0 (elements of the type) ; a0 missing : the rest is anything
+HV(vldh,    "unk? ptr > *",         0,                  "r r > =0",     "v? p > v",     LD,     2, 2, 12)
+HV(vldl,    "unk? ptr > *",         0,                  "r r > =0",     "v? p > v",     LD,     1, 1, 12)
+//one element to all lanes
+HV(vlda,    "ptr > *",              0,                  "r > r",        "p > v",        LD,     1, 1, 12)
+//from the constants (offset , 8 aligned) , x : 0 alone , else the ones w/ the same x (one behind the other here and there) are a vldm
+HV(vldc,    "> *",                  0,                  "> r",          "> v",          LD,     2, 1, 8)
+//a vector , or a half
+HV(vst1,    "unk ptr >",            OF_SIDE,            "r r >",        "a p >",        ST,     2, 1, 12)
+//lane x of each in the list (1 .. 4 , neighbours , the node's type is theirs) , one behind the other
+HV(vstl,    "list ptr >",           OF_SIDE,            "- r >",        "L p >",        ST,     2, 2, 12)
+//the kernel's stack , aux : the slot (16 bytes)
+HV(vspl,    "unk >",                OF_SIDE,            "r >",          "a >",          ST,     2, 1, 8)
+HV(vfil,    "> *",                  0,                  "> r",          "> v",          LD,     2, 1, 8)
+
+//---- core registers . xarg : an argument , aux XVM(bytes it moves on a round , XKA_*) . xld : a word (a pointer too) , x as vldc's
+HV(xarg,    "> *",                  0,                  "> r",          "> p",          ARM,    0, 0, 4)
+HV(xld,     "ptr > *",              0,                  "r > r",        "p > x",        ARM,    1, 1, 8)
+HV(xldb,    "ptr > i32",            0,                  "r > r",        "p > r",        ARM,    1, 1, 8)
+HV(xldh,    "ptr > i32",            0,                  "r > r",        "p > r",        ARM,    1, 1, 8)
+//a word of the constants
+HV(xldc,    "> *",                  0,                  "> r",          "> x",          ARM,    1, 1, 8)
+HV(xst,     "i32 ptr >",            OF_SIDE,            "r r >",        "r p >",        ARM,    1, 1, 8)
+HV(xrev,    "i32 > i32",            OF_PURE,            "r > r",        "r > r",        ARM,    1, 1, 4)
+//a0 & aux (a modified immediate)
+HV(xand,    "i32 > i32",            OF_PURE,            "r > r",        "r > r",        ARM,    1, 1, 4)
+//a0 + (a1 << aux) , a0 + a1 * a2 : pointers
+HV(xadd,    "ptr i32 > ptr",        OF_PURE,            "r r > r",      "p r > p",      ARM,    1, 1, 4)
+HV(xmla,    "ptr i32 i32 > ptr",    OF_PURE,            "r r r > r",    "p r r > p",    ARM,    2, 2, 4)
+HV(xpld,    "ptr >",                OF_SIDE,            "r >",          "p >",          ARM,    1, 1, 4)

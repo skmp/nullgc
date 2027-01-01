@@ -81,3 +81,13 @@ HA(evcallv, "unk? unk? unk? >",   OF_CALL | OF_SIDE,        "r0 r1 r2 > ! call",
 #include "ops_a32_mem.def"
 //---- fp ----
 #include "ops_a32_fp.def"
+//---- vertex kernels ----
+#ifndef HV
+#define OPS_A32_HV
+#define HV(n, s, f, c, sh, q, iq, id, z) HA(n, s, f, c, 0, z)
+#endif
+#include "ops_a32_vec.def"
+#ifdef OPS_A32_HV
+#undef OPS_A32_HV
+#undef HV
+#endif

@@ -10,6 +10,9 @@ set_tests_properties(ngc_unit PROPERTIES LABELS unit)
 #int/br/ls lifters , then the cpu core tests and the whole runner again on --cpu irint
 add_test(NAME jit_fuzz COMMAND ngc_unit nir jit_fuzz jit_int jit_brls jit_ssa jit_region jit_fp)
 set_tests_properties(jit_fuzz PROPERTIES LABELS "unit;jit")
+#vertex kernels made at run time (docs/dynarec/VERTEX-KERNELS.md)
+add_test(NAME gx_vkern COMMAND ngc_unit nir_vec gx_vback xk_enc)
+set_tests_properties(gx_vkern PROPERTIES LABELS "unit;gx")
 add_test(NAME ngc_unit_irint COMMAND ngc_unit --cpu irint)
 set_tests_properties(ngc_unit_irint PROPERTIES LABELS "unit;jit;irint")
 #P2 : the host level core , the modules (ra , the x86-64 encoder / select / emit , the runtime) , every host (the code

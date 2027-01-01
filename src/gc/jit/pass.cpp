@@ -40,6 +40,11 @@ bool pm_run(nfn& f, const jit_profile& p, char* err, u32 errcap)
 {
 	if (errcap)
 		err[0] = 0;
+	if (f.props & P_VEC)
+	{
+		snprintf(err, errcap, "%s: a vertex kernel (nir_vec.h) , no pass takes one", p.name);
+		return false;
+	}
 	if (jit_dump_on("form"))
 	{
 		printf("---- form (%s)\n", p.name);

@@ -3,6 +3,7 @@
 #include "hreg.h"
 #include "x64_regs.h"
 #include "a32_regs.h"
+#include "nir_vec.h"
 #include <stdarg.h>
 
 //---- constraint strings ----
@@ -200,6 +201,8 @@ bool h_validate(const nfn& f, char* err, u32 errcap)
 			const irn& n = f.n[id];
 			if (!is_hop(n.op))
 				return h_err(err, errcap, "%%%u %s: not an H row in an H region", id, op_name(n.op));
+			if (is_xv(n.op))
+				return h_err(err, errcap, "%%%u %s: a vertex kernel's row in a guest's region", id, op_name(n.op));
 			const hop_info& h = hopi(n.op);
 			if (h.tgt != HT_ANY && h.tgt != d->tgt)
 				return h_err(err, errcap, "%%%u %s: a row of another host (%s region)", id, op_name(n.op), d->name);

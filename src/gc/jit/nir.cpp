@@ -1,5 +1,6 @@
 //nir core : the op table , arena , builder , cfg
 #include "nir.h"
+#include "gc/gx/xf/xk_poll.h"
 #include <stdarg.h>
 
 //---- op rows ----
@@ -461,6 +462,8 @@ void nb_end(nfn& f)
 				f.oflow = 1;
 				break;
 			}
+			if (!(k & 31))
+				xk_poll();
 			out[k++] = id;
 		}
 		f.b[b].seq_len = k - f.b[b].seq_beg;

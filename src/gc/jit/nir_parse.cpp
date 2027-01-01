@@ -1,5 +1,6 @@
 //nir text form reader (the format is in nir_print.cpp) , for tests , fixtures and tools . node ids are kept as written
 #include "hreg.h"
+#include "nir_vec.h"
 #include <stdarg.h>
 
 struct prs
@@ -169,6 +170,19 @@ static opnd p_opnd(prs& p, u8 ak)
 		if (lit(p, ".1"))
 			r = 1;
 		opnd o = mk_val((u32)v, r);
+		if (lit(p, ".lo"))
+			o = mk_sel(o, XS_LO);
+		else if (lit(p, ".hi"))
+			o = mk_sel(o, XS_HI);
+		else if (lit(p, "["))
+		{
+			if (!num(p, &v, 10) || v > 7 || !lit(p, "]"))
+			{
+				perr(p, "bad lane");
+				return 0;
+			}
+			o = mk_lane(o, (u32)v);
+		}
 		while (p.s < p.e && (*p.s == '^' || *p.s == '~'))
 			o |= *p.s++ == '^' ? OV_KILL : OV_WEAK;
 		return o;
@@ -452,7 +466,7 @@ bool nir_parse(nfn& f, const char* text, char* err, u32 errcap)
 			f.pc0 = (u32)v;
 			f.mtag = (u16)mt;
 			f.nspill = (u16)ns;
-			f.props = (u32)pr & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR | P_RA);
+			f.props = (u32)pr & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR | P_RA | P_VEC);
 		}
 		else if (lit(p, "gi "))
 		{
