@@ -523,9 +523,9 @@ static void t_compact_split()
 			continue;
 		nseg++;
 		gold_seg s;
-		CHECK(gold_seg_parse(rc.w, rc.n, &s) && s.compact && s.ntiles == 1);
+		CHECK(gold_seg_parse(rc.w, rc.n, &s, rc.recs) && s.compact && s.ntiles == 1);
 		gold_tile tl = gold_seg_tile(dd.get(), &s, 0);
-		CHECK(gold_tile_refs(dd.get(), &tl, &refs));
+		CHECK(gold_tile_tris(dd.get(), &s, &tl, &refs));
 		//the vertices the prims use
 		std::unordered_map<u32, u32> vs;
 		for (u32 o : refs)

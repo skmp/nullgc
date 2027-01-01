@@ -46,6 +46,21 @@ class CommandLineTests(Sandbox):
             "--speed-log", "5",
             "--disc", GAME])
 
+    def test_clipper_strips(self):
+        def cmd(**o):
+            return L.nullgc_command(self.view(**o), GAME, "75", 1)
+        p = L.clipper_strips_path()
+        self.assertNotIn("--clipper-strips", cmd())
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write("on\n")
+        c = cmd()
+        self.assertEqual(c[c.index("--clipper-strips") + 1], "on")
+        self.assertNotIn("--clipper-strips", cmd(GXB_OPT="null"))
+        with open(p, "w") as f:
+            f.write("auto\n")
+        self.assertNotIn("--clipper-strips", cmd())
+
     def test_idle_skip(self):
         cmd = L.nullgc_command(self.view(IDLE_OPT="aggressive"), GAME, "75", 1)
         self.assertEqual(cmd[cmd.index("--idle-skip") + 1], "aggressive")

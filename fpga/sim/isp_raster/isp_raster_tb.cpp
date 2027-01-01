@@ -463,7 +463,7 @@ static int gold(const char* path)
 				gold_ddr_write(&m->ddr, r.w[0], r.b + 8, r.w[1]);
 			break;
 		case GV_CMD:
-			mdl_cmd(m, r.w, r.n);
+			mdl_cmd(m, r.w, r.n, r.recs);
 			break;
 		default:
 			break;

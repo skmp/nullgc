@@ -150,7 +150,7 @@ lightweight bridge out of reset, the FPGA-to-SDRAM ports out of reset (released 
 
 ## The release
 
-    [RBF=clipper.rbf] [CLIPPER_MHZ=75] [MEM_WC_KO=mem_wc.ko] mister/make-dist.sh [--dry-run] <release>
+    [RBF=clipper.rbf] [CLIPPER_MHZ=75] [CLIPPER_STRIPS=on] [MEM_WC_KO=mem_wc.ko] mister/make-dist.sh [--dry-run] <release>
 
 `mem_wc.ko` is `mister/mem_wc/build.sh`'s (the MiSTer kernel `MiSTer-v6.18` cloned, `MiSTer_defconfig`,
 `modules_prepare` with `LOCALVERSION=-MiSTer`, the Arm 10.2 toolchain; flex, bison and bc on the host,
@@ -167,13 +167,17 @@ last one), else make-dist stops. Only from a clean commit (`DIRTY_OK=1` builds a
 launcher in the zip says `r<release> <commit>` under its title. `nullGC_headless` is static: the 2 GB fastmem window is
 mapped before anything else can take the addresses. So the zip has glibc's license (`COPYING.LIB`, the LGPL 2.1, from
 `LGPL_TEXT`, default `/usr/share/common-licenses/LGPL-2.1`) and `SOURCE.txt` says which glibc it is and how to relink.
+`clipper.strips` goes with the rbf: `on` (`CLIPPER_STRIPS=on`) for a trial bitstream that takes strip and list records and
+still says VERSION 2 (`docs/fpga/COMMANDS.md` 5.4.2), the launcher then passes `--clipper-strips on` and nullGC
+starts on no other core; else `auto`: nullGC finds out by itself.
+
 `clipper-load` links the MiSTer image's glibc dynamically; make-dist checks its loader (`/lib/ld-linux-armhf.so.3`) and
 that only glibc's libraries are needed. `SOURCE.txt` has nullGC's repository and commit and the toolchain too, and
 `SHA256SUMS` the sums of the other files. `nullGC-source.tar.gz` is the source tree of that commit
 (`git archive`; the test images, submodules, are not in it, SOURCE.txt has their commits). NOTICE's font licenses ship too.
 
     Scripts/nullGC.sh
-    nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper-load
+    nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper.strips  nullGC/clipper-load
     nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
     nullGC/COPYING.LIB  nullGC/SOURCE.txt  nullGC/SHA256SUMS  nullGC/CHANGELOG.md  nullGC/nullGC-source.tar.gz  [nullGC/mem_wc.ko]
 

@@ -18,6 +18,7 @@ struct gold_file
 	std::vector<uint8_t> raw;//the current record's payload bytes
 	std::vector<uint32_t> w;//the same as words
 	bool err;//bad header , truncated record
+	bool recs;//the last SEGINFO's GV_SI_RECS
 };
 
 struct gold_rec
@@ -25,6 +26,7 @@ struct gold_rec
 	uint32_t type, flags, n;//GV_* , header bits 0-23 , payload words
 	const uint32_t* w;//payload words , valid until the next gold_next
 	const uint8_t* b;//payload bytes (byte data : b + 8 for MEM / CHECK_RAM / CHECK_TMEM / DDR)
+	bool recs;//a SEGMENT w/ references of 8 triangles (COMMANDS.md 5.4.2) : its SEGINFO says it , the command can't
 };
 
 bool gold_open(gold_file* g, const char* path);
@@ -48,22 +50,38 @@ struct gold_seg
 {
 	uint32_t prim_base, prim_size, state_base, state_size, tt, ntiles, id;
 	bool compact;//GV_SEG_COMPACT
+	bool recs;//and its references and records are 5.4.2's
 	bool zdead;
 	uint32_t zx0, zy0, zx1, zy1;
 };
-bool gold_seg_parse(const uint32_t* cmd, uint32_t n, gold_seg* s);
+//recs : gold_rec's
+bool gold_seg_parse(const uint32_t* cmd, uint32_t n, gold_seg* s, bool recs = false);
 //tile table entry i : tile , first chunk , references
 struct gold_tile
 {
 	uint32_t t, chunk, n;
 };
 gold_tile gold_seg_tile(const gold_ddr* d, const gold_seg* s, uint32_t i);
-//the tile's prim references (word offsets from PRIM_BASE) , false : bad chain (alignment , ends early)
-bool gold_tile_refs(const gold_ddr* d, const gold_tile* t, std::vector<uint32_t>* out);
+//the tile's prim references (word offsets from PRIM_BASE ; w/ s->recs GV_REF_*) , false : bad chain (alignment , ends early)
+bool gold_tile_refs(const gold_ddr* d, const gold_seg* s, const gold_tile* t, std::vector<uint32_t>* out);
+//the same , one for each triangle : w/ s->recs a reference of n triangles is n of one (one w/o any stays , gold_prim fails on it)
+bool gold_tile_tris(const gold_ddr* d, const gold_seg* s, const gold_tile* t, std::vector<uint32_t>* out);
 
 //prim at word offset ref -> gx_prim (st = its state header offset , 32 byte units) , false : out of the arena (a compact
 //prim : not on 16 bytes , its state header or a vertex too) , bad counts . a compact segment needs gold_su
+//w/ s->recs : a reference of one triangle
 bool gold_prim(const gold_ddr* d, const gold_seg* s, uint32_t ref, gx_prim* p);
+
+//a compact segment's triangle k of reference ref (w/o s->recs : 0) as the setup unit gets it : a strip's or a list's w/ the box the
+//core makes . 0 , or the core's error : 0x04 , GV_ERR_TILE (the box is empty) . that the tile is in the box is the caller's to check
+struct gold_cprim
+{
+	suc_prim p;
+	suc_draw d;
+	uint32_t v[3][SUC_VMAX];
+	bool own;//the core made the box
+};
+uint32_t gold_tri(const gold_ddr* d, const gold_seg* s, uint32_t ref, uint32_t k, gold_cprim* o);
 
 //what the setup unit does w/ a compact prim (fpga/model's suc_setup : mdl_init sets it , gold_replay does) ;
 //0 : gold_prim fails on a compact segment , w/ a line

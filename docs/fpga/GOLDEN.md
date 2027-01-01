@@ -18,8 +18,9 @@ They are produced at test time and never committed (a capture of 2 frames is 14-
 
 - `--gx-golden file` turns recording on (sw backend only). Without it nothing changes: the renderer pays one
   predictable branch per backend call and the texture cache one per decoded image.
-- `--gx-prims records|compact` (default records): the prims of the segments, for a core of VERSION 1 or 2 (COMMANDS.md 5.4,
-  5.4.1). Each SEGMENT command says which it has (`GV_SEG_COMPACT`), so the file version is the same and the readers take both;
+- `--gx-prims records|compact|strips` (default records): the prims of the segments, for a core of VERSION 1, 2 or 3 (COMMANDS.md 5.4,
+  5.4.1, 5.4.2). Each SEGMENT command says whether it has records or the others (`GV_SEG_COMPACT`), the SEGINFO before it whether its
+  references are 5.4.2's (`GV_SI_RECS`), so the file version is the same and the readers take all three;
   `gold_prim` sets a compact prim up with the model's unit (`fpga/model/mdl_suc.cpp`). Files with records are byte for byte what they
   were.
 - `--gx-golden-frames skip:count` counts XFB copies: recording starts right after copy number `skip` and stops
@@ -29,6 +30,8 @@ They are produced at test time and never committed (a capture of 2 frames is 14-
   only the capture's view of guest RAM can differ.
 - Recording does not change any pixel. The frame CRCs are the same with and without it (the ctests below
   check this).
+
+`ngv_strips compact.ngv out.ngv` (`fpga/sim/core/`) makes the third kind out of a file of the second: the same triangles and pictures.
 
 Tools (built with the normal CMake tree, native builds and cross builds that have an emulator):
 
@@ -91,7 +94,7 @@ constants are in `src/gc/gx/sw/sw_gold_fmt.h` (the writer and all readers share 
 | 8 | CHECK_TMEM | after a PRELOAD / TLUT_LOAD: w0 TMEM byte offset, w1 n, then n bytes (TMEM offsets wrap at 1 MB) |
 | 9 | PEEK | CPU EFB read: w0 x, w1 y, w2 z flag, w3 the raw EFB word expected from the aperture (24 bits), w4 the value the CPU got after the ARM's format conversion |
 | 10 | POKE | CPU EFB write: w0 x, w1 y, w2 z flag, w3 the raw EFB word to write through the aperture, w4 the value the CPU wrote |
-| 11 | END | totals: records (including END), segments, prims, prim references, copies, fences, inexact segments, frames |
+| 11 | END | totals: records (including END), segments, prims, prim references (with RECS: the references, not their triangles), copies, fences, inexact segments, frames |
 
 SEGINFO flags:
 
@@ -101,6 +104,7 @@ SEGINFO flags:
 | 1 | SPLIT | a single draw did not fit in the arenas and was split; this segment's tile check was taken before the draw ran and does not match it |
 | 2 | RAMTEX | the segment samples RAM textures (statistics) |
 | 3 | TMEMTEX | the segment samples preloaded or CI maps (statistics; also what triggers the TMEM conflict rule) |
+| 4 | RECS | the references and records are those of COMMANDS.md 5.4.2 (the SEGMENT itself does not say so) |
 
 Tile flags in CHECK_TILES: bit 0 ZDEAD, the tile's z store is elided (COMMANDS.md 9.4), do not compare its z.
 

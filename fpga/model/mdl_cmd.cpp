@@ -14,7 +14,7 @@ const char* mdl_perf_name[P_N] = {
 	"ddr3 bytes read", "ddr3 bytes written", "tile colour loads skipped", "tile z loads skipped", "tile colour stores",
 	"tile z stores", "z stores elided", "copies", "tmem loads", "texture line lookups", "prim record bytes",
 	"state bytes", "texture fill bytes", "isp pixels", "shaded pixels", "batch pixels (pre hsr)",
-	"dependent texture requests", "tsp texture wait clocks"
+	"dependent texture requests", "tsp texture wait clocks", "tile list references"
 };
 
 const char* mdl_cov_name(u32 i, char* b, u32 n)
@@ -161,7 +161,7 @@ bool mdl_init(mdl* m, const mdl_cfg* c, u32 ram_bytes)
 	m->zd_pend = false;
 	memset(m->perf, 0, sizeof(m->perf));
 	memset(m->cov, 0, sizeof(m->cov));
-	m->err = 0;
+	m->err = m->err_d = 0;
 	m->errs[0] = 0;
 	return true;
 }
@@ -174,11 +174,12 @@ void mdl_term(mdl* m)
 	m->st.clear();
 }
 
-void mdl_error(mdl* m, u32 code, const char* what)
+void mdl_error(mdl* m, u32 code, const char* what, u32 data)
 {
 	if (m->err)
 		return;
 	m->err = code;
+	m->err_d = data;
 	snprintf(m->errs, sizeof(m->errs), "error 0x%02X : %s", code, what);
 }
 
@@ -360,10 +361,16 @@ static u32 tile_load_bytes(mdl* m, u32 t, bool count)
 	return n;
 }
 
-static void run_segment(mdl* m, const u32* w, u32 n)
+//its box is the core's to make : a triangle outside its tile is another error , w/ other data
+static INLINE bool c_own(const gold_seg* s, const gold_cprim* c, u32 e)
+{
+	return s->recs && (e == GV_ERR_TILE || (!e && c->own));
+}
+
+static void run_segment(mdl* m, const u32* w, u32 n, bool recs)
 {
 	gold_seg* sg = &m->seg;
-	if (!gold_seg_parse(w, n, sg))
+	if (!gold_seg_parse(w, n, sg, recs))
 	{
 		mdl_error(m, 0x04, "bad SEGMENT payload");
 		return;
@@ -406,13 +413,14 @@ static void run_segment(mdl* m, const u32* w, u32 n)
 			ld[k + 1] = sd_xfer(m, k ? stdone[k - 1] : t0, tile_load_bytes(m, tl[k + 1].t, false));
 		u32 lb = tile_load_bytes(m, t, true);
 		m->perf[P_SD_RD] += lb;
-		if (!gold_tile_refs(&m->ddr, &tl[k], &refs))
+		if (!gold_tile_refs(&m->ddr, sg, &tl[k], &refs))
 		{
 			mdl_error(m, 0x04, "bad tile list chunk chain");
 			return;
 		}
 		m->perf[P_DDR_RD] += ((tl[k].n + GV_CHUNK_REFS - 1) / GV_CHUNK_REFS) * 64;
 		m->perf[P_TILES]++;
+		m->perf[P_LREFS] += refs.size();
 		//load (or synthesise) into the tile buffer
 		m->tile = t;
 		mdl_tile_get(m, t, m->tb_c, m->tb_z);
@@ -427,50 +435,69 @@ static void run_segment(mdl* m, const u32* w, u32 n)
 		s32 tx = (s32)(t % MDL_TX), ty = (s32)(t / MDL_TX);
 		for (u32 r : refs)
 		{
-			mdl_prim pr;
-			if (!gold_prim(&m->ddr, sg, r, &pr.p))
+			//its triangles , lowest first (a prim's reference w/o s->recs : one)
+			u32 left = sg->recs ? r & GV_REF_TRIS : 1;
+			//a record : read once , w/ the first
+			u32 pb = !sg->compact ? 21 * 4 : sg->recs && (r & GV_REF_LIST) ? GV_REC_LIST_WORDS * 4
+			                                                               : 4 * 4;
+			do
 			{
-				mdl_error(m, 0x04, "prim reference outside the arena");
-				return;
+				mdl_prim pr;
+				gold_cprim c;
+				u32 e = 0;
+				if (sg->compact)
+					e = gold_tri(&m->ddr, sg, r, left ? (u32)__builtin_ctz(left) : 0, &c);
+				const u32 rx = c_own(sg, &c, e) ? c.p.st << 10 | (u32)ty << 5 | (u32)tx : r;
+				left &= left - 1;
+				if (e == GV_ERR_TILE)
+				{
+					mdl_error(m, e, "a record's triangle w/ an empty box", rx);
+					return;
+				}
+				if (sg->compact && !e)
+				{
+					const u32* v[3] = { c.v[0], c.v[1], c.v[2] };
+					suc_setup(&c.d, &c.p, v, &pr.p);
+				}
+				if (e || (!sg->compact && !gold_prim(&m->ddr, sg, r, &pr.p)))
+				{
+					mdl_error(m, 0x04, sg->recs ? "a bad reference or record" : "prim reference outside the arena", r);
+					return;
+				}
+				if (tx < pr.p.x0 / 32 || tx > pr.p.x1 / 32 || ty < pr.p.y0 / 32 || ty > pr.p.y1 / 32)
+				{
+					mdl_error(m, rx == r ? 0x04 : GV_ERR_TILE, "prim listed in a tile its bbox doesn't touch", rx);
+					return;
+				}
+				u32 ncol = (pr.p.flags >> GX_PF_NCOL_SH) & 3, ntex = pr.p.flags & GX_PF_NTEX;
+				for (u32 i = 0; i < 3 && sg->compact; i++)
+				{
+					u32 j = 0;
+					while (j < VS && vc[j] != c.p.v[i])
+						j++;
+					if (j < VS)
+						continue;
+					vc[vn++ % VS] = c.p.v[i];
+					//whole 16 byte beats
+					pb += ((c.p.v[i] * 8 + suc_vwords(&c.d) * 4 + 15) & ~15u) - ((c.p.v[i] * 8) & ~15u);
+				}
+				m->perf[P_PRIM_BYTES] += pb;
+				pr.s = state_get(m, pr.p.st);
+				if (!pr.s)
+					return;
+				m->prims.push_back(pr);
+				u64 a0 = m->perf[P_ISP_PX];
+				mdl_isp_prim(m, (u32)m->prims.size() - 1);
+				//a record's attributes are fetched only for prims w/ pixels through the isp
+				if (m->perf[P_ISP_PX] > a0 && !sg->compact)
+				{
+					m->perf[P_PRIM_BYTES] += (12 * ncol + 18 * ntex) * 4;
+					m->perf[P_DDR_RD] += (12 * ncol + 18 * ntex) * 4;
+				}
+				m->perf[P_DDR_RD] += pb;
+				pb = 0;
 			}
-			if (tx < pr.p.x0 / 32 || tx > pr.p.x1 / 32 || ty < pr.p.y0 / 32 || ty > pr.p.y1 / 32)
-			{
-				mdl_error(m, 0x04, "prim listed in a tile its bbox doesn't touch");
-				return;
-			}
-			u32 ncol = (pr.p.flags >> GX_PF_NCOL_SH) & 3, ntex = pr.p.flags & GX_PF_NTEX;
-			u32 pb = (sg->compact ? 4 : 21) * 4;
-			for (u32 i = 0; i < 3 && sg->compact; i++)
-			{
-				u32 w[4] = {};
-				w[2] = gold_ddr_r32(&m->ddr, sg->prim_base + (r + 2) * 4), w[3] = gold_ddr_r32(&m->ddr, sg->prim_base + (r + 3) * 4);
-				suc_prim c;
-				suc_unpack(w, &c);
-				u32 h[2] = { gold_ddr_r32(&m->ddr, sg->state_base + pr.p.st * 32 + 24), 0 }, j = 0;
-				suc_draw d;
-				suc_hdr_get(h, &d);
-				while (j < VS && vc[j] != c.v[i])
-					j++;
-				if (j < VS)
-					continue;
-				vc[vn++ % VS] = c.v[i];
-				//whole 16 byte beats
-				pb += ((c.v[i] * 8 + suc_vwords(&d) * 4 + 15) & ~15u) - ((c.v[i] * 8) & ~15u);
-			}
-			m->perf[P_PRIM_BYTES] += pb;
-			pr.s = state_get(m, pr.p.st);
-			if (!pr.s)
-				return;
-			m->prims.push_back(pr);
-			u64 a0 = m->perf[P_ISP_PX];
-			mdl_isp_prim(m, (u32)m->prims.size() - 1);
-			//a record's attributes are fetched only for prims w/ pixels through the isp
-			if (m->perf[P_ISP_PX] > a0 && !sg->compact)
-			{
-				m->perf[P_PRIM_BYTES] += (12 * ncol + 18 * ntex) * 4;
-				m->perf[P_DDR_RD] += (12 * ncol + 18 * ntex) * 4;
-			}
-			m->perf[P_DDR_RD] += pb;
+			while (left);
 		}
 		mdl_isp_tile_end(m);
 		double end = m->now > m->isp_t ? m->now : m->isp_t;
@@ -576,7 +603,7 @@ static void tlut_load(mdl* m, u32 pa, u32 v)
 	m->now += n * 8;
 }
 
-void mdl_cmd(mdl* m, const u32* w, u32 n)
+void mdl_cmd(mdl* m, const u32* w, u32 n, bool recs)
 {
 	if (m->err)
 		return;
@@ -618,7 +645,7 @@ void mdl_cmd(mdl* m, const u32* w, u32 n)
 		if (nw != 8)
 			mdl_error(m, 0x02, "NW wrong for the OP");
 		else
-			run_segment(m, w, n);
+			run_segment(m, w, n, recs);
 		break;
 	case GV_OP_COPY: {
 		static const u8 cr[14] = { BP_COPY_SRC, BP_COPY_SIZE, BP_COPY_DST, BP_COPY_STRIDE, BP_COPY_YSCALE, BP_CLEAR_AR,

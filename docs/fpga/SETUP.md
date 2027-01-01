@@ -205,7 +205,7 @@ place of two (half the rate, 1 or 2 DSP blocks less, and the ALMs are not in the
 |---|---|
 | format | `src/gc/gx/setup/compact.h`, `.cpp`: prim, vertex, the state header's words 6 and 7, the ARM's side in scalar code |
 | encoder | `crl_enc.cpp`: a draw's vertices as they come, each once a draw and segment (a table of 64 by hash), its prims in groups of at most 64 after them. A segment that fills up in a draw starts again with no vertices |
-| which format | the SEGMENT command's flag `GV_SEG_COMPACT`. The backend reads the core's VERSION: 1 records, 2 compact, anything else refused. The recorder and the tape have no core: `--gx-prims records\|compact` (default records) |
+| which format | the SEGMENT command's flag `GV_SEG_COMPACT`. The backend reads the core's VERSION: 1 records, 2 compact, 3 records of up to 8 triangles (COMMANDS.md 5.4.2), anything else refused. The recorder and the tape have no core: `--gx-prims records\|compact\|strips` (default records) |
 | core | takes compact prims only: a SEGMENT of records raises error 0x04. `clipper-dumpload` says so and stops at a vector of the other kind |
 | cp | `crl_cp_rec`: a prim's beat read ahead, then a setup slot, the state slot, the header's draw words, the checks, the job. Store A and B in halves of 64 bits with an enable each. The vertices come through dq (client 3 had it already) |
 | replay, model | `gold_read` sets a compact prim up with the model's unit (`suc_setup`): everything behind it is unchanged |
@@ -218,7 +218,7 @@ On NEON hosts the xf writes compact prims itself (9.1, `cbegin`); the scalar enc
   vertex ending at PRIM_SIZE; stalls, long latencies, small stores, random initial registers as before. Error tests: a prim not on 4 words or past
   PRIM_SIZE, a vertex a word past it (with and without its W pairs), 3 colours, 9 coordinates, the bbox off the tile, records.
 - `gx_clipper` (unit): a draw of 130,000 triangles split over segments equals `gx_prim_setup` prim by prim; a shared vertex is there once. `gx_clipper_fake`:
-  VERSION 1 and 2 give their format, 0 and 3 are refused.
+  VERSION 1 and 2 give their format, 0 and 4 are refused, and what a core that says 2 does with a list record is asked (5.4.2).
 - The suites that ran records run compact prims on the core, and both on the software replay and the model. The recorder's file with records is unchanged (its checksum test).
 - 16 planted bugs in the cp: 14 found (one of them, the W pairs left out of the vertex bound, only after its test was added). The other 2 change
   nothing: a whole quad written to store A where half is meant (the other half still holds its own words), and no check of dq's room (8 vertices and

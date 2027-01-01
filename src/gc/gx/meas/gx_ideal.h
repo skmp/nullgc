@@ -17,6 +17,8 @@ struct gx_ideal : clipper_io
 	u8* m = 0;
 	void (*done)() = 0;//after a ring write that had fences (the interrupt)
 	u32 wp = 0, rp = 0, fence = 0;
+	u32 ver = GV_VERSION_COMPACT;
+	bool up = false, err = false;//an EFB_RESET came ; a SEGMENT before it is the driver's probe (clipper_probe) : error 0x04 , as the released core
 	io_cnt n = {};
 	bool open()
 	{
@@ -32,8 +34,8 @@ struct gx_ideal : clipper_io
 	u32 rd(u32 r) override
 	{
 		n.rd++;
-		return r == CLIPPER_ID ? CLIPPER_ID_VAL : r == CLIPPER_VERSION            ? GV_VERSION_COMPACT
-		                                          : r == CLIPPER_STATUS           ? CLIPPER_ST_IDLE
+		return r == CLIPPER_ID ? CLIPPER_ID_VAL : r == CLIPPER_VERSION            ? ver
+		                                          : r == CLIPPER_STATUS           ? (err ? CLIPPER_ST_ERROR | 4 << 8 : CLIPPER_ST_IDLE)
 		                                            : r == CLIPPER_RING_RPTR      ? rp
 		                                              : r == CLIPPER_RING_WPTR    ? wp
 		                                                : r == CLIPPER_FENCE_DONE ? fence
@@ -43,7 +45,7 @@ struct gx_ideal : clipper_io
 	{
 		n.wr++;
 		if (r == CLIPPER_CTRL && (v & CLIPPER_CTRL_SOFT_RESET))
-			wp = rp = 0;
+			wp = rp = 0, err = false;
 		if (r != CLIPPER_RING_WPTR)
 			return;
 		//all of it done : only the fences leave something
@@ -54,6 +56,8 @@ struct gx_ideal : clipper_io
 			const u32 h = w32(rp), op = h >> 24;
 			n.cmds++;
 			n.segs += op == GV_OP_SEGMENT;
+			up |= op == GV_OP_EFB_RESET;
+			err |= op == GV_OP_SEGMENT && !up;
 			if (op == GV_OP_JUMP)
 			{
 				rp = 0;

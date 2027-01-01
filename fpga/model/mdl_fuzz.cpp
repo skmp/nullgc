@@ -313,7 +313,98 @@ static void cut64(u32 v[2], u32 w)
 }
 //crl_su's model (mdl_suc.cpp) on the same triangle : every word of the record , no width cut . the vertices through the
 //packed prim and vertex formats
-static u32 suc_n[3][9];
+static u32 suc_n[3][9], rec_n[2];
+static void bwr(gold_ddr* d, u32 a, const u32* w, u32 n)
+{
+	u8 b[GV_REC_LIST_WORDS * 4 + SUC_VMAX * 4];
+	for (u32 i = 0; i < n * 4; i++)
+		b[i] = (u8)(w[i >> 2] >> (i & 3) * 8);
+	gold_ddr_write(d, a, b, n * 4);
+}
+//the triangle as one of a strip's or a list's record (COMMANDS.md 5.4.2) in memory , through the readers : the box from the vertices and
+//the header's scissor is suc_box's , the prim gx_prim_setup's (r)
+static void rec_check(const gx_rs* rs, const suc_draw* dr, const suc_prim* c, const u32 v[3][SUC_VMAX], const gx_prim* r)
+{
+	static gold_ddr d;
+	static bool on;
+	const u32 pb = GV_PRIM_BASE(0), sb = GV_STATE_BASE(0), n = suc_vwords(dr), k = rn(8);
+	if (!on)
+		gold_ddr_write(&d, pb, (const u8*)"", 1);
+	on = true;
+	gold_su = suc_setup;
+	//its header , what is free is anything where it may be
+	u32 h[8], w[GV_REC_LIST_WORDS], rf;
+	for (u32& x : h)
+		x = rnd();
+	suc_hdr(dr, h + 6);
+	const u32 sc[4] = { (u32)rs->sc_x0, (u32)rs->sc_y0, (u32)rs->sc_x1, (u32)rs->sc_y1 };
+	suc_sc_put(sc, h);
+	bwr(&d, sb + c->st * 32, h, 8);
+	const bool list = rn(2);
+	u32 at = rn(1 << 12), p[3];
+	if (list)
+	{
+		u8 ix[24];
+		for (u8& x : ix)
+			x = (u8)rnd();
+		//(three places of their own)
+		const u32 a = rn(256), b = (a + 1 + rn(254)) & 255;
+		u32 e = rn(256);
+		while (e == a || e == b)
+			e = (e + 1) & 255;
+		ix[k * 3] = (u8)a, ix[k * 3 + 1] = (u8)b, ix[k * 3 + 2] = (u8)e;
+		const u32 v0 = 0x10000 + rn((1 << 21) - 0x10000 - 256 * n / 2);
+		suc_list_pack(v0, c->st, ix, w);
+		p[0] = v0 + a * n / 2, p[1] = v0 + b * n / 2, p[2] = v0 + e * n / 2;
+	}
+	else
+	{
+		const u32 fl = rn(256), v0 = 0x10000 + rn(0x80000), v2 = 0x100000 + rn(0x100000 - 8 * n / 2);
+		suc_strip_pack(fl, c->st, v0, v2, w);
+		for (u32 j = 0; j < 3; j++)
+		{
+			const u32 q = k + (j == 2 ? 2 : fl >> k & 1 ? 1 - j
+			                                            : j);
+			p[j] = q < 2 ? v0 + q * n / 2 : v2 + (q - 2) * n / 2;
+		}
+	}
+	//the last place in the arena , what 20 bits reach (when no vertex is there)
+	const u32 end = (1u << 20) - (list ? 2 : 1);
+	u32 top = 0;
+	for (u32 x : p)
+		top = x > top ? x : top;
+	if (!rn(8) && top * 8 + n * 4 <= end * 16)
+		at = end;
+	bwr(&d, pb + at * 16, w, list ? GV_REC_LIST_WORDS : GV_REC_STRIP_WORDS);
+	for (u32 j = 0; j < 3; j++)
+		bwr(&d, pb + p[j] * 8, v[j], n);
+	rf = at << GV_REF_AT_SH | 1u << k | (list ? GV_REF_LIST : 0);
+	gold_seg s = {};
+	s.prim_base = pb, s.prim_size = GV_PRIM_SIZE, s.state_base = sb, s.state_size = GV_STATE_SIZE;
+	s.compact = s.recs = true;
+	gold_cprim g;
+	gx_prim o;
+	rec_n[list]++;
+	const u32 er = gold_tri(&d, &s, rf, k, &g);
+	if (er || g.p.st != c->st || g.p.x0 != c->x0 || g.p.y0 != c->y0 || g.p.x1 != c->x1 || g.p.y1 != c->y1 || g.p.v[0] != p[0] || g.p.v[1] != p[1] || g.p.v[2] != p[2])
+	{
+		fail("suc : a record's triangle (its error , box or vertices)");
+		return;
+	}
+	if (!gold_prim(&d, &s, rf, &o) || memcmp(r, &o, sizeof(o)))
+		fail("suc : a record's prim");
+	//the wrong kind of reference , no triangle , both kinds
+	const u32 b1 = pb + at * 16 + 4, both = w[1] | GV_REC_STRIP | GV_REC_LIST;
+	if (gold_tri(&d, &s, rf ^ GV_REF_LIST, k, &g) != 4 || gold_tri(&d, &s, rf & ~GV_REF_TRIS, k, &g) != 4)
+		fail("suc : a bad reference isn't one");
+	if (list && gold_tri(&d, &s, rf | GV_REF_AT << GV_REF_AT_SH, k, &g) != 4)
+		fail("suc : a record past the arena isn't bad");
+	bwr(&d, b1, &both, 1);
+	if (gold_tri(&d, &s, rf, k, &g) != 4)
+		fail("suc : a record of both kinds isn't bad");
+	if (d.pg.size() > 4096)
+		d.pg.clear();
+}
 static void suc_check(const gx_rs* rs, const gx_tri* t, const gx_prim* ref, u32 it)
 {
 	suc_draw d;
@@ -351,6 +442,9 @@ static void suc_check(const gx_rs* rs, const gx_tri* t, const gx_prim* ref, u32 
 		snprintf(e, sizeof(e), "suc iter %u : word %u : setup.cpp %08X unit %08X", it, i, ((u32*)&r)[i], ((u32*)&o)[i]);
 		fail(e);
 	}
+	//(w/ multisampling the core can't make the box)
+	if (!rs->aa)
+		rec_check(rs, &d, &c, v, &r);
 }
 void mdl_fuzz_seed(u64 s)
 {
@@ -964,7 +1058,7 @@ u32 mdl_fuzz(u32 iters, u32 seed, bool verbose)
 		for (u32 k = 0; k < 9; k++)
 			printf(" %u", suc_n[c][k]);
 	}
-	printf("\n");
+	printf(" ; as records : %u in strips , %u in lists\n", rec_n[0], rec_n[1]);
 	fuzz_tev(iters * 16);
 	u32 fv = fails - fs;
 	fuzz_fog(iters * 64);

@@ -13,6 +13,7 @@
 #include "gc/gx/backend.h"
 #include "gc/gx/xf/xf.h"
 #include "gc/gx/clipper/clipper.h"
+#include "gc/gx/clipper/crl_enc.h"
 #include "gc/gx/meas/gx_rec.h"
 #include "gc/gx/meas/gx_ideal.h"
 #include "gc/gx/meas/gx_count.h"
@@ -169,8 +170,9 @@ static void load(const char* fn)
 	}
 	if (!st0 || !n_frames)
 		bad("nothing in the recording");
+	static const char* const pn[] = { "record", "compact", "strip" };//CRL_*
 	printf("gxreplay: %s : %u frames , %.1f MB , %u lines of ram change (at most) , recorded w/ %s , %s prims , guest ram %s\n", fn, n_frames,
-	       file.size() / 1048576.0, (u32)undo.size(), st0->xf_fast ? "--xf-fast" : "--xf-exact", st0->c.compact ? "compact" : "record",
+	       file.size() / 1048576.0, (u32)undo.size(), st0->xf_fast ? "--xf-fast" : "--xf-exact", pn[st0->c.compact % 3],
 	       st0->c.window ? "in the window" : "mirrored");
 }
 
@@ -312,6 +314,7 @@ static void usage()
 	       "  --noise kb       another thread reads that much memory , over and over\n"
 	       "  --wall           the clock's time , not this thread's\n"
 	       "  --xf fast|exact  another transform than it was recorded w/\n"
+	       "  --prims compact|strips  other prims than it was recorded w/\n"
 	       "  --verts v        --gx-verts\n"
 	       "  --each           a line a frame\n");
 #if NGC_GX_COUNT
@@ -325,7 +328,7 @@ int main(int argc, char** argv)
 	setvbuf(stdout, 0, _IOLBF, 0);
 	const char *fn = 0, *io = "core";
 	u32 passes = 5, noise = 0;
-	int xf = -1;
+	int xf = -1, prims = -1;
 	bool each = false;
 	gc_config_init(&gc_cfg);
 	for (int i = 1; i < argc; i++)
@@ -352,6 +355,8 @@ int main(int argc, char** argv)
 			a_small = !strcmp(argv[++i], "small");
 		else if (a == "--xf" && (!strcmp(v, "fast") || !strcmp(v, "exact")))
 			xf = !strcmp(argv[++i], "fast");
+		else if (a == "--prims" && (!strcmp(v, "compact") || !strcmp(v, "strips")))
+			prims = !strcmp(argv[++i], "strips") ? CRL_RECS : CRL_COMPACT;
 		else if (a == "--verts" && (!strcmp(v, "old") || !strcmp(v, "single") || !strcmp(v, "fast")))
 		{
 			gc_cfg.gx_old_verts = !strcmp(argv[++i], "old");
@@ -384,7 +389,8 @@ int main(int argc, char** argv)
 			bad("not a recording , or another build's");
 		fclose(f);
 		gc_cfg.xf_fast = xf < 0 ? s.xf_fast != 0 : xf != 0;
-		gc_cfg.gx_compact = s.c.compact != 0;
+		gc_cfg.gx_compact = prims < 0 ? s.c.compact : (u32)prims;
+		qio.ver = gc_cfg.gx_compact == CRL_RECS ? GV_VERSION_RECS : GV_VERSION_COMPACT;
 		xf_as = gc_cfg.xf_fast == (s.xf_fast != 0);
 	}
 	gc_cfg.gx_backend = "clipper";

@@ -1,6 +1,7 @@
 //the ARM's driver (clipper_drv.h) : out of clipper.cpp's vector run , the same sequences , gold free . commands queue in
 //the ring ; the waits poll STATUS every 256 clocks
 #include "clipper_drv.h"
+#include "gc/gx/setup/compact.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -131,6 +132,9 @@ void clipper_diag(clipper_drv* d)
 	printf("%s: STATUS %08X , RPTR %X , WPTR %X , ERR_INFO %X , ERR_DATA %08X , FENCE_DONE %08X , PERF 0 %u\n", d->who,
 	       io->rd(CLIPPER_STATUS), io->rd(CLIPPER_RING_RPTR), io->rd(CLIPPER_RING_WPTR), io->rd(CLIPPER_ERR_INFO),
 	       io->rd(CLIPPER_ERR_DATA), io->rd(CLIPPER_FENCE_DONE), io->rd(CLIPPER_PERF(0)));
+	const u32 st = io->rd(CLIPPER_STATUS), e = io->rd(CLIPPER_ERR_DATA);
+	if (st & CLIPPER_ST_ERROR && (st >> 8 & 0xFF) == GV_ERR_TILE)
+		printf("%s: error 0x09 : a triangle's box isn't in the tile that lists it : state %u , tile %u , %u\n", d->who, e >> 10, e & 31, e >> 5 & 31);
 	//where it stopped : the counters (COMMANDS.md 2) , what still moves 4096 clocks later
 	u32 p[32];
 	for (u32 k = 1; k < 32; k++)
@@ -298,6 +302,117 @@ void clipper_ring_cmd(clipper_drv* d, const u32* w, u32 n)
 	d->wp = (d->wp + n * 4) & (CLIPPER_RING_SZ - 1);
 	io->wr(CLIPPER_RING_WPTR, d->wp);
 	d->pend = true;
+}
+
+u32 clipper_probe(clipper_drv* d, bool* ed)
+{
+	clipper_io* io = d->io;
+	const u32 sb = GV_STATE_BASE(0), pb = GV_PRIM_BASE(0), tb = GV_LIST_BASE(0), nmis = d->nmis;
+	const bool er = d->err_reset, q = d->quiet;
+	*ed = false;
+	//the state : its header , then the groups , registers of 0
+	u32 s[8 + 24 + 80 + 24 + 64] = {}, *g = s + 8;
+	const u32 bp[256] = {};
+	s[0] = gv_isp_word(bp);
+	s[2] = 1, s[3] = 4, s[4] = 14, s[5] = 17;
+	static_assert(GV_PE_WORDS == 24 && GV_TEVC_WORDS == 80 && GV_TEVK_WORDS == 24 && GV_TEX_WORDS == 64, "the groups' places");
+	for (u32 i = 0; i < GV_PE_WORDS; i++)
+		*g++ = (u32)gv_pe_regs[i] << 24;
+	for (u32 i = 0; i < GV_TEVC_WORDS; i++)
+		*g++ = gv_tevc_reg(i) << 24;
+	//(8-15 : the konst registers , bit 23)
+	for (u32 i = 0; i < GV_TEVK_WORDS; i++)
+		*g++ = gv_tevk_reg(i) << 24 | (i >= 8 && i < 16 ? 1u << 23 : 0);
+	for (u32 i = 0; i < GV_TEX_WORDS; i++)
+		*g++ = gv_tex_reg(i) << 24;
+	const u32 sc[4] = { 0, 0, 639, 527 };
+	suc_sc_put(sc, s);
+	//the record , 3 vertices of (x , y , z , iw) behind it : 8 x 8 pixels in tile (1 , 1) , listed in tile 0
+	u32 p[8 + 3 * 4] = {}, xy[3] = { 40 * 12, 48 * 12, 40 * 12 }, yy[3] = { 40 * 12, 40 * 12, 48 * 12 };
+	u8 ix[24];
+	for (u32 i = 0; i < 24; i++)
+		ix[i] = (u8)(i % 3);
+	suc_list_pack(8 / 2, 0, ix, p);
+	for (u32 i = 0; i < 3; i++)
+	{
+		p[8 + i * 4] = xy[i] | yy[i] << 16;
+		p[8 + i * 4 + 3] = 0x3F800000;
+	}
+	u32 tt[4] = { 0, tb + GV_TT_SIZE, 1, 0 }, ch[16] = { GV_REF_LIST | 1 };
+	const u32 c[9] = { GV_CMD_HDR(GV_OP_SEGMENT, GV_SEG_COMPACT, 8), pb, sizeof(p), sb, sizeof(s), tb, 1, 0, 0 };
+	u32 r = CLIPPER_PROBE_RST;
+	d->err_reset = false;
+	d->quiet = true;
+	d->stop = false;
+	if (clipper_soft_reset(d))
+	{
+		d->wp = d->rp = 0;
+		clipper_start(d);
+		io->mwr(sb, s, sizeof(s));
+		io->mwr(pb, p, sizeof(p));
+		io->mwr(tb, tt, sizeof(tt));
+		io->mwr(tb + GV_TT_SIZE, ch, sizeof(ch));
+		io->wr(CLIPPER_CTRL, CLIPPER_CTRL_RUN | clipper_ctrl(d));
+		clipper_ring_cmd(d, c, 9);
+		const u32 st = d->stop ? 0 : clipper_wait_idle(d);
+		r = d->stop ? CLIPPER_PROBE_HANG : st & CLIPPER_ST_ERROR ? st >> 8 & 0xFF
+		                                                         : 0;
+		//(st 0 , tile 0 , 0)
+		*ed = r == GV_ERR_TILE && !io->rd(CLIPPER_ERR_DATA);
+	}
+	if (!clipper_soft_reset(d))
+		r = CLIPPER_PROBE_RST;
+	d->wp = d->rp = 0;
+	d->pend = d->stop = false;
+	d->nmis = nmis;
+	d->err_reset = er;
+	d->quiet = q;
+	return r;
+}
+
+const char* clipper_kind_name(u32 kind)
+{
+	return kind == GV_VERSION_RECORDS ? "records" : kind == GV_VERSION_COMPACT ? "compact"
+	                                                                           : "strips";
+}
+
+u32 clipper_kind(clipper_drv* d, bool on, char* why, u32 n)
+{
+	const u32 ver = d->io->rd(CLIPPER_VERSION);
+	if (ver == GV_VERSION_RECS)
+		return ver;
+	if (ver == GV_VERSION_RECORDS && !on)
+		return ver;
+	if (ver == GV_VERSION_RECORDS)
+	{
+		snprintf(why, n, "--clipper-strips on : the core's VERSION is 1 , it takes prim records only : leave the option out");
+		return 0;
+	}
+	if (ver != GV_VERSION_COMPACT)
+	{
+		snprintf(why, n, "the core's VERSION is %u , this build knows %u (prim records) , %u (compact prims) and %u (strip and list records)", ver,
+		         GV_VERSION_RECORDS, GV_VERSION_COMPACT, GV_VERSION_RECS);
+		return 0;
+	}
+	bool ed;
+	const u32 e = clipper_probe(d, &ed);
+	//(a trial bitstream : what it takes is known by now , no option for it)
+	if (e == GV_ERR_TILE && ed)
+		return GV_VERSION_RECS;
+	if (e == 0x04)
+	{
+		if (!on)
+			return ver;
+		snprintf(why, n, "--clipper-strips on : this core has no strip and list records (VERSION 2 , a list record is its error 0x04) : leave the option out , or load the trial bitstream");
+		return 0;
+	}
+	if (e == CLIPPER_PROBE_RST)
+		snprintf(why, n, "SOFT_RESET never finished (STATUS %08X) : load the bitstream again", d->io->rd(CLIPPER_STATUS));
+	else if (e == CLIPPER_PROBE_HANG)
+		snprintf(why, n, "the core says VERSION 2 and hangs on a list record (the start's probe , COMMANDS.md 5.4.2) : not one this build knows");
+	else
+		snprintf(why, n, "the core says VERSION 2 and ends a list record w/ error 0x%02X , not 0x04 or 0x09 (the start's probe , COMMANDS.md 5.4.2) : not one this build knows", e);
+	return 0;
 }
 
 static bool has_clock(clipper_drv* d)

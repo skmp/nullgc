@@ -749,7 +749,7 @@ static u32 gold_run(const char* path, const tb_args& a, u32 fwd)
 				n++;
 			}
 			else
-				mdl_cmd(b.m, r.w, r.n);
+				mdl_cmd(b.m, r.w, r.n, r.recs);
 		}
 	}
 	gold_close(&g);

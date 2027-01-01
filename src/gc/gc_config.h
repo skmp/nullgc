@@ -55,7 +55,8 @@ struct gc_config
 	const char* gx_golden;//--gx-golden file : fpga golden vectors from the sw renderer (docs/fpga/GOLDEN.md) , 0 = off
 	u32 gx_golden_skip, gx_golden_count;//--gx-golden-frames skip:count : xfb copies before recording , how many it keeps (0 all)
 	bool gx_old_verts;//--gx-verts old : compact prims the scalar way (to compare)
-	bool gx_compact;//--gx-prims records|compact : what --gx-golden and --clipper-io tape: write (docs/fpga/COMMANDS.md 5.4) ; a core says its own (VERSION)
+	u32 gx_compact;//--gx-prims records|compact|strips (CRL_*) : what --gx-golden and --clipper-io tape: write (docs/fpga/COMMANDS.md 5.4) ; a core says its own (VERSION)
+	bool clipper_strips;//--clipper-strips auto|on : on : a core whose VERSION says 2 has to take strip and list records (the first trial bitstreams) , else it isn't started
 	const char* clipper_io;//--clipper-io hw|sim|tape:file : the clipper backend's io (gx/clipper/clipper.h) , 0 : hw on arm
 	f64 clipper_mhz;//--clipper-mhz f : the core's clock (the board's timeouts , the stats) , 0 : CLK_KHZ's , else 75
 	const char* clipper_mem;//--clipper-mem window|mirror : guest ram in the core's window or mirrored there (DE10.md 3.1) , 0 : window when the io can (hw w/ mem_wc.ko) , else mirror

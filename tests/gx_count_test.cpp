@@ -108,7 +108,8 @@ static bool near(f64 a, f64 b)
 static int gx_count_tests()
 {
 	fails = 0;
-	const bool was = gc_cfg.xf_fast, cwas = gc_cfg.gx_compact;
+	const bool was = gc_cfg.xf_fast;
+	const u32 cwas = gc_cfg.gx_compact;
 	const char* io0 = gc_cfg.clipper_io;
 	gxt_mode(true, 0x00400000, 0x40000);
 	xf_term();

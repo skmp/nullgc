@@ -5,6 +5,8 @@
 #  RBF           the clipper-rtl-lite rbf (default /tmp/ngc-board-$USER/output_files/clipper.rbf ,
 #                fpga/board/de10nano/build.sh's output ; this never runs Quartus)
 #  CLIPPER_MHZ   the rbf's core clock , build.sh --clk (default 100) -> nullGC/clipper.mhz
+#  CLIPPER_STRIPS=on  the rbf is a trial w/ strip and list records that says VERSION 2 (COMMANDS.md 5.4.2) -> nullGC/clipper.strips ,
+#                the launcher then passes --clipper-strips on (default auto)
 #  MEM_WC_KO     mem_wc.ko (mister/mem_wc/build.sh : against the MiSTer kernel , MIT) , default mister/mem_wc/mem_wc.ko
 #                when it's there ; none : guest ram mirrored on the board (DE10.md 3.1)
 #  BUILD_DIR     build dir (default a temp dir , removed after)
@@ -13,7 +15,7 @@
 #  LGPL_TEXT     the LGPL 2.1 text (default /usr/share/common-licenses/LGPL-2.1) : nullGC_headless has glibc linked in
 #  DIRTY_OK=1    build from a tree w/ local changes (SOURCE.txt says so) ; else only a clean commit
 #zip: Scripts/nullGC.sh (NULLGC_VERSION stamped r<release> <commit>) , nullGC/{nullGC_headless,clipper.rbf,
-#clipper.mhz,clipper-load,LICENSE,NOTICE,LICENSE.DejaVu,LICENSE.NotoSansJP,COPYING.LIB,SOURCE.txt,
+#clipper.mhz,clipper.strips,clipper-load,LICENSE,NOTICE,LICENSE.DejaVu,LICENSE.NotoSansJP,COPYING.LIB,SOURCE.txt,
 #SHA256SUMS,CHANGELOG.md,nullGC-source.tar.gz[,mem_wc.ko]} ;
 #unzipped at /media/fat . clipper-load loads both rbfs (clipper.rbf , menu.rbf on the way back) : no GPL loader
 set -euo pipefail
@@ -31,6 +33,7 @@ fi
 REL=$1
 RBF=${RBF:-/tmp/ngc-board-${USER:-$(id -un)}/output_files/clipper.rbf}
 CLIPPER_MHZ=${CLIPPER_MHZ:-100}
+CLIPPER_STRIPS=${CLIPPER_STRIPS:-auto}
 LGPL_TEXT=${LGPL_TEXT:-/usr/share/common-licenses/LGPL-2.1}
 if [ -z "${MEM_WC_KO+x}" ] && [ -f "$ROOT/mister/mem_wc/mem_wc.ko" ]; then
 	MEM_WC_KO=$ROOT/mister/mem_wc/mem_wc.ko
@@ -49,6 +52,7 @@ die() {
 [[ $REL =~ ^[A-Za-z0-9._-]+$ ]] || die "release '$REL': letters , digits , . _ - only"
 [ -f "$RBF" ] || die "RBF $RBF missing (fpga/board/de10nano/build.sh makes it)"
 [[ $CLIPPER_MHZ =~ ^[0-9]{1,3}(\.[0-9]+)?$ ]] || die "CLIPPER_MHZ '$CLIPPER_MHZ' is not a clock in MHz"
+[ "$CLIPPER_STRIPS" = auto ] || [ "$CLIPPER_STRIPS" = on ] || die "CLIPPER_STRIPS '$CLIPPER_STRIPS' : auto or on"
 [ -f "$LGPL_TEXT" ] || die "LGPL_TEXT $LGPL_TEXT missing (the LGPL 2.1 text: glibc is linked in statically)"
 [ -z "$MEM_WC_KO" ] || [ -f "$MEM_WC_KO" ] || die "MEM_WC_KO $MEM_WC_KO missing"
 #nullGC's (the abi parameter , the build the launcher compares) , for a MiSTer kernel
@@ -96,7 +100,7 @@ echo "make-dist: release r$REL -> $ZIP"
 echo "  nullGC_headless  armhf , static , $ROOT (cmake/toolchains/armhf-mister.cmake , $ARM_TC)"
 echo "  clipper-load     make -C fpga/board/de10nano"
 echo "  nullGC           $NGC_VER ($NGC_COMMIT)"
-echo "  clipper.rbf      $RBF , $CLIPPER_MHZ MHz"
+echo "  clipper.rbf      $RBF , $CLIPPER_MHZ MHz , --clipper-strips $CLIPPER_STRIPS"
 echo "  mem_wc.ko        ${MEM_WC_KO:-(none : guest ram mirrored)}${MEM_WC_KO:+ , $(grep -ao 'vermagic=[^[:cntrl:]]*' "$MEM_WC_KO" | head -1)}"
 if [ $DRY = 1 ]; then
 	echo "make-dist: dry run , inputs ok"
@@ -172,6 +176,8 @@ git -C "$ROOT" archive --format=tar --prefix="nullGC-r$REL-${NGC_COMMIT:0:7}/" "
 "$ARM_TC/bin/arm-none-linux-gnueabihf-strip" "$OUT/nullGC_headless" "$OUT/clipper-load"
 cp "$RBF" "$OUT/clipper.rbf"
 echo "$CLIPPER_MHZ" > "$OUT/clipper.mhz"
+#(always there : unzipped over a trial's)
+echo "$CLIPPER_STRIPS" > "$OUT/clipper.strips"
 if [ -n "$MEM_WC_KO" ]; then
 	cp "$MEM_WC_KO" "$OUT/mem_wc.ko"
 fi

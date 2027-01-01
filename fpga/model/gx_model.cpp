@@ -121,7 +121,7 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	gold_rec r;
-	u32 si_flags = 0, n_rec = 0, n_frames = 0, n_seg = 0, n_refs0 = 0;
+	u32 si_flags = 0, n_rec = 0, n_frames = 0, n_seg = 0;
 	bool init = false, end = false, last_seg = false;
 	std::vector<double> fclk;
 	double fclk0 = 0;
@@ -179,7 +179,7 @@ int main(int argc, char** argv)
 				fclk.push_back(t - fclk0);
 				fclk0 = t;
 			}
-			mdl_cmd(m, r.w, r.n);
+			mdl_cmd(m, r.w, r.n, r.recs);
 			break;
 		}
 		case GV_CHECK_TILES: {
@@ -281,7 +281,7 @@ int main(int argc, char** argv)
 		}
 		case GV_END:
 			end = true;
-			if (r.n < GV_END_N || r.w[GV_END_SEGMENTS] != n_seg || r.w[GV_END_REFS] != m->perf[P_REFS] - n_refs0)
+			if (r.n < GV_END_N || r.w[GV_END_SEGMENTS] != n_seg || r.w[GV_END_REFS] != m->perf[P_LREFS])
 				bad("END totals don't match the stream");
 			break;
 		}

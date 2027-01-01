@@ -20,6 +20,7 @@
 #include "gc/mem/mem.h"
 #include "gc/bootrom/boot.h"
 #include "gc/gx/backend.h"
+#include "gc/gx/clipper/crl_enc.h"
 #include "gc/gx/xf/xf.h"
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
@@ -69,6 +70,7 @@ static void* ideal_open()
 {
 	static gx_ideal io;
 	io.done = [] { fpga_irq_raise(FPGA_IRQ_GX); };
+	io.ver = gc_cfg.clipper_strips ? GV_VERSION_RECS : GV_VERSION_COMPACT;
 	return io.open() ? &io : 0;
 }
 #endif
@@ -135,8 +137,9 @@ static void usage()
 	printf("  --gx-golden file    sw backend : write fpga golden vectors there (docs/fpga/GOLDEN.md)\n");
 	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --gx-verts v        compact prims : fast (default , neon) , single (each draw alone) or old (one vertex at a time)\n");
-	printf("  --gx-prims f        the prims of --gx-golden and --clipper-io tape: : records (default) or compact (the core's\n");
-	printf("                      setup unit , COMMANDS.md 5.4) ; w/ a core its VERSION says which\n");
+	printf("  --gx-prims f        the prims of --gx-golden and --clipper-io tape: : records (default) , compact (the core's\n");
+	printf("                      setup unit , COMMANDS.md 5.4) or strips (records of up to 8 triangles , 5.4.2) ; w/ a core its\n");
+	printf("                      VERSION says which\n");
 	printf("  --gx-profile file   gx workload profile + fpga cache models , report there (gx/prof/prf.h , implies --gx-inline)\n");
 	printf("  --gx-profile-from F --gx-profile-to G  profile vi fields F..G (G 0 : to the end)\n");
 #if NGC_GX_REC
@@ -166,6 +169,9 @@ static void usage()
 	printf("                      of the clock running , else 75)\n");
 	printf("  --clipper-mem m     guest ram : window (in the core's ddr3 , mem_wc.ko's cached + write combining views ,\n");
 	printf("                      the default on hw when it's loaded) or mirror (uploads , read backs ; the default else)\n");
+	printf("  --clipper-strips s  auto (default) : the core's VERSION says which prims it takes , one that says 2\n");
+	printf("                      is asked at the start (the first trial bitstreams take strip and list records) . on : a core\n");
+	printf("                      w/o those isn't started\n");
 	printf("  --clipper-clock c   base (default) or oc : the core clock (oc : the overclock , not timing closed)\n");
 	printf("  --hdmi-mode m       the board's HDMI out : 1080p (default) , 480p (59.94 Hz) , 576p (50 Hz) , a line a line , or guest :\n");
 	printf("                      480p or 576p at the rate of the game's own video , line for line (a bitstream that has\n");
@@ -551,8 +557,14 @@ int main(int argc, char* argv[])
 			cfg->gx_old_verts = !strcmp(argv[++i], "old");
 			xf_no_join = !strcmp(argv[i], "single");
 		}
-		else if (strcmp(a, "--gx-prims") == 0 && more && (!strcmp(argv[i + 1], "records") || !strcmp(argv[i + 1], "compact")))
-			cfg->gx_compact = !strcmp(argv[++i], "compact");
+		else if (strcmp(a, "--gx-prims") == 0 && more && (!strcmp(argv[i + 1], "records") || !strcmp(argv[i + 1], "compact") || !strcmp(argv[i + 1], "strips")))
+		{
+			i++;
+			cfg->gx_compact = !strcmp(argv[i], "strips") ? CRL_RECS : !strcmp(argv[i], "compact") ? CRL_COMPACT
+			                                                                                      : CRL_RECORDS;
+		}
+		else if (strcmp(a, "--clipper-strips") == 0 && more && (!strcmp(argv[i + 1], "auto") || !strcmp(argv[i + 1], "on")))
+			cfg->clipper_strips = !strcmp(argv[++i], "on");
 		else if (strcmp(a, "--clipper-mhz") == 0 && more && atof(argv[i + 1]) > 0)
 			cfg->clipper_mhz = atof(argv[++i]);
 		else if (strcmp(a, "--clipper-mem") == 0 && more && (!strcmp(argv[i + 1], "window") || !strcmp(argv[i + 1], "mirror")))

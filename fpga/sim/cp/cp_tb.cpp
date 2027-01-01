@@ -1300,7 +1300,7 @@ static int gold(const char* path)
 			}
 			xt.clear();
 			hk_on = op == GV_OP_SEGMENT;
-			mdl_cmd(M, r.w, r.n);
+			mdl_cmd(M, r.w, r.n, r.recs);
 			hk_on = false;
 			if (op == GV_OP_SEGMENT)
 			{

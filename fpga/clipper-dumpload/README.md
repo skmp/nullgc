@@ -71,13 +71,14 @@ the ctests (`build/fpga/sim/core/core_*.ngv`, `gold_unit.ngv`). Retail vectors s
 | `--mhz f` | The core clock (default the board's CLK_KHZ, BOARD_REV 2; else 75). Pass the clock the bitstream was built for. It turns the wall clock into clocks, for the timeouts and the `clock` in messages |
 | `--hdmi-mode 1080p\|480p\|576p\|480i\|576i` | The board's HDMI out (HDMI_MODE, `BOARD.md` 9.9, 9.10), left as it is without this (nothing set since the load: 1080p). Exit 3 for one the bitstream doesn't have. A dump's frame on 480i / 576i: every other line a field |
 | `--hdmi-csync` | 480i, 576i: composite sync on hsync's pin |
+| `--clipper-strips auto\|on` | The prims the core takes: by its VERSION, a core that says 2 is asked first, as the first trial bitstreams take strip and list records too (`COMMANDS.md` 5.4.2; auto). on: only a core with those; exit 3 when it isn't what the option says. A vector of another kind stops at its first SEGMENT and names the `--gx-prims` to record it with |
 | `--max-clk n` | Stop after n (estimated) clocks |
 | `--irq dev` | `/dev/uioN` (`uio_pdrv_genirq` on GIC 73, level high), `/dev/mem_wc` (nullGC's `mem_wc.ko`, abi 2: the line masked at each interrupt, SIGUSR1) or `/dev/polly2` (polly2-rtl's `polly2.ko`, SIGUSR1). Default: the line's terms are polled (IRQ_STATUS & IRQ_MASK, CTRL.IRQ_EN) |
 | `--no-vi` | Leave the VI alone. By default each XFB copy is put on the VI (VI_XFB / SIZE / STRIDE / CTRL), so the frames show on HDMI |
 | `--no-frame-wait` | No wait for idle at a frame's end, and so no frame times |
 
 Exit code: 0 for 0 mismatches, 1 for mismatches, 2 for bad arguments or an unreadable vector, 3 when `/dev/mem`
-cannot be mapped or SOFT_RESET never finishes.
+cannot be mapped, SOFT_RESET never finishes, or the core isn't one to start (`--clipper-strips`).
 
 ## What it does
 
@@ -97,7 +98,7 @@ cannot be mapped or SOFT_RESET never finishes.
   program never inserts a command of its own.
 - **Waits:** completion is STATUS.IDLE, polled every 256 clocks. The vectors' commands carry no IRQ flag, and adding a
   FENCE would change the stream (a FENCE after a ZDEAD SEGMENT is error 0x05). The IRQ is checked by `--selftest`
-  (an IRQ FENCE and an error, each waited for on the line). An ERROR or a timeout stops the run. The program then
+  (an IRQ FENCE and an error, each waited for on the line). An ERROR or a timeout stops the run (a stopped core answers no DBG or aperture read: none is made after it). The program then
   prints STATUS, RPTR, WPTR, ERR_INFO / DATA, FENCE_DONE and the PERF line, and SOFT_RESETs the core. Ctrl-C also
   SOFT_RESETs it.
 - **Checks:** CHECK_TILES, CHECK_RAM, CHECK_TMEM, PEEK, and at the end STATUS, FENCE_DONE and the fence word, as
@@ -138,6 +139,7 @@ line: the VI, BOARD_REV, `--irq` (uio, mem_wc.ko, polly2.ko) and the `/dev/mem` 
 
 A vector (`gx_golden`'s, in simulation through `core_sim --dumpload`, `-q`):
 
+    clipper-dumpload: VERSION 2 , --gx-prims compact
     clipper-dumpload: tile 180 : 125 words differ in an INEXACT segment (reported , resynced)
     clipper-dumpload: tile 183 : 125 words differ in an INEXACT segment (reported , resynced)
     clipper-dumpload: .../u.ngv : 1616 checks , 0 mismatches
@@ -154,6 +156,8 @@ are the board's.
 - `dumpload_sim_selftest` runs `core_sim --dumpload --selftest`.
 - `dumpload_sim_unit` runs the `gx_golden` vectors through `core_sim --dumpload` on a slow DDR3 (latency 100-200,
   30% waits).
+- `core_st2_*` run a core with STRIPS 2 and vectors of its kind (`ngv_strips`), and each wrong pair; `NGC_SIM_VERSION` gives the simulated core
+  another VERSION, as the first trial bitstream's.
 - `dumpload_sim_cube_tex` (`full`) runs the cube_tex homebrew vector with `--dump`. It needs `xfb_1.ppm`.
 
 Each one passes on `clipper-dumpload: ... checks , 0 mismatches`. Each one fails on a mismatch, on `srst w/ mem

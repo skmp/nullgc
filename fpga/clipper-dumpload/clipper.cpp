@@ -236,7 +236,7 @@ int clipper_pass(clipper_run* r, const char* path)
 	//start (COMMANDS.md 12.1) : the registers , the reset's tile state pass , INIT , RUN
 	clipper_start(r);
 	gold_rec rc;
-	const u32 ver = io->rd(CLIPPER_VERSION);
+	const u32 ver = io->rd(CLIPPER_VERSION), kind = r->kind ? r->kind : ver;
 	u32 si_flags = 0, fence = 0;
 	bool init = false, fenced = false, end = false, cut = false;//cut : --frames / --max-clk ended the run
 	r->n_rec = 0;
@@ -252,6 +252,11 @@ int clipper_pass(clipper_run* r, const char* path)
 			cut = true;
 			break;
 		}
+		//a core that stopped w/ an error answers no DBG or aperture read (the bus waits for good) : the state is printed at the end
+		if (init && rc.type != GV_CMD && rc.type != GV_SEGINFO && rc.type != GV_END && ((r->pend ? clipper_wait_idle(r) : io->rd(CLIPPER_STATUS)) & CLIPPER_ST_ERROR))
+			r->stop = true;
+		if (r->stop)
+			break;
 		switch (rc.type)
 		{
 		case GV_INIT: {
@@ -324,15 +329,17 @@ int clipper_pass(clipper_run* r, const char* path)
 				fence = rc.w[1];
 				fenced = true;
 			}
-			if (op == GV_OP_SEGMENT && ((rc.w[0] >> 16) & GV_SEG_COMPACT) != (ver == GV_VERSION_COMPACT))
+			const u32 vk = rc.recs ? GV_VERSION_RECS : (rc.w[0] >> 16) & GV_SEG_COMPACT ? GV_VERSION_COMPACT
+			                                                                            : GV_VERSION_RECORDS;
+			if (op == GV_OP_SEGMENT && vk != kind)
 			{
-				clipper_mis(r, "the vector has %s , the core (VERSION %u) doesn't take them : record it again w/ --gx-prims %s",
-				            ver == GV_VERSION_COMPACT ? "prim records" : "compact prims", ver,
-				            ver == GV_VERSION_COMPACT ? "compact" : "records");
+				static const char* const kn[] = { "prim records", "compact prims", "strip and list records" };
+				clipper_mis(r, "the vector has %s , the core (VERSION %u%s) doesn't take them : record it again w/ --gx-prims %s",
+				            kn[vk - 1], ver, kind != ver ? " , a trial w/ strips and lists" : "", clipper_kind_name(kind));
 				r->stop = true;
 				break;
 			}
-			hk->cmd(rc.w, rc.n);
+			hk->cmd(rc.w, rc.n, rc.recs);
 			clipper_ring_cmd(r, rc.w, rc.n);
 			xfb x;
 			if (op == GV_OP_COPY && rc.n >= 15 && xfb_get(rc.w + 1, &x))

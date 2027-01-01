@@ -241,7 +241,7 @@ int main(int argc, char** argv)
 				n_seg++;
 				last_seg = true;
 			}
-			mdl_cmd(m, r.w, r.n);
+			mdl_cmd(m, r.w, r.n, r.recs);
 			break;
 		case GV_CHECK_TILES: {
 			bool seg = r.flags == GV_CK_SEGMENT;

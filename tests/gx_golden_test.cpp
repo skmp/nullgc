@@ -295,8 +295,8 @@ static int t_golden()
 	fill(CI, 256);
 	fill(PAL, 512);
 	fill(PRE, 256);
-	bool cp0 = gc_cfg.gx_compact;
-	gc_cfg.gx_compact = getenv("NGC_GOLD_COMPACT") != 0;
+	const u32 cp0 = gc_cfg.gx_compact;
+	gc_cfg.gx_compact = getenv("NGC_GOLD_COMPACT") ? (u32)atoi(getenv("NGC_GOLD_COMPACT")) : 0;//(CRL_*)
 	sw_gold_open(out, 0, 0);
 	gc_cfg.gx_compact = cp0;
 	CHECK(sw_gold);

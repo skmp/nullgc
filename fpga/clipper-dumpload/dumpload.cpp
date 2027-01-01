@@ -195,6 +195,8 @@ static int usage()
 	                "  --hdmi-mode m      1080p , 480p or 576p , 480i or 576i (15 kHz) (HDMI_MODE , a bitstream that has it ; default : as it is ,\n"
 	                "                     a board nothing has set yet : 1080p)\n"
 	                "  --hdmi-csync       480i , 576i : composite sync on hsync's pin\n"
+	                "  --clipper-strips m auto (default) : the prims the core takes are by its VERSION , one that says 2 is asked ;\n"
+	                "                     on : only a core that takes strip and list records (vectors of --gx-prims strips)\n"
 	                "  --max-clk n        stop after n clocks\n"
 	                "  --irq dev          /dev/uioN , /dev/mem_wc or /dev/polly2 : the core's interrupt (default : IRQ_STATUS polled)\n"
 	                "  --no-vi            leave the VI alone (default : each xfb copy scanned out)\n"
@@ -205,7 +207,7 @@ static int usage()
 int dumpload_main(int argc, char** argv, clipper_io* io)
 {
 	const char *path = 0, *irq = 0, *dump = 0;
-	bool quiet = false, verbose = false, fwd = false, st = false, vi = true, fw = true, csync = false;
+	bool quiet = false, verbose = false, fwd = false, st = false, vi = true, fw = true, csync = false, strips = false;
 	u32 frames = ~0u, loops = 1;
 	u64 max_clk = ~0ull;
 	double mhz = 0;
@@ -249,6 +251,8 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 		}
 		else if (!strcmp(argv[i], "--hdmi-csync"))
 			csync = true;
+		else if (i + 1 < argc && !strcmp(argv[i], "--clipper-strips") && (!strcmp(argv[i + 1], "auto") || !strcmp(argv[i + 1], "on")))
+			strips = !strcmp(argv[++i], "on");
 		else if (i + 1 < argc && !strcmp(argv[i], "--max-clk"))
 			max_clk = strtoull(argv[++i], 0, 0);
 		else if (i + 1 < argc && !strcmp(argv[i], "--irq"))
@@ -320,6 +324,15 @@ int dumpload_main(int argc, char** argv, clipper_io* io)
 		printf("clipper-dumpload: HDMI out %s\n", clipper_hdmi_name(r.hdmi));
 	if (st)
 		return selftest(&r);
+	char why[256];
+	r.kind = clipper_kind(&r, strips, why, sizeof(why));
+	if (!r.kind)
+	{
+		printf("clipper-dumpload: %s\n", why);
+		return 3;
+	}
+	printf("clipper-dumpload: VERSION %u , --gx-prims %s%s\n", io->rd(CLIPPER_VERSION), clipper_kind_name(r.kind),
+	       strips ? " (--clipper-strips on)" : "");
 	int rc = 0;
 	u64 t0 = clipper_ns();
 	for (u32 l = 0; l < loops && !r.stop; l++)
