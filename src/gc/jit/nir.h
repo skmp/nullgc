@@ -56,6 +56,11 @@ static INLINE u32 okind(opnd o)
 {
 	return o >> OPK_SHIFT;
 }
+//w/o what a use says of it . only a value has those bits : in a number they are the number's
+static INLINE opnd o_bare(opnd o)
+{
+	return okind(o) == K_VAL ? o & ~(OV_KILL | OV_WEAK) : o;
+}
 static INLINE u32 opay(opnd o)
 {
 	return o & ((1u << OPK_SHIFT) - 1);
