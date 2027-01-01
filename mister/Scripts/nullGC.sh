@@ -97,6 +97,10 @@ def clipper_mhz_path():
     return nullgc_path("clipper.mhz")
 
 
+def clipper_strips_path():
+    return nullgc_path("clipper.strips")
+
+
 # the audio dsp's rom images, the user's own dumps: name, bytes
 DSP_ROMS = (("dsp_rom.bin", 8192), ("dsp_coef.bin", 4096))
 
@@ -2522,6 +2526,18 @@ def read_mhz():
         float(text) > 0 else None
 
 
+def read_strips():
+    """clipper.strips, the rbf's note for --clipper-strips: "on" for a trial
+    bitstream that takes strip and list records but says VERSION 2, else
+    (no file too) "auto". The wrong one: nullGC doesn't start the core and
+    says why."""
+    try:
+        with open(clipper_strips_path()) as f:
+            return "on" if f.read().strip() == "on" else "auto"
+    except OSError:
+        return "auto"
+
+
 def nullgc_command(view, game, mhz, pads, pad_map=True):
     """nullGC_headless's command line (DE10.md 6). No --pad-map when no
     device is mapped (an empty map is an error to nullGC: exit 2). No
@@ -2535,6 +2551,8 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         cmd += ["--clipper-io", "hw",
                 "--clipper-clock", CLIPPER_CLOCK_OPT.current(view),
                 "--hdmi-mode", HDMI_OPT.current(view)]
+        if read_strips() == "on":
+            cmd += ["--clipper-strips", "on"]
         if ILACE_OPT.enabled(view):
             cmd += ["--interlaced", ILACE_OPT.current(view)]
         if SYNC_OPT.enabled(view):

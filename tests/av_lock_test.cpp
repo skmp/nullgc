@@ -58,6 +58,7 @@ struct lk_board : clipper_io
 	f64 stop = 1e99, jump = 1e99;//the counter stands still from there on , or is another
 	bool away = true;//the thread is away now and then
 	u32 rptr = 0, wptr = 0;
+	bool up = false, err = false;//an EFB_RESET came ; a SEGMENT before it : the driver's probe (clipper_probe) , error 0x04
 
 	//the raster : lines (15 khz : half lines) of ht 27 mhz clocks
 	u32 reg = 0, cur = 0;//HDMI_MODE
@@ -199,7 +200,7 @@ struct lk_board : clipper_io
 			return 2;
 		case CLIPPER_STATUS:
 			rptr = wptr;
-			return CLIPPER_ST_IDLE;
+			return err ? CLIPPER_ST_ERROR | 4 << 8 : CLIPPER_ST_IDLE;
 		case CLIPPER_RING_RPTR:
 			return rptr = wptr;
 		case CLIPPER_RING_WPTR:
@@ -238,7 +239,7 @@ struct lk_board : clipper_io
 			aq_on = true;
 		}
 		else if (r == CLIPPER_CTRL && v & CLIPPER_CTRL_SOFT_RESET)
-			rptr = wptr = 0;
+			rptr = wptr = 0, err = false;
 		else
 		{
 			adv();
@@ -254,8 +255,15 @@ struct lk_board : clipper_io
 			}
 		}
 	}
-	void mwr(u32, const void*, u32) override
+	void mwr(u32 pa, const void* s, u32) override
 	{
+		u32 h;
+		memcpy(&h, s, 4);
+		if (pa >= CLIPPER_RING && pa < CLIPPER_RING + CLIPPER_RING_SZ)
+		{
+			up |= h >> 24 == GV_OP_EFB_RESET;
+			err |= h >> 24 == GV_OP_SEGMENT && !up;
+		}
 	}
 	void mrd(u32, void* d, u32 n) override
 	{

@@ -4,13 +4,16 @@
 //gold_cmp -near a.ngv b.ngv : b's prims come from the xf's neon code (xf/xf_dir.h , xf/xc.h) , a's from the scalar one : the
 //arenas aren't laid out alike and the float maths rounds another way . the commands word for word but for SEGMENT's sizes ;
 //of a segment the tiles and in each the same prims in order w/ the same state : compact ones' boxes , x and y exact , records'
-//boxes and edges (b's lists may leave out a prim w/o a covered pixel) ; z , colors , texcoords near
+//boxes and edges (b's lists may leave out a prim w/o a covered pixel) ; z , colors , texcoords near . records of 8 triangles
+//-tris : as -near , and nothing off , none left out (compact prims against records of the same kernels)
+//(COMMANDS.md 5.4.2) triangle by triangle , w/ the box the core makes : either file may have them , against the other's compact prims too
 //gold_cmp -mix a.ngv b.ngv out.ngv : a w/ b's commands and arenas : a's checks see what b's prims draw (gx_model , core_sim)
 //  exit 0 the same , 1 they differ (the first difference printed) , 2 a file can't be read
 #include "gold_read.h"
 #include <string.h>
 #include <math.h>
 #include <map>
+#include <vector>
 
 static const char* P = "gold_cmp";
 
@@ -35,7 +38,7 @@ struct side
 };
 static struct
 {
-	uint32_t segs, refs, prims, left;
+	uint32_t segs, refs, prims, left, recs;//recs : of b's strip and list records
 	double z, clr, st, w;
 } nr;
 
@@ -57,36 +60,6 @@ static bool state_same(const side* a, const side* b, uint32_t sa, uint32_t sb)
 	return x.isp == y.isp && x.wmask == y.wmask && !memcmp(x.snap.bp, y.snap.bp, sizeof(x.snap.bp)) && !memcmp(x.snap.tevreg, y.snap.tevreg, sizeof(x.snap.tevreg));
 }
 
-//a compact prim's words
-struct cprim
-{
-	suc_prim p;
-	suc_draw d;
-	uint32_t v[3][SUC_VMAX];
-};
-static bool cprim_get(const side* a, uint32_t ref, cprim* o)
-{
-	const gold_seg* s = &a->s;
-	uint32_t w[4], h[2];
-	if ((ref & 3) || (uint64_t)ref * 4 + 16 > s->prim_size)
-		return false;
-	for (uint32_t i = 0; i < 4; i++)
-		w[i] = gold_ddr_r32(&a->d, s->prim_base + (ref + i) * 4);
-	suc_unpack(w, &o->p);
-	for (uint32_t i = 0; i < 2; i++)
-		h[i] = gold_ddr_r32(&a->d, s->state_base + o->p.st * 32 + 24 + i * 4);
-	if (!suc_hdr_get(h, &o->d))
-		return false;
-	uint32_t n = suc_vwords(&o->d);
-	for (uint32_t k = 0; k < 3; k++)
-	{
-		if ((uint64_t)o->p.v[k] * 8 + n * 4 > s->prim_size)
-			return false;
-		for (uint32_t i = 0; i < n; i++)
-			o->v[k][i] = gold_ddr_r32(&a->d, s->prim_base + o->p.v[k] * 8 + i * 4);
-	}
-	return true;
-}
 static double st_val(uint32_t w)
 {
 	uint32_t g = w >> 28 & 7;
@@ -99,9 +72,11 @@ static double top(double* w, double v)
 }
 static const char* compact_near(const side* a, const side* b, uint32_t ra, uint32_t rb, uint32_t* sa, uint32_t* sb)
 {
-	static cprim x, y;
-	if (!cprim_get(a, ra, &x) || !cprim_get(b, rb, &y))
+	static gold_cprim x, y;
+	//(w/ recs a reference is of one triangle here : gold_tile_tris)
+	if (gold_tri(&a->d, &a->s, ra, a->s.recs ? (uint32_t)__builtin_ctz(ra | 256) : 0, &x) || gold_tri(&b->d, &b->s, rb, b->s.recs ? (uint32_t)__builtin_ctz(rb | 256) : 0, &y))
 		return "a bad prim";
+	nr.recs += y.own;
 	*sa = x.p.st;
 	*sb = y.p.st;
 	if (x.p.x0 != y.p.x0 || x.p.y0 != y.p.y0 || x.p.x1 != y.p.x1 || x.p.y1 != y.p.y1)
@@ -224,7 +199,7 @@ static bool seg_near(side* a, side* b)
 		gold_tile x = gold_seg_tile(&a->d, &a->s, i), y = gold_seg_tile(&b->d, &b->s, i);
 		std::vector<uint32_t> ra, rb;
 		t = x.t;
-		if (x.t != y.t || !gold_tile_refs(&a->d, &x, &ra) || !gold_tile_refs(&b->d, &y, &rb))
+		if (x.t != y.t || !gold_tile_tris(&a->d, &a->s, &x, &ra) || !gold_tile_tris(&b->d, &b->s, &y, &rb))
 		{
 			bad = "a tile's list";
 			break;
@@ -301,7 +276,8 @@ static bool next_cmd(side* a, gold_rec* r)
 	return false;
 }
 
-static int near_main(char** f)
+//all : nothing may be off or left out
+static int near_main(char** f, bool all)
 {
 	static side s[2];
 	for (uint32_t i = 0; i < 2; i++)
@@ -335,7 +311,7 @@ static int near_main(char** f)
 		}
 		else if (sg)
 		{
-			if (!gold_seg_parse(r[0].w, r[0].n, &s[0].s) || !gold_seg_parse(r[1].w, r[1].n, &s[1].s) || !seg_near(&s[0], &s[1]))
+			if (!gold_seg_parse(r[0].w, r[0].n, &s[0].s, r[0].recs) || !gold_seg_parse(r[1].w, r[1].n, &s[1].s, r[1].recs) || !seg_near(&s[0], &s[1]))
 				rc = 1;
 		}
 	}
@@ -345,7 +321,12 @@ static int near_main(char** f)
 		rc = 1;
 	}
 	if (!rc)
-		printf("%s: near : %u CMD records , %u segments , %u prims (%u w/o a pixel left out) , the most off : z %g color %g texcoord %g q %g\n", P, n, nr.segs, nr.prims, nr.left, nr.z, nr.clr, nr.st, nr.w);
+		printf("%s: near : %u CMD records , %u segments , %u prims (%u w/o a pixel left out , %u of strip or list records) , the most off : z %g color %g texcoord %g q %g\n", P, n, nr.segs, nr.prims, nr.left, nr.recs, nr.z, nr.clr, nr.st, nr.w);
+	if (!rc && all && (nr.left || nr.z != 0 || nr.clr != 0 || nr.st != 0 || nr.w != 0))
+	{
+		printf("%s: not the same triangles\n", P);
+		rc = 1;
+	}
 	return rc;
 }
 
@@ -379,10 +360,42 @@ static int mix_main(char** p)
 	gold_rec r, q;
 	uint32_t n = 0;
 	int rc = 0;
+	std::vector<uint32_t> ow;
+	//a's record w/ word i changed
+	auto put_w = [&](uint32_t i, uint32_t v) {
+		ow.assign(r.w, r.w + r.n);
+		ow[i] = v;
+		for (uint32_t k = 0; k < r.n * 4; k++)
+			g[0].raw[k] = (uint8_t)(ow[k >> 2] >> (k & 3) * 8);
+		rec_put(f, &r);
+	};
 	while (!rc && gold_next(&g[0], &r))
 	{
 		if (r.type == GV_DDR)
 			continue;
+		//b's segments may be of the other kind (GV_SI_RECS) : what it says , the rest is a's
+		if (r.type == GV_SEGINFO && r.n >= 2)
+		{
+			while (gold_next(&g[1], &q) && q.type != GV_SEGINFO && q.type != GV_CMD)
+				if (q.type == GV_DDR)
+					rec_put(f, &q);
+			if (q.type != GV_SEGINFO || q.n < 2)
+			{
+				rc = 1;
+				break;
+			}
+			put_w(1, (r.w[1] & ~GV_SI_RECS) | (q.w[1] & GV_SI_RECS));
+			continue;
+		}
+		//the lists' references are b's too
+		if (r.type == GV_END && r.n >= GV_END_N)
+		{
+			while (gold_next(&g[1], &q) && q.type != GV_END)
+			{
+			}
+			put_w(GV_END_REFS, q.type == GV_END && q.n >= GV_END_N ? q.w[GV_END_REFS] : r.w[GV_END_REFS]);
+			continue;
+		}
 		if (r.type != GV_CMD)
 		{
 			rec_put(f, &r);
@@ -411,13 +424,13 @@ static int mix_main(char** p)
 
 int main(int argc, char** argv)
 {
-	if (argc == 4 && !strcmp(argv[1], "-near"))
-		return near_main(argv + 2);
+	if (argc == 4 && (!strcmp(argv[1], "-near") || !strcmp(argv[1], "-tris")))
+		return near_main(argv + 2, argv[1][1] == 't');
 	if (argc == 5 && !strcmp(argv[1], "-mix"))
 		return mix_main(argv + 2);
 	if (argc != 3)
 	{
-		fprintf(stderr, "usage: %s [-near] a.ngv b.ngv | -mix a.ngv b.ngv out.ngv\n", P);
+		fprintf(stderr, "usage: %s [-near|-tris] a.ngv b.ngv | -mix a.ngv b.ngv out.ngv\n", P);
 		return 2;
 	}
 	gold_file a, b;
@@ -444,6 +457,12 @@ int main(int argc, char** argv)
 				printf("%s: %s ends first (after %u CMD / DDR records)\n", P, ha ? argv[2] : argv[1], ha ? nb : na);
 				rc = 1;
 			}
+			break;
+		}
+		if (ra.recs != rb.recs)
+		{
+			printf("%s: CMD / DDR record %u differs : a SEGMENT w/ references of 8 triangles in %s only\n", P, na, ra.recs ? argv[1] : argv[2]);
+			rc = 1;
 			break;
 		}
 		if (ra.type != rb.type || ra.n != rb.n || memcmp(ra.w, rb.w, ra.n * 4))

@@ -70,7 +70,7 @@ BOARD.md section 3). The core offset under the MiSTer framework is [U]. All regi
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
 | 0x000 | ID | RO | 0x4E475831 ("NGX1") |
-| 0x004 | VERSION | RO | spec version, major << 16 \| minor, and with it the prims the core takes: 0x00000001 prim records (5.4), 0x00000002 compact prims (5.4.1). This document has both. The ARM reads it at start and writes that kind; another value: it does not start the core |
+| 0x004 | VERSION | RO | spec version, major << 16 \| minor, and with it the prims the core takes: 0x00000001 prim records (5.4), 0x00000002 compact prims (5.4.1), 0x00000003 records of up to 8 triangles too (5.4.2; the first trial bitstreams, `f1-st2-*`, take these and say 2: `--clipper-strips on`, 5.4.2). This document has all three. The ARM reads it at start (a 2 is probed, 5.4.2) and writes that kind; another value: it does not start the core |
 | 0x008 | CTRL | RW | bit 0 RUN (fetch commands); bit 1 SOFT_RESET (self-clearing, aborts everything, see 11.4); bit 2 GUEST_FWD (guest RAM stored forward, see 3.3); bit 3 TEXINV_STRICT (see 7.5, informational for the ARM, the FPGA ignores it); bit 4 IRQ_EN; bits 8-9 GUEST_PORT (0 f2sdram, 1 ACP through the FPGA-to-HPS bridge, see 10.1) |
 | 0x00C | STATUS | RO | bit 0 BUSY (a command is executing); bit 1 IDLE (RING_RPTR == RING_WPTR, nothing executing, all writes acknowledged); bit 2 ERROR (halted); bits 8-15 error code (11.5) |
 | 0x010 | RING_BASE | RW | phys, 4 KB aligned; write only while RUN = 0 |
@@ -267,7 +267,7 @@ Unknown OP: error 0x01.
 ZDEAD: see 9.4. When ZDEAD_VALID is 0, w6/w7 are ignored.
 
 The command header's flags (bits 16-23, 4.2): bit 0 `GV_SEG_COMPACT`, the prim arena has compact prims and vertices (5.4.1), not
-records; the others 0. A core takes only the kind its VERSION says and raises 0x04 for the other, so a stream never runs as what it is
+records; the others 0. It is set for records of 8 triangles (5.4.2) too: no core takes another flag. A core takes only the kind its VERSION says and raises 0x04 for the other, so a stream never runs as what it is
 not.
 
 A SEGMENT runs the tiles of the table in table order. For each tile: load it (or synthesise it from a pending
@@ -302,7 +302,7 @@ A tile list is a chain of 64-byte chunks (one 8-beat burst on the 64-bit port):
 | w15 | phys of the next chunk (64-byte aligned), 0 = none |
 
 The count in the tile table says how many references are valid; the last chunk may be partly filled. A prim
-reference is: bits 0-27 the prim's word offset from PRIM_BASE; bits 28-31 reserved (0).
+reference is: bits 0-27 the prim's word offset from PRIM_BASE; bits 28-31 reserved (0). VERSION 3's are 5.4.2's.
 
 The ARM appends to chunk chains while it bins (incrementally, per draw), so the lists are ready when the
 segment closes. A prim is referenced by every tile its scissored bounding box touches
@@ -389,6 +389,117 @@ A vertex, pairs of words on an 8-byte boundary. Its size follows from the draw w
   the segment fills up in the middle of a draw, the prims that wait are written, the segment closes with `GV_SI_SPLIT`, and the
   next one starts with no vertices: what the rest of the draw uses is written again.
 
+#### 5.4.2 Records of up to 8 triangles (VERSION 3)
+
+`crl_cp_rec` with STRIPS = 2. The vertices are 5.4.1's. The prim arena has three kinds of records, in any order, each on 16 bytes, and
+every reference of the segment is of the new kind. Constants: `sw/sw_gold_fmt.h` (`GV_REF_*`, `GV_REC_*`); words, vertices, scissor and
+box: `setup/compact.h` (`suc_strip_pack`, `suc_list_pack`, `suc_rec_tri`, `suc_sc_put`, `suc_rec_box`).
+
+**Reference** (in the chunks of 5.3):
+
+| Bits | Field |
+|---|---|
+| 0-7 | bit k: triangle k of the record is in this tile and drawn. Not 0. They are drawn from bit 0 up |
+| 8-27 | the record's place: 16-byte units from PRIM_BASE |
+| 28 | the record is a list record (it is 32 bytes, both are read at once) |
+| 29-31 | ignored, 0 |
+
+The order of 5.3 is the triangles'. A record may have more than one reference in a tile, a triangle only one: each draws it. The ARM culls:
+what isn't drawn has its bit in no tile, and what is at its places doesn't matter. The tile table counts references, PERF 3 triangles.
+
+**Record**, by bits 62 and 63 (word 1, bits 30 and 31):
+
+| Bits | Prim (0 0), 16 bytes | Strip (63 set), 16 bytes | List (62 set), 32 bytes |
+|---|---|---|---|
+| 0-39 | the box, 5.4.1 | 0-7 the flip bits; 8-39 ignored, 0 | 0-20 v0, 8-byte units from PRIM_BASE; 21-39 ignored, 0 |
+| 40-54 | st | st | st |
+| 55-61 | ignored, 0 | ignored, 0 | ignored, 0 |
+| 64-84 | v0 | v0: place 0; place 1 is right behind it | 64-255: 24 bytes, 3 a triangle, triangle 0 first |
+| 85-105 | v1 | v2: place 2; places 3-9 are behind it | |
+| 106-126 | v2 | ignored, 0 | |
+
+- "Behind" is by the vertex's size, from the draw words of the record's state header (5.4.1). All 8 triangles have that one state.
+- Strip: triangle k has the vertices at places k, k + 1, k + 2; with flip bit k set k + 1, k, k + 2. So the odd ones of a strip have it
+  set, and one record can have pieces of several strips, whose turns start anew. v0 and v2 are apart because a strip's window goes on
+  with two vertices of the one before. A fan needs lists (or prims).
+- List: a byte n is the vertex at v0 + n sizes: 256 vertices can be reached.
+- Prim: today's record as it is, with its own box; its reference has bit 0 and no other. Clipped triangles, lines and points, and draws
+  with multisampling (their box is a pixel wider, the core can't make it).
+
+**Box.** A strip or list record has none, the core makes each triangle's: from the smallest and largest x (and y) of its vertices,
+
+    x0 = max(floor((min + 5) / 12) - ofs, scissor x0),   x1 = min(floor((max - 6) / 12) - ofs, scissor x1)
+
+with ofs the header's scissor offset (even, its bit 0 isn't used). It is `suc_box` without multisampling. A bit must be set only in tiles
+this box touches.
+
+**Scissor.** In bits the state header has free, inclusive efb pixels, 10 bits each, the offset already taken off (`gx_rs`'s `sc_x0` ..
+`sc_y1`). Part of the header: another scissor is another header (its groups stay). Every header of such a segment has it.
+
+| Side | Bits |
+|---|---|
+| x0 | word 6 bits 9-18 |
+| y0 | word 6 bits 19-28 |
+| x1 | bits 0-4: word 7 bits 11-15; bits 5-9: word 7 bits 27-31 |
+| y1 | bits 0-2: word 6 bits 29-31; bits 3-4: word 6 bits 6-7; bits 5-9: word 5 bits 27-31 |
+
+**Errors.** 0x04, ERR_DATA the reference (bits 0-28): no triangle; the record's end past PRIM_SIZE; bit 28 not as the record's bit 62; bits
+62 and 63 both set; a prim with another bit than 0 or with the tile outside its box; ncol 3 or ntex > 8 in the header; a vertex that ends
+past PRIM_SIZE or starts past 16 MB. 0x09, ERR_DATA st << 10 | ty << 5 | tx: the box is empty or not in the tile. It is found later than the
+others (in the setup unit), so references behind it may have been read; that triangle isn't drawn.
+
+**Limits.** A record's place reaches 16 MB (20 bits), as a vertex's does (21 bits of 8 bytes): `GV_PRIM_SIZE`. st 15 bits: 1 MB of states.
+So neither can be out of reach: a set's prim arena is 16 MB, and the encoder closes the segment (`GV_SI_SPLIT` inside a draw) before a
+draw, or a group of one, would end past it, past the 1 MB of states or past the 4 MB of lists. The end of an arena is a new segment, not an
+error; a record that reaches PRIM_SIZE is error 0x04.
+
+**A stream for another core.** The SEGMENT's flags can't tell these references from 5.4.1's: the first bitstreams stop with 0x04 at any
+header word but 0x10010008, which is what the released core takes too. What stops the wrong pair:
+
+- These references on the released core (VERSION 2). A prim's reference has bit 0: not a multiple of 4, 0x04. Every header has scissor y1
+  bits 5-9 in word 5, a TEX pointer past STATE_SIZE there: 0x03. So that this holds for every segment, **a draw whose scissor ends above
+  line 32 (y1 < 32) is sent as prims**. Then either all headers stop it or a prim's reference does. (A record's reference with bits 0 and 1 clear
+  is a word offset there, 64 times as far as the record: past PRIM_SIZE, 0x04, or a prim made of other data, whose header stops it.)
+- 5.4.1's references on this core. They are multiples of 4, so not what a prim's reference is: 0x04. Data that looks like a strip record
+  (a negative W) gets a scissor of 0: 0x09, but for a triangle at pixel 0, 0.
+- Neither is a check of the driver's. It goes by VERSION, and for the bitstreams that say 2, by a **probe** at its start, before
+  EFB_RESET: a SEGMENT of one tile, one reference to a list record (bit 28, bit 0) whose triangle is in another tile, a good header and groups.
+  STATUS error 0x09 with the ERR_DATA above: a core with strips and lists. 0x04: the released one, or one with strips alone. Anything else,
+  no error too: not started. Then SOFT_RESET. Nothing is drawn either way. (Tried in the simulator on both; and the
+  golden vectors' 13 segments, each on the wrong core: 0x04 every time. A stopped core doesn't answer APER_DATA: look at STATUS first.)
+- **What the driver does with it** (`clipper_kind`, for nullGC and clipper-dumpload; it writes set 0's arenas and the ring, between two
+  SOFT_RESETs). Every core that says 2 is probed. `--clipper-strips auto`, the default: 0x04 gets 5.4.1's prims, 0x09 this
+  section's records. `--clipper-strips on`: 0x04 is not started. VERSION 3 needs no probe and
+  no option. The kind never changes after that. The bitstreams made from this RTL on say 3; the first trials (`f1-st2-*`) say 2.
+
+**What the encoder writes** (`gx/xf/xc_rec.h`). Records come from the vertex kernels' windows (one pass, `xc_one.h`): strips, also several
+draws of them in a row, as strip records, a window's 8 places in a row each; triangles, quads and fans as list records. A window's
+vertices come first, all of them, then its records. Alone, as a prim, stays what the core can't or isn't to have in a record (multisampling, a scissor
+above line 32), what no kernel makes (lines and points; a type without a kernel; the window after one that drew less than half; a window of
+less than 8 vertices, the first ones after a new state (`X1_NEW`, `X1_OLD`); clipped triangles) and:
+
+- all of a window with a triangle for the clipper, or while the lists are near their end;
+- one triangle that isn't in a strip (a list record is as long as two prims);
+- a fan's window whose first vertex is more than 255 vertices away. A fan's later windows start a whole number of vertices behind its first
+  one (up to a vertex less 2 words of 0), so its list records reach it;
+- a strip's window whose two kept vertices aren't behind each other (the window before wasn't a kernel's).
+
+SEGINFO's prims, and those of END, are the triangles drawn, the same number as with 5.4.1.
+
+In a file or tape `GV_SI_RECS` in SEGINFO says that the segment behind it is of this kind; a core never sees it.
+
+**Who fills what.** E: the encoder in the vertex path; M: model, tapes, driver, RTL version.
+
+| What | Who |
+|---|---|
+| `gx/xf/xc_*.h`: records, group boxes, references, which draws are prims (above) | E, done |
+| `clipper/crl_enc.cpp`: `CRL_RECS` of `crl_enc_init` and `gx_csink`'s `recs`; the others keep today's bytes; the scissor in the header (`suc_sc_put`), `GV_REF_PRIM` for the scalar path's prims, `GV_SI_RECS` at the close | E, done |
+| `tests/gx_recs.h` (both kinds of streams as triangles in tiles), `gx_xc_test.cpp` (`gx_xrec`), `gx_recs_test.cpp`: the triangles of the new stream against today's | E, done |
+| `fpga/common/gold_read` (`gold_tri`: a triangle of a record, its box, the error), `gold_cmp`, `gold_replay`, `fpga/model`: read by `GV_SI_RECS`, checks and errors as above | M, done |
+| `clipper-dumpload/clipper_drv.cpp`: `clipper_probe`, `clipper_kind`; `clipper/be_clipper.cpp`, `clipper-dumpload`: `crl_enc_init`'s kind by the core found, `--clipper-strips auto\|on`, loud otherwise; `--gx-prims records\|compact\|strips` for tapes and golden files | M, done |
+| `crl_cp_reg`: VERSION 3 with STRIPS = 2, else 2 | M, done |
+| `sw_gold_fmt.h`, `compact.h`, this section | both: a change is told to the other |
+
 ### 5.5 State records
 
 A prim's state is a 32-byte **state header** that points to four **state groups**. All are in the state arena
@@ -404,9 +515,9 @@ State header (8 words):
 | 2 | PE group pointer |
 | 3 | TEVC group pointer |
 | 4 | TEVK group pointer |
-| 5 | TEX group pointer |
-| 6 | compact prims (5.4.1): bits 0-3 ntex, bits 4-5 ncol, bit 8 QO (a q other than 1: each texture coordinate has its own rcp(w) q); the others 0. Records: 0 |
-| 7 | compact prims: the scissor offset in efb pixels (2 x BP_SCISSOR_OFS), x bits 0-10, y bits 16-26; the others 0. Records: 0 |
+| 5 | TEX group pointer. VERSION 3: bits 0-26, 27-31 are the scissor's (5.4.2) |
+| 6 | compact prims (5.4.1): bits 0-3 ntex, bits 4-5 ncol, bit 8 QO (a q other than 1: each texture coordinate has its own rcp(w) q); the others 0 (VERSION 3: the scissor, 5.4.2). Records: 0 |
+| 7 | compact prims: the scissor offset in efb pixels (2 x BP_SCISSOR_OFS), x bits 0-10, y bits 16-26; the others 0 (VERSION 3: the scissor, 5.4.2). Records: 0 |
 
 ISP word (all derived by the ARM from the BP state, exactly as defined here):
 
@@ -1135,6 +1246,7 @@ ERR_DATA, and IRQ_STATUS bit 1. Only SOFT_RESET clears it. Codes:
 | 0x06 | tile index >= 340, or a tile listed twice in one segment |
 | 0x07 | memory port error response |
 | 0x08 | JUMP target out of range |
+| 0x09 | VERSION 3: a strip or list record's triangle isn't in the tile that asks for it, or its box is empty (5.4.2) |
 
 Errors are for catching ARM-side bugs in development; a correct ARM never triggers them.
 

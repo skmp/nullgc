@@ -10,7 +10,7 @@ static uint32_t le32(const uint8_t* p)
 bool gold_open(gold_file* g, const char* path)
 {
 	g->f = fopen(path, "rb");
-	g->err = false;
+	g->err = g->recs = false;
 	memset(g->hdr, 0, sizeof(g->hdr));
 	if (!g->f)
 		return false;
@@ -65,6 +65,14 @@ bool gold_next(gold_file* g, gold_rec* r)
 		g->w[i] = le32(g->raw.data() + i * 4);
 	r->w = g->w.data();
 	r->b = g->raw.data();
+	r->recs = false;
+	if (r->type == GV_SEGINFO)
+		g->recs = r->n >= 2 && (r->w[1] & GV_SI_RECS);
+	if (r->type == GV_CMD && r->n && r->w[0] >> 24 == GV_OP_SEGMENT)
+	{
+		r->recs = g->recs;
+		g->recs = false;
+	}
 	return true;
 }
 
@@ -96,11 +104,14 @@ uint32_t gold_ddr_r32(const gold_ddr* d, uint32_t phys)
 	return le32(it->second.data() + (phys & 4092));
 }
 
-bool gold_seg_parse(const uint32_t* cmd, uint32_t n, gold_seg* s)
+bool gold_seg_parse(const uint32_t* cmd, uint32_t n, gold_seg* s, bool recs)
 {
 	if (n != 9 || (cmd[0] & ~(GV_SEG_COMPACT << 16)) != GV_CMD_HDR(GV_OP_SEGMENT, 0, 8))
 		return false;
 	s->compact = (cmd[0] >> 16) & GV_SEG_COMPACT;
+	s->recs = recs;
+	if (recs && !s->compact)
+		return false;
 	s->prim_base = cmd[1];
 	s->prim_size = cmd[2];
 	s->state_base = cmd[3];
@@ -126,7 +137,7 @@ gold_tile gold_seg_tile(const gold_ddr* d, const gold_seg* s, uint32_t i)
 	return t;
 }
 
-bool gold_tile_refs(const gold_ddr* d, const gold_tile* t, std::vector<uint32_t>* out)
+bool gold_tile_refs(const gold_ddr* d, const gold_seg* s, const gold_tile* t, std::vector<uint32_t>* out)
 {
 	out->clear();
 	uint32_t c = t->chunk;
@@ -135,13 +146,84 @@ bool gold_tile_refs(const gold_ddr* d, const gold_tile* t, std::vector<uint32_t>
 		if (!c || (c & 63))
 			return false;
 		for (uint32_t k = 0; k < GV_CHUNK_REFS && out->size() < t->n; k++)
-			out->push_back(gold_ddr_r32(d, c + k * 4) & 0x0FFFFFFF);
+			out->push_back(gold_ddr_r32(d, c + k * 4) & (s->recs ? GV_REF_MASK : 0x0FFFFFFF));
 		c = gold_ddr_r32(d, c + 60);
 	}
 	return t->n > 0;
 }
 
+bool gold_tile_tris(const gold_ddr* d, const gold_seg* s, const gold_tile* t, std::vector<uint32_t>* out)
+{
+	if (!s->recs)
+		return gold_tile_refs(d, s, t, out);
+	std::vector<uint32_t> r;
+	out->clear();
+	if (!gold_tile_refs(d, s, t, &r))
+		return false;
+	for (uint32_t w : r)
+	{
+		uint32_t m = w & GV_REF_TRIS;
+		do
+		{
+			out->push_back((w & ~GV_REF_TRIS) | (m & (0 - m)));
+			m &= m - 1;
+		}
+		while (m);
+	}
+	return true;
+}
+
 void (*gold_su)(const suc_draw* d, const suc_prim* p, const u32* const v[3], gx_prim* o);
+
+uint32_t gold_tri(const gold_ddr* d, const gold_seg* s, uint32_t ref, uint32_t k, gold_cprim* o)
+{
+	const uint32_t bad = 0x04;
+	const bool list = s->recs && (ref & GV_REF_LIST);
+	//the record : at bytes from PRIM_BASE
+	const uint32_t at = s->recs ? (ref >> GV_REF_AT_SH & GV_REF_AT) * 16 : ref * 4, nw = list ? GV_REC_LIST_WORDS : 4;
+	uint32_t w[GV_REC_LIST_WORDS] = {}, h[8];
+	if ((at & 15) || (uint64_t)at + nw * 4 > s->prim_size)
+		return bad;
+	for (uint32_t i = 0; i < nw; i++)
+		w[i] = gold_ddr_r32(d, s->prim_base + at + i * 4);
+	o->own = s->recs && (w[1] & (GV_REC_STRIP | GV_REC_LIST));
+	if (s->recs)
+	{
+		const uint32_t m = ref & GV_REF_TRIS, both = GV_REC_STRIP | GV_REC_LIST;
+		if (!(m >> k & 1) || ((w[1] & GV_REC_LIST) != 0) != list || (w[1] & both) == both || (!o->own && m != 1))
+			return bad;
+	}
+	if (o->own)
+		o->p.st = suc_rec_st(w);
+	else
+		suc_unpack(w, &o->p);
+	if ((uint64_t)o->p.st * 32 + 32 > s->state_size)
+		return bad;
+	for (uint32_t i = 0; i < 8; i++)
+		h[i] = gold_ddr_r32(d, s->state_base + o->p.st * 32 + i * 4);
+	if (!suc_hdr_get(h + 6, &o->d))
+		return bad;
+	const uint32_t n = suc_vwords(&o->d);
+	if (o->own && !suc_rec_tri(w, n, k, o->p.v))
+		return bad;
+	for (uint32_t j = 0; j < 3; j++)
+	{
+		if ((uint64_t)o->p.v[j] * 8 + n * 4 > s->prim_size)
+			return bad;
+		for (uint32_t i = 0; i < n; i++)
+			o->v[j][i] = gold_ddr_r32(d, s->prim_base + o->p.v[j] * 8 + i * 4);
+	}
+	if (o->own)
+	{
+		const uint32_t xy[3] = { o->v[0][0], o->v[1][0], o->v[2][0] };
+		uint32_t sc[4], b[4];
+		suc_sc_get(h, sc);
+		if (!suc_rec_box(xy, &o->d, sc, b))
+			return GV_ERR_TILE;
+		o->p.x0 = b[0], o->p.y0 = b[1], o->p.x1 = b[2], o->p.y1 = b[3];
+	}
+	return 0;
+}
 
 static bool compact_prim(const gold_ddr* d, const gold_seg* s, uint32_t ref, gx_prim* p)
 {
@@ -153,31 +235,13 @@ static bool compact_prim(const gold_ddr* d, const gold_seg* s, uint32_t ref, gx_
 		warned = true;
 		return false;
 	}
-	if ((ref & 3) || (uint64_t)ref * 4 + 16 > s->prim_size)
+	//(w/ s->recs exactly one bit)
+	const uint32_t m = s->recs ? ref & GV_REF_TRIS : 1;
+	gold_cprim c;
+	if (!m || (m & (m - 1)) || gold_tri(d, s, ref, (uint32_t)__builtin_ctz(m), &c))
 		return false;
-	uint32_t w[4], h[2], vw[3][SUC_VMAX];
-	for (uint32_t i = 0; i < 4; i++)
-		w[i] = gold_ddr_r32(d, s->prim_base + (ref + i) * 4);
-	suc_prim c;
-	suc_draw g;
-	suc_unpack(w, &c);
-	if ((uint64_t)c.st * 32 + 32 > s->state_size)
-		return false;
-	for (uint32_t i = 0; i < 2; i++)
-		h[i] = gold_ddr_r32(d, s->state_base + c.st * 32 + 24 + i * 4);
-	if (!suc_hdr_get(h, &g))
-		return false;
-	const u32* v[3];
-	uint32_t n = suc_vwords(&g);
-	for (uint32_t k = 0; k < 3; k++)
-	{
-		if ((uint64_t)c.v[k] * 8 + n * 4 > s->prim_size)
-			return false;
-		for (uint32_t i = 0; i < n; i++)
-			vw[k][i] = gold_ddr_r32(d, s->prim_base + c.v[k] * 8 + i * 4);
-		v[k] = vw[k];
-	}
-	gold_su(&g, &c, v, p);
+	const u32* v[3] = { c.v[0], c.v[1], c.v[2] };
+	gold_su(&c.d, &c.p, v, p);
 	return true;
 }
 
@@ -261,6 +325,9 @@ const char* gold_state_get(const gold_ddr* d, const gold_seg* s, uint32_t hdr, g
 	for (uint32_t k = 0; k < 4; k++)
 	{
 		o->grp[k] = gold_ddr_r32(d, a + 8 + k * 4);
+		//(above it : the scissor)
+		if (k == 3 && s->recs)
+			o->grp[k] &= 0x07FFFFFF;
 		if (!group(d, s, k, o->grp[k], &o->snap))
 			return "bad state group (address byte / konst bit / outside the arena)";
 	}

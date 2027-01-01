@@ -139,6 +139,18 @@ void clipper_start(clipper_drv* d);
 u32 clipper_wait_idle(clipper_drv* d);
 //FENCE_DONE at v or past it (the difference signed) ; false : ERROR , or it stood still for 200 M clocks (stop)
 bool clipper_wait_fence(clipper_drv* d, u32 v);
+//what a core does w/ a list record (COMMANDS.md 5.4.2) , before anything is drawn or loaded (it writes set 0's arenas and the
+//ring) : a SEGMENT of one tile , the record's triangle in another . the error it stops w/ : GV_ERR_TILE one that has them (*ed :
+//ERR_DATA right too) , 0x04 one that doesn't , 0 none , CLIPPER_PROBE_* . SOFT_RESET before and after , RUN off
+#define CLIPPER_PROBE_HANG 0x100//no answer
+#define CLIPPER_PROBE_RST 0x101//a SOFT_RESET that never finished
+u32 clipper_probe(clipper_drv* d, bool* ed);
+//the prims the core takes : GV_VERSION_RECORDS , _COMPACT , _RECS , by its VERSION ; one that says 2 is asked (clipper_probe) : the
+//first trial bitstreams w/ strips and lists say so too and are taken for one that says 3 . 0 : not to be started (why : what it is ,
+//what to do) . on (--clipper-strips on) : a core w/o them is refused
+u32 clipper_kind(clipper_drv* d, bool on, char* why, u32 n);
+//--gx-prims' name for it
+const char* clipper_kind_name(u32 kind);
 //SOFT_RESET , then IDLE ; false if it never finishes
 bool clipper_soft_reset(clipper_drv* d);
 //one command into the ring (a JUMP / NOP at its end , room from RPTR) , the doorbell

@@ -325,12 +325,12 @@ struct sim_hooks : clipper_hooks
 		if (M)
 			gold_ddr_write(&M->ddr, pa, b, n);
 	}
-	void cmd(const u32* w, u32 n) override
+	void cmd(const u32* w, u32 n, bool recs) override
 	{
 		if (w[0] >> 24 == GV_OP_MARK)
 			marks.push_back(w[0] >> 16 & 1);
 		if (M)
-			mdl_cmd(M, w, n);
+			mdl_cmd(M, w, n, recs);
 	}
 	void tile_set(u32 t, const u32* c, const u32* z) override
 	{

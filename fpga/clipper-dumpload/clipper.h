@@ -38,7 +38,7 @@ struct clipper_hooks
 	virtual void ddr(u32, const u8*, u32)
 	{
 	}
-	virtual void cmd(const u32*, u32)
+	virtual void cmd(const u32*, u32, bool)
 	{
 	}
 	//a resynced tile (z 0 : ZDEAD)
@@ -77,6 +77,7 @@ struct clipper_run : clipper_drv
 	bool frame_q;//w/o frame_wait : frames counts the end of frame MARKs queued (core_sim counts them retired)
 	bool vi;//scan out each xfb copy (crl_board's VI)
 	u32 hdmi;//the HDMI out (CLIPPER_1080P ..)
+	u32 kind;//the prims the core takes (clipper_kind) , 0 : by its VERSION alone
 	//state
 	u32 nchk, n_xfb, perf0, n_rec;
 	u64 frames, run_ns, frame_ns, run_clk;

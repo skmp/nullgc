@@ -99,6 +99,7 @@ enum
 	P_BATCH_PX,//pixels of batch prims that passed the isp (before hidden surface removal)
 	P_TEX_DEP,//dependent (indirect) requests
 	P_TEX_STALL_CLK,//tsp clocks waiting for texels
+	P_LREFS,//references in the tiles' lists (P_REFS : their triangles , GV_REF_* has up to 8)
 	P_N
 };
 extern const char* mdl_perf_name[P_N];
@@ -359,16 +360,17 @@ struct mdl
 	gold_seg zd_seg;
 	u64 perf[P_N];
 	u64 cov[C_N];
-	u32 err;
+	u32 err, err_d;//err_d : ERR_DATA , for a prim's or a reference's (0x04 , 0x09)
 	char errs[128];
 };
 
 bool mdl_init(mdl* m, const mdl_cfg* c, u32 ram_bytes);
 void mdl_term(mdl* m);
-void mdl_error(mdl* m, u32 code, const char* what);
+void mdl_error(mdl* m, u32 code, const char* what, u32 data = 0);
 
 //mdl_cmd.cpp : commands (one ring command's words) , efb access w/ pending state applied
-void mdl_cmd(mdl* m, const u32* w, u32 n);
+//recs : gold_rec's (a SEGMENT w/ references of 8 triangles)
+void mdl_cmd(mdl* m, const u32* w, u32 n, bool recs = false);
 void mdl_init_efb(mdl* m, const u32* tiles, const u8* tmem, const u8* ring);
 u32 mdl_efb_rd(const mdl* m, u32 x, u32 y, bool z);
 void mdl_efb_wr(mdl* m, u32 x, u32 y, bool z, u32 v);

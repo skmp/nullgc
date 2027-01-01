@@ -565,7 +565,7 @@ static int golden(const char* path, u32 seed)
 				gold_ddr_write(&m->ddr, rc.w[0], rc.b + 8, rc.w[1]);
 			break;
 		case GV_CMD:
-			mdl_cmd(m, rc.w, rc.n);
+			mdl_cmd(m, rc.w, rc.n, rc.recs);
 			break;
 		default:
 			break;

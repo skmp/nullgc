@@ -714,7 +714,7 @@ static int run_trace(const char* path, u32 seed, u32 stall, bool fwd)
 		else if (rr.type == GV_DDR)
 			gold_ddr_write(&m->ddr, rr.w[0], rr.b + 8, rr.w[1]);
 		else if (rr.type == GV_CMD)
-			mdl_cmd(m, rr.w, rr.n);
+			mdl_cmd(m, rr.w, rr.n, rr.recs);
 	}
 	gold_close(&g);
 	double mh = m->perf[P_TEX_LINES] ? 100.0 - 100.0 * (double)m->perf[P_TEX_MISS] / (double)m->perf[P_TEX_LINES] : 0;

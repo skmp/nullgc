@@ -77,8 +77,8 @@ struct cb_io
 	virtual void mapped(u32, u32)
 	{
 	}
-	//the prims it takes : compact (GV_SEG_COMPACT) or records
-	virtual bool compact() = 0;
+	//the prims it takes : CRL_RECORDS , _COMPACT , _RECS
+	virtual u32 kind() = 0;
 	//commands queued since the last idle
 	virtual bool busy() = 0;
 	//every command retired
@@ -244,7 +244,7 @@ struct tape_io : cb_io
 		n += nb;
 #endif
 	}
-	bool compact() override
+	u32 kind() override
 	{
 		return gc_cfg.gx_compact;
 	}
@@ -356,11 +356,12 @@ struct drv_io : cb_io
 	bool only15 = false;//a 15 kHz mode asked : no signal at the end
 	cb_hdmi hg;
 	s32 trim = 0;//pixels a line asked for on top
-	bool cp = false;//VERSION : compact prims
+	u32 knd = CRL_RECORDS;//by VERSION (clipper_kind)
+	u32 nerr = 0, ne9 = 0, nhang = 0;//times it stopped : an error , of these 0x09 (a box not in its tile) , no answer
 	u32 vc = 0, bnd = 0;//VI_CTRL's scan out bits , the band's
-	bool compact() override
+	u32 kind() override
 	{
-		return cp;
+		return knd;
 	}
 	clipper_io* c()
 	{
@@ -376,8 +377,12 @@ struct drv_io : cb_io
 	{
 		if (!d.stop || dead)
 			return;
+		const u32 st = c()->rd(CLIPPER_STATUS), e = st & CLIPPER_ST_ERROR ? st >> 8 & 0xFF : 0;
+		nerr += e != 0;
+		ne9 += e == GV_ERR_TILE;
+		nhang += !e;
 		if (!gx_be_failed)
-			printf("gx: clipper : the core stopped (above) , SOFT_RESET , the efb cleared , going on\n");
+			printf("gx: clipper : the core stopped (above ; its prims : %s) , SOFT_RESET , the efb cleared , going on\n", clipper_kind_name(knd + 1));
 		gx_be_failed = true;
 		//err_reset stays : every later error stops the waits too (quiet : the lines once)
 		d.quiet = true;
@@ -716,6 +721,8 @@ struct drv_io : cb_io
 	}
 	void stop() override
 	{
+		if (nerr + nhang)
+			printf("gx: clipper : the core stopped %u times (the first one's lines are above) : %u errors , %u of them 0x09 , %u hangs ; each cleared the efb\n", nerr + nhang, nerr, ne9, nhang);
 		if (!dead)
 		{
 			idle();
@@ -766,15 +773,6 @@ static cb_io* drv_open(clipper_io* io)
 		delete r;
 		return 0;
 	}
-	u32 ver = io->rd(CLIPPER_VERSION);
-	if (ver != GV_VERSION_RECORDS && ver != GV_VERSION_COMPACT)
-	{
-		printf("gx: clipper : the core's VERSION is %u , this build knows %u (prim records) and %u (compact prims)\n", ver,
-		       GV_VERSION_RECORDS, GV_VERSION_COMPACT);
-		delete r;
-		return 0;
-	}
-	r->cp = ver == GV_VERSION_COMPACT;
 	//a 15 kHz display : nothing else may reach it . a bitstream that can't (it sends 1080p since it was loaded) : not w/ this one
 	const bool k15 = gc_cfg.hdmi_mode >= HDMI_480I;
 	if (k15 && io->board && !clipper_hdmi_can(&r->d, CLIPPER_480I))
@@ -786,9 +784,22 @@ static cb_io* drv_open(clipper_io* io)
 		delete r;
 		return 0;
 	}
-	//(what a killed run left on goes off now , not after the core's start , or when it doesn't)
+	//(what a killed run left on goes off now , not after the core's start , or when it doesn't or isn't started)
 	if (k15 && io->board)
 		clipper_hdmi_off(&r->d);
+	//the prims it takes , before its start : the wrong ones would be an error at the first draw
+	static_assert(GV_VERSION_RECORDS == CRL_RECORDS + 1 && GV_VERSION_COMPACT == CRL_COMPACT + 1 && GV_VERSION_RECS == CRL_RECS + 1, "the kinds");
+	char why[256];
+	const u32 kv = clipper_kind(&r->d, gc_cfg.clipper_strips, why, sizeof(why));
+	if (!kv)
+	{
+		printf("gx: clipper : not started : %s\n", why);
+		delete r;
+		return 0;
+	}
+	r->knd = kv - 1;
+	printf("gx: clipper : VERSION %u , --gx-prims %s%s\n", io->rd(CLIPPER_VERSION), clipper_kind_name(kv),
+	       gc_cfg.clipper_strips ? " (--clipper-strips on)" : "");
 	//the core clock (--clipper-clock , CLK : a switch resets crl_core , before the start) , its MHz from CLK_KHZ unless
 	//--clipper-mhz
 	int cur = clipper_get_clock(&r->d);
@@ -1363,7 +1374,14 @@ static bool cb_init()
 	if (!s)
 		io = 0;
 	else if (!strncmp(s, "tape:", 5))
+	{
+		if (gc_cfg.clipper_strips)
+		{
+			printf("gx: clipper : --clipper-strips on is about a core , a tape's prims are --gx-prims records|compact|strips\n");
+			return false;
+		}
 		io = tape_open(s + 5);
+	}
 #ifdef NGC_CLIPPER_DRV
 	else if (!strcmp(s, "sim"))
 	{
@@ -1426,8 +1444,8 @@ static bool cb_init()
 		return false;
 	}
 	//the core's word for it (a tape's : --gx-prims)
-	bool cp = io->compact();
-	crl_enc_init(&cb_sink, cp);
+	const u32 knd = io->kind();
+	crl_enc_init(&cb_sink, knd);
 	as_ok = f_irq = false;
 	f_lost = 0;
 	ar_open[0] = ar_open[1] = false;
@@ -1443,8 +1461,9 @@ static bool cb_init()
 		crl_enc_fence_from(f_lost);
 	}
 #endif
-	gx_be_clipper.pbegin = cp ? 0 : cb_pbegin;
-	gx_be_clipper.cbegin = cp && !gc_cfg.gx_old_verts ? cb_cbegin : 0;
+	gx_be_clipper.pbegin = knd == CRL_RECORDS ? cb_pbegin : 0;
+	//(the windows write compact prims , records of 8 triangles come from the vertex at a time)
+	gx_be_clipper.cbegin = knd == CRL_COMPACT && !gc_cfg.gx_old_verts ? cb_cbegin : 0;
 	st_ok = false;
 	ep = ep_n = ow_n = n_xfb = 0;
 	sb = {};
@@ -1815,7 +1834,7 @@ void gx_clipper_save(gxr_clip* c)
 	crl_enc_at(&c->id, &c->set, false);
 	c->fence = crl_enc_fence_last();
 	c->xfb = n_xfb;
-	c->compact = io->compact();
+	c->compact = io->kind();
 	c->window = win;
 	//(each copy adds one after it looked at OW_MAX)
 	static_assert(GXR_OWN > OW_MAX, "the owned ranges");

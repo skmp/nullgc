@@ -37,6 +37,7 @@
 #include "gc/pi/pi.h"
 #include "gc/gekko/bits.h"
 #include "platform/plat.h"
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -49,11 +50,13 @@ struct fk_io : clipper_io
 {
 	std::vector<u8> m;
 	u32 wptr = 0, rptr = 0;
-	bool err = false, hang = false, zd = false;
+	bool err = false, hang = false, zd = false, stuck = false;//stuck : no SOFT_RESET finishes
 	int arm = 0;//doorbells until an error
 	u32 nsoft = 0, nbusy = 0, nfault = 0, njump = 0, nnop = 0, nseg = 0, nzd = 0, ncopy = 0;
 	u32 vi_xfb = 0, vi_size = 0, vi_ctrl = 0, vi_band = 0, vi_stride = 0, caps = 0;
 	u32 ver = GV_VERSION_RECORDS;//VERSION : a segment w/ the other kind of prims is a fault
+	u32 pr_e = 4, pr_d = 0, npr = 0;//VERSION 2 : what a list record (the driver's probe) ends w/ (0 : nothing , ~0 : a hang) , ERR_DATA
+	u32 ec = 0;//the error's code
 	u32 rev = 0, clk_ask = 0, clk_cur = 0, clk_sw = 0, nclkw = 0;//crl_board's CLK (BOARD_REV 2) : reads switching a while
 	u32 hd_1st = 0;//the first write of it
 	u32 hd_ask = 0, hd_cur = 0, hd_sw = 0, nhdw = 0;//its HDMI_MODE (CAPS bits 2 , 3)
@@ -76,6 +79,16 @@ struct fk_io : clipper_io
 		u32 v;
 		memcpy(&v, &m[CLIPPER_RING - CLIPPER_DDR_BASE + off], 4);
 		return v;
+	}
+	//the tile table at tt : its first reference is to a list record
+	bool list_rec(u32 tt)
+	{
+		u32 c, r;
+		memcpy(&c, &m[tt + 4 - CLIPPER_DDR_BASE], 4);
+		if (c < CLIPPER_DDR_BASE || c >= CLIPPER_DDR_BASE + CLIPPER_DDR_SPAN)
+			return false;
+		memcpy(&r, &m[c - CLIPPER_DDR_BASE], 4);
+		return (r & GV_REF_LIST) != 0;
 	}
 	bool queued()
 	{
@@ -114,10 +127,19 @@ struct fk_io : clipper_io
 			}
 			if (op == GV_OP_NOP)
 				nnop++;
+			else if (op == GV_OP_SEGMENT && ver == GV_VERSION_COMPACT && nw == 8 && list_rec(w32(rptr + 20)))
+			{
+				npr++;
+				hang = pr_e == ~0u;
+				err = pr_e && !hang;
+				ec = pr_e;
+				if (pr_e)
+					return;
+			}
 			else if (op == GV_OP_SEGMENT)
 			{
 				nseg++;
-				if (((h >> 16) & 0xFF) != (ver == GV_VERSION_COMPACT ? GV_SEG_COMPACT : 0u))
+				if (((h >> 16) & 0xFF) != (ver >= GV_VERSION_COMPACT ? GV_SEG_COMPACT : 0u))
 					fault("a SEGMENT w/ prims this core doesn't take");
 				if (nw == 8 && w32(rptr + 28) >> 31)
 				{
@@ -143,9 +165,12 @@ struct fk_io : clipper_io
 			return ver;
 		if (r == CLIPPER_STATUS)
 		{
+			if (stuck)
+				return CLIPPER_ST_BUSY;
+			if (!err)
+				run();
 			if (err)
-				return CLIPPER_ST_ERROR;
-			run();
+				return CLIPPER_ST_ERROR | ec << 8;
 			return queued() ? CLIPPER_ST_BUSY : CLIPPER_ST_IDLE;
 		}
 		if (r == CLIPPER_RING_RPTR)
@@ -155,6 +180,8 @@ struct fk_io : clipper_io
 		}
 		if (r == CLIPPER_RING_WPTR)
 			return wptr;
+		if (r == CLIPPER_ERR_DATA && err)
+			return pr_d;
 		if (r == CLIPPER_APER_DATA && queued())
 			fault("an aperture read w/ commands queued");
 		if (r == CLIPPER_BOARD_REV)
@@ -697,17 +724,79 @@ static int t_fake_v(u32 ver)
 	return fails;
 }
 
-//both kinds of core , from its VERSION ; another VERSION : the backend doesn't start
+//the prims a core takes : its VERSION , what it does w/ a list record when it says 2 , --clipper-strips
+static void t_kind()
+{
+	const struct
+	{
+		u32 ver, e, d;
+		bool on;
+		u32 kind;
+		const char* why;//in what it says
+	} t[] = {
+		{ 1, 4, 0, false, GV_VERSION_RECORDS, 0 },
+		{ 2, 4, 0, false, GV_VERSION_COMPACT, 0 },
+		{ 3, 4, 0, false, GV_VERSION_RECS, 0 },
+		{ 3, 4, 0, true, GV_VERSION_RECS, 0 },
+		//the first trials
+		{ 2, GV_ERR_TILE, 0, true, GV_VERSION_RECS, 0 },
+		{ 2, GV_ERR_TILE, 0, false, GV_VERSION_RECS, 0 },
+		//the option on another core
+		{ 1, 4, 0, true, 0, "leave the option out" },
+		{ 2, 4, 0, true, 0, "leave the option out" },
+		//what no core does
+		{ 2, GV_ERR_TILE, 5, true, 0, "error 0x09" },
+		{ 2, 0, 0, false, 0, "error 0x00" },
+		{ 2, 3, 0, false, 0, "error 0x03" },
+		{ 2, ~0u, 0, false, 0, "hangs" },
+		{ 2, ~0u, 0, true, 0, "hangs" },
+		{ 0, 4, 0, false, 0, "VERSION is 0" },
+		{ 4, 4, 0, true, 0, "VERSION is 4" },
+	};
+	for (const auto& x : t)
+	{
+		std::unique_ptr<fk_io> io(new fk_io);
+		F = io.get();
+		io->ver = x.ver, io->pr_e = x.e, io->pr_d = x.d;
+		clipper_drv d;
+		clipper_drv_init(&d, F, "fake");
+		d.err_reset = true;
+		char why[256] = "";
+		CHECK_EQ(clipper_kind(&d, x.on, why, sizeof(why)), x.kind);
+		CHECK(x.why ? strstr(why, x.why) != 0 : !*why);
+		CHECK_EQ(io->npr, x.ver == 2 ? 1u : 0u);
+		//nothing of it stays
+		CHECK(!d.nmis && !d.stop && !d.pend && !d.wp && !d.rp && d.err_reset && !d.quiet);
+		CHECK(!io->err && !io->hang && !io->rptr && !io->wptr && !io->nfault);
+		F = 0;
+	}
+	//a core a killed run left stuck : not called an unknown one
+	std::unique_ptr<fk_io> io(new fk_io);
+	F = io.get();
+	io->ver = 2;
+	io->stuck = true;
+	clipper_drv d;
+	clipper_drv_init(&d, F, "fake");
+	char why[256] = "";
+	CHECK_EQ(clipper_kind(&d, false, why, sizeof(why)), 0u);
+	CHECK(strstr(why, "SOFT_RESET never finished") && !io->npr);
+	F = 0;
+}
+
+//each kind of core , from its VERSION ; another VERSION : the backend doesn't start
 static int t_fake()
 {
 	fails = 0;
+	t_kind();
 	t_fake_v(GV_VERSION_RECORDS);
 	t_fake_v(GV_VERSION_COMPACT);
 	const char* io0 = gc_cfg.clipper_io;
-	for (u32 v : { 0u, 3u })
+	//(12 : one that says 2 and ends a list record w/ an error no core has)
+	for (u32 v : { 0u, 4u, 12u })
 	{
 		F = new fk_io;
-		F->ver = v;
+		F->ver = v % 10;
+		F->pr_e = v == 12 ? 3 : 4;
 		CHECK(!open_fake());
 		gx_be_clipper.term();
 		delete F;
@@ -1772,6 +1861,26 @@ static int t_hdmi_15k()
 		gx_clipper_sim_open = 0;
 		F = 0;
 		delete io;
+		gc_cfg = c0;
+	}
+	//a killed run's 480p , then a core that isn't started (not one this build knows , one that's stuck) : the signal goes off all the same
+	for (u32 k = 0; k < 2; k++)
+	{
+		std::unique_ptr<fk_io> io(new fk_io);
+		F = io.get();
+		io->board = io->hd_on = true;
+		io->rev = 3;
+		io->caps = CLIPPER_CAPS_FIELDS | CLIPPER_CAPS_HDMI | CLIPPER_CAPS_15K;
+		io->hd_ask = io->hd_cur = 1;
+		io->ver = 2;
+		io->pr_e = 3;
+		io->stuck = k;
+		gc_cfg.hdmi_mode = HDMI_480I;
+		CHECK(!open_fake());
+		CHECK(!io->hd_on && !io->n31);
+		CHECK_EQ(io->hd_1st, CLIPPER_HDMI_OFF);
+		gx_clipper_sim_open = 0;
+		F = 0;
 		gc_cfg = c0;
 	}
 	fk_io io;

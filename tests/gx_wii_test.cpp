@@ -158,8 +158,8 @@ static int gx_wii_tests()
 	const char* out = getenv("NGC_GOLD_WII");
 	if (out)
 	{
-		bool cp0 = gc_cfg.gx_compact;
-		gc_cfg.gx_compact = getenv("NGC_GOLD_COMPACT") != 0;
+		const u32 cp0 = gc_cfg.gx_compact;
+		gc_cfg.gx_compact = getenv("NGC_GOLD_COMPACT") ? (u32)atoi(getenv("NGC_GOLD_COMPACT")) : 0;//(CRL_*)
 		sw_gold_open(out, 0, 0);
 		gc_cfg.gx_compact = cp0;
 	}

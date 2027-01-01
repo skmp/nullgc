@@ -1,6 +1,7 @@
 #pragma once
 #include "types.h"
 #include "setup.h"
+#include "gc/gx/sw/sw_gold_fmt.h"
 
 //compact prims (docs/fpga/COMMANDS.md 5.4 , SETUP.md) : a segment w/ GV_SEG_COMPACT has 4 words a prim and its vertices in
 //the prim arena , shared by the prims , and the core sets the triangle up (fpga/rtl/su , the bits of gx_prim_setup) .
@@ -61,6 +62,83 @@ static INLINE u32 suc_vwords(const suc_draw* d)
 {
 	return 4 + (d->ncol == 2 ? 2 : 0) + d->ntex * 2 + (d->flags & SUC_QO ? (d->ntex + 1) & ~1u : 0);
 }
+
+//---- records of up to 8 triangles (COMMANDS.md 5.4.2) , their references : sw_gold_fmt.h's GV_REF_* , GV_REC_*
+//a strip's : triangle k has the places k , k + 1 , k + 2 , bit k of fl : k + 1 , k , k + 2 . v0 : place 0 , 1 is behind it , v2 : place 2 ,
+//the others are behind it
+static INLINE void suc_strip_pack(u32 fl, u32 st, u32 v0, u32 v2, u32 w[4])
+{
+	w[0] = fl, w[1] = st << 8 | GV_REC_STRIP, w[2] = v0 | v2 << 21, w[3] = v2 >> 11;
+}
+//a list's : 3 vertices a triangle , counted from v0
+static INLINE void suc_list_pack(u32 v0, u32 st, const u8 ix[24], u32 w[8])
+{
+	w[0] = v0, w[1] = st << 8 | GV_REC_LIST;
+	for (u32 i = 0; i < 6; i++)
+		w[2 + i] = ix[i * 4] | (u32)ix[i * 4 + 1] << 8 | (u32)ix[i * 4 + 2] << 16 | (u32)ix[i * 4 + 3] << 24;
+}
+static INLINE u32 suc_rec_st(const u32* w)
+{
+	return w[1] >> 8 & 0x7FFF;
+}
+//triangle k of a strip or list record , vw : suc_vwords . false : a vertex past what 21 bits reach
+static INLINE bool suc_rec_tri(const u32* w, u32 vw, u32 k, u32 v[3])
+{
+	const bool strip = w[1] & GV_REC_STRIP;
+	u32 all = 0;
+	for (u32 j = 0; j < 3; j++)
+	{
+		if (strip)
+		{
+			const u32 q = k + (j == 2 ? 2 : j ^ (w[0] >> k & 1));
+			v[j] = q < 2 ? (w[2] & 0x1FFFFF) + q * (vw / 2) : (w[2] >> 21 | (w[3] & 0x3FF) << 11) + (q - 2) * (vw / 2);
+		}
+		else
+		{
+			const u32 i = k * 3 + j;
+			v[j] = (w[0] & 0x1FFFFF) + (w[2 + i / 4] >> (i & 3) * 8 & 255) * (vw / 2);
+		}
+		all |= v[j];
+	}
+	return all < 1u << 21;
+}
+//the scissor for their boxes , in bits the state header has free : x0 y0 x1 y1 , efb pixels , inclusive , h : the header's 8 words
+static INLINE void suc_sc_put(const u32 sc[4], u32 h[8])
+{
+	h[5] = (h[5] & 0x07FFFFFF) | sc[3] >> 5 << 27;
+	h[6] = (h[6] & 0x13F) | sc[0] << 9 | sc[1] << 19 | (sc[3] & 7) << 29 | (sc[3] >> 3 & 3) << 6;
+	h[7] = (h[7] & 0x07FF07FF) | (sc[2] & 31) << 11 | sc[2] >> 5 << 27;
+}
+static INLINE void suc_sc_get(const u32 h[8], u32 sc[4])
+{
+	sc[0] = h[6] >> 9 & 1023, sc[1] = h[6] >> 19 & 1023;
+	sc[2] = (h[7] >> 11 & 31) | h[7] >> 27 << 5;
+	sc[3] = h[6] >> 29 | (h[6] >> 6 & 3) << 3 | h[5] >> 27 << 5;
+}
+//the box the core makes from the vertices' first words : x0 y0 x1 y1 . false : it is empty (error 0x09)
+static INLINE bool suc_rec_box(const u32 xy[3], const suc_draw* d, const u32 sc[4], u32 b[4])
+{
+	for (u32 a = 0; a < 2; a++)
+	{
+		s32 l = 32767, h = -32768;
+		for (u32 i = 0; i < 3; i++)
+		{
+			const s32 c = (s16)(xy[i] >> (a * 16));
+			l = c < l ? c : l, h = c > h ? c : h;
+		}
+		//(a floor)
+		const s32 of = (a ? d->ofs_y : d->ofs_x) & ~1;
+		l = (s32)((u32)(l + 5 + 12 * 4096) / 12) - 4096 - of;
+		h = (s32)((u32)(h - 6 + 12 * 4096) / 12) - 4096 - of;
+		l = l > (s32)sc[a] ? l : (s32)sc[a];
+		h = h < (s32)sc[2 + a] ? h : (s32)sc[2 + a];
+		if (l > h)
+			return false;
+		b[a] = (u32)l, b[2 + a] = (u32)h;
+	}
+	return true;
+}
+
 //the arm's side (compact.cpp) . a draw's flags : from its triangles
 void suc_draw_get(const gx_rs* rs, const gx_tri* t, u32 n, suc_draw* d);
 void suc_vtx(const gx_rs* rs, const suc_draw* d, const gx_svtx* v, u32* w);

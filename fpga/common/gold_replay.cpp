@@ -16,7 +16,7 @@
 #include "gc/mem/gmem.h"
 #include <string.h>
 
-static u32 n_bad, n_chk, n_inexact_bad, n_seg, n_prim, n_tiles, n_cmd;
+static u32 n_bad, n_chk, n_inexact_bad, n_seg, n_prim, n_ref, n_tiles, n_cmd;
 static bool verbose, quiet;
 
 static void bad(const char* what)
@@ -42,10 +42,10 @@ static u32 cmp_tile(const gold_ctile* t, bool zcmp)
 	return nb;
 }
 
-static void run_segment(const gold_ddr* d, const u32* w, u32 n, u32 si_flags)
+static void run_segment(const gold_ddr* d, const u32* w, u32 n, bool recs)
 {
 	gold_seg s;
-	if (!gold_seg_parse(w, n, &s))
+	if (!gold_seg_parse(w, n, &s, recs))
 	{
 		bad("bad SEGMENT command");
 		return;
@@ -64,12 +64,13 @@ static void run_segment(const gold_ddr* d, const u32* w, u32 n, u32 si_flags)
 			continue;
 		}
 		seen[t.t] = true;
-		if (!gold_tile_refs(d, &t, &refs))
+		if (!gold_tile_tris(d, &s, &t, &refs))
 		{
 			bad("bad tile list chunk chain");
 			continue;
 		}
 		n_tiles++;
+		n_ref += t.n;
 		for (u32 r : refs)
 		{
 			gx_prim p;
@@ -102,7 +103,6 @@ static void run_segment(const gold_ddr* d, const u32* w, u32 n, u32 si_flags)
 			sw_raster_tile(&p, t.t);
 		}
 	}
-	(void)si_flags;
 }
 
 int main(int argc, char** argv)
@@ -220,7 +220,7 @@ int main(int argc, char** argv)
 			switch (op)
 			{
 			case GV_OP_SEGMENT:
-				run_segment(&ddr, r.w, r.n, si_flags);
+				run_segment(&ddr, r.w, r.n, r.recs);
 				last_seg = true;
 				break;
 			case GV_OP_COPY: {
@@ -381,7 +381,7 @@ int main(int argc, char** argv)
 		}
 		case GV_END:
 			end = true;
-			if (r.n < GV_END_N || r.w[GV_END_SEGMENTS] != n_seg || r.w[GV_END_REFS] != n_prim)
+			if (r.n < GV_END_N || r.w[GV_END_SEGMENTS] != n_seg || r.w[GV_END_REFS] != n_ref)
 				bad("END totals don't match the stream");
 			break;
 		}

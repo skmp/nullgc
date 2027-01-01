@@ -69,6 +69,8 @@ static gx_prim* e_tmp;
 static u32 e_ntmp;
 //compact prims : the draw's triangles that aren't culled (which one , its box)
 static bool e_compact;
+static bool e_recs;//CRL_RECS
+static u32 e_rs, e_r1;//a prim's reference : its word << e_rs | e_r1
 struct e_ctri
 {
 	u32 t;
@@ -178,10 +180,14 @@ static void g_init()
 		}
 }
 
-void crl_enc_init(const crl_sink* s, bool compact)
+void crl_enc_init(const crl_sink* s, u32 kind)
 {
 	k = s;
-	e_compact = compact;
+	verify(kind <= CRL_RECS);
+	e_compact = kind != CRL_RECORDS;
+	e_recs = kind == CRL_RECS;
+	e_rs = e_recs ? GV_REF_AT_SH - 2 : 0;
+	e_r1 = e_recs ? GV_REF_PRIM(0) : 0;
 	g_init();
 	s_live = false;
 	s_set = s_id = s_fence = 0;
@@ -298,7 +304,7 @@ void crl_enc_close(const s32* zr)
 		}
 		nt++;
 	}
-	k->seginfo(s_id, s_flags, s_nprim, s_ndraw, s_nref, s_nstate);
+	k->seginfo(s_id, s_flags | (e_recs ? GV_SI_RECS : 0), s_nprim, s_ndraw, s_nref, s_nstate);
 	pr_close();
 	k->ddr(GV_STATE_BASE(s_set), s_state.w, s_state.n);
 	k->ddr(lb, lst.w, lst.n);
@@ -416,6 +422,14 @@ static u32 state_hdr(const gx_snap* st, const suc_draw* d = 0)
 	h[6] = h[7] = 0;
 	if (d)
 		suc_hdr(d, h + 6);
+	if (e_recs)
+	{
+		gx_rs rs;
+		gx_rs_setup(&rs, st);
+		//(an empty one : nothing is drawn w/ it)
+		const u32 sc[4] = { (u32)rs.sc_x0 & 1023, (u32)rs.sc_y0 & 1023, (u32)rs.sc_x1 & 1023, (u32)rs.sc_y1 & 1023 };
+		suc_sc_put(sc, h);
+	}
 	//a new header only when it differs from the last one
 	u32 lh = s_hdr_ok ? s_hdr_ofs * 8 : 0;
 	if (!s_hdr_ok || memcmp(s_state.w + lh, h, sizeof(h)))
@@ -482,6 +496,7 @@ static INLINE void bin(u32 o, u32 x0, u32 y0, u32 x1, u32 y1)
 	x1 /= GX_TILE;
 	y0 = y0 / GX_TILE * GX_TILES_X;
 	y1 = y1 / GX_TILE * GX_TILES_X;
+	o = o << e_rs | e_r1;
 	for (u32 y = y0; y <= y1; y += GX_TILES_X)
 		for (u32 x = x0; x <= x1; x++)
 		{
@@ -872,6 +887,7 @@ gx_csink* crl_enc_cbegin(const gx_snap* st, u32 cnt, u32 flags, u32 tu)
 	q->put = q_put;
 	q->chunk = q_chunk;
 	q->cont = false;
+	q->recs = e_recs;
 	return q;
 }
 

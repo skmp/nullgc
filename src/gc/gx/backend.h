@@ -46,10 +46,11 @@ struct gx_csink
 	u32 seg;//another number : another segment , the vertices so far are gone
 	//room for n words and r references (every one may start a chunk) , closes the segment if there isn't (gx_cs_room)
 	void (*room)(gx_csink* s, u32 n, u32 r);
-	//n words at w are there , w/ np prims and nr references ; w moves
+	//n words at w are there , w/ np prims (triangles that are drawn , in records of 8 too) and nr references ; w moves
 	void (*put)(gx_csink* s, u32 n, u32 np, u32 nr);
 	void (*chunk)(gx_csink* s, gx_tlist* l);
 	bool cont;//as gx_psink's
+	bool recs;//records of 8 triangles , their references (COMMANDS.md 5.4.2)
 };
 static INLINE void gx_cs_room(gx_csink* s, u32 n, u32 r)
 {

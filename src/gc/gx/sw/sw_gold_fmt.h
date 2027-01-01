@@ -34,6 +34,7 @@ enum
 #define GV_SI_SPLIT 0x2//a draw was split across segments (arena full) , the tile checks are taken after the whole draw : not comparable
 #define GV_SI_RAMTEX 0x4//the segment samples ram textures
 #define GV_SI_TMEMTEX 0x8//the segment samples preloaded or ci maps
+#define GV_SI_RECS 0x10//its references and records are COMMANDS.md 5.4.2's (its SEGMENT can't say so : GV_SEG_COMPACT)
 //GV_CHECK_TILES per tile flags
 #define GV_CT_ZDEAD 0x1//the z store was elided (ZDEAD) : z not compared
 //GV_CHECK_TILES record flags (header word bits 0-23)
@@ -72,6 +73,23 @@ enum
 #define GV_SEG_COMPACT 0x1
 #define GV_VERSION_RECORDS 1
 #define GV_VERSION_COMPACT 2
+//records of up to 8 triangles too (COMMANDS.md 5.4.2) . the SEGMENT's flags are GV_SEG_COMPACT's : the first cores that take them take
+//no other , and say 2 (a probe tells them from the released one , 5.4.2)
+#define GV_VERSION_RECS 3
+//a reference : the record's place , 16 byte units from PRIM_BASE , a bit for each of its triangles , a list record
+#define GV_REC_TRIS 8
+#define GV_REF_TRIS 0xFFu
+#define GV_REF_AT_SH 8
+#define GV_REF_AT 0xFFFFFu
+#define GV_REF_LIST (1u << 28)
+#define GV_REF_MASK 0x1FFFFFFFu
+#define GV_REF_PRIM(o) ((o) / 4 << GV_REF_AT_SH | 1u)//the one of a prim (5.4.1) at word o
+//a record's word 1 : its kind (0 : a prim) , over the state header's offset << 8
+#define GV_REC_STRIP (1u << 31)
+#define GV_REC_LIST (1u << 30)
+#define GV_REC_STRIP_WORDS 4
+#define GV_REC_LIST_WORDS 8
+#define GV_ERR_TILE 0x09//a record's triangle isn't in the tile
 
 //default memory map (COMMANDS.md 3.2) , arenas double buffered (set 0/1)
 #define GV_PRIM_BASE(s) (0x30C00000u + (s) * 0x1000000u)
