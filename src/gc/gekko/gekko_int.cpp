@@ -27,6 +27,37 @@ u64 int_max_cycles = 0;
 //events after every instruction (the pre block rule timing) , --cpu-exact-events
 bool int_exact_events = false;
 
+#if NGC_AOT
+//--pc-counts : how often each word of guest ram ran as an insn since the start , <prefix>.<guest seconds> every 5 of them (u64
+//each , this machine's order , up to the last that isn't 0) , <prefix>.end when the cpu goes
+const char* int_pc_counts = 0;
+#define PCC_SECS 5
+static u64* pcc;
+static void pcc_write(const char* suf)
+{
+	char b[4096];
+	snprintf(b, sizeof(b), "%s.%s", int_pc_counts, suf);
+	u32 n = RAM_SIZE / 4;
+	while (n && !pcc[n - 1])
+		n--;
+	FILE* f = fopen(b, "wb");
+	bool ok = f && fwrite(pcc, 8, n, f) == n;
+	if (f)
+		ok = (fclose(f) == 0) & ok;
+	if (!ok)
+		ngc_log("pc counts : can't write %s", b);
+}
+static void pcc_look()
+{
+	static u32 at = PCC_SECS;
+	if (!pcc || sched_now() < (u64)at * GEKKO_CLOCK)
+		return;
+	char b[16];
+	snprintf(b, sizeof(b), "%03u", at);
+	at += PCC_SECS;
+	pcc_write(b);
+}
+#endif
 
 u32 RotMask[32][32];
 bool int_cpu_init()
@@ -46,6 +77,12 @@ bool int_cpu_init()
 
 void int_cpu_term()
 {
+#if NGC_AOT
+	if (pcc)
+		pcc_write("end");
+	free(pcc);
+	pcc = 0;
+#endif
 	ngc_log("cpu term");
 }
 
@@ -115,6 +152,13 @@ void int_cpu_thread_run()
 	ngc_log("cpu thread run");
 	gc_context* c = gc_ctx();
 	u32 cap = int_exact_events ? 1 : GISA_BLK_CAP;
+#if NGC_AOT
+	if (int_pc_counts && !pcc)
+	{
+		pcc = (u64*)calloc(RAM_SIZE / 4, 8);
+		verify(pcc != 0);
+	}
+#endif
 
 	//main cpu loop
 	do
@@ -127,6 +171,10 @@ void int_cpu_thread_run()
 			{
 				//get opcode
 				u32 op = g_fetch32(pc);
+#if NGC_AOT
+				if (pcc && (pc & 0x1FFFFFFF) < RAM_SIZE)
+					pcc[(pc & 0x1FFFFFFF) / 4]++;
+#endif
 
 				//b . : the idle loop (a whole block , pc stays) , or the end of a hw-test
 				if (op == 0x48000000)
@@ -164,6 +212,9 @@ void int_cpu_thread_run()
 		}
 
 		cpu_events();
+#if NGC_AOT
+		pcc_look();
+#endif
 
 		if (int_max_cycles && sched_now() >= int_max_cycles)
 			b_cpu_run = false;

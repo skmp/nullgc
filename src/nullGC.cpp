@@ -33,6 +33,14 @@
 #include "gc/jit/cpu_jit.h"
 #include "gc/jit/pass.h"
 #include "gc/jit/jit.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_file.h"
+#include "gc/aot/aot_run.h"
+#endif
+#if NGC_AOT
+#include "gc/aot/aot.h"
+extern const char* int_pc_counts;//gekko_int.cpp
+#endif
 #ifndef __PSL1GHT__
 #include <signal.h>
 #endif
@@ -98,6 +106,7 @@ static void usage()
 	printf("  --fp fast|safe|exact  jit , irint : the cpu's floating point . fast , safe : the host's plain ops ; fast (default on\n");
 	printf("                      32 bit arm) : quicker ones too that may give another nan , sign of a zero or last bit . exact :\n");
 	printf("                      the hw's results and flags to the bit (default elsewhere , w/ --test and lockstep)\n");
+	printf("                      --aot-build , --analyze : what the code is for (default fast)\n");
 	printf("  --disc-speed N      the disc drive N times faster than the real one (1 , default , .. 1000)\n");
 	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped ; the threads' waits\n");
 	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted) ,\n");
@@ -212,6 +221,24 @@ static void usage()
 	printf("  --audio-stretch m   on (default) or off : the sound played is as slow as the guest is (1/5 at least) , the pitch\n");
 	printf("                      stays , w/o a speed limit as fast too (3 times at most) ; off : gaps , or what is too much\n");
 	printf("                      dropped (always w/ the deterministic modes ; --wav is never stretched)\n");
+#if NGC_AOT_RUN
+	printf("  --aot-cache dir     where the files are (default : aotcache/ beside the program) , looked for beside the program first\n");
+	printf("  --aot-version       the version of the code generator and the options its code is for\n");
+#endif
+#if NGC_AOT
+	printf("  --aot-build dir     no emulation : the program's aot file for the MiSTer into dir , for a run w/ the same --fp , --gx-sync\n");
+	printf("  --aot-keep-going    --aot-build : what is refused is left to the jit , exit 1\n");
+	printf("  --aot-progress      --aot-build : a line a second for a program to read , aot-progress: PERCENT SECONDS REST STAGE ; stopped\n");
+	printf("                      by a signal it leaves nothing behind (docs/dynarec/AOT-FILE.md 8.1)\n");
+	printf("  --analyze out       no emulation : the executable's functions as ir for the MiSTer to out , headers and totals to out.sum\n                      (docs/dynarec/AOT.md ; tools/aot_diff.py compares two .sum)\n");
+	printf("  --aot-config file   --analyze , --aot-build : assumptions , names , constants , targets (docs/dynarec/AOT.md)\n");
+	printf("  --aot-crossings file --analyze : what --aot-count wrote of a run : the .sum says what leaving the aot's code cost there\n");
+	printf("  --aot-elf file      --analyze , --aot-build : function names from the symbols of an elf of the same program\n");
+	printf("  --aot-nojit         --analyze : without what the jit makes of each function (.cost , half of the time)\n");
+	printf("  --aot-entry-noram   --analyze : the ways in don't ask whether a pointer is in ram (counted : left out)\n");
+	printf("  --aot-only a[-b]    --analyze : only the ir of the functions at a (.. b) , hex\n");
+	printf("  --pc-counts prefix  --cpu interp : how often each instruction ran so far to prefix.NNN every 5 guest seconds ,\n                      to prefix.end at the end (tools/aot_weigh.py)\n");
+#endif
 }
 
 static bool in_list(u32* list, u32 cnt, u32 v)
@@ -367,7 +394,14 @@ int main(int argc, char* argv[])
 	bool pin = true;
 	s32 fiq = -1;
 	bool tr_audio = false, exact_ev = false, a_str = true, av_lock = true;
+#if NGC_AOT_RUN
+	bool aot_ver = false;
+#endif
 	u32 fps = 0;
+#if NGC_AOT
+	aot_args aot;
+	memset(&aot, 0, sizeof(aot));
+#endif
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -380,6 +414,36 @@ int main(int argc, char* argv[])
 		u64 n = 0;
 		if (strcmp(a, "--headless") == 0)
 			headless = true;
+#if NGC_AOT_RUN
+		else if (strcmp(a, "--aot-cache") == 0 && more)
+			cfg->aot_cache = argv[++i];
+		else if (strcmp(a, "--aot-version") == 0)
+			aot_ver = true;
+#endif
+#if NGC_AOT
+		else if (strcmp(a, "--aot-build") == 0 && more)
+			aot.build = argv[++i];
+		else if (strcmp(a, "--aot-keep-going") == 0)
+			aot.keep_going = true;
+		else if (strcmp(a, "--aot-progress") == 0)
+			aot.watch = true;
+		else if (strcmp(a, "--analyze") == 0 && more)
+			aot.out = argv[++i];
+		else if (strcmp(a, "--aot-config") == 0 && more)
+			aot.config = argv[++i];
+		else if (strcmp(a, "--aot-crossings") == 0 && more)
+			aot.crossings = argv[++i];
+		else if (strcmp(a, "--aot-elf") == 0 && more)
+			aot.elf = argv[++i];
+		else if (strcmp(a, "--aot-nojit") == 0)
+			aot.nojit = true;
+		else if (strcmp(a, "--aot-entry-noram") == 0)
+			an_noram = true;
+		else if (strcmp(a, "--pc-counts") == 0 && more)
+			int_pc_counts = argv[++i];
+		else if (strcmp(a, "--aot-only") == 0 && more && aot_only_arg(argv[i + 1], &aot.only_lo, &aot.only_hi))
+			i++;
+#endif
 		else if (strcmp(a, "--test") == 0)
 			test = true;
 		else if (strcmp(a, "--dump-ram") == 0 && more)
@@ -677,11 +741,50 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	if (!cfg->dol_file && !cfg->disc_file)
+#if NGC_AOT_RUN
+	const bool aot_only = aot_ver && !cfg->dol_file && !cfg->disc_file;
+#else
+	const bool aot_only = false;
+#endif
+	if (!cfg->dol_file && !cfg->disc_file && !aot_only)
 	{
 		usage();
 		return 2;
 	}
+#if NGC_AOT
+	if ((aot.out && aot.build) || (aot.build && aot.only_lo))
+	{
+		printf("--aot-build : all of the program , not w/ --analyze or --aot-only\n");
+		return 2;
+	}
+	//(what the code is for , as the run that is to use it has it)
+	aot.fp = fpf >= 0 ? (u32)fpf : FP_FAST;
+	aot.cycles_full = jit_cycle_full;
+	aot.irq_keep = jit_irq_regs;
+	aot.gx_strict = gxs == 0 || cfg->gx_inline;
+	if (aot.watch && !aot.build)
+	{
+		printf("--aot-progress : w/ --aot-build\n");
+		return 2;
+	}
+	if (aot.out || aot.build)
+	{
+		aot.dol = cfg->dol_file;
+		aot.disc = cfg->disc_file;
+		if (aot.build && (jit_alias_guard || cfg->wii_fifo || mmio_trace))
+		{
+			printf("--aot-build : there is no code for --jit-alias-guard on , --wii-fifo , --trace-mmio\n");
+			return 2;
+		}
+		//(a function within another has no way out for a look at each block ; the facts of a whole function are w/o the kept registers)
+		if (aot.build && (jit_cycle_full || jit_irq_regs))
+		{
+			printf("--aot-build : there is no code for --cycle-checks full , --jit-irq-regs keep\n");
+			return 2;
+		}
+		return aot.watch ? aot_watch(aot) : aot_main(aot);
+	}
+#endif
 #if defined(__arm__)
 	jit_fp_set(fpf >= 0 ? (u32)fpf : !test && !jit_lockstep ? FP_FAST
 	                                                        : FP_EXACT);
@@ -722,6 +825,20 @@ int main(int argc, char* argv[])
 			printf("time : %s\n", why);
 	}
 
+#if NGC_AOT_RUN
+	if (aot_ver)
+	{
+		char t[256];
+#if NGC_AOT
+		//(what a file made here is for)
+		aot_board_config();
+		aot_options(aot);
+#endif
+		aot_flags_text(t, sizeof(t));
+		printf("version: %s\nflags: %s\nformat: %u\n", aot_version(), t, AF_FORMAT);
+		return 0;
+	}
+#endif
 #ifdef __arm__
 	if (pin && !cfg->gx_inline && plat_pins_on())
 		printf("threads : the cpu's on cpu %u , the gx's on cpu %u\n", PIN_CPU, PIN_GX);
