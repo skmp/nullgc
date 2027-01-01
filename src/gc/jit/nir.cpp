@@ -73,6 +73,8 @@ static constexpr sigp sig_parse(const char* s)
 				ak = AK_BLK;
 			else if (c_eq(t, n, "ext"))
 				ak = AK_EXT;
+			else if (c_eq(t, n, "eff"))
+				ak = AK_EFF;
 			else if (c_eq(t, n, "list"))
 			{
 				ak = AK_LIST;
@@ -233,13 +235,19 @@ struct nir_arena
 	u16 rpo[NIR_MAXB], idom[NIR_MAXB], rpoi[NIR_MAXB];
 	u8 hreg[NIR_MAXN][2];
 	u16 smap[NIR_MAXN];
-	char failmsg[160];
+#if NGC_AOT
+	u16 vmap[NIR_MAXN];
+#endif
+	char failmsg[256];
 	//builder : per block chains , next node
 	u16 head[NIR_MAXB], tail[NIR_MAXB];
 	u16 nxt[NIR_MAXN];
 	u16 cur;
 	u8 active;
 	u8 which;//seq buffer in use
+#if NGC_AOT
+	ir_eff eff[NIR_MAXEFF];
+#endif
 	alignas(16) u8 scratch[NIR_SCRATCH];
 };
 
@@ -282,10 +290,26 @@ void nfn_init(nfn& f, nir_arena* a)
 	f.rpoi = a->rpoi;
 	f.hreg = a->hreg;
 	f.smap = a->smap;
+#if NGC_AOT
+	f.vmap = a->vmap;
+	f.eff = a->eff;
+	f.maxeff = NIR_MAXEFF;
+#endif
 	a->failmsg[0] = 0;
 	a->active = 0;
 	a->cur = NIR_NOBLK;
 }
+
+#if NGC_AOT
+void nir_limits_jit(nfn& f)
+{
+	f.maxn = f.maxseq = NIR_JIT_MAXN;
+	f.maxb = NIR_JIT_MAXB;
+	f.maxpred = NIR_JIT_MAXPRED;
+	f.maxpool = NIR_JIT_MAXPOOL;
+	f.maxg = NIR_JIT_MAXG;
+}
+#endif
 
 void* nir_scratch(nfn& f)
 {
@@ -420,6 +444,10 @@ u16 nir_node(nfn& f, u16 op, u8 ty, opnd a0, opnd a1, opnd a2, u32 aux, u16 gi)
 		f.hreg[id][0] = f.hreg[id][1] = 0xFF;
 		f.smap[id] = NIR_NOSMAP;
 	}
+#if NGC_AOT
+	if (f.vmap)
+		f.vmap[id] = NIR_NOSMAP;
+#endif
 	return id;
 }
 
@@ -529,29 +557,32 @@ void cfg_build(nfn& f)
 {
 	//preds , in block order of the edges (phi operand order)
 	u32 k = 0;
+	u16 cnt[NIR_MAXB];
+	memset(cnt, 0, f.nb * sizeof(cnt[0]));
+	//(cbr w/ both edges to b : one pred entry)
+	for (u32 p = 0; p < f.nb; p++)
+		for (u32 s = 0; s < 2; s++)
+			if (f.b[p].succ[s] < f.nb && !(s && f.b[p].succ[0] == f.b[p].succ[1]))
+				cnt[f.b[p].succ[s]]++;
 	for (u32 b = 0; b < f.nb; b++)
 	{
+		if (k + cnt[b] > f.maxpred)
+		{
+			f.oflow = 1;
+			cnt[b] = 0;
+		}
 		f.b[b].pred_ofs = k;
 		f.b[b].npred = 0;
-		for (u32 p = 0; p < f.nb; p++)
-		{
-			for (u32 s = 0; s < 2; s++)
-			{
-				if (f.b[p].succ[s] != b)
-					continue;
-				//cbr w/ both edges to b : one pred entry
-				if (s == 1 && f.b[p].succ[0] == b)
-					continue;
-				if (k >= f.maxpred)
-					f.oflow = 1;
-				else
-				{
-					f.pred[k++] = p;
-					f.b[b].npred++;
-				}
-			}
-		}
+		k += cnt[b];
 	}
+	for (u32 p = 0; p < f.nb; p++)
+		for (u32 s = 0; s < 2; s++)
+			if (f.b[p].succ[s] < f.nb && !(s && f.b[p].succ[0] == f.b[p].succ[1]))
+			{
+				irb& x = f.b[f.b[p].succ[s]];
+				if (x.npred < cnt[f.b[p].succ[s]])
+					f.pred[x.pred_ofs + x.npred++] = (u16)p;
+			}
 	f.npred = k;
 	//rpo , iterative dfs from block 0
 	for (u32 b = 0; b < f.nb; b++)
@@ -630,13 +661,10 @@ bool cfg_dom(const nfn& f, u32 a, u32 b)
 {
 	if (f.rpoi[a] == NIR_NOBLK || f.rpoi[b] == NIR_NOBLK)
 		return false;
-	while (b != a)
-	{
-		if (b == 0)
-			return false;
+	//(a dominator comes first in the rpo)
+	while (f.rpoi[b] > f.rpoi[a])
 		b = f.idom[b];
-	}
-	return true;
+	return b == a;
 }
 
 static void use1(nfn& f, opnd o)
@@ -664,6 +692,11 @@ void nir_count_uses(nfn& f)
 			else
 				use1(f, n.a[k]);
 		}
+#if NGC_AOT
+		const u32 l = f.vmap[f.seq[i]];
+		for (u32 j = 0; l != NIR_NOSMAP && j < list_len(f, l); j++)
+			use1(f, list_at(f, l, j));
+#endif
 	}
 	f.props |= P_USES;
 }

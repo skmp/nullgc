@@ -1,0 +1,6 @@
+//A32 rows of what was C (gc/aot/aot_inline.cpp , docs/dynarec/AOT-FILE.md 3) , ops_a32.def's format
+//by the vfp : a double has every quotient of 32 bit numbers . aux 1 : x / 0 and 0x80000000 / -1 don't happen (div_defined)
+HA(divs,    "unk unk > *",      OF_PURE,                    "r r > r ! r12 d6 d7",      HF_WF | HF_ECLOB, 60)
+HA(divu,    "unk unk > *",      OF_PURE,                    "r r > r ! r12 d6 d7",      HF_WF | HF_ECLOB, 60)
+//time base , decrementer at its cycle (aux as rdtime's) , off the words aot_clk_out leaves in the context
+HA(rdtime,  "> *",              OF_TIME,                    "> r ! r12",                HF_WF,  52)

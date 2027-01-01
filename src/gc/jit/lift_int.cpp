@@ -134,17 +134,23 @@ static void put(lctx& L, const ires& x)
 }
 
 //---- immediate forms ----
+//(the constant first , in a statement : an argument list's order is the compiler's)
+static opnd e32k(lctx& L, u16 op, u32 r, u32 k)
+{
+	const opnd c = l_k32(L, k);
+	return e32(L, op, rg(L, r), c);
+}
 static bool l_addi(lctx& L)
 {
 	u32 a = fA(L.op), k = fSIMM(L.op);
 	if (L.gop == gisa::GOP_addis)
 		k <<= 16;
-	put(L, mk(fD(L.op), a ? e32(L, OP_add, rg(L, a), l_k32(L, k)) : l_k32(L, k)));
+	put(L, mk(fD(L.op), a ? e32k(L, OP_add, a, k) : l_k32(L, k)));
 	return true;
 }
 static bool l_mulli(lctx& L)
 {
-	put(L, mk(fD(L.op), e32(L, OP_mul, rg(L, fA(L.op)), l_k32(L, fSIMM(L.op)))));
+	put(L, mk(fD(L.op), e32k(L, OP_mul, fA(L.op), fSIMM(L.op))));
 	return true;
 }
 //addic addic. : addc w/ an imm , subfic : subfc
@@ -193,7 +199,7 @@ static bool l_logi(lctx& L)
 		break;
 	}
 	//ori/xori w/ 0 is a move (ori 0,0,0 the nop)
-	opnd r = !k && op != OP_and ? rg(L, s) : e32(L, op, rg(L, s), l_k32(L, k));
+	opnd r = !k && op != OP_and ? rg(L, s) : e32k(L, op, s, k);
 	ires x = mk(fA(L.op), r);
 	x.rc = rc;
 	put(L, x);

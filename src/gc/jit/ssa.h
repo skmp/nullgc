@@ -33,6 +33,10 @@ opnd ssa_rd(lctx& L, u32 s);
 void ssa_wr(lctx& L, u32 s, opnd v);
 void ssa_sync(lctx& L);
 void ssa_forget(lctx& L);
+#if NGC_AOT
+//after a call that may only change the slots of out : the others keep their values
+void ssa_forget_set(lctx& L, const sset& out);
+#endif
 void ssa_term(lctx& L, u32 op);
 void ssa_end(lctx& L);
 //---- fp ----

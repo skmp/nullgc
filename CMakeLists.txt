@@ -48,6 +48,9 @@ if(PSL1GHT OR EMSCRIPTEN)
 	set(NGC_FASTMEM_DEFAULT OFF)
 endif()
 option(NGC_FASTMEM_WINDOW "reserve the 512MB guest physical window (needs mmap PROT_NONE)" ${NGC_FASTMEM_DEFAULT})
+#whole program analysis for ahead of time code (docs/dynarec/AOT.md , src/gc/aot , nullGC --analyze) : the ir holds whole
+#functions . off : the jit as it is
+option(NGC_AOT "nullGC --analyze , ir capacities for whole functions" OFF)
 #tools for the gx thread's speed (src/gc/gx/meas) , compiled out else : a recorder in it and gxreplay , which runs a recording again
 option(NGC_GX_REC "record what the gx thread does (--gx-rec) , tools/gxreplay" OFF)
 #counters in it (vertex reuse , draws) , --gx-count . not for a build that takes times
@@ -65,6 +68,9 @@ endif()
 file(GLOB_RECURSE NGC_CORE_SRC CONFIGURE_DEPENDS
 	src/gc/*.cpp src/gc/*.h src/platform/*.cpp src/platform/*.h)
 list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/gekko/rec_v1/")
+if(NOT NGC_AOT)
+	list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/aot/")
+endif()
 if(NOT NGC_GX_WEBGPU)
 	list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/gx/webgpu/")
 endif()
@@ -133,6 +139,8 @@ endif()
 if(NGC_DYNAREC)
 	target_compile_definitions(ngc_core PUBLIC NGC_DYNAREC=1)
 endif()
+#0 or 1 everywhere (nir.h sizes the ir w/ it)
+target_compile_definitions(ngc_core PUBLIC NGC_AOT=$<BOOL:${NGC_AOT}> NGC_AOT_RUN=$<OR:$<BOOL:${NGC_AOT}>,$<BOOL:${NGC_AOT_RUN}>>)
 if(NGC_GX_REC)
 	target_compile_definitions(ngc_core PUBLIC NGC_GX_REC=1)
 	#(meas/gx_ideal.h : a clipper_io)

@@ -30,6 +30,14 @@ static opnd ps1(lctx& L, u32 r)
 {
 	return l_rd(L, s_ps1(r));
 }
+//what an operand emits goes in a statement of its own , the last operand's first : in a call's arguments the order is the compiler's , and an
+//aot file made on the board would be another one than a pc's
+static void ps0s(lctx& L, bool ua, bool ub, bool uc, u32 A, u32 B, u32 C, opnd* o)
+{
+	o[2] = uc ? ps0(L, C) : 0;
+	o[1] = ub ? ps0(L, B) : 0;
+	o[0] = ua ? ps0(L, A) : 0;
+}
 static opnd or32(lctx& L, opnd a, opnd b)
 {
 	return l_emit(L, OP_or, T_I32, a, b);
@@ -188,7 +196,8 @@ static opnd pair(lctx& L, opnd v0, opnd v1)
 }
 static opnd rdp(lctx& L, u32 r)
 {
-	return pair(L, ps0(L, r), ps1(L, r));
+	const opnd v1 = ps1(L, r), v0 = ps0(L, r);
+	return pair(L, v0, v1);
 }
 static opnd lane_of(lctx& L, opnd p, u32 k)
 {
@@ -196,7 +205,8 @@ static opnd lane_of(lctx& L, opnd p, u32 k)
 }
 static void wrp(lctx& L, u32 D, opnd p)
 {
-	wr2(L, D, sd(L, lane_of(L, p, 0)), sd(L, lane_of(L, p, 1)));
+	const opnd v1 = sd(L, lane_of(L, p, 1)), v0 = sd(L, lane_of(L, p, 0));
+	wr2(L, D, v0, v1);
 }
 //a scalar single op
 static opnd fs(lctx& L, u16 k, bool n, opnd a, opnd b, opnd c)
@@ -210,17 +220,22 @@ static opnd fs(lctx& L, u16 k, bool n, opnd a, opnd b, opnd c)
 	case OP_fl_sub:
 		if (ns < 2)
 			break;
-		return fe(L, OP_fs2, T_F32, sg(L, a), sg(L, b), 0, k == OP_fl_sub);
+		b = sg(L, b);
+		return fe(L, OP_fs2, T_F32, sg(L, a), b, 0, k == OP_fl_sub);
 	case OP_fl_mul:
 		if (!ns)
 			break;
-		return fe(L, OP_fs2, T_F32, sg(L, a), sg(L, c), 0, 2);
+		c = sg(L, c);
+		return fe(L, OP_fs2, T_F32, sg(L, a), c, 0, 2);
 	case OP_fl_div:
-		return fe(L, OP_fs2, T_F32, sg(L, a), sg(L, b), 0, 3);
+		b = sg(L, b);
+		return fe(L, OP_fs2, T_F32, sg(L, a), b, 0, 3);
 	default:
 		if (!ns)
 			break;
-		return fe(L, OP_fs3, T_F32, sg(L, a), sg(L, c), sg(L, b), (k == OP_fl_msub ? 1 : 0) | (n ? 2 : 0));
+		b = sg(L, b);
+		c = sg(L, c);
+		return fe(L, OP_fs3, T_F32, sg(L, a), c, b, (k == OP_fl_msub ? 1 : 0) | (n ? 2 : 0));
 	}
 	return fe(L, OP_fcvt_ds, T_F32, ff(L, k, n, a, b, c, 4));
 }
@@ -242,13 +257,15 @@ static bool l_fs(lctx& L, u16 k, bool n)
 	bool ua, ub, uc;
 	fields(k, &ua, &ub, &uc);
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
+	opnd o[3];
+	ps0s(L, ua, ub, uc, A, B, C, o);
 	if (jit_fp_fast)
 	{
-		wrs(L, D, fs(L, k, n, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, uc ? ps0(L, C) : 0));
+		wrs(L, D, fs(L, k, n, o[0], o[1], o[2]));
 		return true;
 	}
 	opnd st;
-	opnd v = lane(L, k, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, uc ? ps0(L, C) : 0, &st);
+	opnd v = lane(L, k, o[0], o[1], o[2], &st);
 	if (n)
 		v = l_emit(L, OP_fneg_b, T_F64, v);
 	flush3(L, ua ? A : NOR, ub ? B : NOR, uc ? C : NOR, false);
@@ -335,8 +352,10 @@ static bool l_ps(lctx& L, u16 k, bool n, u32 cs)
 		c1 = cs == 1 ? ps0(L, C) : ps1(L, C);
 	}
 	opnd s0, s1;
-	opnd v0 = lane(L, k, ua ? ps0(L, A) : 0, ub ? ps0(L, B) : 0, c0, &s0);
-	opnd v1 = lane(L, k, ua ? ps1(L, A) : 0, ub ? ps1(L, B) : 0, c1, &s1);
+	const opnd b0 = ub ? ps0(L, B) : 0, a0 = ua ? ps0(L, A) : 0;
+	opnd v0 = lane(L, k, a0, b0, c0, &s0);
+	const opnd b1 = ub ? ps1(L, B) : 0, a1 = ua ? ps1(L, A) : 0;
+	opnd v1 = lane(L, k, a1, b1, c1, &s1);
 	if (n)
 	{
 		v0 = l_emit(L, OP_fneg_b, T_F64, v0);
@@ -408,7 +427,14 @@ static bool l_ps_sum(lctx& L, bool one)
 	{
 		//(a + b swapped , as pairs : ps0 is it . no lane written alone)
 		//the same pair twice (a dot product's end) : fp2's across
-		opnd a = rdp(L, A), p = A == B || rdp(L, B) == a ? fe(L, OP_fp2, T_V2F32, a, a, 0, 4) : fe(L, OP_fp2, T_V2F32, a, pair(L, ps1(L, B), ps0(L, B)), 0, 0);
+		opnd a = rdp(L, A), p;
+		if (A == B || rdp(L, B) == a)
+			p = fe(L, OP_fp2, T_V2F32, a, a, 0, 4);
+		else
+		{
+			const opnd b0 = ps0(L, B), b1 = ps1(L, B);
+			p = fe(L, OP_fp2, T_V2F32, a, pair(L, b1, b0), 0, 0);
+		}
 		opnd x = sd(L, lane_of(L, p, 0));
 		if (one)
 			wr2(L, D, ps0(L, C), x);
@@ -417,7 +443,8 @@ static bool l_ps_sum(lctx& L, bool one)
 		return true;
 	}
 	opnd s;
-	opnd v = lane(L, OP_fl_add, ps0(L, A), ps1(L, B), 0, &s);
+	const opnd b1 = ps1(L, B), a0 = ps0(L, A);
+	opnd v = lane(L, OP_fl_add, a0, b1, 0, &s);
 	opnd c = one ? ps0(L, C) : ps1(L, C);
 	opnd st = or32(L, s, l_emit(L, OP_fl_plain, T_I32, c));
 	flush3(L, A, B, C, true);
@@ -441,19 +468,22 @@ static bool l_fd(lctx& L, u16 k, bool n)
 	if (!fp_okrc(L, false))
 		return false;
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
+	const bool ub = k != OP_fl_dmul, uc = k != OP_fl_dadd && k != OP_fl_dsub;
+	opnd v, o[3];
 	if (jit_fp_fast)
 	{
-		l_wr(L, s_ps0(D), ff(L, k, n, ps0(L, A), k != OP_fl_dmul ? ps0(L, B) : 0, k != OP_fl_dadd && k != OP_fl_dsub ? ps0(L, C) : 0, 4));
+		ps0s(L, true, ub, uc, A, B, C, o);
+		l_wr(L, s_ps0(D), ff(L, k, n, o[0], o[1], o[2], 4));
 		return true;
 	}
-	opnd v;
-	bool ub = k != OP_fl_dmul, uc = k != OP_fl_dadd && k != OP_fl_dsub;
+	//(a , c , b)
+	ps0s(L, true, uc, ub, A, C, B, o);
 	if (k == OP_fl_dmul)
-		v = l_emit(L, k, T_F64, ps0(L, A), ps0(L, C));
+		v = l_emit(L, k, T_F64, o[0], o[1]);
 	else if (uc)
-		v = l_emit(L, k, T_F64, ps0(L, A), ps0(L, C), ps0(L, B));
+		v = l_emit(L, k, T_F64, o[0], o[1], o[2]);
 	else
-		v = l_emit(L, k, T_F64, ps0(L, A), ps0(L, B));
+		v = l_emit(L, k, T_F64, o[0], o[2]);
 	opnd st = l_res1(v);
 	if (n)
 		v = l_emit(L, OP_fneg_b, T_F64, v);
@@ -558,7 +588,8 @@ static bool l_psmove(lctx& L, bool merge, u32 x, u32 y, u16 k)
 		wr2(L, D, v0, v1);
 		return true;
 	}
-	opnd st = or32(L, l_emit(L, OP_fl_plain, T_I32, v0), l_emit(L, OP_fl_plain, T_I32, v1));
+	const opnd p1 = l_emit(L, OP_fl_plain, T_I32, v1), p0 = l_emit(L, OP_fl_plain, T_I32, v0);
+	opnd st = or32(L, p0, p1);
 	flush3(L, merge ? A : NOR, B, NOR, true);
 	opnd r = l_emit(L, OP_fpx2n, T_F64, st, v0, v1, L.op);
 	l_wr(L, s_ps0(D), r);
@@ -610,7 +641,10 @@ static bool l_fcmp(lctx& L, u32 ps)
 	if (jit_fp_fast)
 	{
 		if (is_sg(L, a) && is_sg(L, b))
-			l_wr(L, s_cr(F), l_emit(L, OP_fscmp, T_CR4, sg(L, a), sg(L, b)));
+		{
+			b = sg(L, b);
+			l_wr(L, s_cr(F), l_emit(L, OP_fscmp, T_CR4, sg(L, a), b));
+		}
 		else
 			l_wr(L, s_cr(F), l_emit(L, OP_ffcmp, T_CR4, a, b));
 		return true;
@@ -697,6 +731,19 @@ static opnd add_k(lctx& L, opnd a, u32 k)
 	}
 	return l_emit(L, OP_add, T_I32, a, imm_fits((s32)k) ? mk_imm((s32)k) : l_k32(L, k));
 }
+//a known address outside ram , not the gather pipe's : interp does the insn . not in a function that is part of another (BF_PART) : there
+//it goes as if nobody knew , by the slow way
+static bool no_ram(lctx& L)
+{
+#if NGC_AOT
+	if (L.f.b[L.gb].fl & BF_PART)
+	{
+		hint_bump(L.gpc, HINT_SLOWMEM);
+		return true;
+	}
+#endif
+	return false;
+}
 //the ea of a d / x form (upd : rA , not rA0) . a known one : *k , *kn
 static opnd ea_of(lctx& L, bool upd, bool x, u32* k, bool* kn)
 {
@@ -716,7 +763,7 @@ static opnd ea_of(lctx& L, bool upd, bool x, u32* k, bool* kn)
 		else
 			ea = add_k(L, b, (u32)I_SI(L.op));
 	}
-	ea = pin(L, ea);
+	ea = pin(L, l_ea(L, ea));
 	*kn = kv(L, ea, k);
 	return ea;
 }
@@ -801,7 +848,7 @@ static bool l_fls(lctx& L)
 	bool ram = !kn || mem_ram_pa(k, n) != 0xFFFFFFFF;
 	if (o.flags & gisa::F_LOAD)
 	{
-		if (!ram)
+		if (!ram && !no_ram(L))
 			return false;
 		al4(L, ea, kn, k);
 		if (jit_fp_fast)
@@ -831,7 +878,7 @@ static bool l_fls(lctx& L)
 	else
 	{
 		bool gp = kn && !ram && gp_hit(k);
-		if (!ram && !gp)
+		if (!ram && !gp && !no_ram(L))
 			return false;
 		al4(L, ea, kn, k);
 		opnd s = ps0(L, D);
@@ -872,7 +919,8 @@ static bool l_fdiv(lctx& L)
 {
 	if (!jit_fp_fast || !fp_okrc(L, false))
 		return false;
-	l_wr(L, s_ps0(I_D(L.op)), ff(L, OP_fl_div, false, ps0(L, I_A(L.op)), ps0(L, I_B(L.op)), 0, 4));
+	const opnd b = ps0(L, I_B(L.op)), a = ps0(L, I_A(L.op));
+	l_wr(L, s_ps0(I_D(L.op)), ff(L, OP_fl_div, false, a, b, 0, 4));
 	return true;
 }
 //k : ff1's aux . fres : both lanes , frsqrte : ps0 (double)
@@ -919,12 +967,17 @@ static bool l_fselx(lctx& L, bool ps)
 	u32 A = I_A(L.op), B = I_B(L.op), C = I_C(L.op), D = I_D(L.op);
 	if (ps)
 	{
-		wrp(L, D, fe(L, OP_fpsel, T_V2F32, rdp(L, A), rdp(L, C), rdp(L, B)));
+		const opnd b = rdp(L, B), c = rdp(L, C), a = rdp(L, A);
+		wrp(L, D, fe(L, OP_fpsel, T_V2F32, a, c, b));
 		return true;
 	}
 	opnd a = ps0(L, A), b = ps0(L, B), c = ps0(L, C);
 	if (is_sg(L, a) && is_sg(L, b) && is_sg(L, c))
-		l_wr(L, s_ps0(D), sd(L, fe(L, OP_fssel, T_F32, sg(L, a), sg(L, c), sg(L, b))));
+	{
+		b = sg(L, b);
+		c = sg(L, c);
+		l_wr(L, s_ps0(D), sd(L, fe(L, OP_fssel, T_F32, sg(L, a), c, b)));
+	}
 	else
 		l_wr(L, s_ps0(D), l_emit(L, OP_ffsel, T_F64, a, c, b));
 	return true;
@@ -937,16 +990,28 @@ static bool l_ps_sel(lctx& L)
 {
 	return l_fselx(L, true);
 }
+//gqr n here : the interned set of the mode , in a whole function what the analysis knows
+static bool psq_gqr(lctx& L, u32 n, u32* g)
+{
+#if NGC_AOT
+	if (L.f.props & P_FN)
+		return lift_fenv && lift_fenv->gqr && lift_fenv->gqr(lift_fenv->u, L.gi, n, g);
+#endif
+	const u32* gq = mtag_qid_gqrs(L.f.mtag >> MT_QID_SHIFT);
+	if (gq)
+		*g = gq[n];
+	return gq != 0;
+}
 static bool l_psq(lctx& L)
 {
 	u32 m = gisa::desc(L.gop).mem, op = L.op;
 	bool x = (m & gisa::MF_X) != 0, upd = (m & gisa::MF_UPD) != 0, ld = (gisa::desc(L.gop).flags & gisa::F_LOAD) != 0;
 	if (!jit_fp_fast || !fp_ok(L, true) || (!x && !(L.f.mtag & MT_LSQE)) || (upd && !I_A(op)))
 		return false;
-	const u32* gq = mtag_qid_gqrs(L.f.mtag >> MT_QID_SHIFT);
-	if (!gq)
+	u32 g;
+	if (!psq_gqr(L, x ? (op >> 7) & 7 : (op >> 12) & 7, &g))
 		return false;
-	u32 g = gq[x ? (op >> 7) & 7 : (op >> 12) & 7], w = x ? (op >> 10) & 1 : (op >> 15) & 1, D = I_D(op);
+	u32 w = x ? (op >> 10) & 1 : (op >> 15) & 1, D = I_D(op);
 	u32 t = ld ? (g & GQR_LD_TYPE) >> GQR_LD_TYPE_SHIFT : g & GQR_ST_TYPE;
 	u32 s = ld ? (g & GQR_LD_SCALE) >> GQR_LD_SCALE_SHIFT : (g & GQR_ST_SCALE) >> GQR_ST_SCALE_SHIFT;
 	bool flt = !(t & 4), half = (t & 1) != 0;
@@ -962,7 +1027,7 @@ static bool l_psq(lctx& L)
 		u32 dd = (u32)((s32)(op << 20) >> 20);
 		ea = kv(L, b, &kb) ? l_k32(L, kb + dd) : add_k(L, b, dd);
 	}
-	ea = pin(L, ea);
+	ea = pin(L, l_ea(L, ea));
 	bool kn = kv(L, ea, &k);
 	u32 n = (flt ? 4 : half ? 2
 	                        : 1)
@@ -971,7 +1036,7 @@ static bool l_psq(lctx& L)
 	if (kn && mem_ram_pa(k, n) == 0xFFFFFFFF)
 	{
 		gp = !ld && flt && gp_hit(k);
-		if (!gp)
+		if (!gp && !no_ram(L))
 			return false;
 	}
 	//w = 0 : both lanes in one access
@@ -983,7 +1048,8 @@ static bool l_psq(lctx& L)
 		else
 		{
 			opnd x = flt ? l_emit(L, OP_fmld, T_F32, ea) : l_emit(L, OP_fsldq, T_F32, l_emit(L, half ? OP_ld16 : OP_ld8, T_I32, ea), 0, 0, a);
-			wr2(L, D, sd(L, x), l_k64(L, T_F64, 0x3FF0000000000000ull));
+			const opnd one = l_k64(L, T_F64, 0x3FF0000000000000ull);
+			wr2(L, D, sd(L, x), one);
 		}
 	}
 	else if (gp)
@@ -997,7 +1063,10 @@ static bool l_psq(lctx& L)
 		if (w)
 			l_emit(L, OP_fmst, T_NONE, ea, sg(L, ps0(L, D)));
 		else
-			l_emit(L, OP_fmstp, T_NONE, add_k(L, ea, 4), rdp(L, D));
+		{
+			const opnd v = rdp(L, D);
+			l_emit(L, OP_fmstp, T_NONE, add_k(L, ea, 4), v);
+		}
 	}
 	else if (w)
 		l_emit(L, half ? OP_st16 : OP_st8, T_NONE, ea, l_emit(L, OP_fsstq, T_I32, sg(L, ps0(L, D)), 0, 0, a));

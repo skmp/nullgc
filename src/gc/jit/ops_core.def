@@ -28,3 +28,19 @@ OP(cbr,      L_M, "i1 blk blk >",      OF_TERM,                                 
 OP(exit,     L_M, "#i8 >",             OF_TERM | OF_EXIT | OF_SYNC,                            ev_none)
 OP(exit_npc, L_M, "#i8 >",             OF_TERM | OF_EXIT | OF_SYNC,                            ev_none)
 OP(exit_ind, L_M, "i32 #i8 >",         OF_TERM | OF_EXIT | OF_SYNC,                            ev_none)
+#if NGC_AOT
+//whole functions (docs/dynarec/AOT.md) : a call goes on after it , aux = the target's pc (call) , a value (call_ind) ; the
+//effect record (ir_eff) says what it reads and changes . to every pass that doesn't look at it : all of the context , memory ,
+//time , and it may leave (a special return)
+//ret : back to the caller (a[0] the lr , none : assumed paired) , the record's in : what the callers need
+OP(call,     L_M, "eff >",             OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_MEMR | OF_MEMW | OF_SIDE, ev_none)
+OP(call_ind, L_M, "i32 eff >",         OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_MEMR | OF_MEMW | OF_SIDE, ev_none)
+//the insn before it (interp'd , it ends its guest block : mtmsr , mtspr of a mode ..) went on to aux in the same mode , else
+//leave w/ kind a[0] , as exit_npc
+OP(chk_npc,  L_M, "#i8 >",             OF_EXIT | OF_SYNC | OF_SIDE,                            ev_none)
+OP(ret,      L_M, "i32? eff >",        OF_TERM | OF_EXIT | OF_SYNC,                            ev_none)
+//places (nir.h nir_conv) , P_conv makes them . put : what the call (an argument) or the ret (a result) behind it finds in aux's register ;
+//get : the function's own arguments , at its head , or a call's results , right behind it
+OP(cv_put,   L_M, "slot *? >",         OF_SIDE,                                                ev_none)
+OP(cv_get,   L_M, "slot > *",          OF_SIDE,                                                ev_none)
+#endif

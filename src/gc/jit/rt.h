@@ -50,7 +50,7 @@
 #define RT_SYN_OFS (RT_SPILL_OFS + 8 * RT_NSPILL)
 //A32 f32 pins : words , not 0 once the region wrote the lanes (pins.h , SMK_F32)
 #define RT_NPFLG 16
-#define RT_PFLG_OFS (RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0))
+#define RT_PFLG_OFS (RT_SYN_OFS + 8 * NIR_FRAMESYN)
 #define RT_FRAME (RT_PFLG_OFS + 4 * RT_NPFLG)
 //rt internal : the register save area of stub_timeout (smap flush) , 16 gprs then 16 xmms , and the whole
 //allocation (pushes + it = 8 mod 16 , so rsp is 16 aligned in translated code)
@@ -186,6 +186,8 @@ void rt_a32_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem);
 //a32_evcall / evcallv : args in r0-r2 (a32_emit loaded them) , the result in r0 masked to ty (T_NONE : evcallv)
 void rt_a32_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem);
 void rt_a32_interp(rt_bld& b, u32 gi, u32 rem);
+u32 rt_a32_msr(cbuf& c, u32 w, u32 gpc);
+u32 rt_a32_gpb(cbuf& c, s32 code, u32* sl, bool any = false);
 //---- fp ----
 //an fp cold tail's call (s_evall , rt_c_evall below) : str lr , [sp , #SAVE_LR] ; bl s_evall ; .word rec (12 bytes) .
 //op the M op , aux its aux , gi the insn , ha / hr the operands' / results' hregs (HR_NONE none) , fpx an fp commit
@@ -234,6 +236,7 @@ extern u8 rt_fm_on;
 //fl (FMF_*) : what ea is . d , go : the h* / gpp* rows' (ops_a32_mem.def)
 #define FMF_HP 1//ea holds a host pointer (hptr) , the access d bytes past it
 #define FMF_GP 2//a batched gather pipe write , d bytes past the tested ea (only a missed run's faults , rt_c_gpmiss)
+#define FMF_POS 4//the pipe's position is in a gpr , FMF_POS | its number << 8 , go bytes behind it (gc/aot/aot_pipe.cpp)
 void rt_a32_fmsite(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem, u32 ea, u32 val, u32 n, bool ld, u32 fl = 0, s32 d = 0, u32 go = 0);
 
 //---- stats ----
@@ -359,8 +362,27 @@ struct rt_glob
 	u8* s_evall;
 	u8* s_gpb;//a gather pipe row w/ a full burst
 	u8* s_gpmiss;//a run of them , another ea
+#if NGC_AOT_RUN
+	u32 aot_lo, aot_hi;//the aot's code (gc/aot/aot_run.cpp) , behind the stubs , a flush leaves it alone
+#endif
 };
 extern rt_glob rt;
+//where the blocks begin
+static INLINE u32 rt_base()
+{
+#if NGC_AOT_RUN
+	return rt.aot_hi ? rt.aot_hi : rt.stub_end;
+#else
+	return rt.stub_end;
+#endif
+}
+#if NGC_AOT_RUN
+//n bytes for the aot (0 : none any more) , [rt.aot_lo , rt.aot_hi) , 32 aligned . every block goes . false : less than RT_AOT_LEFT would
+//be left for them
+#define RT_AOT_LEFT (8u << 20)
+bool rt_reserve(u32 n);
+u32 rt_reserve_max();//the most it takes
+#endif
 
 //the dispatch cache (A32 , s_dispf) : direct mapped by pc , what rt_lookup found last . filled by rt_c_disp , a
 //retired block's line and a flush clear it ; step (rt_step : no chaining) sits before it , the stub reads both
@@ -388,7 +410,7 @@ struct rt_fm
 	u32 at, rec;
 	u8 ea, val, kind, fl;
 	s16 d;
-	u8 go, rsvd;
+	u8 go, pos;
 };
 #define FM_LD 0x10
 #define RT_MAXFM (1u << 19)
@@ -456,6 +478,7 @@ bool rt_iflushed(u32 lo, u32 hi);
 //NGC_JIT_PERFMAP (rt_blk.cpp) : asked for , the stubs' lines
 bool rt_perfmap_on();
 void rt_perfmap_stubs();
+void rt_perfmap_line(const u8* at, u32 bytes, const char* what, u32 pc);
 //the stubs at rt.tcb (rt.s_* , rt.stub_end)
 void rt_host_stubs();
 //rt_begin : the stale record , the entry check of b's words (rt.wd[b.wd0 ..]) , b.pre the entry's offset

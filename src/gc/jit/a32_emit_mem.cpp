@@ -7,6 +7,9 @@
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
 #include "gc/mem/gpipe.h"
+#if NGC_AOT
+#include "gc/aot/aot_nat.h"
+#endif
 
 struct fmrow
 {
@@ -22,6 +25,24 @@ static const fmrow kFm[] = {
 	{ OP_a32_fst16, OP_st16, 2, 0, 0 },
 	{ OP_a32_fst32, OP_st32, 4, 0, 0 },
 };
+
+#if NGC_AOT
+void e_fault(ectx& E, u32 id, u32 fl, u32 go, const u8* ord)
+{
+	const nfn& f = *E.f;
+	an_flt& x = av_add(an_cur->flt);
+	x.at = E.c->len;
+	x.gpc = f.gidx[id] < f.ng ? f.g[f.gidx[id]].gpc : 0;
+	x.rem = (s16)an_rem(E, id);
+	x.pos = fl & FMF_POS ? (u8)(fl >> 8) : 0xFF;
+	x.go = (u8)go;
+	x.said = an_said(f, id);
+	if (ord)
+		memcpy(x.ord, ord, sizeof(x.ord));
+	if (go > 255 || f.gidx[id] >= f.ng)
+		e_fail(E, "an access nobody can do again", id);
+}
+#endif
 
 //gst* / gpw* : n bytes , the M op of the tail
 static bool gp_row(u32 op, u32* n, u32* mop, bool* st)
@@ -139,7 +160,7 @@ static bool e_opt(ectx& E, u32 id)
 		return !(pa & ~0x1FFFC00u);
 	}
 	for (u32 k = 0; k < kOps[n.op].na; k++)
-		if (okind(n.a[k]) != K_VAL)
+		if (okind(n.a[k]) != K_VAL && (n.a[k] || !(kOps[n.op].ak[k] & AK_OPT)))
 			return false;
 	static const u8 rn[7] = { 1, 2, 2, 4, 1, 2, 4 };
 	switch (n.op)
@@ -171,7 +192,11 @@ static bool e_opt(ectx& E, u32 id)
 		else if (vc == A32C_P)
 			v = 2 * v + (hma_lane(w) ^ 1);
 		if (!E.tmode)
-			rt_a32_fmsite(*E.b, kFm[x].mop, (u32)w, ld ? (u32)T_I32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, s ? mk_hr(A32C_S, v) : v, rn[x], ld, FMF_HP, hma_d(w), hma_go(w));
+			rt_a32_fmsite(*E.b, kFm[x].mop, (u32)w, ld ? (u32)T_I32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, s ? mk_hr(A32C_S, v) : v, rn[x], ld, FMF_HP | e_gpos(f, id), hma_d(w), hma_go(w));
+#if NGC_AOT
+		if (E.nat)
+			e_fault(E, id, e_gpos(f, id), hma_go(w));
+#endif
 		e_access(c, s, v, p, 4 - (s32)rn[x] - hma_d(w), rn[x], ld, kFm[x].sx != 0);
 		if (dup)
 			a_vdup_r(c, dreg(f, id), A32_IP);
@@ -183,7 +208,11 @@ static bool e_opt(ectx& E, u32 id)
 		u32 p = hreg_of(f, n.a[0]), v = ld ? dreg(f, id) : hreg_of(f, n.a[1]);
 		u64 w = f.pool[f.aux[id]];
 		if (!E.tmode)
-			rt_a32_fmsite(*E.b, ld ? OP_fmldp : OP_fmstp, 0, ld ? (u32)T_V2F32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, mk_hr(A32C_D, v), 8, ld, FMF_HP, hma_d(w), hma_go(w));
+			rt_a32_fmsite(*E.b, ld ? OP_fmldp : OP_fmstp, 0, ld ? (u32)T_V2F32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, mk_hr(A32C_D, v), 8, ld, FMF_HP | e_gpos(f, id), hma_d(w), hma_go(w));
+#if NGC_AOT
+		if (E.nat)
+			e_fault(E, id, e_gpos(f, id), hma_go(w));
+#endif
 		verify(ld ? a_vldr(c, v, p, -hma_d(w)) : a_vstr(c, v, p, -hma_d(w)));
 		return true;
 	}
@@ -267,6 +296,13 @@ static bool e_opt_tail(ectx& E, u32 i)
 	u32 gi = f.gidx[id], rem = jit_rem_at(f, id);
 	if (n.op != OP_a32_gptst && n.op != OP_a32_gpclose && n.op != OP_a32_al4g)
 		return false;
+#if NGC_AOT
+	if (E.nat && n.op != OP_a32_al4g)
+		an_c_gp(E, id, n.op == OP_a32_gptst);
+	else if (E.nat)
+		an_c_al4(E, id, hreg_of(f, n.a[0]), (u32)f.pool[f.aux[id]], hma_go(f.pool[f.aux[id]]));
+	else
+#endif
 	if (E.tmode)
 		a_udf(c, 0xA5F);
 	else if (n.op == OP_a32_gptst)
@@ -278,9 +314,14 @@ static bool e_opt_tail(ectx& E, u32 i)
 		//the pins , the run's bytes so far count , then the exception (it leaves : any register is free)
 		u32 ea = hreg_of(f, n.a[0]);
 		u64 w = f.pool[f.aux[id]];
+		//(registers over blocks : r0 may be one of the map's)
+		const bool gra = (f.props & P_GRA) != 0;
+		if (gra)
+			e_smap_st(E, id);
 		if (ea != A_R0)
 			a_mov(c, A_R0, a_reg(ea));
-		e_smap_st(E, id);
+		if (!gra)
+			e_smap_st(E, id);
 		a_ldr(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
 		a_add(c, A32_IP, A32_IP, a_imm(hma_go(w)));
 		a_str(c, A32_IP, A32_BASE, CTX_OFS(gp_fill));
@@ -305,6 +346,16 @@ void a32_emit_mem_tail(ectx& E, u32 i)
 		e_fail(E, "a cold tail of no module", id);
 		return;
 	}
+#if NGC_AOT
+	if (E.nat)
+	{
+		if (E.cold[i].kind == ECK_GPB)
+			an_c_gp(E, id, false);
+		else
+			an_c_gst(E, id, mop, hreg_of(f, f.n[id].a[0]), hreg_of(f, f.n[id].a[1]));
+	}
+	else
+#endif
 	if (E.tmode)
 		a_udf(c, 0xA5F);
 	else if (E.cold[i].kind == ECK_GPB)
@@ -357,7 +408,11 @@ bool a32_emit_mem(ectx& E, u32 id)
 	if (r->n != 4 || s)
 		a_sub(c, A32_IP, A32_BASE, a_reg(A32_IP));
 	if (!E.tmode)
-		rt_a32_fmsite(*E.b, r->mop, f.aux[id] & ((1u << FMA_GO_SHIFT) - 1), r->ld ? (s ? (u32)T_I32 : (u32)n.ty) : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), ea, s ? mk_hr(A32C_S, v) : v, r->n, r->ld, 0, 0, f.aux[id] >> FMA_GO_SHIFT);
+		rt_a32_fmsite(*E.b, r->mop, f.aux[id] & ((1u << FMA_GO_SHIFT) - 1), r->ld ? (s ? (u32)T_I32 : (u32)n.ty) : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), ea, s ? mk_hr(A32C_S, v) : v, r->n, r->ld, e_gpos(f, id), 0, f.aux[id] >> FMA_GO_SHIFT);
+#if NGC_AOT
+	if (E.nat)
+		e_fault(E, id, e_gpos(f, id), f.aux[id] >> FMA_GO_SHIFT);
+#endif
 	s32 o = 4 - r->n;
 	if (s)
 		e_access(c, true, v, A32_IP, 0, 4, r->ld, false);

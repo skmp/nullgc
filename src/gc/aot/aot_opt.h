@@ -1,0 +1,113 @@
+#pragma once
+//the passes and rows of the stages after the tool (docs/dynarec/AOT-STAGES.md) : what each file of a stage gives the others .
+//each stage has its own files , this header is all of them
+#include "aot.h"
+#include "gc/jit/pass.h"
+#include "gc/jit/a32_sel.h"
+#include "gc/jit/a32_emit.h"
+
+//---- M -> M , after P_dce , before the select ---- (aot_opt.cpp : in this order , w/o those of aot_cur.nopass)
+extern const jit_pass P_idiom;//aot_idiom.cpp
+extern const jit_pass P_pipe;//aot_pipe.cpp
+extern const jit_pass P_pipe_off;//behind P_ossa : the allocator couldn't have it over event heads
+extern const jit_pass P_unswitch;//aot_unswitch.cpp
+extern const jit_pass P_share;//aot_share.cpp , ANP_SHARE , ANP_PAIRS and ANP_HPTRS are its parts
+//---- H , ssa , behind P_a32_mem ---- (aot_comb.cpp)
+//gpcp's aux and third operand : pairs of words , the first one's distance , the word somebody wants , a second one (gpcps) and how many
+//guest insns behind the row that is loaded ; bytes in front of it , the k-th word the guest reads (of eight the last is what is left)
+static INLINE u32 gpcp_n(u32 aux)
+{
+	return aux >> 16 & 15;
+}
+static INLINE u32 gpcp_w(u32 aux)
+{
+	return aux >> 20 & 7;
+}
+static INLINE u32 gpcp_w2(u32 aux)
+{
+	return aux >> 23 & 7;
+}
+static INLINE u32 gpcp_g2(u32 aux)
+{
+	return aux >> 26;
+}
+static INLINE u32 gpcp_pos(opnd o)
+{
+	return (u32)imm_val(o) & 0xFF;
+}
+static INLINE u32 gpcp_ord(opnd o, u32 k)
+{
+	u32 r = 28;
+	for (u32 j = 0; j < 7 && k == 7; j++)
+		r -= (u32)imm_val(o) >> (8 + 3 * j) & 7;
+	return k == 7 ? r & 7 : (u32)imm_val(o) >> (8 + 3 * k) & 7;
+}
+extern const jit_pass P_copies;
+extern const jit_pass P_fold;
+extern const jit_pass P_early;
+//---- H , registers chosen and peep done ---- (aot_ir_final , w/o those of its nopass)
+extern const jit_pass P_frame;//aot_frame.cpp
+extern const jit_pass P_charge;//aot_charge.cpp , needs P_frame
+bool aot_opt_m(nfn& f, char* err, u32 errcap);
+void aot_order(nfn& f, u16* ord, u16* pos);//the blocks in the code , from the order they have there (aot_order.cpp)
+
+//---- the rows of ops_*.def by stage ---- (aot_opt.cpp asks each in turn) . cold tail i : by its kind , 16 a stage
+#define ECK_FRAME (ECK_AOT + 0)//.. 15
+#define ECK_PIPE (ECK_AOT + 16)
+#define ECK_SHARE (ECK_AOT + 32)
+#define ECK_HLE (ECK_AOT + 48)
+#define ECK_LATE (ECK_AOT + 64)
+#define ECK_ACC (ECK_AOT + 80)
+void a32_sel_pipe_reg(sel_reg_fn* reg);
+void a32_sel_share_reg(sel_reg_fn* reg);
+void a32_sel_hle_reg(sel_reg_fn* reg);
+void a32_sel_late_reg(sel_reg_fn* reg);
+void a32_sel_inline_reg(sel_reg_fn* reg);//aot_inline.cpp , no tails
+void a32_sel_access_reg(sel_reg_fn* reg);
+extern bool a32_time_ctx;//the code gets a frame : the context has the clock (aot_clk_out) , else the time is the jit's call
+bool a32_emit_frame(ectx& E, u32 id);
+bool a32_emit_pipe(ectx& E, u32 id);
+bool a32_emit_share(ectx& E, u32 id);
+bool a32_emit_hle(ectx& E, u32 id);
+bool a32_emit_late(ectx& E, u32 id);
+bool a32_emit_inline(ectx& E, u32 id);
+bool a32_emit_access(ectx& E, u32 id);
+void a32_emit_frame_tail(ectx& E, u32 i);
+void a32_emit_pipe_tail(ectx& E, u32 i);
+void a32_emit_share_tail(ectx& E, u32 i);
+void a32_emit_hle_tail(ectx& E, u32 i);
+void a32_emit_late_tail(ectx& E, u32 i);
+void a32_emit_access_tail(ectx& E, u32 i);
+
+//---- the pipe ---- (aot_pipe.cpp)
+extern u32 gp_far;//irint : bytes written further than GP_OVER past gp_lim , opened at or past it
+
+//---- what a value costs to make again ---- (M and H nodes : P_share leaves alone what the allocator makes again anyway)
+//insns , its operands counted as there already ; RM_NO : not to be made again (reads memory , a slot , time , or too dear)
+#define RM_NO 0xFF
+#define RM_CHEAP 2//up to this many it's no reason to hold a register over a call , nor to leave a loop for
+u32 aot_remake(const nfn& f, u32 id);
+//what P_share did , all functions
+struct aot_share_stats
+{
+	u32 val, load, chk, out, step;//values , loads that were another's , tests for ram , values made before a loop , i * m stepped
+	u32 front;//the tests in front of a loop
+	u32 hstep, hblk, seg;//pointers stepped , over blocks ; those AA_PTR_SEGMENT (or AA_PTR_DOWN , off) would step
+	u32 hkey;//.. a loop has only the pointer of
+	u32 hdown;//of hstep : down
+};
+extern aot_share_stats sh_n;
+struct pr_stats
+{
+	u32 load, op, store, again;//pairs ; floats loaded once more that weren't
+};
+extern pr_stats pr_n;//aot_pairs.cpp
+struct aot_unswitch_stats
+{
+	u32 loops, tests, copies;//loops w/ a copy for each way their tests come out , those tests , the copies
+};
+extern aot_unswitch_stats uw_n;
+extern u32 id_n[4];//P_idiom : x != 0 that is a bit , fields put in , two of a mfcr's , negs gone
+extern u32 ea_n;//P_early : stores that went up
+extern u32 cb_n[4];//P_copies : words copied at once , P_fold : shifts that are operands , compares w/ 0 that are gone ; copied words written over
+extern u32 rmk_bad;//rmk rows irint ran whose two sides weren't the same

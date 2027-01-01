@@ -1,11 +1,22 @@
 //ssa module : Braun et al. on lift (see ssa.h)
 #include "ssa.h"
+#if NGC_AOT
+#include "irint.h"
+#endif
 
 #define NS S_GUEST_END//guest slots , braun's variables
 #define VENT NIR_MAXB//the region entry , virtual pred of G block 0
+#if NGC_AOT
+#define MAXPHI 30000
+#define MAXPOPS 200000
+#define MAXPEND 30000
+typedef u32 pop_t;
+#else
 #define MAXPHI 2048
 #define MAXPOPS 6144
 #define MAXPEND 2048
+typedef u16 pop_t;//index of a phi operand
+#endif
 #define NOPHI 0xFFFF
 
 ssa_stats ssa_st_last;
@@ -14,7 +25,8 @@ struct sphi
 {
 	u16 id, blk, slot;
 	u16 nops;
-	u16 ofs;//operands , ppred/pval [ofs , ofs + nops)
+	pop_t ofs;//operands , ppred/pval [ofs , ofs + nops)
+	u16 nx;//the next phi of the block , NOPHI
 	u8 inc;//incomplete (its block isn't sealed)
 	u8 gone;//trivial , rv is its value
 	opnd rv;
@@ -27,6 +39,7 @@ struct sedge
 struct spend
 {
 	u16 blk, id;
+	u16 nx;//the block's next , NOPHI
 };
 
 struct ssa_st
@@ -35,7 +48,7 @@ struct ssa_st
 	u64 stale[NIR_MAXB][2];//written , not stored yet
 	u8 sealed[NIR_MAXB + 1];
 	u8 ended[NIR_MAXB + 1];
-	u8 fgot[NIR_MAXB];//a helper ran in it , the context has the values after it
+	u64 fgot[NIR_MAXB][2];//the slots a helper that ran in it may have written , the context has the values after it
 	u16 lastp[NIR_MAXB];//last G block that may branch to it (seals it) , NIR_NOBLK none
 	u16 ehead[NIR_MAXB + 1], npred[NIR_MAXB + 1];
 	u16 ne;
@@ -43,10 +56,16 @@ struct ssa_st
 	u16 curg;//G block being lifted
 	u16 pend;//block whose terminator is being added
 	u16 nph;
-	u16 npo;
+	pop_t npo;
 	u16 npl;
+#if NGC_AOT
+	u16 ent[2 * NS];//and the constants the environment knows
+#else
 	u16 ent[NS];//live in loads
+#endif
 	u16 nent;
+	u16 phh[NIR_MAXB + 1], pht[NIR_MAXB + 1];//the phis of a block , in the order they were made
+	u16 plh[NIR_MAXB + 1], plt[NIR_MAXB + 1];//its loads
 	//counted (ne , nph , npo , npl) , not cleared
 	sedge e[NIR_MAXPRED];
 	sphi ph[MAXPHI];
@@ -173,6 +192,12 @@ static u16 new_phi(lctx& L, u32 b, u32 sl)
 	x.inc = 0;
 	x.gone = 0;
 	x.rv = 0;
+	x.nx = NOPHI;
+	if (s.phh[b] == NOPHI)
+		s.phh[b] = p;
+	else
+		s.ph[s.pht[b]].nx = p;
+	s.pht[b] = p;
 	s.pidx[id] = p;
 	ssa_st_last.phis++;
 	return p;
@@ -208,7 +233,7 @@ static void add_ops(lctx& L, u16 p)
 	u32 n = s.npred[b];
 	if (s.npo + n > MAXPOPS)
 		return fail(L, "too many phi operands");
-	u16 o = s.npo;
+	pop_t o = s.npo;
 	s.npo += n;
 	s.ph[p].ofs = o;
 	s.ph[p].nops = (u16)n;
@@ -224,10 +249,41 @@ static void add_ops(lctx& L, u16 p)
 	try_trivial(s, p);
 }
 
+#if NGC_AOT
+//a slot the environment has the value of (lift_env.known) : an imm , or a const in the preheader . 0 : it hasn't
+static opnd known(lctx& L, u32 sl, bool entry)
+{
+	u64 v;
+	if (!(L.f.props & P_FN) || !lift_fenv || !lift_fenv->known || !lift_fenv->known(lift_fenv->u, sl, entry, &v))
+		return 0;
+	const u32 ty = sty(sl);
+	v = ty_mask(ty, v);
+	if (ty != T_F64 && imm_fits((s32)(u32)v))
+		return mk_imm((s32)(u32)v);
+	ssa_st& s = st(L);
+	const opnd a = v >> 32 ? mk_pool(nir_pool(L.f, v)) : 0;
+	for (u32 i = 0; i < s.nent; i++)
+	{
+		const irn& n = L.f.n[s.ent[i]];
+		if (n.op == OP_const && n.ty == ty && (a ? n.a[0] && L.f.pool[pool_idx(n.a[0])] == v : !n.a[0] && L.f.aux[s.ent[i]] == (u32)v))
+			return mk_val(s.ent[i], 0);
+	}
+	if (s.nent == 2 * NS)
+		return 0;
+	u16 id = nir_node(L.f, OP_const, (u8)ty, a, 0, 0, a ? 0 : (u32)v, NIR_NOGI);
+	s.ent[s.nent++] = id;
+	return mk_val(id, 0);
+}
+#endif
+
 //the context's value of sl at the end of b (after a helper , or no pred)
 static opnd ctx_load(lctx& L, u32 b, u32 sl)
 {
 	ssa_st& s = st(L);
+#if NGC_AOT
+	if (opnd k = known(L, sl, false))
+		return k;
+#endif
 	u16 id;
 	if (b == nb_cur(L.f) && !s.ended[b])
 		id = nb_add(L.f, OP_ld_slot, (u8)sty(sl), mk_slot(sl), 0, 0, 0, L.gi);
@@ -241,6 +297,12 @@ static opnd ctx_load(lctx& L, u32 b, u32 sl)
 		id = nir_node(L.f, OP_ld_slot, (u8)sty(sl), mk_slot(sl), 0, 0, 0, NIR_NOGI);
 		s.pl[s.npl].blk = (u16)b;
 		s.pl[s.npl].id = id;
+		s.pl[s.npl].nx = NOPHI;
+		if (s.plh[b] == NOPHI)
+			s.plh[b] = s.npl;
+		else
+			s.pl[s.plt[b]].nx = s.npl;
+		s.plt[b] = s.npl;
 		s.npl++;
 		ssa_st_last.reload++;
 	}
@@ -284,6 +346,10 @@ static opnd rd_end(lctx& L, u32 b, u32 sl)
 		return mk_imm(0);
 	if (b == VENT)
 	{
+#if NGC_AOT
+		if (!cur(s, VENT)[sl])
+			cur(s, VENT)[sl] = known(L, sl, true);
+#endif
 		if (!cur(s, VENT)[sl])
 		{
 			u16 id = nir_node(L.f, OP_ld_slot, (u8)sty(sl), mk_slot(sl), 0, 0, 0, NIR_NOGI);
@@ -300,7 +366,7 @@ static opnd rd_end(lctx& L, u32 b, u32 sl)
 		cur(s, b)[sl] = v;
 		return v;
 	}
-	if (s.fgot[b])
+	if ((s.fgot[b][sl >> 6] >> (sl & 63)) & 1)
 	{
 		v = ctx_load(L, b, sl);
 		cur(s, b)[sl] = v;
@@ -315,8 +381,8 @@ static void seal(lctx& L, u32 b)
 	if (s.sealed[b])
 		return;
 	s.sealed[b] = 1;
-	for (u32 p = 0; p < s.nph && !L.f.oflow; p++)
-		if (s.ph[p].blk == b && s.ph[p].inc)
+	for (u32 p = s.phh[b]; p != NOPHI && !L.f.oflow; p = s.ph[p].nx)
+		if (s.ph[p].inc)
 		{
 			s.ph[p].inc = 0;
 			add_ops(L, (u16)p);
@@ -362,7 +428,8 @@ void ssa_begin(lctx& L)
 	ssa_st& s = st(L);
 	nfn& f = L.f;
 	memset(&s, 0, offsetof(ssa_st, e));
-	memset(s.pidx, 0xFF, sizeof(s.pidx));
+	memset(s.phh, 0xFF, offsetof(ssa_st, e) - offsetof(ssa_st, phh));
+	memset(s.pidx, 0xFF, f.maxn * sizeof(s.pidx[0]));
 	memset(&ssa_st_last, 0, sizeof(ssa_st_last));
 	s.ngb = f.nb;
 	s.curg = NIR_NOBLK;
@@ -408,6 +475,13 @@ opnd ssa_rd(lctx& L, u32 sl)
 	if (sl >= NS)
 		return mk_val(nb_add(L.f, OP_ld_slot, (u8)sty(sl), mk_slot(sl), 0, 0, 0, L.gi), 0);
 	catch_up(L);
+#if NGC_AOT
+	//(what is known at the head , loops and calls before it or not . no more once a helper in the block may have written it)
+	const u32 b = nb_cur(L.f);
+	u32 v;
+	if ((L.f.props & P_FN) && sl < 32 && b == L.gb && !cur(st(L), b)[sl] && !(st(L).fgot[b][0] >> sl & 1) && lift_fenv && lift_fenv->head && lift_fenv->head(lift_fenv->u, b, sl, &v))
+		return cur(st(L), b)[sl] = l_k32(L, v);
+#endif
 	return rd_end(L, nb_cur(L.f), sl);
 }
 
@@ -445,8 +519,28 @@ void ssa_forget(lctx& L)
 	u32 b = nb_cur(L.f);
 	s.cok[b] = 0;
 	s.stale[b][0] = s.stale[b][1] = 0;
-	s.fgot[b] = 1;
+	s.fgot[b][0] = s.fgot[b][1] = ~0ull;
 }
+
+#if NGC_AOT
+void ssa_forget_set(lctx& L, const sset& out)
+{
+	if (L.p.slotmode)
+		return;
+	ssa_st& s = st(L);
+	catch_up(L);
+	u32 b = nb_cur(L.f);
+	opnd* c = cur(s, b);
+	for (u32 i = 0; i < NS; i++)
+		if (ss_has(out, i))
+			c[i] = 0;
+	for (u32 k = 0; k < 2; k++)
+	{
+		s.stale[b][k] &= ~out.m[k];
+		s.fgot[b][k] |= out.m[k];
+	}
+}
+#endif
 
 void ssa_term(lctx& L, u32 op)
 {
@@ -537,10 +631,10 @@ static void rebuild(lctx& L)
 		for (u32 p = 0; p < f.nb; p++)
 			if (sc[p][0] == b || (sc[p][1] == b && sc[p][0] != b))
 				pr[np++] = (u16)p;
-		for (u32 i = 0; i < s.nph; i++)
+		for (u32 i = s.phh[ob]; i != NOPHI; i = s.ph[i].nx)
 		{
 			sphi& x = s.ph[i];
-			if (x.blk != ob || x.gone)
+			if (x.gone)
 				continue;
 			for (u32 j = 0; j < np; j++)
 			{
@@ -569,9 +663,8 @@ static void rebuild(lctx& L)
 			const op_info& o = kOps[n.op];
 			if ((o.fl & OF_TERM) && !pl_done)
 			{
-				for (u32 j = 0; j < s.npl; j++)
-					if (s.pl[j].blk == ob)
-						nb_keep(f, s.pl[j].id);
+				for (u32 j = s.plh[ob]; j != NOPHI; j = s.pl[j].nx)
+					nb_keep(f, s.pl[j].id);
 				pl_done = true;
 			}
 			for (u32 a = 0; a < o.na; a++)
@@ -588,9 +681,8 @@ static void rebuild(lctx& L)
 			nb_keep(f, id);
 		}
 		if (!pl_done)
-			for (u32 j = 0; j < s.npl; j++)
-				if (s.pl[j].blk == ob)
-					nb_keep(f, s.pl[j].id);
+			for (u32 j = s.plh[ob]; j != NOPHI; j = s.pl[j].nx)
+				nb_keep(f, s.pl[j].id);
 	}
 }
 

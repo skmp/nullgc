@@ -1,0 +1,11 @@
+//A32 rows of accesses the config says something of (gc/aot/aot_access.cpp , docs/dynarec/AOT.md) , ops_a32.def's format
+//accis : the ea is aux , else a cold tail stops it . mld* mst* : in cached ram inline , else a cold tail calls the M op's function , every
+//register kept . they may take time
+HA(accis,  "i32 >",       OF_SIDE,           "r > ! r12",   HF_WF | HF_ECLOB | HF_MEM, 16)
+HA(mld8,   "i32 > i32",   OF_SIDE | OF_TIME, "r > r ! r12", HF_WF | HF_ECLOB | HF_MEM, 20)
+HA(mld16,  "i32 > i32",   OF_SIDE | OF_TIME, "r > r ! r12", HF_WF | HF_ECLOB | HF_MEM, 20)
+HA(mld16s, "i32 > i32",   OF_SIDE | OF_TIME, "r > r ! r12", HF_WF | HF_ECLOB | HF_MEM, 20)
+HA(mld32,  "i32 > i32",   OF_SIDE | OF_TIME, "r > r ! r12", HF_WF | HF_ECLOB | HF_MEM, 20)
+HA(mst8,   "i32 i32 >",   OF_SIDE | OF_TIME, "r r > ! r12", HF_WF | HF_ECLOB | HF_MEM, 20)
+HA(mst16,  "i32 i32 >",   OF_SIDE | OF_TIME, "r r > ! r12", HF_WF | HF_ECLOB | HF_MEM, 20)
+HA(mst32,  "i32 i32 >",   OF_SIDE | OF_TIME, "r r > ! r12", HF_WF | HF_ECLOB | HF_MEM, 20)

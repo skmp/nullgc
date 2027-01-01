@@ -300,9 +300,13 @@ static bool s_kea(sctx& S, opnd o, u32 n, opnd* k)
 		return false;
 	u32 ea = kval(S, o, T_I32) - (n - 4), pa = mem_ram_pa(ea, n);
 	//(0xC w/ two views of guest ram : the write combining one , the slow path's)
-	if (pa == 0xFFFFFFFF || (pa & 3) || (gmem_two_views() && (ea >> 29) == 6))
+	if (pa == 0xFFFFFFFF || (pa & 3) || ((jit_board || gmem_two_views()) && (ea >> 29) == 6))
 		return false;
 	*k = mk_imm((s32)pa);
+#if NGC_AOT
+	if (S.gi < S.f->ng)
+		S.f->g[S.gi].gfl |= GF_KNOWN;
+#endif
 	return true;
 }
 static opnd s_op3(sctx& S, u16 row, u8 ty, opnd a0, opnd a1, u32 aux)
@@ -316,13 +320,13 @@ static bool sel_fml(sctx& S, u32 id, const irn& n)
 	opnd k;
 	if (s_kea(S, n.a[0], two ? 8 : 4, &k))
 	{
-		s_def(S, id, 0, s_op3(S, row, n.ty, k, 0, 0));
+		s_def(S, id, 0, s_op3(S, row, n.ty, k, 0, S.f->aux[id]));
 		return true;
 	}
 	opnd ea = s_reg(S, n.a[0], T_I32);
 	if (a32_fm_ok(*S.f, S.gi))
 	{
-		s_def(S, id, 0, s_op3(S, row, n.ty, ea, 0, 0));
+		s_def(S, id, 0, s_op3(S, row, n.ty, ea, 0, S.f->aux[id]));
 		return true;
 	}
 	if (!two)
@@ -331,8 +335,13 @@ static bool sel_fml(sctx& S, u32 id, const irn& n)
 		s_def(S, id, 0, s_op3(S, OP_a32_fsldq, T_F32, w, 0, 0));
 		return true;
 	}
+	//(two insns' : each word is its own's)
+	const u32 gi = S.gi, aux = S.f->aux[id], gj = gi + (aux & FMA_TWO ? aux & 0xFFFF : 0);
+	S.gi = aux & FMA_LOW ? gj : gi;
 	opnd hi = a32_sel_ld32(S, s_op3(S, OP_a32_sub, T_I32, ea, mk_imm(4), 0));
+	S.gi = aux & FMA_LOW ? gi : gj;
 	opnd lo = a32_sel_ld32(S, ea);
+	S.gi = gi;
 	s_def(S, id, 0, s_op3(S, OP_a32_ffldd, n.ty, hi, lo, 0));
 	return true;
 }

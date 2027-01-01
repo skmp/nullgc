@@ -1,0 +1,15 @@
+//M rows of values shared over a function : host pointers and what goes through them (gc/aot/aot_share.cpp ,
+//docs/dynarec/AOT-STAGES.md stage 5) , nir_ops.inc's format
+//rmk v , x : where v lives over a place the function can be entered at again (after a call , a checked head) x makes it there ,
+//pure in what the guest slots hold : what a phi steps (i * 36 + b) shows it nowhere else . no code , x's nodes are only for
+//the resume blocks . irint looks that they are the same (rmk_bad)
+OP(rmk, L_M, "* * >", OF_SIDE, ev_rmk)
+//host pointers : where a guest address is in the window (irint : the address less its top bit) . hpadd goes up in guest addresses .
+//hpea : the address back , for an access's ea (a32_mem takes the pointer itself)
+OP(hptr, L_M, "i32 > ptr", OF_PURE, ev_hptr)
+OP(hpadd, L_M, "ptr #i32 > ptr", OF_PURE, ev_hpadd)
+OP(hpea, L_M, "ptr > i32", OF_PURE, ev_hpea)
+//a value and a pointer that step together : hpkey stays what it is (the pointer falls as the value goes up) , hpval is the value
+//again out of it and the pointer , all 32 bits
+OP(hpkey, L_M, "i32 ptr > i32", OF_PURE, ev_hpkey)
+OP(hpval, L_M, "i32 ptr > i32", OF_PURE, ev_hpval)

@@ -1,0 +1,11 @@
+//M rows of accesses the config says something of (gc/aot/aot_access.cpp , docs/dynarec/AOT.md) , nir_ops.inc's format
+//accis ea , aux the register's address : it is that one , or this is the end . iord* iowr* : the hardware , never ram , what an evcall
+//calls (no pass has them)
+OP(accis,   L_M, "i32 >",       OF_SIDE,                     ev_accis)
+OP(iord8,   L_M, "i32 > i32",   OF_MEMR | OF_TIME | OF_SIDE, ev_iord8)
+OP(iord16,  L_M, "i32 > i32",   OF_MEMR | OF_TIME | OF_SIDE, ev_iord16)
+OP(iord16s, L_M, "i32 > i32",   OF_MEMR | OF_TIME | OF_SIDE, ev_iord16s)
+OP(iord32,  L_M, "i32 > i32",   OF_MEMR | OF_TIME | OF_SIDE, ev_iord32)
+OP(iowr8,   L_M, "i32 i32 >",   OF_MEMW | OF_TIME | OF_SIDE, ev_iowr8)
+OP(iowr16,  L_M, "i32 i32 >",   OF_MEMW | OF_TIME | OF_SIDE, ev_iowr16)
+OP(iowr32,  L_M, "i32 i32 >",   OF_MEMW | OF_TIME | OF_SIDE, ev_iowr32)

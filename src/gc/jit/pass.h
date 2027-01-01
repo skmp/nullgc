@@ -14,7 +14,11 @@ struct jit_pass
 struct jit_profile
 {
 	const char* name;
+#if NGC_AOT
+	u16 max_insns, max_blocks;
+#else
 	u8 max_insns, max_blocks;//region caps (rgn_form)
+#endif
 	bool loops;//back edges stay in the region
 	bool merges;//blocks w/ several preds
 	bool interp_only;//lift every insn through interp (the fallback baseline)
@@ -48,6 +52,16 @@ static INLINE const char* jit_fp_name()
 	return !jit_fp_fast ? "exact" : jit_fp_loose ? "fast"
 	                                             : "safe";
 }
+//nullGC --analyze : the ir is made for the MiSTer (a 2 gb window , two views of guest ram , lazy icbi) whatever the host is
+//(gc/aot aot_board_config)
+#if NGC_AOT
+extern bool jit_board;
+#else
+enum
+{
+	jit_board = 0
+};
+#endif
 
 //debug switches , from the environment (jit_debug_env) or set by tests
 //NGC_JIT_VALIDATE=1 : validate after every pass ; NGC_JIT_DUMP=form,lift,.. or all : print the region after those
@@ -59,6 +73,10 @@ struct jit_dbg
 extern jit_dbg jit_debug;
 void jit_debug_env();
 bool jit_dump_on(const char* pass);
+#if NGC_AOT
+//tests : gets what pass left before it is validated
+extern void (*pm_left)(nfn& f, const char* pass);
+#endif
 
 //runs p's pipeline over f (rgn_form'd) , false (+err) if a pass's needs aren't met , a pass gave up (nir_fail) ,
 //validation fails (w/ P_RA the ra validator too) or the arena overflowed

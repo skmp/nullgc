@@ -431,6 +431,12 @@ static u64 s1(u32 k, u64 a)
 static u64 ldq(u32 v, u32 aux)
 {
 	u32 t = aux & 7;
+	//(below 4 : an f32's bits , as a32_fsldq : P_cse makes it of a word stored and loaded as a single . irint runs that
+	//pass's ir in the aot's tests only , the jit always has the row for it)
+#if NGC_AOT
+	if (t < 4)
+		return v;
+#endif
 	s32 i = t == GQR_T_S8 ? (s32)(s8)v : t == GQR_T_S16 ? (s32)(s16)v
 	                                                    : (s32)v;
 	return wf((f32)((f64)i * ps_pow2(-gqr_scale(aux >> 3))));

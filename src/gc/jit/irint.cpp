@@ -5,7 +5,12 @@
 #include "gc/gc_context.h"
 #include "gc/cpu_if.h"
 #include "gc/mem/gmem.h"
+#include "gc/mem/gpipe.h"
+#undef spr
+#undef lr
+#undef ctr
 #include "gc/gekko/cpu_ops.h"
+#include "gc/gekko/mtag.h"
 
 //the interpreter's switches (gekko_int.cpp)
 extern bool int_stop_on_self_branch;
@@ -17,6 +22,7 @@ struct irx
 {
 	u64 v[NIR_MAXN][2];
 	u64 syn[S_SYN_END - S_SYN0];//synthetic names , the region frame
+	u32 sp, lr;//r1 and lr at entry
 };
 
 irx* irx_new()
@@ -197,12 +203,163 @@ static u32 guard_failed(const nfn& f)
 	return irint_interp_blk();
 }
 
+#if NGC_AOT
+u32 (*irint_call)(u32 target, u32 var);
+bool irint_paired;
+//what goes over calls in registers , by slot (nir_conv) . args : the callee's to take , res : its caller's
+static struct
+{
+	bool args, res;
+	sset s;
+	u64 v[S_GUEST_END];
+} pl;
+static void pl_ctx()
+{
+	for (u32 s = 0; s < S_GUEST_END; s++)
+		if (ss_has(pl.s, s))
+			slot_st(s, pl.v[s]);
+	pl.s = ss_none();
+}
+void irint_args_ctx()
+{
+	if (pl.args)
+		pl_ctx();
+	pl.args = false;
+}
+static u32 call_interp(u32 target)
+{
+	irint_args_ctx();
+	gc_context* c = gc_ctx();
+	const u32 lr = (u32)slot_ld(S_LR) & ~3u, sp = (u32)slot_ld(s_gpr(1));
+	c->pc = c->npc = target;
+	do
+	{
+		u32 k = irint_interp_blk();
+		if (k != EK_PRECOND)
+			return k;
+	}
+	while (c->pc != lr || (u32)slot_ld(s_gpr(1)) != sp);
+	return EK_RET;
+}
+#endif
+
+#if NGC_AOT
+//what a guest save would have left in the frame
+static void hs_st(const irx& x, const nfn& f, u32 s, u64 v)
+{
+	for (u32 k = 0; k < f.fr.nh; k++)
+	{
+		const u32 pa = (x.sp + (u32)f.fr.hs[k].at) & 0x01FFFFFF;
+		if (f.fr.hs[k].slot != s)
+			continue;
+		if (s >= S_PS1 && s < S_PS1 + 32)
+		{
+			u64 a[3] = { v, 0, 0 }, r[2] = { 0, 0 };
+			ev_fcvt_ds(r, a, 0);
+			g_w32(pa, (u32)r[0]);
+		}
+		else if (slot_inf(s).ty == T_F64)
+			g_w64(pa, v);
+		else
+			g_w32(pa, (u32)v);
+	}
+}
+//a sync site's value map into the context (the values at the site , whether it leaves or not) , the compares last : they read
+//so there . a host pointer is the address in the window
+static void vm_store(irx& x, const nfn& f, u32 l)
+{
+	for (u32 cmp = 0; cmp < 2; cmp++)
+		for (u32 j = 0; j < list_len(f, l); j++)
+		{
+			const u64 e = f.pool[l + 1 + j];
+			const u32 s = vm_slot(e), k = vm_kind(e);
+			const opnd b = vm_words(k) == 2 ? (opnd)f.pool[l + 1 + ++j] : 0;
+			if ((k >= VMK_CMPS) != cmp)
+				continue;
+			const u32 ty = k == VMK_VAL ? slot_inf(s).ty : k == VMK_F32 ? (u32)T_F32
+			                                                            : (u32)T_I32;
+			u64 r[2] = { 0, 0 }, a[3] = { irint_opnd(x, f, (opnd)e, ty), irint_opnd(x, f, b, T_I32), 0 };
+			if (k == VMK_RET)
+				a[0] = x.lr;
+			if (s >= S_MEM)
+			{
+				if (k == VMK_F32)
+				{
+					ev_fcvt_sd(r, a, 0);
+					a[0] = r[0];
+				}
+				hs_st(x, f, s - S_MEM, a[0]);
+				continue;
+			}
+			switch (k)
+			{
+			case VMK_VAL:
+			case VMK_RET:
+				slot_st(s, a[0]);
+				break;
+			case VMK_WORD:
+				memcpy(mem_base + slot_inf(s).ofs, &a[0], 4);
+				break;
+			case VMK_F32:
+				ev_fcvt_sd(r, a, 0);
+				slot_st(s, r[0]);
+				break;
+			case VMK_HPTR:
+			case VMK_ADD:
+				slot_st(s, (u32)(a[0] + a[1]));
+				break;
+			case VMK_CMPS:
+			case VMK_CMPU:
+				a[2] = slot_ld(S_SO);
+				k == VMK_CMPS ? ev_cmp4s(r, a, 0) : ev_cmp4u(r, a, 0);
+				slot_st(s, r[0]);
+				break;
+			}
+		}
+}
+#endif
+
+#if NGC_AOT
+//what the map listed isn't in the context any more
+bool irint_vm_junk;
+void (*irint_gblk)();
+//an argument nobody wrote so far : what the context had (was) , it may be right there and no map says so . own : the ones no
+//call has changed (the same value once more isn't there)
+static void vm_junk(const irx& x, const nfn& f, u32 l, const u64* was, u32 own)
+{
+	for (u32 j = 0; j < list_len(f, l); j++)
+	{
+		const u64 e = f.pool[l + 1 + j];
+		j += vm_words(vm_kind(e)) - 1;
+		if (vm_slot(e) >= S_MEM)
+			hs_st(x, f, vm_slot(e) - S_MEM, 0x40DEADBEEF000001ull);
+		if (vm_slot(e) >= S_GUEST_END)
+			continue;
+		u64 v = 0x40DEADBEEF000001ull;
+		for (u32 k = 0; k < f.fr.cv.ni; k++)
+			v = (own >> k & 1) && f.fr.cv.in[k].slot == vm_slot(e) && slot_ld(vm_slot(e)) == was[k] ? was[k] : v;
+		slot_st(vm_slot(e), v);
+	}
+}
+#endif
+
 u32 irint_run(irx& x, const nfn& f)
 {
 	gc_context* c = gc_ctx();
 	u32 b = 0, pb = NIR_NOBLK;
 	itime t = { c->scyc, 0 };
 	bool first = true;
+#if NGC_AOT
+	const bool regs = pl.args;
+	x.sp = (u32)(regs && ss_has(pl.s, s_gpr(1)) ? pl.v[s_gpr(1)] : slot_ld(s_gpr(1)));
+	x.lr = (u32)(regs && ss_has(pl.s, S_LR) ? pl.v[S_LR] : slot_ld(S_LR));
+	bool args = regs, put = false;
+	pl.args = pl.res = false;
+	u64 was[CV_IN];
+	u32 own = ~0u;
+	for (u32 k = 0; k < f.fr.cv.ni; k++)
+		was[k] = slot_ld(f.fr.cv.in[k].slot);
+#endif
 	for (;;)
 	{
 		const irb& k = f.b[b];
@@ -228,14 +385,23 @@ u32 irint_run(irx& x, const nfn& f)
 		{
 			u32 id = f.seq[i];
 			const irn& n = f.n[id];
+#if NGC_AOT
+			if (f.vmap && f.vmap[id] != NIR_NOSMAP)
+				vm_store(x, f, f.vmap[id]);
+			if (irint_gblk && n.op == OP_gblk)
+				irint_gblk();
+#endif
 			switch (n.op)
 			{
 			case OP_nop:
 			case OP_phi:
 				break;
+#if NGC_AOT
+			case OP_gchg://P_gchk's : no test
+#endif
 			case OP_gblk: {
 				//a guest block head : the event test (not where the region was entered) , then the charge
-				if (!first && c->scyc >= c->snext)
+				if (!first && n.op == OP_gblk && c->scyc >= c->snext)
 				{
 					c->pc = c->npc = f.aux[id];
 					return EK_EVENT;
@@ -297,6 +463,98 @@ u32 irint_run(irx& x, const nfn& f)
 				refund(c, f, id, t);
 				c->pc = c->npc = (u32)irint_opnd(x, f, n.a[0], T_I32);
 				return (u32)imm_val(n.a[1]);
+#if NGC_AOT
+			case OP_lt_st: {
+				//(as f64s : nobody here reads the context but by its slots)
+				const u64 p = irint_opnd(x, f, n.a[1], n.ty), a = n.ty == T_V2F32 ? p >> 32 : p, b = n.a[2] ? irint_opnd(x, f, n.a[2], n.ty) : p;
+				for (u32 k = 0; k < 2; k++)
+				{
+					const u64 w = (u32)(k ? b : a);
+					u64 v;
+					ev_fflds(&v, &w, 0);
+					slot_st(slot_of(n.a[0]) + 32 * k, v);
+				}
+				break;
+			}
+			case OP_lt_mark:
+			case OP_lt_look:
+			case OP_lt_all:
+				break;
+			case OP_cv_put:
+				if (!put)
+					pl.s = ss_none();
+				pl.res = args = false;
+				if (n.a[1])
+				{
+					ss_add(pl.s, slot_of(n.a[0]));
+					pl.v[slot_of(n.a[0])] = irint_opnd(x, f, n.a[1], n.ty);
+				}
+				put = true;
+				break;
+			case OP_cv_get:
+				x.v[id][0] = ty_mask(n.ty, args || pl.res ? pl.v[slot_of(n.a[0])] : sload(x, slot_of(n.a[0])));
+				//(a result : the context hasn't got it)
+				if (irint_vm_junk && f.gidx[id] != NIR_NOGI)
+				{
+					slot_st(slot_of(n.a[0]), 0x40DEADBEEF000001ull);
+					for (u32 k = 0; k < f.fr.cv.ni; k++)
+						own &= f.fr.cv.in[k].slot == slot_of(n.a[0]) ? ~(1u << k) : ~0u;
+				}
+				break;
+			case OP_call:
+			case OP_call_ind: {
+				if (!put)
+					pl.s = ss_none();
+				pl.args = put || (i + 1 < e && f.n[f.seq[i + 1]].op == OP_cv_get);
+				pl.res = put = args = false;
+				u32 to = n.op == OP_call ? f.aux[id] : (u32)irint_opnd(x, f, n.a[0], T_I32), gi = f.gidx[id];
+				refund(c, f, id, t);
+				//(a bl's return is the next insn , a tail call's the lr)
+				const bool bl = gi != NIR_NOGI && (f.g[gi].word & 1);
+				const u32 back = bl ? f.g[gi].gpc + 4 : (u32)slot_ld(S_LR) & ~3u;
+				irint_paired = false;
+				if (f.eff)
+				{
+					const ir_eff& ef = f.eff[opay(n.a[n.op == OP_call_ind]) & 0xFFFF];
+					for (u32 q = 0; q < f.fr.cv.ni; q++)
+						own &= (ef.fl & EF_UNK) || ss_has(ef.out, f.fr.cv.in[q].slot) ? ~(1u << q) : ~0u;
+				}
+				u32 k = irint_call ? irint_call(to, n.op == OP_call && f.eff ? f.eff[opay(n.a[0]) & 0xFFFF].var : 0) : call_interp(to);
+				if (k != EK_RET)
+					return k;
+				//somewhere else , or in another mode : the code after the call isn't for it
+				const bool away = !irint_paired && c->pc != back;
+				if (irint_paired && bl)
+					c->pc = c->npc = back;
+				if (away || ((c->mtag ^ f.mtag) & ((f.mtag & MT_QID) ? ~0u : ~(u32)MT_QID)))
+				{
+					if (pl.res)
+						pl_ctx();
+					pl.res = false;
+					return away ? EK_IND : EK_CSC;
+				}
+				//what is left of the guest block is charged again
+				t.end = c->scyc + (gi == NIR_NOGI ? 0 : t.len - f.g[gi].ofs - 1);
+				c->scyc = t.end;
+				set_dc(c, t.end);
+				break;
+			}
+			case OP_ret:
+				refund(c, f, id, t);
+				c->pc = c->npc = n.a[0] ? (u32)irint_opnd(x, f, n.a[0], T_I32) : (u32)slot_ld(S_LR) & ~3u;
+				irint_paired = !n.a[0];
+				//(whoever called has the convention too , or looks in the context)
+				pl.res = put && regs;
+				if (put && !regs)
+					pl_ctx();
+				return EK_RET;
+			case OP_chk_npc:
+				if (c->npc == f.aux[id] && !((c->mtag ^ f.mtag) & ((f.mtag & MT_QID) ? ~0u : ~(u32)MT_QID)))
+					break;
+				refund(c, f, id, t);
+				c->pc = c->npc;
+				return (u32)imm_val(n.a[0]);
+#endif
 			default: {
 				const op_info& o = kOps[n.op];
 				if (!o.eval)
@@ -311,7 +569,18 @@ u32 irint_run(irx& x, const nfn& f)
 				u64 r[2] = { 0, 0 };
 				if (o.fl & OF_TRAP)
 					c->exc_taken = 0;
+#if NGC_AOT
+				//(the pipe's position in a value , vm_store has set gp_fill to it)
+				const u32 an = f.vmap && f.vmap[id] != NIR_NOSMAP ? aot_acc_n(n.op) : 0, ea = (u32)a[0] - 4 * (an == 8);
+				const bool slow = an && mem_ram_pa(ea, an) == 0xFFFFFFFF, pw = !o.nr && gp_hit(ea);
+				if (slow)
+					gp_hold_in(pw);
+#endif
 				o.eval(r, a, f.aux[id]);
+#if NGC_AOT
+				if (slow)
+					gp_hold_out(pw);
+#endif
 				x.v[id][0] = ty_mask(res_ty(n, 0), r[0]);
 				x.v[id][1] = ty_mask(res_ty(n, 1), r[1]);
 				if ((o.fl & OF_TRAP) && c->exc_taken)
@@ -330,6 +599,10 @@ u32 irint_run(irx& x, const nfn& f)
 			}
 			if (nb != NIR_NOBLK)
 				break;
+#if NGC_AOT
+			if (irint_vm_junk && f.vmap && f.vmap[id] != NIR_NOSMAP)
+				vm_junk(x, f, f.vmap[id], was, own);
+#endif
 		}
 		//a block w/o a terminator is a validator error
 		verify(nb != NIR_NOBLK);

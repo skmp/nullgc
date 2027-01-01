@@ -1,0 +1,7 @@
+//A32 rows of floats left as f32s in the context (gc/aot/aot_late.cpp , docs/dynarec/AOT-STAGES.md stage 8) , ops_a32.def's format
+//the M rows one by one . HF_MEM : but for ltst (its two slots) no slot has another value behind them . ltlk : the f64s are made by
+//a stub the cold tail calls , ltall : by one that leaves every register alone
+HA(ltst,  "slot * *? >", OF_SIDE, "- r r >",       HF_MEM,         8)
+HA(ltmk,  "slot i32 >",  OF_SIDE, "- r >",         HF_MEM,         4)
+HA(ltlk,  "slot >",      OF_SIDE, "- > ! r12 d7",  HF_WF | HF_MEM, 12)
+HA(ltall, ">",           OF_SIDE, "",              HF_MEM,         12)

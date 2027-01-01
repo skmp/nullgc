@@ -1,0 +1,9 @@
+//M rows of functions we do ourselves (gc/aot/aot_hle.cpp , docs/dynarec/AOT-STAGES.md stage 6) , nir_ops.inc's format
+//the nearest double's root . a nan comes out quiet , the root of less than 0 is the ppc's nan (0x7FF8000000000000)
+OP(fsqrt,    L_M, "f64 > f64",         OF_PURE,                                                ev_fsqrt)
+//a0 cycles pass : what the function's own code would take
+OP(gcyc,     L_M, "i32 >",             OF_TIME | OF_SIDE,                                      ev_gcyc)
+//to , from (a byte) , n : done , and the cycles the function's own code takes for it ; 0 : nothing is done (not all of it
+//ram the inline accesses take , from and to have bytes in common , too long to be away from the clock)
+OP(hcpy,     L_M, "i32 i32 i32 > i32", OF_MEMR | OF_MEMW | OF_TIME | OF_SIDE,                  ev_hcpy)
+OP(hset,     L_M, "i32 i32 i32 > i32", OF_MEMW | OF_TIME | OF_SIDE,                            ev_hset)

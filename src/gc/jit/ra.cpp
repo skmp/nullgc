@@ -10,7 +10,12 @@
 ra_stats ra_st;
 
 #define RA_NV (NIR_MAXN * 2)//values : node * 2 + result
-#define RA_NO 0xFFFF
+#if NGC_AOT
+typedef u32 ra_ix;
+#else
+typedef u16 ra_ix;//a value , node * 3 + operand , a node , a position
+#endif
+#define RA_NO ((ra_ix)~0)
 #define RA_NOSLOT 0xFF
 #define RA_MAXSLOT 255
 
@@ -21,26 +26,26 @@ struct rstate
 	u32 b;//block
 	u32 pos;//fpos of the node being allocated
 	//per value : the pre-pass keeps the fpos of the last reference in head , the walk the use chain (node * 3 + operand)
-	u16 head[RA_NV];
-	u16 hst[RA_NV];//first h_stctx of the value in the block (spill to home) , RA_NO none
+	ra_ix head[RA_NV];
+	ra_ix hst[RA_NV];//first h_stctx of the value in the block (spill to home) , RA_NO none
 	u8 slot[RA_NV];//spill slot , RA_NOSLOT never stored
 	//per operand : pre-pass the fpos of the previous reference of its value , walk the chain link
-	u16 lnk[NIR_MAXN * 3];
+	ra_ix lnk[NIR_MAXN * 3];
 	//per node
-	u16 prv[NIR_MAXN], nxt[NIR_MAXN];//the block as a list
-	u16 fpos[NIR_MAXN];//position before ra (inserted : their anchor's)
-	u16 ccnt[NIR_MAXN];//calls before it in the block
-	u16 nwr[NIR_MAXN];//h_ldctx / h_stctx : fpos of the next node that may write the slot (RA_NO none)
-	u16 blk[NIR_MAXN];
-	u16 bh[NIR_MAXB], bt[NIR_MAXB];
+	ra_ix prv[NIR_MAXN], nxt[NIR_MAXN];//the block as a list
+	ra_ix fpos[NIR_MAXN];//position before ra (inserted : their anchor's)
+	ra_ix ccnt[NIR_MAXN];//calls before it in the block
+	ra_ix nwr[NIR_MAXN];//h_ldctx / h_stctx : fpos of the next node that may write the slot (RA_NO none)
+	ra_ix blk[NIR_MAXN];
+	ra_ix bh[NIR_MAXB], bt[NIR_MAXB];
 	//units
-	u16 occ[HB_MAX][64];
+	ra_ix occ[HB_MAX][64];
 	u16 far[HB_MAX][64];//fpos of the occupant's previous reference
 	u64 used[HB_MAX];
 	//spill slots : held (stored value whose def isn't reached yet) , lowest def of the past owners in the block
 	u8 held[RA_MAXSLOT];
-	u16 low[RA_MAXSLOT];
-	u16 wnext[S_SYN_END];
+	ra_ix low[RA_MAXSLOT];
+	ra_ix wnext[S_SYN_END];
 };
 static_assert(sizeof(rstate) <= NIR_SCRATCH, "ra state fits the scratch");
 
@@ -90,7 +95,7 @@ static void l_link(rstate& S, u32 at, u32 id)
 {
 	S.fpos[id] = S.fpos[at];
 	S.ccnt[id] = S.ccnt[at];
-	S.blk[id] = (u16)S.b;
+	S.blk[id] = (ra_ix)S.b;
 	S.nwr[id] = RA_NO;
 	for (u32 i = 0; i < 3; i++)
 		S.lnk[id * 3 + i] = RA_NO;
@@ -99,23 +104,23 @@ static void l_before(rstate& S, u32 at, u32 id)
 {
 	l_link(S, at, id);
 	S.prv[id] = S.prv[at];
-	S.nxt[id] = (u16)at;
+	S.nxt[id] = (ra_ix)at;
 	if (S.prv[at] != RA_NO)
-		S.nxt[S.prv[at]] = (u16)id;
+		S.nxt[S.prv[at]] = (ra_ix)id;
 	else
-		S.bh[S.b] = (u16)id;
-	S.prv[at] = (u16)id;
+		S.bh[S.b] = (ra_ix)id;
+	S.prv[at] = (ra_ix)id;
 }
 static void l_after(rstate& S, u32 at, u32 id)
 {
 	l_link(S, at, id);
 	S.nxt[id] = S.nxt[at];
-	S.prv[id] = (u16)at;
+	S.prv[id] = (ra_ix)at;
 	if (S.nxt[at] != RA_NO)
-		S.prv[S.nxt[at]] = (u16)id;
+		S.prv[S.nxt[at]] = (ra_ix)id;
 	else
-		S.bt[S.b] = (u16)id;
-	S.nxt[at] = (u16)id;
+		S.bt[S.b] = (ra_ix)id;
+	S.nxt[at] = (ra_ix)id;
 }
 static u16 r_node(rstate& S, u16 op, u32 ty, opnd a0, opnd a1, u32 aux, u32 gi)
 {
@@ -140,7 +145,7 @@ static void r_take(rstate& S, u32 vx, u32 h)
 	S.used[b] |= m;
 	while (m)
 	{
-		S.occ[b][b_ctz(m)] = (u16)vx;
+		S.occ[b][b_ctz(m)] = (ra_ix)vx;
 		m &= m - 1;
 	}
 }
@@ -734,7 +739,7 @@ static void ra_node(rstate& S, u32 id)
 		u32 k = id * 3 + i;
 		u32 pr = iscp[i] ? S.pos : S.lnk[k];
 		S.lnk[k] = S.head[vx];
-		S.head[vx] = (u16)k;
+		S.head[vx] = (ra_ix)k;
 		r_far(S, v_reg(f, vx), pr);
 	}
 	//a site's state map : where each weak value is , by the slot it is stored to next
@@ -765,6 +770,81 @@ static void ra_node(rstate& S, u32 id)
 	}
 }
 
+#if NGC_AOT
+//a whole function's pins are live in parts of it only : in a block that has nothing to do with one ra gets its register too .
+//live in / out from the pinrd / pinwr / state maps (bits : pins)
+static u64 pl_in[NIR_MAXB], pl_busy[NIR_MAXB];
+static void pin_blocks(const nfn& f, const hdesc& d)
+{
+	static u64 use[NIR_MAXB], def[NIR_MAXB];
+	u8 ix[S_GUEST_END];
+	memset(ix, 0xFF, sizeof(ix));
+	static u8 sx[S_SYN_END - S_SYN0];
+	memset(sx, 0xFF, sizeof(sx));
+#define PX(s) ((s) < S_GUEST_END ? ix[s] : sx[(s)-S_SYN0])
+	u64 cs = 0;
+	for (u32 p = 0; p < f.npin; p++)
+	{
+		PX(f.pin[p].slot) = (u8)p;
+		if (f.pin[p].tw)
+			PX(f.pin[p].slot + 32) = (u8)p;
+		if (hr_units(d, f.pin[p].hr) & ~d.bank[hr_bank(d, f.pin[p].hr)].callee)
+			cs |= 1ull << p;
+	}
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		u64 u = 0, w = 0;
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+		{
+			const u32 id = f.seq[i];
+			const irn& n = f.n[id];
+			if (n.op == OP_h_pinrd)
+				u |= (1ull << PX(slot_of(n.a[0]))) & ~w;
+			if (f.smap[id] != NIR_NOSMAP)
+				for (u32 j = 0, l = f.smap[id]; j < f.pool[l]; j++)
+				{
+					const u64 e = f.pool[l + 1 + j];
+					if (sm_kind(e) == SMK_CMP)
+						j++;
+					else if (PX(sm_slot(e)) != 0xFF)
+						u |= (1ull << PX(sm_slot(e))) & ~w;
+				}
+			if (hopi(n.op).hf & HF_CALL)
+				w |= cs;
+			if (n.op == OP_h_pinwr)
+				w |= 1ull << PX(slot_of(n.a[0]));
+		}
+		use[b] = u;
+		def[b] = w;
+		pl_in[b] = u;
+		pl_busy[b] = u | (w & ~cs);
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			if (f.n[f.seq[i]].op == OP_h_pinwr)
+				pl_busy[b] |= 1ull << PX(slot_of(f.n[f.seq[i]].a[0]));
+	}
+#undef PX
+	for (bool chg = true; chg;)
+	{
+		chg = false;
+		for (u32 b = f.nb; b-- > 0;)
+		{
+			u64 o = 0;
+			for (u32 s = 0; s < 2; s++)
+				if (f.b[b].succ[s] != NIR_NOBLK)
+					o |= pl_in[f.b[b].succ[s]];
+			pl_busy[b] |= o | pl_in[b];
+			o = use[b] | (o & ~def[b]);
+			if (o & ~pl_in[b])
+			{
+				pl_in[b] |= o;
+				pl_busy[b] |= o;
+				chg = true;
+			}
+		}
+	}
+}
+#endif
+
 //---- a block ----
 static void ra_blk(rstate& S, u32 b)
 {
@@ -778,8 +858,8 @@ static void ra_blk(rstate& S, u32 b)
 		u32 id = sq[i];
 		S.prv[id] = i ? sq[i - 1] : RA_NO;
 		S.nxt[id] = i + 1 < len ? sq[i + 1] : RA_NO;
-		S.fpos[id] = (u16)i;
-		S.blk[id] = (u16)b;
+		S.fpos[id] = (ra_ix)i;
+		S.blk[id] = (ra_ix)b;
 		S.nwr[id] = RA_NO;
 		S.head[id * 2] = S.head[id * 2 + 1] = RA_NO;
 		S.hst[id * 2] = S.hst[id * 2 + 1] = RA_NO;
@@ -796,7 +876,7 @@ static void ra_blk(rstate& S, u32 b)
 	{
 		u32 id = sq[i];
 		const irn& n = f.n[id];
-		S.ccnt[id] = (u16)calls;
+		S.ccnt[id] = (ra_ix)calls;
 		if (!is_hop(n.op))
 		{
 			nir_fail(f, "ra: %s isn't an H row", op_name(n.op));
@@ -818,19 +898,19 @@ static void ra_blk(rstate& S, u32 b)
 				return;
 			}
 			S.lnk[id * 3 + k] = S.head[vx];
-			S.head[vx] = (u16)i;
+			S.head[vx] = (ra_ix)i;
 		}
 		if (n.op == OP_h_stctx && okind(n.a[1]) == K_VAL && S.hst[vx_of(n.a[1])] == RA_NO)
-			S.hst[vx_of(n.a[1])] = (u16)id;
+			S.hst[vx_of(n.a[1])] = (ra_ix)id;
 		for (u32 r = 0; r < kOps[n.op].nr; r++)
-			S.head[id * 2 + r] = (u16)i;
+			S.head[id * 2 + r] = (ra_ix)i;
 	}
 	//backward : the next write of each loaded / stored slot . calls (helpers , the interpreter) may write guest
 	//state , not the synthetic names (the frame) ; other slot writing rows any slot
 	for (u32 i = 0; i < len; i++)
 		if (f.n[sq[i]].op == OP_h_ldctx || f.n[sq[i]].op == OP_h_stctx)
 			S.wnext[slot_of(f.n[sq[i]].a[0])] = RA_NO;
-	u16 wall = RA_NO, wcall = RA_NO;
+	ra_ix wall = RA_NO, wcall = RA_NO;
 	for (u32 i = len; i-- > 0;)
 	{
 		u32 id = sq[i];
@@ -838,15 +918,24 @@ static void ra_blk(rstate& S, u32 b)
 		if (n.op == OP_h_ldctx || n.op == OP_h_stctx)
 		{
 			u32 s = slot_of(n.a[0]);
-			u16 w = s < S_SYN0 && wcall < wall ? wcall : wall;
+			ra_ix w = s < S_SYN0 && wcall < wall ? wcall : wall;
 			S.nwr[id] = S.wnext[s] < w ? S.wnext[s] : w;
 		}
 		if (n.op == OP_h_stctx)
-			S.wnext[slot_of(n.a[0])] = (u16)i;
+			S.wnext[slot_of(n.a[0])] = (ra_ix)i;
+#if NGC_AOT
+		//(a call w/ a record : the slots it may change)
+		else if ((n.op == OP_h_call || n.op == OP_h_call_ind) && !(f.eff[opay(n.a[n.op == OP_h_call_ind]) & 0xFFFF].fl & EF_UNK))
+		{
+			for (u32 s = 0; s < S_GUEST_END; s++)
+				if (ss_has(f.eff[opay(n.a[n.op == OP_h_call_ind]) & 0xFFFF].out, s))
+					S.wnext[s] = (ra_ix)i;
+		}
+#endif
 		else if (kOps[n.op].fl & OF_SLOTW)
-			wall = (u16)i;
+			wall = (ra_ix)i;
 		else if (ra_gwrite(n.op))
-			wcall = (u16)i;
+			wcall = (ra_ix)i;
 	}
 	for (u32 i = 0; i < len; i++)
 		S.head[sq[i] * 2] = S.head[sq[i] * 2 + 1] = RA_NO;
@@ -896,8 +985,29 @@ bool ra_run(nfn& f, const hdesc& d)
 				f.n[id].a[k] &= ~OV_KILL;
 	}
 	f.nspill = 0;
-	for (u32 b = 0; b < f.nb && !f.fail && !f.oflow; b++)
-		ra_blk(S, b);
+#if NGC_AOT
+	static hdesc db;
+	if (nir_big(f) && f.npin)
+	{
+		db = d;
+		S.d = &db;
+		pin_blocks(f, d);
+		for (u32 b = 0; b < f.nb && !f.fail && !f.oflow; b++)
+		{
+			for (u32 k = 0; k < d.nbank; k++)
+				db.bank[k].alloc = d.bank[k].alloc;
+			for (u32 p = 0; p < f.npin; p++)
+				db.bank[hr_bank(d, f.pin[p].hr)].alloc |= hr_units(d, f.pin[p].hr);
+			for (u32 p = 0; p < f.npin; p++)
+				if ((pl_busy[b] >> p) & 1)
+					db.bank[hr_bank(d, f.pin[p].hr)].alloc &= ~hr_units(d, f.pin[p].hr);
+			ra_blk(S, b);
+		}
+	}
+	else
+#endif
+		for (u32 b = 0; b < f.nb && !f.fail && !f.oflow; b++)
+			ra_blk(S, b);
 	if (f.fail || f.oflow)
 	{
 		ra_st.fails++;

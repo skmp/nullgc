@@ -8,29 +8,43 @@
 
 #define RV_NV (NIR_MAXN * 2)
 #define RV_MAXSLOT 1024
+#if NGC_AOT
+#define RV_NC 16384
+typedef u32 rv_ix;
+#else
 #define RV_NC 1024//h_const table
+typedef u16 rv_ix;//a canon , a value
+#endif
 
 struct vstate
 {
-	u16 canon[RV_NV];
+	rv_ix canon[RV_NV];
 	u16 stamp[RV_NV];//block + 1 : defined in it
 	u16 spst[RV_NV];//block + 1 : stored to a slot in it
 	u16 last[RV_NV];//position of its last use in its block
-	u16 reg[HB_MAX][64];//canon per unit , 0 unknown
-	u16 sl[RV_MAXSLOT];
-	u16 ctx[S_SYN_END];//canon of the value the slot holds (0 unknown) , read back as ctxty
+	rv_ix reg[HB_MAX][64];//canon per unit , 0 unknown
+	rv_ix sl[RV_MAXSLOT];
+	rv_ix ctx[S_SYN_END];//canon of the value the slot holds (0 unknown) , read back as ctxty
 	u8 ctxty[S_SYN_END];
 	u16 cnode[RV_NC], cst[RV_NC];
 	//h_ldctx ra dropped (every use refilled) : ra keeps the node after it in its aux , the load is simulated there
-	u16 dq[RV_NV], dnext[RV_NV];//block + 1 : queued , the next queued at the same node
-	u16 dhead[NIR_MAXN], dst[NIR_MAXN];
+	u16 dq[RV_NV];
+	rv_ix dnext[RV_NV];//block + 1 : queued , the next queued at the same node
+	rv_ix dhead[NIR_MAXN];
+	u16 dst[NIR_MAXN];//(v_flow : blocks something leads to)
 	//pins : what the slot means now (its canon) , per block : bit p its register holds that at the head (pv) , its
 	//context does (pc)
-	u16 sem[NIR_MAXPIN];
+	rv_ix sem[NIR_MAXPIN];
 	u64 pv[NIR_MAXB], pc[NIR_MAXB];
 };
 //a pinned slot's value at a block head (canons past every node's)
-#define RV_PIN(p) (u16)(RV_NV + 1 + (p))
+#define RV_PIN(p) (rv_ix)(RV_NV + 1 + (p))
+//and what the interpreter left in one
+#if NGC_AOT
+#define RV_IPIN(id, p) (RV_PIN(NIR_MAXPIN) + (id)*NIR_MAXPIN + (p))
+#else
+#define RV_IPIN(id, p) (u16)(RV_PIN(NIR_MAXPIN) + ((id)*NIR_MAXPIN + (p)) % (0xFFFF - RV_PIN(NIR_MAXPIN)))
+#endif
 static_assert(sizeof(vstate) <= NIR_SCRATCH, "ra validator state fits the scratch");
 
 static bool verr(char* err, u32 errcap, const char* fmt, ...) NGC_PRINTF(3, 4);
@@ -59,7 +73,7 @@ static INLINE u32 vx_of(opnd o)
 }
 
 //the canon of an h_const : the first one in the block w/ the same type and bits
-static u16 c_canon(vstate& V, const nfn& f, u32 id, u16 st)
+static rv_ix c_canon(vstate& V, const nfn& f, u32 id, u16 st)
 {
 	const irn& n = f.n[id];
 	u32 hsh = (n.ty * 0x9E3779B1u) ^ (n.a[0] * 0x85EBCA6Bu) ^ (f.aux[id] * 0xC2B2AE35u);
@@ -70,13 +84,13 @@ static u16 c_canon(vstate& V, const nfn& f, u32 id, u16 st)
 		{
 			V.cst[i] = st;
 			V.cnode[i] = (u16)id;
-			return (u16)(id * 2 + 1);
+			return (rv_ix)(id * 2 + 1);
 		}
 		const irn& m = f.n[V.cnode[i]];
 		if (m.ty == n.ty && m.a[0] == n.a[0] && f.aux[V.cnode[i]] == f.aux[id])
-			return (u16)(V.cnode[i] * 2 + 1);
+			return (rv_ix)(V.cnode[i] * 2 + 1);
 	}
-	return (u16)(id * 2 + 1);
+	return (rv_ix)(id * 2 + 1);
 }
 
 //rows that may write guest words of the context besides h_stctx / OF_SLOTW : the validator's own list , not ra's
@@ -103,9 +117,47 @@ static u32 v_f32ld(const nfn& f, opnd o)
 	u32 p = v_pin(f, slot_of(f.n[val_id(o)].a[0]));
 	return p != 0xFF && f.pin[p].form == PF_F32 ? p : 0xFF;
 }
-//the slot of pin p may be written by the interpreter at node id
+//what may write a pinned slot in the context : the interpreter , a call
+static bool v_fcall(u32 op)
+{
+#if NGC_AOT
+	return h_was(op) == OP_h_call || h_was(op) == OP_h_call_ind;
+#else
+	return false;
+#endif
+}
+static bool v_interp(u32 op)
+{
+	return op == OP_h_interp || v_fcall(op);
+}
+//a call's / a ret's record : slot s read by it , left changed , written at all . pin p : either lane
+enum
+{
+	VE_OUT,
+	VE_IN,
+	VE_CHG
+};
+static bool v_eff(const nfn& f, u32 id, u32 s, u32 what)
+{
+#if NGC_AOT
+	const irn& n = f.n[id];
+	const ir_eff& e = f.eff[opay(n.a[h_effk(n.op)]) & 0xFFFF];
+	return s < S_SYN0 && ((e.fl & EF_UNK) || ss_has(what == VE_IN ? e.in : what == VE_CHG ? e.chg
+	                                                                                      : e.out,
+	                                                s));
+#else
+	return true;
+#endif
+}
+static bool v_effp(const nfn& f, u32 id, u32 p, u32 what)
+{
+	return v_eff(f, id, f.pin[p].slot, what) || (f.pin[p].tw && v_eff(f, id, f.pin[p].slot + 32, what));
+}
+//the slot of pin p may be written by it at node id
 static bool v_idef(const nfn& f, u32 id, u32 p)
 {
+	if (v_fcall(f.n[id].op))
+		return v_effp(f, id, p, VE_OUT);
 	u32 gi = f.gidx[id], s = f.pin[p].slot;
 	if (s >= S_SYN0)
 		return false;
@@ -132,22 +184,56 @@ static void v_flow(vstate& V, const nfn& f, const hdesc& d)
 	for (u32 p = 0; p < f.npin; p++)
 		if (!(hr_units(d, f.pin[p].hr) & d.bank[hr_bank(d, f.pin[p].hr)].callee))
 			cs |= 1ull << p;
+	//registers may be shared : what puts something else in one (a row's result , a clobber) ends every pin that is there
+	u64 pu[HB_MAX] = { 0, 0, 0, 0 };
+	for (u32 p = 0; p < f.npin; p++)
+		pu[hr_bank(d, f.pin[p].hr)] |= hr_units(d, f.pin[p].hr);
 	for (u32 b = 0; b < f.nb; b++)
 		V.pv[b] = V.pc[b] = all;
 	V.pv[0] = 0;
+	//(what nothing leads to : nothing is known there)
+	for (u32 b = 0; b < f.nb; b++)
+		V.dst[b] = 0;
+	V.dst[0] = 1;
+	for (bool chg = true; chg;)
+	{
+		chg = false;
+		for (u32 b = 0; b < f.nb; b++)
+			for (u32 s = 0; s < 2 && V.dst[b]; s++)
+				if (f.b[b].succ[s] != NIR_NOBLK && !V.dst[f.b[b].succ[s]])
+					chg = (V.dst[f.b[b].succ[s]] = 1) != 0;
+	}
+	for (u32 b = 0; b < f.nb; b++)
+		if (!V.dst[b])
+			V.pv[b] = V.pc[b] = 0;
 	for (bool chg = f.npin != 0; chg;)
 	{
 		chg = false;
 		for (u32 b = 0; b < f.nb; b++)
 		{
 			u64 v = V.pv[b], c = V.pc[b];
+			if (!V.dst[b])
+				continue;
 			for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
 			{
 				u32 id = f.seq[i];
 				const irn& n = f.n[id];
 				if (hopi(n.op).hf & HF_CALL)
 					v &= ~cs;
-				if (n.op == OP_h_interp)
+				u64 wu[HB_MAX] = { 0, 0, 0, 0 }, hit = 0;
+				for (u32 rb = 0; rb < d.nbank; rb++)
+					wu[rb] = hopi(n.op).clob[rb];
+				for (u32 r = 0; r < kOps[n.op].nr && n.op != OP_h_pinrd; r++)
+					if (f.hreg[id][r] != HR_NONE)
+						wu[hr_bank(d, f.hreg[id][r])] |= hr_units(d, f.hreg[id][r]);
+				if (n.op == OP_h_pinwr && hr_cls(f.aux[id]) < d.ncls)
+					wu[hr_bank(d, f.aux[id])] |= hr_units(d, f.aux[id]);
+				for (u32 rb = 0; rb < d.nbank; rb++)
+					hit |= wu[rb] & pu[rb];
+				for (u32 p = 0; p < f.npin && hit; p++)
+					if (wu[hr_bank(d, f.pin[p].hr)] & hr_units(d, f.pin[p].hr))
+						v &= ~(1ull << p);
+				if (v_interp(n.op))
 				{
 					for (u32 p = 0; p < f.npin; p++)
 						if (v_idef(f, id, p))
@@ -196,10 +282,10 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 	vstate& V = *(vstate*)nir_scratch(const_cast<nfn&>(f));
 	for (u32 i = 0; i < f.nn * 2u; i++)
 		V.stamp[i] = V.spst[i] = V.dq[i] = 0;
-	for (u32 i = 0; i < f.nn; i++)
-		V.dst[i] = 0;
 	char hb[8];
 	v_flow(V, f, d);
+	for (u32 i = 0; i < f.nn; i++)
+		V.dst[i] = 0;
 	if (f.npin && f.b[0].npred)
 		return verr(err, errcap, "pins w/o a preheader");
 	for (u32 b = 0; b < f.nb; b++)
@@ -245,8 +331,8 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 			if (m.op != OP_h_ldctx || okind(f.aux[av / 2]) != K_VAL || x >= f.nn)
 				return verr(err, errcap, "%%%u h_ldctx: refills %%%u , a dropped node w/o its position", id, av / 2);
 			V.dq[av] = st;
-			V.dnext[av] = V.dst[x] == st ? V.dhead[x] : (u16)RV_NV;
-			V.dhead[x] = (u16)av;
+			V.dnext[av] = V.dst[x] == st ? V.dhead[x] : (rv_ix)RV_NV;
+			V.dhead[x] = (rv_ix)av;
 			V.dst[x] = st;
 		}
 		for (u32 i = 0; i < len; i++)
@@ -262,7 +348,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 				u32 s = slot_of(m.a[0]);
 				if (!V.ctx[s] || V.ctxty[s] != m.ty)
 				{
-					V.ctx[s] = (u16)(av + 1);
+					V.ctx[s] = (rv_ix)(av + 1);
 					V.ctxty[s] = m.ty;
 				}
 				V.canon[av] = V.ctx[s];
@@ -297,18 +383,32 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 						}
 			}
 			//pins : the slots' values where C reads them , a state map's registers
-			bool leaves = (o.fl & OF_EXIT) && n.op != OP_h_gblk && !(n.op == OP_h_exit && imm_val(n.a[0]) == EK_PRECOND);
-			bool sync = leaves || n.op == OP_h_interp;
+#if NGC_AOT
+			const u32 was = h_was(n.op);
+#else
+			const u32 was = n.op;
+#endif
+			bool leaves = (o.fl & OF_EXIT) && was != OP_h_gblk && !(n.op == OP_h_exit && imm_val(n.a[0]) == EK_PRECOND && !(f.props & P_FN));
+			bool sync = leaves || v_interp(n.op);
+			//a call : what it neither reads nor changes may be in the state map instead ; a ret : what the callers need
+			const bool fc = v_fcall(n.op);
+#if NGC_AOT
+			const bool ret = was == OP_h_ret;
+#else
+			const bool ret = false;
+#endif
 			if (n.op == OP_a32_evcall || n.op == OP_a32_evcallv)
 				sync = (kOps[(u32)(f.pool[f.aux[id]] >> 32)].fl & OF_SYNC) != 0;
-			for (u32 p = 0; p < f.npin && (sync || n.op == OP_h_gblk || n.op == OP_a32_al4 || n.op == OP_a32_al4g); p++)
+			for (u32 p = 0; p < f.npin && (sync || was == OP_h_gblk || n.op == OP_a32_al4 || n.op == OP_a32_al4g); p++)
 			{
 				const nir_pin& x = f.pin[p];
 				const bool s = x.form == PF_F32;
 				if (v_syn(f, p) || (V.ctx[x.slot] == V.sem[p] && V.ctxty[x.slot] == (s ? (u8)T_F64 : x.ty) && (!x.tw || V.ctx[x.slot + 32] == V.sem[p])))
 					continue;
+				if (ret && !v_effp(f, id, p, VE_IN))
+					continue;
 				u32 ok = 0;
-				if (!sync && f.smap[id] != NIR_NOSMAP)
+				if ((fc ? !v_effp(f, id, p, VE_IN) && !v_effp(f, id, p, VE_CHG) : !sync) && f.smap[id] != NIR_NOSMAP)
 					for (u32 j = 0; j < f.pool[f.smap[id]]; j++)
 					{
 						u64 e = f.pool[f.smap[id] + 1 + j];
@@ -320,7 +420,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 					return verr(err, errcap, "%%%u %s: the context of pin %u (slot %u) is stale", id, op_name(n.op), p, x.slot);
 			}
 			//what the result is
-			u16 c0 = 0;
+			rv_ix c0 = 0;
 			bool ra = (n.fl & NF_RA) != 0;
 			//aux : the value a copy / fill / refill stands for (a remat clone's is its constant)
 			u32 av = ra && n.op != OP_h_const && okind(f.aux[id]) == K_VAL ? vx_of(f.aux[id]) : RV_NV;
@@ -381,7 +481,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 				{
 					if (okind(n.a[1]) != K_VAL)
 						return verr(err, errcap, "%%%u h_pinwr: no value", id);
-					u16 c = V.canon[vx_of(n.a[1])];
+					rv_ix c = V.canon[vx_of(n.a[1])];
 					if ((n.fl & NF_SITE) && c != V.sem[p])
 						return verr(err, errcap, "%%%u h_pinwr: loads something else than slot %u", id, slot_of(n.a[0]));
 					V.sem[p] = c;
@@ -426,7 +526,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 					//the bits a store of the same type left , else a value of its own
 					if (!V.ctx[s] || V.ctxty[s] != n.ty)
 					{
-						V.ctx[s] = (u16)(id * 2 + 1);
+						V.ctx[s] = (rv_ix)(id * 2 + 1);
 						V.ctxty[s] = n.ty;
 					}
 					c0 = V.ctx[s];
@@ -455,6 +555,11 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 						u64 m = hr_units(d, f.pin[pn].hr);
 						if (f.pin[pn].form == PF_F32)
 							loc &= 0xFF;
+						//(over a call : not one the call takes , nor one the context hasn't)
+						if (fc && (v_effp(f, id, pn, sm_kind(e) == SMK_HOME ? VE_OUT : VE_CHG) || (hr_units(d, loc) & ~d.bank[hr_bank(d, loc)].callee)))
+							return verr(err, errcap, "%%%u %s: state map , slot %u doesn't live over it", id, op_name(n.op), s);
+						if (fc && sm_kind(e) == SMK_HOME && V.ctx[s] != V.sem[pn])
+							return verr(err, errcap, "%%%u %s: state map , the context doesn't have slot %u", id, op_name(n.op), s);
 						for (; m; m &= m - 1)
 							if (loc != f.pin[pn].hr || V.reg[hr_bank(d, loc)][b_first(m)] != V.sem[pn])
 								return verr(err, errcap, "%%%u %s: state map , the register of slot %u doesn't hold it", id, op_name(n.op), s);
@@ -484,7 +589,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 				}
 			}
 			//writes : clobbers , the context , the results
-			u16 pctx[NIR_MAXPIN];
+			rv_ix pctx[NIR_MAXPIN];
 			for (u32 p = 0; p < f.npin; p++)
 			{
 				pctx[p] = V.ctx[f.pin[p].slot];
@@ -525,17 +630,19 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 				memset(V.ctx, 0, sizeof(V.ctx));
 			else if (v_gwrite(n.op))
 			{
-				//helpers write guest state , not the frame's names
+				//helpers write guest state , not the frame's names ; a call what its record says
 				for (u32 s = 0; s < S_SYN0; s++)
-					V.ctx[s] = 0;
+					if (!fc || v_eff(f, id, s, VE_OUT))
+						V.ctx[s] = 0;
 				//(a pinned slot : only the interpreter writes it , a new value)
 				for (u32 p = 0; p < f.npin; p++)
 				{
 					if (v_syn(f, p))
 						continue;
-					if (n.op == OP_h_interp && v_idef(f, id, p))
-						V.sem[p] = (u16)(RV_PIN(NIR_MAXPIN) + (id * NIR_MAXPIN + p) % (0xFFFF - RV_PIN(NIR_MAXPIN)));
-					V.ctx[f.pin[p].slot] = pctx[p] == V.sem[p] || n.op == OP_h_interp ? V.sem[p] : (u16)0;
+					const bool df = v_interp(n.op) && v_idef(f, id, p), cur = pctx[p] == V.sem[p];
+					if (df)
+						V.sem[p] = RV_IPIN(id, p);
+					V.ctx[f.pin[p].slot] = df || cur ? V.sem[p] : (rv_ix)0;
 					if (f.pin[p].tw)
 						V.ctx[f.pin[p].slot + 32] = V.ctx[f.pin[p].slot];
 				}
@@ -543,7 +650,7 @@ bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
 			for (u32 r = 0; r < o.nr; r++)
 			{
 				u32 vx = id * 2 + r;
-				u16 c = r == 0 && c0 ? c0 : (u16)(vx + 1);
+				rv_ix c = r == 0 && c0 ? c0 : (rv_ix)(vx + 1);
 				V.canon[vx] = c;
 				V.stamp[vx] = st;
 				u32 hr = f.hreg[id][r];

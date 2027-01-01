@@ -25,3 +25,15 @@ HG(h_br,       "blk >",         OF_TERM,                                        
 HG(h_exit,     "#i8 >",         OF_TERM | OF_EXIT | OF_SYNC,                            "-",        0)
 HG(h_exit_npc, "#i8 >",         OF_TERM | OF_EXIT | OF_SYNC,                            "-",        0)
 HG(h_exit_ind, "i32 #i8 >",     OF_TERM | OF_EXIT | OF_SYNC,                            "r -",      0)
+#if NGC_AOT
+//phi over select (P_SSA | P_HIR) : M's , the allocator takes it out
+HG(h_phi,      "list > *",      OF_PHI,                                                 "- > r",    0)
+//call / call_ind / ret (ops_core.def) . nothing emits them yet
+HG(h_call,     "eff >",         OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_MEMR | OF_MEMW | OF_SIDE, "- ! call",   HF_WF)
+HG(h_call_ind, "i32 eff >",     OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_MEMR | OF_MEMW | OF_SIDE, "r - ! call", HF_WF)
+HG(h_chk_npc,  "#i8 >",         OF_EXIT | OF_SYNC | OF_SIDE,                            "-",  HF_WF)
+HG(h_ret,      "i32? eff >",    OF_TERM | OF_EXIT | OF_SYNC,                            "r -",      0)
+//cv_put / cv_get , no code : the register is aux's
+HG(h_cvput,    "slot *? >",     OF_SIDE,                                                "- r >",    HF_MEM)
+HG(h_cvget,    "slot > *",      OF_SIDE,                                                "- > r",    HF_MEM)
+#endif

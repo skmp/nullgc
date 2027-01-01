@@ -91,6 +91,15 @@ slot_info slot_inf(u32 s)
 		r.ofs = CTX_OFS(xer.byte_count);
 		r.ty = T_I8;
 	}
+#if NGC_AOT_RUN
+	else if (s == S_GP)
+	{
+		r.ofs = CTX_OFS(gp_fill);
+		r.ty = T_I32;
+	}
+	else if (s >= S_MEM && s < S_MEM + S_GUEST_END)
+		r.ty = slot_inf(s - S_MEM).ty;
+#endif
 	else if (s >= S_SYN0 && s < S_SYN_END)
 	{
 		r.ty = T_ANY;
@@ -190,6 +199,12 @@ const char* slot_name(u32 s, char* buf)
 		sprintf(buf, "hid2");
 	else if (s == S_XERBC)
 		sprintf(buf, "xerbc");
+#if NGC_AOT_RUN
+	else if (s == S_GP)
+		sprintf(buf, "gp");
+	else if (s >= S_MEM && s < S_MEM + S_GUEST_END)
+		sprintf(buf, "m."), slot_name(s - S_MEM, buf + 2);
+#endif
 	else if (s >= S_SYN0 && s < S_SYN_END)
 		sprintf(buf, "s%u", s - S_SYN0);
 	else

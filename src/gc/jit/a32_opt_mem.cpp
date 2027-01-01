@@ -18,6 +18,9 @@
 #include "rt.h"
 #include "jit_hint.h"
 #include "gc/gc_config.h"
+#if NGC_AOT
+#include "gc/aot/aot.h"
+#endif
 #include "gc/mem/gmem.h"
 
 #define HP_MAX 32//groups / checks followed at once in a block
@@ -132,6 +135,15 @@ static bool barrier(u32 op)
 {
 	return (hopi(op).hf & HF_CALL) || (kOps[op].fl & (OF_CALL | OF_TIME | OF_TERM | OF_EXIT | OF_SYNC | OF_TRAP)) || op == OP_h_gblk;
 }
+//the rows of a position held (ops_a32_pipe.def)
+static bool gp_pos(u32 op)
+{
+#if NGC_AOT
+	return op >= OP_a32_gpos && op <= OP_a32_gpend;
+#else
+	return false;
+#endif
+}
 static bool sreg(const nfn& f, opnd o)
 {
 	return okind(o) == K_VAL && res_ty(f.n[val_id(o)], val_res(o)) == T_F32;
@@ -148,6 +160,11 @@ static void al4_run(nfn& f, mstate& S, u32 b)
 	for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
 	{
 		u32 id = f.seq[i], k;
+#if NGC_AOT
+		//(a way in goes past what the guest blocks before it have looked at)
+		if ((f.props & P_FN) && (f.n[id].op == OP_h_gblk || f.n[id].op == OP_h_gchg))
+			nc = 0;
+#endif
 		if (f.n[id].op != OP_a32_al4)
 			continue;
 		opnd r = root_of(f, f.n[id].a[0], &k);
@@ -221,9 +238,19 @@ static void gp_run(nfn& f, mstate& S, u32 b)
 		if (S.act[id] & AC_DROP)
 			continue;
 		u32 g = gp_n(x.op);
+#if NGC_AOT
+		//(ahead of time a run whose ea isn't the pipe has nobody who does its writes one by one : each by itself , gst*'s tail calls)
+		if ((f.props & P_FN) && is_gst(x.op))
+		{
+			if (n)
+				gp_rewrite(f, S, i0, i1, gst);
+			n = 0;
+			continue;
+		}
+#endif
 		if (!g)
 		{
-			if (n && barrier(x.op))
+			if (n && (barrier(x.op) || gp_pos(x.op)))
 			{
 				gp_rewrite(f, S, i0, i1, gst);
 				n = 0;
@@ -409,6 +436,15 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 		g.hhi = g.shi = -0x7FFFFFF;
 		g.first = (u16)id;
 		g.open = true;
+#if NGC_AOT
+		//(a pointer that is there already , gc/aot/aot_hp.cpp : the distances are from it)
+		if (f.n[val_id(r)].op == OP_a32_hpea)
+		{
+			g.k0 = 0;
+			g.hp = f.n[val_id(r)].a[0];
+			g.gain = 1;
+		}
+#endif
 		if (hp_join(f, S, S.ng, id, k))
 			S.ng++;
 	}
@@ -442,6 +478,18 @@ static opnd sum(nfn& f, opnd root, u32 k, u32 at)
 	return nn(f, OP_a32_add, T_I32, root, nn(f, OP_h_const, T_I32, 0, 0, k, at), 0, at);
 }
 
+#if NGC_AOT
+//the values node id has in lists (ssa : a phi's , a value map's)
+template<typename T>
+static void list_uses(nfn& f, u32 id, T fn)
+{
+	if (f.props & P_SSA)
+		nir_lists(f, id, [&](opnd& o) {
+			if (okind(o) == K_VAL)
+				fn(o);
+		});
+}
+#endif
 static void uses_of(nfn& f, mstate& S)
 {
 	memset(S.uses, 0, f.nn * sizeof(S.uses[0]));
@@ -451,6 +499,9 @@ static void uses_of(nfn& f, mstate& S)
 		for (u32 k = 0; k < kOps[n.op].na; k++)
 			if (okind(n.a[k]) == K_VAL)
 				S.uses[val_id(n.a[k])][val_res(n.a[k])]++;
+#if NGC_AOT
+		list_uses(f, f.seq[i], [&](opnd o) { S.uses[val_id(o)][val_res(o)]++; });
+#endif
 	}
 }
 
@@ -494,6 +545,9 @@ static void dup_run(nfn& f, mstate& S)
 				S.act[val_id(n.a[k])] |= !ok ? 1 : pk ? 2
 				                                      : 0;
 			}
+#if NGC_AOT
+		list_uses(f, f.seq[i], [&](opnd o) { S.act[val_id(o)] |= 1; });
+#endif
 	}
 	for (u32 i = 0; i < f.nseq; i++)
 	{
@@ -525,6 +579,9 @@ static void copy_run(nfn& f, mstate& S)
 				                                             : CP_NO;
 				any |= bits;
 			}
+#if NGC_AOT
+		list_uses(f, f.seq[i], [&](opnd o) { S.act[val_id(o)] |= CP_NO; });
+#endif
 	}
 	if (!any)
 		return;
@@ -553,13 +610,20 @@ static void copy_run(nfn& f, mstate& S)
 		if (n.op == OP_a32_gppf32 && S.act[val_id(n.a[1])] == CP_BITS)
 			n.op = OP_a32_gpp32;
 		//the word itself , the fsbits goes w/ the unused rows
+		const auto word = [&](opnd& o) {
+			if (okind(o) != K_VAL)
+				return;
+			const irn& d = f.n[val_id(o)];
+			if (d.op == OP_a32_fsbits && okind(d.a[0]) == K_VAL && S.act[val_id(d.a[0])] == CP_BITS)
+				o = vo(val_id(d.a[0])) | (o & OV_WEAK);
+		};
 		for (u32 k = 0; k < kOps[n.op].na; k++)
-			if (okind(n.a[k]) == K_VAL)
-			{
-				const irn& d = f.n[val_id(n.a[k])];
-				if (d.op == OP_a32_fsbits && okind(d.a[0]) == K_VAL && S.act[val_id(d.a[0])] == CP_BITS)
-					n.a[k] = vo(val_id(d.a[0])) | (n.a[k] & OV_WEAK);
-			}
+			word(n.a[k]);
+#if NGC_AOT
+		//(one a map or a phi has stays else , and there is no f32 any more)
+		if (f.props & P_SSA)
+			nir_lists(f, f.seq[i], word);
+#endif
 	}
 }
 
@@ -612,6 +676,10 @@ static void mem_run(nfn& f, const jit_profile& p)
 			for (u32 k = 0; k < kOps[n.op].na && !(S.act[id] & AC_DROP); k++)
 				if (okind(n.a[k]) == K_VAL)
 					S.uses[val_id(n.a[k])][val_res(n.a[k])]++;
+#if NGC_AOT
+			if (!(S.act[id] & AC_DROP))
+				list_uses(f, id, [&](opnd o) { S.uses[val_id(o)][val_res(o)]++; });
+#endif
 		}
 		for (u32 b = 0; b < f.nb; b++)
 			hp_run(f, S, b);
@@ -650,7 +718,7 @@ static void mem_run(nfn& f, const jit_profile& p)
 				if (is_fpm(x.op))
 				{
 					ln = x.op == OP_a32_fmst ? (a >> 9) & 1 : 0;
-					a &= ~((1u << FMA_GO_SHIFT) - 1);
+					a &= x.op == OP_a32_fmld2 ? ~0u : ~((1u << FMA_GO_SHIFT) - 1);
 					x.op = x.op == OP_a32_fmld ? OP_a32_hld32 : x.op == OP_a32_fmst    ? OP_a32_hst32
 					                                            : x.op == OP_a32_fmld2 ? OP_a32_hld64
 					                                                                   : OP_a32_hst64;
@@ -675,7 +743,11 @@ static void mem_run(nfn& f, const jit_profile& p)
 	nb_end(f);
 	if (f.oflow)
 		return;
-	dup_run(f, S);
+#if NGC_AOT
+	//(the a9 has no such wait)
+	if (!aot_cur.p)
+#endif
+		dup_run(f, S);
 	copy_run(f, S);
 	//pure rows w/o a use , backward (a sum's operand after it)
 	uses_of(f, S);

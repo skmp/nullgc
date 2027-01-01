@@ -1,0 +1,9 @@
+//M rows of floats left as f32s in the context (gc/aot/aot_late.cpp , docs/dynarec/AOT-STAGES.md stage 8) , nir_ops.inc's format
+//lt_st fN.0 , x [, y] : both lanes , f32s (or their words) or a pair , y absent : ps1 is ps0 . a store of the two slots for whoever
+//reads the ir , the context's bytes are the f32s until somebody looks . aux 1 + k : it is lane k's , nobody reads the other one
+//lt_mark fN.0 , k (aux n | kind << 4) : how fN .. fN+n-1 are there , k the kind in each byte (LT_*)
+//lt_look fN.0 : they are f64s behind it , lt_all : all of them
+OP(lt_st,   L_M, "slot * *? >", OF_SIDE, ev_none)
+OP(lt_mark, L_M, "slot i32 >",  OF_SIDE, ev_none)
+OP(lt_look, L_M, "slot >",      OF_SIDE, ev_none)
+OP(lt_all,  L_M, ">",           OF_SIDE, ev_none)

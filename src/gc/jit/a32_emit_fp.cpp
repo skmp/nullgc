@@ -5,6 +5,9 @@
 #include "gc/gekko/bits.h"
 #include "gc/mem/gmem.h"
 #include "jit.h"
+#if NGC_AOT
+#include "gc/aot/aot_nat.h"
+#endif
 
 static INLINE u32 hreg_at(const nfn& f, opnd o)
 {
@@ -23,6 +26,13 @@ static void e_fpev(ectx& E, u32 id, u32 mop, u32 aux)
 			ha[k] = (u8)hreg_at(f, n.a[k]);
 	for (u32 k = 0; k < o.nr; k++)
 		hr[k] = f.hreg[id][k];
+#if NGC_AOT
+	if (E.nat)
+	{
+		an_c_fp(E, id, mop, aux, ha, hr);
+		return;
+	}
+#endif
 	if (E.tmode)
 	{
 		a_udf(*E.c, 0xA5F);
@@ -834,7 +844,11 @@ static void e_fmem(ectx& E, u32 id)
 	if (!E.tmode)
 		rt_a32_fmsite(*E.b, mop, 0, !ld ? T_NONE : two ? T_V2F32
 		                                               : T_I32,
-		              f.gidx[id], jit_rem_at(f, id), ea, vh, two ? 8 : 4, ld, 0, 0, f.aux[id] >> FMA_GO_SHIFT);
+		              f.gidx[id], jit_rem_at(f, id), ea, vh, two ? 8 : 4, ld, e_gpos(f, id), 0, f.aux[id] >> FMA_GO_SHIFT);
+#if NGC_AOT
+	if (E.nat)
+		e_fault(E, id, e_gpos(f, id), f.aux[id] >> FMA_GO_SHIFT);
+#endif
 	if (two)
 		ld ? a_vld1(c, v, IP) : a_vst1(c, v, IP);
 	else if (ld)
@@ -906,6 +920,29 @@ static void e_pair(cbuf& c, u32 R, u32 h, u32 l)
 		a_vsri32(c, R, D7);
 	}
 }
+#if NGC_AOT
+//.. for the a9 , it has no such wait : each half by itself , one : ps1 is 1.0
+static void e_pair9(cbuf& c, u32 R, u32 h, u32 l, bool one)
+{
+	const u32 lo = 2 * R, hi = lo + 1;
+	if (!one && h == l && h >> 1 != R)
+		a_vdup(c, R, h);
+	else if (!one && h == lo && l == hi)
+		a_vn2(c, VN_REV, R, R);
+	else
+	{
+		const bool first = !one && l == hi;
+		if (first)
+			a_vmov_ss(c, lo, l);
+		if (h != hi)
+			a_vmov_ss(c, hi, h);
+		if (one)
+			a_vmov_si(c, lo, 0x70);
+		else if (!first && l != lo)
+			a_vmov_ss(c, lo, l);
+	}
+}
+#endif
 //f32 pin v into slot s , fl : if flag fl - 1 is set . r12 d7
 void a32_emit_f32st(ectx& E, u32 id, u32 s, u32 v, u32 fl)
 {
@@ -913,7 +950,7 @@ void a32_emit_f32st(ectx& E, u32 id, u32 s, u32 v, u32 fl)
 	u32 cc = fl ? AC_NE : AC_AL;
 	if (fl)
 	{
-		a_ldr(c, IP, A_SP, RT_PFLG_OFS + 4 * (fl - 1));
+		a_ldr(c, IP, A_SP, PFLG_AT(E) + 4 * (fl - 1));
 		a_cmp(c, IP, a_imm(0));
 	}
 	a_vcvt_ds(c, D7, v, cc);
@@ -942,7 +979,7 @@ static void e_fs(ectx& E, u32 id)
 		if (!set)
 			a_movk(c, IP, 0);
 		for (u32 m = f.aux[id] & 0xFFFF; m; m &= m - 1)
-			a_str(c, set ? (u32)A_SP : (u32)IP, A_SP, RT_PFLG_OFS + 4 * __builtin_ctz(m));
+			a_str(c, set ? (u32)A_SP : (u32)IP, A_SP, PFLG_AT(E) + 4 * __builtin_ctz(m));
 		return;
 	}
 	case OP_a32_fpst:
@@ -1122,6 +1159,14 @@ static void e_fs(ectx& E, u32 id)
 		a_vmov_dd(c, R, D7);
 		return;
 	case OP_a32_fppk:
+#if NGC_AOT
+		if (E.nat)
+		{
+			const bool one = is_kop(n.a[1]);
+			e_pair9(c, R, so(f, id, 0), one ? 0 : so(f, id, 1), one);
+			return;
+		}
+#endif
 		if (is_kop(n.a[1]))
 		{
 			//(HF_SCR keeps it out of there)
@@ -1199,6 +1244,18 @@ bool a32_emit_fp(ectx& E, u32 id)
 	case OP_a32_fpev2:
 	case OP_a32_fpevp:
 	case OP_a32_fpev1: {
+#if NGC_AOT
+		//(more than the row may take)
+		if (E.nat)
+		{
+			const u32 ci = e_cold(E, 0, id);
+			if (ci >= ECOLD_MAX)
+				return true;
+			e_cold_br(E, ci, AC_AL);
+			E.cold[ci].back = c.len;
+			return true;
+		}
+#endif
 		u64 pw = f.pool[f.aux[id]];
 		e_fpev(E, id, (u32)(pw >> 32), (u32)pw);
 		return true;
@@ -1285,9 +1342,21 @@ void a32_emit_fp_tail(ectx& E, u32 i)
 	{
 		//al4 : the evcall site (raises , leaves)
 		u32 ea = ro(f, f.n[id].a[0]);
+#if NGC_AOT
+		if (E.nat)
+		{
+			an_c_al4(E, id, ea, f.aux[id], 0);
+			return;
+		}
+#endif
+		//(registers over blocks : r0 may be one of the map's)
+		const bool gra = (f.props & P_GRA) != 0;
+		if (gra)
+			e_smap_st(E, id);
 		if (ea != A_R0)
 			a_mov(c, A_R0, a_reg(ea));
-		e_smap_st(E, id);
+		if (!gra)
+			e_smap_st(E, id);
 		if (E.tmode)
 			e_site(E, id, 5, 0, 0, OP_al4 | (u32)T_NONE << 16, f.aux[id]);
 		else

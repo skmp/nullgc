@@ -29,3 +29,20 @@ struct pin_stats
 extern pin_stats pin_st;
 //the pin of slot s (index in f.pin) , 0xFF none
 u32 pin_of(const nfn& f, u32 s);
+#if NGC_AOT
+//whole functions (docs/dynarec/AOT.md) : slots that are never live together share a register ; registers out of the caller
+//saved ones too , for what doesn't live over calls ; over a call (ir_eff) :
+//  a slot the callees neither read nor change stays in its callee saved register . dirty : the call's state map has it
+//  (SMK_REG ..) , a special return writes it back ; clean : listed as SMK_HOME
+//  one they read or may change is stored before it when dirty , one they may change and one in a caller saved register is
+//  loaded after it when it is read again
+//a ret stores only what the callers need (its in)
+struct pins_opt
+{
+	u8 callee, caller;//gprs for pins : r4 .. (6 at most) ; lr , r3 , r2 (3 at most)
+	u8 order;//who chooses first : 0 the one that saves most , 1 .. most for the blocks it is live in
+};
+extern pins_opt pins_fn;
+//a block's estimated runs * 64 per entry of f , w[f.nb] (P_CFG , uses the scratch)
+void pins_weights(nfn& f, u32* w);
+#endif

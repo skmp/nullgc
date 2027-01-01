@@ -18,7 +18,9 @@ enum : u32
 	HINT_FPX = 2,
 	HINT_GP = 3,
 	HINT_UNAL = 4,
-	HINT_ALIAS = 5
+	HINT_ALIAS = 5,
+	HINT_MIXED = 6,//(ahead of time only) ram or not , a test in the code
+	HINT_MMIO = 7//.. never ram
 };
 #define GP_MAXMISS 16
 //an fp commit's fallbacks at one pc before that insn is lifted as interp

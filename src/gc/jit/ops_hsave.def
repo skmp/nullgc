@@ -1,0 +1,3 @@
+//see nir_ops.inc . guest saves (gc/aot/aot_hsave.cpp)
+//a slot of the context as it was when the function was entered : what a restore brings back . gone again behind P_hsave
+OP(ld_ent, L_M, "slot > *", OF_PURE, ev_none)

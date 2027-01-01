@@ -19,6 +19,12 @@ u32 rgn_blk_at(const nfn& f, u32 pc)
 //a bl to a small leaf : its blocks are in the region , per call (the return address names them , rb[b] , 0 : not in a
 //callee) . lr holds the return address all along , so its blr is a branch there
 static u32 rb[NIR_MAXB];
+//(two ways out of each block)
+#if NGC_AOT
+#define RGN_MAXQ (2 * NIR_MAXB)
+#else
+#define RGN_MAXQ NIR_MAXB
+#endif
 static u32 blk_at(const nfn& f, u32 pc, u32 ret)
 {
 	for (u32 b = 0; b < f.nb; b++)
@@ -216,6 +222,8 @@ u32 rgn_idle_len(u32 pc)
 void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags)
 {
 	nfn_init(f, f.ar);
+	if ((u32)p.max_insns < NIR_JIT_MAXG)
+		nir_limits_jit(f);
 	f.pc0 = pc;
 	f.mtag = gc_ctx()->mtag;
 	f.props = P_GIR;
@@ -223,10 +231,10 @@ void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags)
 	u32 cap = (flags & RF_EXACT) ? 1 : GISA_BLK_CAP;
 	u32 maxi = p.max_insns ? p.max_insns : 1;
 	u32 maxb = p.max_blocks ? p.max_blocks : 1;
-	if (maxi > NIR_MAXG)
-		maxi = NIR_MAXG;
+	if (maxi > f.maxg)
+		maxi = f.maxg;
 	//guest block heads to form , fifo (region order)
-	u32 work[NIR_MAXB], wret[NIR_MAXB];
+	u32 work[RGN_MAXQ], wret[RGN_MAXQ];
 	u32 qh = 0, qt = 0;
 	wret[qt] = 0;
 	work[qt++] = pc;
@@ -315,12 +323,12 @@ void rgn_form(nfn& f, u32 pc, const jit_profile& p, u32 flags)
 		}
 		if (maxb > 1)
 		{
-			if (x.tpc && qt < NIR_MAXB)
+			if (x.tpc && qt < (nir_big(f) ? RGN_MAXQ : NIR_JIT_MAXB))
 			{
 				wret[qt] = tret;
 				work[qt++] = x.tpc;
 			}
-			if (x.fpc && !(x.fl & BF_STOPB) && qt < NIR_MAXB)
+			if (x.fpc && !(x.fl & BF_STOPB) && qt < (nir_big(f) ? RGN_MAXQ : NIR_JIT_MAXB))
 			{
 				wret[qt] = fret;
 				work[qt++] = x.fpc;

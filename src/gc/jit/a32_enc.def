@@ -146,4 +146,7 @@ AE(vn_qmovn, "1111 0011 1D11 0i10 dddd 0010 yyM0 mmmm")
 //vld1.32 / vst1.32 {d} , [rn] , vst1.32 {d[h]} , [rn] : any address (no alignment asked for)
 AE(vld1,     "1111 0100 0D10 nnnn dddd 0111 1000 1111")
 AE(vst1,     "1111 0100 0D00 nnnn dddd 0111 1000 1111")
+//.. two , three registers : the type
+AE(vld1n,    "1111 0100 0D10 nnnn dddd tttt 1000 1111")
+AE(vst1n,    "1111 0100 0D00 nnnn dddd tttt 1000 1111")
 AE(vst1x,    "1111 0100 1D00 nnnn dddd 1000 h000 1111")

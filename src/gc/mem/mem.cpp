@@ -61,6 +61,10 @@ static u32 gp_publish(gc_context* c)
 void gp_settle()
 {
 	gc_context* c = gc_ctx();
+#if NGC_AOT_RUN
+	if (!c->gp_lim)
+		gp_hold_end();
+#endif
 	if (!gp_in_ring(c))
 		return;
 	u32 n = gp_publish(c);
@@ -123,6 +127,13 @@ static void burst_1(gc_context* c)
 void gp_burst()
 {
 	gc_context* c = gc_ctx();
+#if NGC_AOT_RUN
+	if (!c->gp_lim)
+	{
+		gp_hold_end();
+		return;
+	}
+#endif
 	if (gp_in_ring(c))
 	{
 		u32 n = gp_publish(c);
