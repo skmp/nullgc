@@ -415,6 +415,9 @@ def _store_parser():
     parser = configparser.ConfigParser(interpolation=None, strict=False,
                                        delimiters=("=",))
     parser.optionxform = str
+    # a game's path is a section's name: up to the line's last "]" (Python
+    # 3.9's own goes to the first, "Game [!].iso" lost its settings)
+    parser.SECTCRE = re.compile(r"\[(?P<header>.+)\]")
     return parser
 
 
