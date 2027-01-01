@@ -12,7 +12,9 @@
 // the ISP word and WMASK against the groups (an ARM-side rule, COMMANDS.md 5.5).
 module crl_cp_st
   import crl_cp_pkg::*;
-(
+#(
+  parameter int STRIPS = 0  // the TEX group pointer's bits 27-31 are the scissor's (crl_cp_rec)
+) (
   input  logic        clk,
   input  logic        rst,
   input  logic        go,
@@ -147,7 +149,7 @@ module crl_cp_st
   logic [22:0] pnp;
   logic [31:0] braw, p0, p1;
   assign p0 = hb ? dq_d[31:0] : dq_d[95:64];
-  assign p1 = hb ? dq_d[63:32] : dq_d[127:96];
+  assign p1 = hb ? {STRIPS != 0 ? 5'd0 : dq_d[63:59], dq_d[58:32]} : dq_d[127:96];
 
   logic       anyh_r, anyf_r, hok_r;
   logic [1:0] hs_r, fs_r;

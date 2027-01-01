@@ -10,9 +10,15 @@
 
 #define NS 64//setup slots
 #define VBASE 0x0C00010u
+#ifndef STRIPS
+#define STRIPS 0
+#endif
 struct tjob
 {
 	bool tz;
+	//STRIPS : the box is the unit's to make (sc : the scissor) ; the tile , not one of its (bad) , or there is no box at all (none)
+	bool nw, bad, none;
+	u32 sc[4], tx, ty;
 	suc_draw d;
 	suc_prim p;
 	gx_prim ref;
@@ -38,8 +44,10 @@ struct su_dut
 	u32 sn = 0, live = 0, done = 0, fails = 0, vfill = 0;
 	u64 words = 0, mbeats = 0, last = 0, first = 0;
 	bool jv = false, told = false;
+	std::deque<u32> berr;//b_errd of the jobs whose box misses the tile
+	u32 nnw = 0, nbad = 0, nnone = 0;
 
-	explicit su_dut(u32 seed, u32 st) : t([](Vcrl_su* v) { v->j_v = v->rv_v = v->o_rdy = v->rq_rdy = v->inval = 0; v->vbase = VBASE; }), r(seed ^ 0x5E7u), stall(st), lat(20)
+	explicit su_dut(u32 seed, u32 st) : t([](Vcrl_su* v) { v->j_v = v->rv_v = v->o_rdy = v->rq_rdy = v->inval = v->j_new = v->j_xy = 0; v->vbase = VBASE; }), r(seed ^ 0x5E7u), stall(st), lat(20)
 	{
 		memset((void*)s, 0, sizeof(s));
 	}
@@ -95,7 +103,7 @@ struct su_dut
 		if (!v->o_last)
 			return;
 		const u32* ref = (const u32*)&o->j.ref;
-		for (u32 w = 0; w < GX_PRIM_WORDS; w++)
+		for (u32 w = 0; w < GX_PRIM_WORDS && !o->j.none; w++)
 		{
 			if (none(&o->j.ref, w))
 				continue;
@@ -123,7 +131,12 @@ struct su_dut
 		if (!jv && !in.empty() && !s[sn].on && !r.pct(stall))
 		{
 			const tjob* j = &in.front();
-			suc_pack(&j->p, &v->j_p[0]);
+			suc_prim p = j->p;
+			if (j->nw)
+				p.x0 = j->sc[0], p.y0 = j->sc[1], p.x1 = j->sc[2], p.y1 = j->sc[3];
+			suc_pack(&p, &v->j_p[0]);
+			v->j_new = j->nw;
+			v->j_xy = (u16)(j->ty << 5 | j->tx);
 			v->j_slot = (u8)sn;
 			v->j_nc = (u8)j->d.ncol;
 			v->j_nt = (u8)j->d.ntex;
@@ -154,6 +167,9 @@ struct su_dut
 			o->on = true;
 			o->j = in.front();
 			memset(o->wr, 0, sizeof(o->wr));
+			if (o->j.bad)
+				berr.push_back(o->j.p.st << 10 | o->j.ty << 5 | o->j.tx);
+			nnw += o->j.nw, nbad += o->j.bad, nnone += o->j.none;
 			in.pop_front();
 			live++;
 			sn = (sn + 1) % NS;
@@ -165,6 +181,13 @@ struct su_dut
 			for (u32 i = 0; i < v->rq_n; i++)
 				beats.push_back({ t.clk + lat + (stall ? r.u32n(40) : 0), v->rq_a + i * 16 });
 			mbeats += v->rq_n;
+		}
+		if (v->b_err)
+		{
+			if (berr.empty() || berr.front() != v->b_errd)
+				fails++, printf("su: a box out of its tile , %07X , expected %07X\n", v->b_errd, berr.empty() ? 0 : berr.front());
+			if (!berr.empty())
+				berr.pop_front();
 		}
 		bool rv = v->rv_v && v->rv_rdy;
 		if (v->o_v && v->o_rdy)
@@ -192,6 +215,11 @@ struct su_dut
 				fails++;
 				return false;
 			}
+		}
+		if (!to && !berr.empty())
+		{
+			fails++, printf("su: %zu boxes out of their tiles not seen\n", berr.size());
+			berr.clear();
 		}
 		return true;
 	}
@@ -221,6 +249,35 @@ static bool job(const gx_rs* rs, const suc_draw* d, const gx_tri* t, const u32 a
 	{
 		printf("su: the box and gx_prim_setup differ\n");
 		exit(1);
+	}
+	j->nw = j->bad = j->none = false;
+	j->tx = j->ty = 0;
+	if (STRIPS && !rs->aa)
+	{
+		static tb_rng q(99);
+		const gx_svtx* v = t->v;
+		s32 x[3] = { v[0].x, v[1].x, v[2].x }, y[3] = { v[0].y, v[1].y, v[2].y };
+		const u32 s[4] = { (u32)rs->sc_x0, (u32)rs->sc_y0, (u32)rs->sc_x1, (u32)rs->sc_y1 };
+		memcpy(j->sc, s, 16);
+		j->nw = q.pct(80);
+		if (!ok)
+		{
+			//no box : an error , whatever the tile
+			if (!((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) || gx_su_lost(rs, x, y))
+				return false;
+			j->nw = j->bad = j->none = ok = true;
+			j->tx = q.u32n(20), j->ty = q.u32n(17);
+		}
+		else
+		{
+			j->tx = j->p.x0 / 32 + q.u32n(j->p.x1 / 32 - j->p.x0 / 32 + 1), j->ty = j->p.y0 / 32 + q.u32n(j->p.y1 / 32 - j->p.y0 / 32 + 1);
+			if (q.pct(10))
+				j->tx = q.u32n(20), j->ty = q.u32n(17);
+			else if (q.pct(10))
+				(q.pct(50) ? j->tx : j->ty) += q.pct(50) ? 1 : 31;//next to it
+			j->tx &= 31, j->ty &= 31;
+			j->bad = j->nw && (j->tx < j->p.x0 / 32 || j->tx > j->p.x1 / 32 || j->ty < j->p.y0 / 32 || j->ty > j->p.y1 / 32);
+		}
 	}
 	if (!ok)
 		return false;
@@ -258,6 +315,8 @@ static int report(const char* what, su_dut* d)
 			printf(" %u", n_kind[c][t]);
 	}
 	printf(" ; w/ a zero texcoord %u , w/ no divide %u , a w for each %u , the box in 1 pixel %u\n", n_tc0, n_tca, n_qo, n_one);
+	if (STRIPS)
+		printf("su: %u boxes made by the unit , %u not in their tiles , %u empty\n", d->nnw, d->nbad, d->nnone);
 	printf("su: %u failures\n", d->fails);
 	return d->fails || !d->done;
 }

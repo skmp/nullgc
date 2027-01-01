@@ -7,7 +7,9 @@
 // After polly2-rtl polly2-core/rtl/lists/object_list_parser.sv (a pure list walker: entries out, links followed).
 module crl_cp_list
   import crl_cp_pkg::*;
-(
+#(
+  parameter int RW = 28   // a ref's bits (crl_cp_rec's STRIPS 2 : 29)
+) (
   input  logic        clk,
   input  logic        rst,
   input  logic        go,      // low : no new read (an error)
@@ -34,7 +36,7 @@ module crl_cp_list
   // refs
   output logic        r_v,
   input  logic        r_rdy,
-  output logic [27:0] r_ref,
+  output logic [28:0] r_ref,
   output logic [8:0]  r_k,      // the tile's place in the table
   output logic [9:0]  r_xy,     // {ty , tx}
   output logic        r_lr,     // the tile's last ref
@@ -89,7 +91,7 @@ module crl_cp_list
   logic [2:0]  rk_n, rb;
   // ref beats
   logic         lq_v, lpop;
-  logic [135:0] lq_q;
+  logic [23+4*RW:0] lq_q;
   logic [1:0]   ln;
   logic         rk_full, lq_full, ce_full, tq_full;
 
@@ -139,10 +141,19 @@ module crl_cp_list
     lb = ci_q[19] && {1'b0, ci_q[23:20]} <= {1'b0, cb, 2'd0} + 5'd4;
   end
   assign ldl = (cg ? 4'd4 : 4'd0) - 4'(chb && nr == 0) - 4'(lpop);
-  crl_fifo #(.W(136), .LG(4)) u_lq (.clk, .rst, .push(chb && nr != 0), .d({rv_d[123:96], rv_d[91:64], rv_d[59:32],
-    rv_d[27:0], nr[2:0], lb, ci_q[18:0], ci_lt}), .full(lq_full), .pop(lpop), .v(lq_v), .q(lq_q));
+  crl_fifo #(.W(24 + 4 * RW), .LG(4)) u_lq (.clk, .rst, .push(chb && nr != 0), .d({rv_d[96+:RW], rv_d[64+:RW], rv_d[32+:RW],
+    rv_d[0+:RW], nr[2:0], lb, ci_q[18:0], ci_lt}), .full(lq_full), .pop(lpop), .v(lq_v), .q(lq_q));
   assign r_v   = lq_v;
-  assign r_ref = lq_q[28*ln+24+:28];
+  generate
+  if (RW == 28) begin : g_rr
+    assign r_ref = 29'(lq_q[28*ln+24+:28]);
+  end else begin : g_rr
+    // (a mux : 29 ln would be a DSP block's product)
+    logic [RW-1:0] rr [4];
+    always_comb for (int i = 0; i < 4; i++) rr[i] = lq_q[RW*i+24+:RW];
+    assign r_ref = 29'(rr[ln]);
+  end
+  endgenerate
   assign r_k   = lq_q[19:11];
   assign r_xy  = lq_q[10:1];
   assign r_lt  = lq_q[0];

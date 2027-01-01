@@ -12,6 +12,9 @@
 //    PRIM_SIZE , states from a small pool w/ shared groups , random tile states) , the expected refs from gold_prim / the state words , the tile state rule of 9.1
 //  cp_tb --directed [opts] : every error code (vs the model's) , ERR_INFO / ERR_DATA , the IRQ , SOFT_RESET in a
 //    segment , JUMP , NOPs , a ring that wraps , FENCE , the aperture and DBG
+//  a core w/ STRIPS (the define STRIPS , crl_cp_rec.sv) : --rand makes strip (and list) records too and refs w/ a bit a triangle , what
+//    each must give is a prim of its own w/ the box as xc_test makes it ; --directed their errors , no golden vectors (they have
+//    today's refs)
 //  opts : --far (the pe far behind , few refs w/ a pixel) , --seed s , --stall p , --lat lo:hi , --wait p , --long (long retire delays : many drains) , --fwd (GUEST_FWD 1)
 //    , --ring bytes , -v , +verilator+...
 #include "tb.h"
@@ -232,7 +235,7 @@ static void check_state(u32 s, u32 hdr)
 	memset(xh, 0, sizeof(xh));
 	for (u32 k = 0; k < 4; k++)
 	{
-		u32 p = ddr_r32(a + 8 + k * 4);
+		u32 p = ddr_r32(a + 8 + k * 4) & 0x7FFFFFF;//(STRIPS : the scissor's bits above)
 		for (u32 i = 0; i < gw[k]; i++)
 		{
 			u32 v = ddr_r32(seg_sb + p * 32 + i * 4);
@@ -1572,6 +1575,12 @@ static int gold(const char* path)
 
 //============================================================ random segments
 //arenas (COMMANDS.md 3.2) : states , tables + chunks , prims
+#ifndef STRIPS
+#define STRIPS 0
+#endif
+//the prims a record's triangles stand for , for gold_prim alone (GD , not the dut's ddr3) : words from PB
+static const u32 VP = 0x400000;
+static u32 n_rec_[3], n_rtri, n_rref;//refs to prims , strips , lists ; triangles in them
 static const u32 SB = 0x30200000, TT = 0x30400000, CH = 0x30402000, PB = 0x30C00000;
 static gold_ddr GD;//the arenas for gold_prim
 static void put32(u32 a, u32 v)
@@ -1606,13 +1615,49 @@ enum
 	X_PALIGN,
 	X_VTX,
 	X_VTXST,
-	X_N
+	X_N,
+	//STRIPS : the kinds of a bad ref or record
+	X_S0,//no triangle
+	X_SKIND,//the ref's kind isn't the record's
+	X_SBOTH,//both kinds
+	X_SPRIM,//a prim's second triangle
+	X_SVTX,//a vertex past PRIM_SIZE
+	X_SEND,//the record ends past PRIM_SIZE
+	X_SMISS,//a triangle that isn't in the tile
+	X_SEMPTY,//one w/ an empty box
+	X_SN
 };
 static const char* x_name[X_N] = { "none", "tile 340", "tile twice", "chunk misaligned", "n 0", "next pointer 0",
                                    "prim past PRIM_SIZE", "ncol 3", "ntex 9", "bbox misses the tile", "header past STATE_SIZE",
                                    "group address byte", "group past STATE_SIZE", "PRIM_BASE misaligned", "ntiles 0",
                                    "SEGMENT flags", "prim not on 4 words", "vertex past PRIM_SIZE",
                                    "vertex past PRIM_SIZE and a bad state" };
+//a strip's or a list's record
+struct grec
+{
+	u32 ref, h;//its place and kind , without triangles
+	u32 b[8][4];//the boxes : x0 y0 x1 y1
+	u8 dr;//the triangles w/ an area and a box
+	u32 vp;//their prims
+	//the ones in the tile
+	u32 in(u32 tx, u32 ty) const
+	{
+		u32 m = 0;
+		for (u32 k = 0; k < 8; k++)
+			if (dr >> k & 1 && b[k][0] / 32 <= tx && tx <= b[k][2] / 32 && b[k][1] / 32 <= ty && ty <= b[k][3] / 32)
+				m |= 1u << k;
+		return m;
+	}
+};
+static s32 fd12(s32 v)
+{
+	return v >= 0 ? v / 12 : -((11 - v) / 12);
+}
+//a ref to the prim at word o
+static u32 pref_(u32 o)
+{
+	return STRIPS ? o / 4 << 8 | 1 : o;
+}
 struct gprim
 {
 	u32 ref, x0, y0, x1, y1;
@@ -1676,7 +1721,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 	suc_draw dr[9];
 	std::vector<u32> vl[9];//the vertices of each , 8 byte units
 	//some states' headers 256 apart (the header cache's sets)
-	u32 hst[9];
+	u32 hst[9], scs[9][4] = {};
 	bool al = brk == X_NONE && R.pct(30);
 	for (u32 s = 0; s < nst; s++)
 	{
@@ -1704,6 +1749,24 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		u32 dw[2];
 		suc_hdr(&d, dw);
 		put32(SB + su * 32 + 24, dw[0]);
+		if (STRIPS)
+		{
+			//the scissor : the screen , or any box
+			u32* c = scs[s];
+			c[0] = c[1] = 0, c[2] = 639, c[3] = 527;
+			if (R.pct(60))
+			{
+				c[0] = R.u32n(640), c[2] = R.u32n(640), c[1] = R.u32n(528), c[3] = R.u32n(528);
+				if (c[0] > c[2])
+					std::swap(c[0], c[2]);
+				if (c[1] > c[3])
+					std::swap(c[1], c[3]);
+			}
+			dw[0] |= c[0] << 9 | c[1] << 19 | (c[3] & 7) << 29 | (c[3] >> 3 & 3) << 6;
+			dw[1] |= (c[2] & 31) << 11 | (c[2] >> 5) << 27;
+			put32(SB + su * 32 + 20, D->r32(SB + su * 32 + 20) | (c[3] >> 5) << 27);
+			put32(SB + su * 32 + 24, dw[0]);
+		}
 		put32(SB + su * 32 + 28, dw[1]);
 		su++;
 	}
@@ -1724,13 +1787,15 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 			put32(SB + h0 * 32 + 8 + 12, su);
 		}
 		else
-			put32(SB + h0 * 32 + 8 + 12, gp[3][0] | 1u << (23 + R.u32n(9)));
+			put32(SB + h0 * 32 + 8 + 12, gp[3][0] | 1u << (23 + R.u32n(STRIPS ? 4 : 9)));
 	}
 	//prims , per tile its refs (some prims in several tiles)
 	std::vector<gprim> pr;
-	std::vector<std::vector<u32>> refs(nt);
-	u32 cur = R.u32n(4) * 2;
+	std::vector<std::vector<u32>> refs(nt);//(a record's : 1 << 31 | which << 8 | its triangles)
+	std::vector<grec> rc;
+	u32 cur = R.u32n(4) * 2, send = 0;
 	//a vertex of draw h at cur (on 8 bytes)
+	s32 vat[3] = { 0, 0, 0 };//[2] : around these , su , else anywhere
 	auto vput = [&](u32 h) {
 		const suc_draw& d = dr[h];
 		gx_rs rs;
@@ -1740,6 +1805,13 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		//(safe : a corner of a 1 su triangle , no pixel's center in it)
 		v.x = safe ? R.u32n(2) : (s32)R.u32n(640 * 12) + d.ofs_x * 12;
 		v.y = safe ? R.u32n(2) : (s32)R.u32n(528 * 12) + d.ofs_y * 12;
+		if (vat[2])
+		{
+			const s32 r = vat[2];
+			v.x = vat[0] + (s32)R.u32n((u32)r * 2 + 1) - r, v.y = vat[1] + (s32)R.u32n((u32)r * 2 + 1) - r;
+			if (R.pct(98))
+				v.x = v.x < 0 ? 0 : v.x, v.y = v.y < 0 ? 0 : v.y;
+		}
 		v.z = (f32)rnd24();
 		v.w = R.pct(50) ? 1.0f : (f32)(1 + R.u32n(1 << 16)) / 256;
 		for (u32 k = 0; k < 8; k++)
@@ -1763,6 +1835,92 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		return cur / 2 - n / 2;
 	};
 	u32 lp = 0, lh = 0;//the last prim , its draw
+	//a record w/ a triangle in the tile , false : none after some tries
+	auto rput = [&](u32 tx, u32 ty) {
+		const u32 h = R.u32n(nst), vs = suc_vwords(&dr[h]) / 2;
+		const suc_draw& d = dr[h];
+		const bool list = STRIPS == 2 && R.pct(50);
+		static const s32 far[4] = { 30, 200, 900, 5000 };
+		u32 A = 0, B = 0, nv = 0, ix[24], fl = 0;
+		vat[0] = (s32)(tx * 32 + 16) * 12 + d.ofs_x * 12, vat[1] = (s32)(ty * 32 + 16) * 12 + d.ofs_y * 12, vat[2] = far[R.u32n(4)];
+		if (list)
+		{
+			nv = R.pct(4) ? 256 : 3 + R.u32n(22);
+			for (u32 i = 0; i < nv; i++)
+				A = i ? (vput(h), A) : vput(h);
+			for (u32& i : ix)
+				i = R.pct(2) ? nv - 1 : R.u32n(nv);
+		}
+		else
+		{
+			A = vput(h), vput(h);
+			const bool on = R.pct(40);//all 10 in a row
+			if (!on && R.pct(50))
+				vput(h);
+			B = vput(h);
+			for (u32 i = 1; i < 8; i++)
+				vput(h);
+			fl = R.pct(50) ? R.pct(50) ? 0x55 : 0xAA : R.u32n(256);
+		}
+		vat[2] = 0;
+		cur = (cur + 3) & ~3u;
+		grec g;
+		memset(&g, 0, sizeof(g));
+		g.h = h;
+		g.ref = cur / 4 << 8 | (list ? 1u << 28 : 0);
+		g.vp = VP + (u32)rc.size() * 32;
+		for (u32 k = 0; k < 8; k++)
+		{
+			suc_prim p;
+			s32 x[3], y[3];
+			for (u32 j = 0; j < 3; j++)
+			{
+				const u32 q = k + j;
+				p.v[j] = list ? A + ix[k * 3 + j] * vs : q < 2 ? A + q * vs
+				                                               : B + (q - 2) * vs;
+			}
+			if (fl >> k & 1)
+				std::swap(p.v[0], p.v[1]);
+			for (u32 j = 0; j < 3; j++)
+			{
+				u32 q = D->r32(PB + p.v[j] * 8);
+				x[j] = (s16)q, y[j] = (s16)(q >> 16);
+			}
+			const s32 b[4] = { std::max(fd12(std::min({ x[0], x[1], x[2] }) + 5) - d.ofs_x, (s32)scs[h][0]), std::max(fd12(std::min({ y[0], y[1], y[2] }) + 5) - d.ofs_y, (s32)scs[h][1]),
+			                   std::min(fd12(std::max({ x[0], x[1], x[2] }) - 6) - d.ofs_x, (s32)scs[h][2]), std::min(fd12(std::max({ y[0], y[1], y[2] }) - 6) - d.ofs_y, (s32)scs[h][3]) };
+			if (!((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])))
+				continue;
+			for (u32 j = 0; j < 4; j++)
+				g.b[k][j] = (u32)b[j];
+			if (b[0] > b[2] || b[1] > b[3])
+				continue;
+			g.dr |= 1u << k;
+			p.x0 = (u32)b[0], p.y0 = (u32)b[1], p.x1 = (u32)b[2], p.y1 = (u32)b[3], p.st = hst[h];
+			u32 w[4];
+			suc_pack(&p, w);
+			gold_ddr_write(&GD, PB + (g.vp + k * 4) * 4, (const u8*)w, 16);
+		}
+		//(what is free is anything)
+		const u32 st = hst[h] << 8 | ((u32)R.next() & 0x3F8000FF);
+		if (list)
+		{
+			put32(PB + cur * 4, A | ((u32)R.next() & 0xFFE00000));
+			put32(PB + cur * 4 + 4, st | 1u << 30);
+			for (u32 i = 0; i < 6; i++)
+				put32(PB + cur * 4 + 8 + i * 4, ix[i * 4] | ix[i * 4 + 1] << 8 | ix[i * 4 + 2] << 16 | ix[i * 4 + 3] << 24);
+		}
+		else
+		{
+			put32(PB + cur * 4, fl | ((u32)R.next() & 0xFFFFFF00));
+			put32(PB + cur * 4 + 4, st | 1u << 31);
+			put32(PB + cur * 4 + 8, A | B << 21);
+			put32(PB + cur * 4 + 12, B >> 11 | ((u32)R.next() & 0xFFFFFC00));
+		}
+		cur += list ? 8 : 4;
+		rc.push_back(g);
+		return g.in(tx, ty) != 0;
+	};
+	bool sdone = brk < X_S0;//the bad ref is there
 	for (u32 i = 0; i < nt; i++)
 	{
 		u32 t = tl[i], tx = t % 20, ty = t / 20;
@@ -1770,6 +1928,70 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		                                         : 6);
 		for (u32 j = 0; j < nr; j++)
 		{
+			if (STRIPS && (brk >= X_S0 || (brk == X_NONE && !safe && R.pct(60))))
+			{
+				//one of the last records , or a new one
+				int w = -1;
+				if (R.pct(40) && brk != X_SEND)//(its end is the arena's)
+					for (u32 k = 0; k < rc.size() && k < 64 && w < 0; k++)
+						w = rc[rc.size() - 1 - k].in(tx, ty) && R.pct(50) ? (int)(rc.size() - 1 - k) : -1;
+				for (u32 k = 0; k < 6 && w < 0 && cur < VP / 2; k++)
+					w = rput(tx, ty) ? (int)rc.size() - 1 : -1;
+				if (w >= 0)
+				{
+					const u32 all = rc[(u32)w].in(tx, ty);
+					u32 m = R.pct(60) ? all : all & R.u32n(256);
+					m = m ? m : all;
+					if (!sdone && rc.size() > 1)
+					{
+						//STRIPS : a bad one
+						grec& g = rc[(u32)w];
+						const u32 a = PB + (g.ref >> 8 & 0xFFFFF) * 16, no = ~g.dr & 0xFF;
+						u32 mm = 0;
+						for (u32 k = 0; k < 8; k++)
+							if (g.dr >> k & 1 && !(all >> k & 1))
+								mm |= 1u << k;
+						for (u32 k = 0; k < 8 && brk == X_SEMPTY; k++)
+							if (no >> k & 1 && ((s32)g.b[k][0] > (s32)g.b[k][2] || (s32)g.b[k][1] > (s32)g.b[k][3]))
+								mm |= 1u << k;
+						if (brk == X_SMISS || brk == X_SEMPTY)
+						{
+							if (brk == X_SEMPTY)
+								mm &= no;
+							sdone = mm != 0;
+							if (mm)
+							{
+								m = mm & (0 - mm);
+								x_ref = hst[g.h] << 10 | ty << 5 | tx;
+							}
+						}
+						else
+						{
+							sdone = true;
+							if (brk == X_S0)
+								m = 0;
+							if (brk == X_SKIND)
+								g.ref ^= STRIPS == 2 ? 1u << 28 : 0, put32(a + 4, D->r32(a + 4) ^ (STRIPS == 2 ? 0 : 3u << 30));
+							if (brk == X_SBOTH)
+								put32(a + 4, D->r32(a + 4) | 3u << 30);
+							if (brk == X_SPRIM)
+								put32(a + 4, D->r32(a + 4) & 0x3FFFFFFF), g.ref &= ~(1u << 28), m = 2 << R.u32n(7);
+							if (brk == X_SVTX)
+							{
+								//(its places from the arena's end on)
+								put32(a, g.ref >> 28 ? 0x1FFF00 : D->r32(a));
+								if (!(g.ref >> 28))
+									put32(a + 8, 0x1FFF00 | D->r32(a + 8)), put32(a + 12, D->r32(a + 12) | 0x3FF);
+							}
+							if (brk == X_SEND)
+								send = a - PB + (g.ref >> 28 ? 32 : 16) - 4;
+							x_ref = (g.ref | m) & 0x1FFFFFFF;
+						}
+					}
+					refs[i].push_back(1u << 31 | (u32)w << 8 | m);
+					continue;
+				}
+			}
 			int use = -1;
 			if (!farm && R.pct(30))
 				for (u32 k = 0; k < pr.size() && k < 64; k++)
@@ -1823,7 +2045,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 				if (R.pct(30))
 					vput(hs);//one nobody uses , or a later prim does
 				cur = (cur + 3) & ~3u;
-				g.ref = cur + (brk == X_PALIGN && pr.size() == 1 ? 1 + R.u32n(3) : 0);
+				g.ref = cur + (!STRIPS && brk == X_PALIGN && pr.size() == 1 ? 1 + R.u32n(3) : 0);
 				c.x0 = g.x0, c.x1 = g.x1, c.y0 = g.y0, c.y1 = g.y1;
 				if (brk == X_BBOX && pr.empty())
 				{
@@ -1845,7 +2067,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 					//the offset
 					c.st = ssize / 32 + R.u32n(3);
 					put32(SB + c.st * 32 + 24, x_rep & 1 ? 0x30 : 0);
-					x_ref = x_rep & 1 ? g.ref : c.st;
+					x_ref = x_rep & 1 ? pref_(g.ref) : c.st;
 				}
 				if ((brk == X_NCOL3 || brk == X_NTEX9) && pr.size() == 1)
 				{
@@ -1854,14 +2076,14 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 				}
 				u32 pw[4];
 				suc_pack(&c, pw);
-				pw[1] |= (u32)R.next() & 0xFF800000;//the free bits
+				pw[1] |= (u32)R.next() & (STRIPS ? 0x3F800000 : 0xFF800000);//the free bits
 				pw[3] |= (u32)R.next() & 0x80000000;
 				for (u32 k = 0; k < 4; k++)
 					put32(PB + (cur + k) * 4, pw[k]);
 				lp = cur;
 				lh = hs;
 				if ((brk == X_PALIGN && pr.size() == 1) || (brk == X_BBOX && pr.empty()))
-					x_ref = g.ref;
+					x_ref = pref_(g.ref);
 				cur += 4;
 				pr.push_back(g);
 				use = (int)pr.size() - 1;
@@ -1872,8 +2094,10 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 	}
 	u32 psize = cur * 4 + (R.pct(50) ? 0 : R.u32n(32));
 	if (brk == X_PSIZE)
-		psize = lp * 4 + 12, x_ref = lp;
-	if (brk == X_VTX || brk == X_VTXST || (brk == X_NONE && R.pct(30)))
+		psize = lp * 4 + 12, x_ref = pref_(lp);
+	if (send)
+		psize = send;
+	if (brk == X_VTX || brk == X_VTXST || (brk == X_NONE && lp && R.pct(30)))
 	{
 		//the last prim's last vertex ends at PRIM_SIZE ; or a word past it , any of the three
 		const u32 vi = brk == X_VTX ? x_rep % 3 : 2;
@@ -1908,7 +2132,7 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		put32(PB + (lp + 3) * 4, (u32)(q >> 32));
 		psize = cur * 4 - (brk == X_VTX || brk == X_VTXST ? 4 : 0);
 		if (brk == X_VTX)
-			x_ref = lp;
+			x_ref = pref_(lp);
 		if (brk == X_VTXST)
 		{
 			u32 h = SB + hst[lh] * 32;
@@ -1928,7 +2152,10 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 			u32 a = ca;
 			ca += 64 * (1 + (R.pct(20) ? R.u32n(3) : 0));
 			for (u32 k = 0; k < 15; k++)
-				put32(a + k * 4, c * 15 + k < n ? refs[i][c * 15 + k] | (u32)(R.next() & 0xF0000000) : (u32)R.next());
+			{
+				const u32 q = c * 15 + k < n ? refs[i][c * 15 + k] : 0;
+				put32(a + k * 4, c * 15 + k >= n ? (u32)R.next() : ((u32)R.next() & (STRIPS == 2 ? 0xE0000000 : 0xF0000000)) | (q >> 31 ? rc[q >> 8 & 0x7FFFFF].ref | (q & 255) : pref_(q)));
+			}
 			u32 nx = c + 1 < nch ? ca : (u32)R.next();
 			if (brk == X_NEXT0 && c == 0 && nch > 1)
 				nx = 0;
@@ -1965,22 +2192,53 @@ static void gen_seg(u32* cmd, bool safe, int brk, bool big)
 		return;
 	//what the dut must do
 	gold_seg sg;
-	if (!gold_seg_parse(cmd, 9, &sg))
+	if (!gold_seg_parse(cmd, 9, &sg, STRIPS == 2))
 	{
 		fail("gen : a bad SEGMENT");
 		return;
 	}
 	xt.clear();
+	gold_seg vg = sg;
+	vg.recs = false;
+	vg.prim_size = 0x3000000;//(the records' prims are past the arena)
 	for (u32 i = 0; i < nt; i++)
 	{
 		xtile x;
 		x.t = tl[i];
 		x.pre = tsm[x.t];
+		//rl : the same as the segment has them , a triangle each (gold_read)
+		std::vector<u32> pl, rl;
 		for (u32 r : refs[i])
 		{
-			gx_prim p;
-			if (!gold_prim(&GD, &sg, r, &p))
+			n_rref++;
+			if (!(r >> 31))
+			{
+				n_rec_[0]++;
+				pl.push_back(r);
+				rl.push_back(pref_(r));
+				continue;
+			}
+			const grec& g = rc[r >> 8 & 0x7FFFFF];
+			n_rec_[1 + (g.ref >> 28)]++;
+			for (u32 k = 0; k < 8; k++)
+				if (r >> k & 1)
+					pl.push_back(g.vp + k * 4), rl.push_back(g.ref | 1u << k), n_rtri++;
+		}
+		if (STRIPS == 2)
+		{
+			const gold_tile gt = gold_seg_tile(&GD, &sg, i);
+			std::vector<u32> gr;
+			if (!gold_tile_tris(&GD, &sg, &gt, &gr) || gr != rl)
+				fail("gen : gold_read has other refs");
+		}
+		for (u32 j = 0; j < pl.size(); j++)
+		{
+			const u32 r = pl[j];
+			gx_prim p, p2;
+			if (!gold_prim(&GD, &vg, r, &p))
 				fail("gen : a bad prim");
+			if (STRIPS == 2 && (!gold_prim(&GD, &sg, rl[j], &p2) || memcmp(&p, &p2, sizeof(p))))
+				fail("gen : gold_read has another prim for ref %08X", rl[j]);
 			xref q;
 			memcpy(q.w, &p, sizeof(q.w));
 			q.ncol = (p.flags >> GX_PF_NCOL_SH) & 3;
@@ -2123,11 +2381,71 @@ static void x_err(const char* what, const u32* w, u32 n, u32 ec, u32 ed = ~0u)
 	cy_st = 0;
 }
 
+//a segment that ends w/ error ec and ERR_DATA x_ref . the dut runs the tiles before the bad one : the stubs take anything
+static void x_seg(const char* what, const u32* cmd, u32 ec)
+{
+	xt.clear();
+	seg_on = false;
+	inv_chk = true;
+	dut_reset_regs();
+	u32 o = put_cmd(cmd, 9);
+	ring_go();
+	nfail_mute = true;
+	u32 st = wait_idle();
+	stub_reset();
+	nfail_mute = false;
+	const u32 c = st >> 8 & 0xFF, i = reg_rd(R_EINFO), d = reg_rd(R_EDATA);
+	if (c != ec || i != o || d != x_ref)
+		fail("%s : error 0x%02X (ERR_INFO %X , ERR_DATA %08X) , expected 0x%02X at %X , %08X", what, c, i, d, ec, o, x_ref);
+}
+//STRIPS 2 : what the model says of the segment (GD has it) , the same error and ERR_DATA . false : no error
 static mdl* MX;
+static bool x_mdl(const char* what, const u32* cmd, u32 ec, u32 ed)
+{
+	mdl_cfg cfg;
+	mdl_cfg_default(&cfg);
+	mdl_init(MX, &cfg, GSIZE);
+	MX->hk = 0;
+	MX->ddr = GD;
+	mdl_cmd(MX, cmd, 9, true);
+	const u32 e = MX->err, d = MX->err_d;
+	if (e && ((ec && e != ec) || (ed != ~0u && d != ed)))
+		fail("%s : the model has error 0x%02X (%s) , data %08X , not 0x%02X , %08X", what, e, MX->errs, d, ec, ed);
+	mdl_term(MX);
+	return e != 0;
+}
+//STRIPS : each kind of bad ref , its error and ERR_DATA ; then a good segment
+static void directed_strips()
+{
+	static const char* const nm[] = { "a ref w/o a triangle", "a ref of another kind", "a record of both kinds", "a prim's second triangle", "a record's vertex past PRIM_SIZE", "a record past PRIM_SIZE", "a triangle outside the tile", "a triangle w/ an empty box" };
+	u32 done[X_SN] = {};
+	for (int b = X_S0; b < X_SN && STRIPS; b++)
+		for (u32 rep = 0; rep < 60 && done[b] < 8; rep++)
+		{
+			u32 cmd[9];
+			gen_seg(cmd, STRIPS == 2 && (rep & 1), b, false);
+			if (x_ref == ~0u)
+				continue;
+			done[b]++;
+			if (STRIPS == 2 && (rep & 1) && !x_mdl(nm[b - X_S0], cmd, b == X_SMISS || b == X_SEMPTY ? 9 : 4, x_ref))
+				fail("%s : the model runs it", nm[b - X_S0]);
+			x_seg(nm[b - X_S0], cmd, b == X_SMISS || b == X_SEMPTY ? 9 : 4);
+		}
+	for (int b = X_S0; b < X_SN && STRIPS; b++)
+	{
+		printf("cp_tb directed : %u x %s\n", done[b], nm[b - X_S0]);
+		if (!done[b])
+			fail("%s : never made", nm[b - X_S0]);
+	}
+	stub_reset();
+	dut_reset_regs();
+}
+
 static int directed_t()
 {
 	u32 nf0 = nfail;
 	MX = new mdl;
+	directed_strips();
 	//---- commands : unknown OP , NW , address bytes , JUMP
 	{
 		u32 w[16] = { GV_CMD_HDR(0x55, 0, 2), 1, 2 };
@@ -2165,12 +2483,21 @@ static int directed_t()
 			u32 cmd[9];
 			x_rep = rep;
 			gen_seg(cmd, true, b, false);
+			if (STRIPS == 1)
+			{
+				//(the model has no core w/o lists : the ones whose ref is known)
+				if (x_ref == ~0u || (b != X_PSIZE && b != X_BBOX && b != X_VTX))
+					continue;
+				x_seg(x_name[b], cmd, 4);
+				done++;
+				continue;
+			}
 			mdl_cfg cfg;
 			mdl_cfg_default(&cfg);
 			mdl_init(MX, &cfg, GSIZE);
 			MX->hk = 0;
 			MX->ddr = GD;
-			mdl_cmd(MX, cmd, 9);
+			mdl_cmd(MX, cmd, 9, STRIPS == 2);
 			u32 ec = MX->err;
 			if (!ec)
 			{
@@ -2624,7 +2951,7 @@ static int directed_t()
 		reg_wr(R_DBA, 5u << 28);
 		if (reg_rd(R_DBD) != 0)
 			fail("DBG target 5 read not 0");
-		if (reg_rd(R_ID) != 0x4E475831 || reg_rd(0x01) != GV_VERSION_COMPACT)
+		if (reg_rd(R_ID) != 0x4E475831 || reg_rd(0x01) != (STRIPS == 2 ? GV_VERSION_RECS : GV_VERSION_COMPACT))
 			fail("ID / VERSION");
 		reg_wr(R_PCTRL, 0x0BAD0000);
 		if (reg_rd(R_PERF + 31) > 8)
@@ -2662,6 +2989,8 @@ int main(int argc, char** argv)
 			stall = (u32)strtoul(argv[++i], 0, 0);
 		else if (!strcmp(argv[i], "--wait") && i + 1 < argc)
 			dc.wait_pct = (u32)strtoul(argv[++i], 0, 0);
+		else if (!strcmp(argv[i], "--bw") && i + 1 < argc)//(gaps between a burst's beats)
+			dc.bw = atof(argv[++i]);
 		else if (!strcmp(argv[i], "--lat") && i + 1 < argc)
 		{
 			if (sscanf(argv[++i], "%u:%u", &dc.lat_min, &dc.lat_max) != 2)
@@ -2682,7 +3011,7 @@ int main(int argc, char** argv)
 		}
 		else
 		{
-			printf("usage: cp_tb (--gold file | --rand n | --directed) [--seed s] [--stall p] [--lat lo:hi] [--wait p] [--long] [--fwd] [--ring bytes]\n");
+			printf("usage: cp_tb (--gold file | --rand n | --directed) [--seed s] [--stall p] [--lat lo:hi] [--wait p] [--bw beats] [--long] [--fwd] [--ring bytes]\n");
 			return 2;
 		}
 	}
@@ -2699,6 +3028,8 @@ int main(int argc, char** argv)
 	else if (directed)
 		rc = directed_t();
 	D->stats("cp_tb");
+	if (STRIPS)
+		printf("cp_tb: refs : %u to prims , %u to strips , %u to lists , %u triangles in these\n", n_rec_[0], n_rec_[1], n_rec_[2], n_rtri);
 	if (n_tz)
 		printf("cp_tb: %u refs w/o a coordinate got one for their state's texture requests\n", n_tz);
 	if (D->errs)

@@ -4,13 +4,13 @@
 #virtual pin , clk 10 ns , quartus_sh --flow compile ; the fit summary , the slow models' setup slack (fmax =
 #1000 / (10 - slack)) and the alms the virtual pins take (the real top has none of them : the board's ports are
 #pins and the hps' atoms)
-#  quartus.sh [--board | --su | --dsp | --top module] [--seed n] [--save] [--report] [-o dir]
+#  quartus.sh [--board | --su | --dsp | --top module] [--strips n] [--seed n] [--save] [--report] [-o dir]
 #--board : crl_board (SYNTH_1CLK 1 , CORE_STUB 0) around the core , key quartus_board ; else crl_core , key
 #quartus_core . --su : the setup unit alone (docs/fpga/SETUP.md , not in the core) w/ registers at its ports ,
 #key quartus_su . --dsp : the audio dsp alone (docs/fpga/DSP.md) , the same way , key quartus_dsp , every corner's
 #slack , setup and hold , 90 MHz . --seed : the fitter's (default 1) . --save : fpga/synth/results/<key>.txt . QUARTUS_SH : quartus_sh (else PATH , else ~/altera_lite/*/
 #quartus/bin , ~/intelFPGA_lite/*/quartus/bin) . one of synth.sh's 2 slots (flock NGC_SYNTH_LOCK) , nice .
-#--top : one unit of the core alone (key quartus_<module>) . --report : the result of the compile already in the dir ,
+#--strips : the top's STRIPS (crl_cp_rec , 0) . --top : one unit of the core alone (key quartus_<module>) . --report : the result of the compile already in the dir ,
 #again . also : each unit's alms (the fit's entity table) and the units of the 100 worst setup paths' ends
 #(quartus_sta)
 set -e
@@ -20,6 +20,7 @@ board=0
 su=0
 dsp=0
 seed=1
+strips=0
 mod=
 save=0
 report=0
@@ -30,6 +31,7 @@ while [ $# -gt 0 ]; do
 	--su) su=1; shift ;;
 	--dsp) dsp=1; shift ;;
 	--seed) seed=$2; shift 2 ;;
+	--strips) strips=$2; shift 2 ;;
 	--top) mod=$2; shift 2 ;;
 	--save) save=1; shift ;;
 	--report) report=1; shift ;;
@@ -92,6 +94,7 @@ rm -rf db incremental_db q.*
 	echo "set_global_assignment -name MLAB_ADD_TIMING_CONSTRAINTS_FOR_MIXED_PORT_FEED_THROUGH_MODE_SETTING_DONT_CARE ON"
 	echo "set_instance_assignment -name VIRTUAL_PIN ON -to *"
 	echo "set_instance_assignment -name VIRTUAL_PIN OFF -to clk"
+	[ $strips != 0 ] && echo "set_parameter -name STRIPS $strips"
 	[ $dsp = 1 ] && echo "set_instance_assignment -name VIRTUAL_PIN OFF -to h_clk"
 	[ $dsp = 1 ] && echo "set_global_assignment -name OPTIMIZATION_TECHNIQUE ${NGC_DSP_OPT:-AREA}"
 	if [ $board = 1 ]; then

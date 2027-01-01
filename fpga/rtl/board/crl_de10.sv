@@ -20,6 +20,7 @@
 // polly2-de10nano/rtl/hps_lw_bridge.sv (the bridge atom), mister/sysmem.sv (the clocks_resets and fpga2sdram atoms
 // and their configuration) and polly2-de10nano/plls/ (the PLLs' settings).
 module crl_de10 #(
+  parameter int STRIPS = 0,             // crl_core's (build.sh --strips)
   parameter int CORE_STUB = 0,          // 1: crl_board w/ its core stub (de10_lint)
   parameter     CLK_FREQ  = "75.0 MHz",   // the base core clock (altera_pll's form); the SDC takes it from the PLL
   parameter     CLK_OC    = "105.0 MHz",  // the overclock (the same VCO; never timing closed)
@@ -210,7 +211,7 @@ module crl_de10 #(
   logic [23:0]  hd;
   logic         hs, vs, de;
   logic         sclk, lrclk, sd;
-  crl_board #(.CORE_STUB(CORE_STUB), .KHZ0(KHZ0), .KHZ1(KHZ1), .DSP_KHZ(KHZ_DSP)) u_board (
+  crl_board #(.CORE_STUB(CORE_STUB), .STRIPS(STRIPS), .KHZ0(KHZ0), .KHZ1(KHZ1), .DSP_KHZ(KHZ_DSP)) u_board (
     .clk(clk), .rst(rst), .rst_core(rst_core), .clk_sel(clk_sel), .clk_busy(cbusy), .clk_cur(csel),
     .vid_sel(vid_sel), .vid_busy(vid_busy), .vid_cur(vcsel), .vid_en(vid_en), .vid_prog(vid_prog), .clk_hdmi(clk_hdmi),
     .rst_hdmi(rst_hdmi), .clk_aud(clk_aud), .rst_aud(rst_aud),

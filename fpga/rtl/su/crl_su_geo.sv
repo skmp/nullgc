@@ -6,7 +6,13 @@
 //   t5-t17  the 12 header words (e , dx , dy , the fill rule bits), a word a clock
 //   t7-t15  1/area: gx_rcp_su, the table and one step
 //   t14-t19 the 4 weights
-module crl_su_geo (
+// STRIPS: t starts 4 clocks later (the box , from the same positions , is there at t1 ; no more than 4 : v0 is held till t5 , when
+// the next job's comes) . The box of a strip's or list's prim: min and max of the 3 positions, floor((min + 5) / 12) and
+// floor((max - 6) / 12) (x and y in the 2 halves of a DSP block, min then max), less the scissor offset, cut by the scissor, which the
+// job has in the box's place. b_err: it is empty or not in the job's tile. Any other prim keeps the job's box.
+module crl_su_geo #(
+  parameter int STRIPS = 0
+) (
   input  logic         clk,
   input  logic         rst,
   output logic         g_rdy,
@@ -15,7 +21,7 @@ module crl_su_geo (
   input  logic [1:0]   g_i,
   input  logic [31:0]  g_xy,
   output logic [2:0]   cx_a,
-  input  logic [87:0]  cx_d,
+  input  logic [98:0]  cx_d,
   // the header words, in pairs: job (mod 4) , pair 0-5
   output logic [3:0]   hw,       // jobs written
   input  logic         h_done,
@@ -27,14 +33,18 @@ module crl_su_geo (
   output logic [30:0]  w0_d,     // ex , w[2a]
   output logic [25:0]  w1_d,     // w[2a + 1]
   input  logic [3:0]   o_a,
-  output logic [31:0]  o_d       // v0 , anchor - v0
+  output logic [31:0]  o_d,      // v0 , anchor - v0
+  output logic         b_err,
+  output logic [24:0]  b_errd
 );
   // ============================================================ entry
   logic [3:0]  sp;
   logic [2:0]  cr;
   logic [19:1] t;
   logic        t0;
-  assign t0    = g_v && g_i == 2'd3;
+  logic        g3;
+  logic [39:0] xb;       // the box : y1 x1 y0 x0
+  assign g3    = g_v && g_i == 2'd3;
   assign g_rdy = sp == 0 && !cr[2];
   always_ff @(posedge clk)
     if (rst) begin
@@ -46,6 +56,73 @@ module crl_su_geo (
       cr <= cr + 3'(g_st) - 3'(h_done);
       t  <= {t[18:1], t0};
     end
+
+  // ============================================================ the box
+  generate
+  if (STRIPS != 0) begin : g_box
+    logic [4:1]         b;    // clocks after the last position
+    logic               pv, p0;
+    logic signed [15:0] cp [2], lo [2], hi [2];  // x , y
+    logic signed [16:0] n [2];
+    logic signed [34:0] p [2];
+    logic signed [13:0] q [2];
+    logic [9:0]         r [2], l [2];  // cut , the scissor's side it is cut by
+    logic               lh, nx, nq, fa, ng, ex;
+    logic [19:0]        bl, bh;
+    assign t0 = b[4];
+    assign xb = {bh, bl};
+    assign cp[0] = px;
+    assign cp[1] = py;
+    always_ff @(posedge clk) begin
+      b  <= rst ? '0 : {b[3:1], g3};
+      pv <= !rst && g_v && !g3;
+      p0 <= g_i == 0;
+      for (int a = 0; a < 2; a++)
+        if (pv) begin
+          if (p0 || cp[a] < lo[a]) lo[a] <= cp[a];
+          if (p0 || cp[a] > hi[a]) hi[a] <= cp[a];
+        end
+    end
+    // b1 the min , b2 the max
+    always_comb for (int a = 0; a < 2; a++) n[a] = b[1] ? 17'(lo[a]) + 17'sd5 : 17'(hi[a]) - 17'sd6;
+    // 87382 / 2^20 : 1/12 , exact below 2^17
+    crl_su_m18 #(.AW(17), .BW(18)) u_d (.clk, .ce(1'b1), .la0(1'b1), .lb0(1'b1), .la1(1'b1), .lb1(1'b1), .a0(n[0]), .a1(n[1]),
+      .b0(18'd87382), .b1(18'd87382), .p0(p[0]), .p1(p[1]));
+    // b3 , b4 : less the offset (the min's , the max's) ; b4 , b5 : cut
+    assign nx = cx_d[98];
+    always_comb
+      for (int a = 0; a < 2; a++) r[a] = !nq || (q[a] < $signed({4'd0, l[a]})) != lh ? l[a] : q[a][9:0];
+    logic b5, b6, b7;
+    always_ff @(posedge clk) begin
+      for (int a = 0; a < 2; a++) begin
+        q[a] <= 14'(p[a] >>> 20) - $signed({3'd0, cx_d[40+10*a+:10], 1'b0});
+        l[a] <= b[3] ? cx_d[10*a+:10] : cx_d[20+10*a+:10];
+      end
+      nq <= nx;
+      lh <= b[4];
+      {b7, b6, b5} <= rst ? 3'd0 : {b6, b5, b[4]};
+      // (a min past 1023 or a max below 0 : no box , whatever the cut's 10 bits say)
+      if (b[4]) begin
+        bl <= {r[1], r[0]};
+        fa <= !q[0][13] && q[0][12:10] != 0 || !q[1][13] && q[1][12:10] != 0;
+      end
+      if (b5) begin
+        bh <= {r[1], r[0]};
+        ng <= fa || q[0][13] || q[1][13];
+      end
+      // b6 : it has a pixel , in the tile
+      ex <= ng || bh[9:0] < bl[9:0] || bh[19:10] < bl[19:10] || bl[9:5] > cx_d[92:88] || bh[9:5] < cx_d[92:88] ||
+            bl[19:15] > cx_d[97:93] || bh[19:15] < cx_d[97:93];
+      b_err <= !rst && b7 && ex && nx;
+      if (b7) b_errd <= {cx_d[86:72], cx_d[97:88]};
+    end
+  end else begin : g_box
+    assign t0     = g3;
+    assign xb     = cx_d[39:0];
+    assign b_err  = 1'b0;
+    assign b_errd = '0;
+  end
+  endgenerate
 
   // ============================================================ edge vectors: 0 v1 -> v2 , 1 v0 -> v1 , 2 v2 -> v0 , y negated
   logic [15:0] px, py, ddx, ddy;
@@ -107,10 +184,10 @@ module crl_su_geo (
   logic [12:0] c3;
   logic [15:0] cc, rp;
   assign cx_a = jc;
-  // cx_d: x0 y0 x1 y1 (10 each) , ox / 2 , oy / 2 , slot 6 , nt 4 , nc 2 , st 15 , tz
-  assign cb   = t[2] ? cx_d[19:10] : cx_d[9:0];
+  // cx_d: x0 y0 x1 y1 (10 each) , ox / 2 , oy / 2 , slot 6 , nt 4 , nc 2 , st 15 , tz , (STRIPS) tx 5 , ty 5 , new
+  assign cb   = t[2] ? xb[19:10] : xb[9:0];
   assign co   = t[2] ? cx_d[59:50] : cx_d[49:40];
-  assign rp   = cc + ((t[4] ? cx_d[0] : cx_d[10]) ? 16'd12 : 16'd0);
+  assign rp   = cc + ((t[4] ? xb[0] : xb[10]) ? 16'd12 : 16'd0);
   always_ff @(posedge clk) begin
     cq <= 11'(cb[9:1]) + 11'(co);
     c3 <= 13'(cq) + {1'b0, cq, 1'b0};
@@ -167,8 +244,8 @@ module crl_su_geo (
     else if (t[7]) wa = 4'd1;
     else if (t[17]) wa = 4'd11;
     else wa = (n2 ? (rx2 ? 4'd8 : 4'd5) : 4'd2) + 4'(wk);
-    if (t[6]) wd = {6'd0, cx_d[19:10], cx_d[65:60], cx_d[9:0]};
-    else if (t[7]) wd = {6'd0, cx_d[39:30], 6'd0, cx_d[29:20]};
+    if (t[6]) wd = {6'd0, xb[19:10], cx_d[65:60], xb[9:0]};
+    else if (t[7]) wd = {6'd0, xb[39:30], 6'd0, xb[29:20]};
     else if (t[17]) wd = {7'd0, mt[21], bias, mt[20:0]};
     else wd = wv;
   end

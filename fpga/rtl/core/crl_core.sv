@@ -12,6 +12,7 @@ module crl_core #(
   parameter int LANES  = 2,                 // tev
   parameter int DIV    = 2,                 // tsp_att
   parameter int PIPES  = 2,                 // tex_addr , tex_l1 , tex_filt
+  parameter int STRIPS = 0,                 // cp : strip records (1) , list records too (2)
   parameter int CPX    = 1,                 // copy PX (2: the plan's rate , an owner decision)
   parameter int RAM_SZ = 24 * 1024 * 1024   // tex_addr: GUEST_SIZE
 ) (
@@ -123,7 +124,7 @@ module crl_core #(
 
   logic          pt_v;       // the PE takes a quad , of setup slot pt_p (a tile's last one left out)
   logic [5:0]    pt_p;
-  crl_cp #(.TYW(TYW)) u_cp (
+  crl_cp #(.TYW(TYW), .STRIPS(STRIPS)) u_cp (
     .clk, .rst, .rg_a, .rg_rd, .rg_wr, .rg_wd, .rg_wait, .rg_rdv, .rg_rd_d, .irq,
     .m_rd(m_rd[3]), .m_wr(m_wr[3]), .m_a(m_a[3]), .m_n(m_n[3]), .m_wd(m_wd[3]), .m_be(m_be[3]), .m_wait(m_wait[3]),
     .m_rv(m_rv[3]), .m_rd_d, .wr_idle, .mem_idle, .m_beat(mem_beat), .sgate,
