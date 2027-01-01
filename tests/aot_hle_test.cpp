@@ -606,6 +606,68 @@ static void t_sites(const hle_fns& h)
 	}
 }
 
+//entered again in a loop behind it : r30 = r11 + 8 is no more , the interpreter's r11 is what the function left
+static void t_entry(const hle_fns& h)
+{
+	char l[256];
+	hle_lines(h, l, sizeof(l));
+	//(the board's code : no C in a store)
+	const bool board = jit_board;
+	const u8 fm = rt_fm_on;
+	jit_board = true;
+	rt_fm_on = 1;
+	for (u32 k = 0; k < 2; k++)
+	{
+		pc_ = P_CODE;
+		w(0x7C0802A6);
+		w(DI(37, 1, 1, -16));
+		w(DI(36, 0, 1, 20));
+		w(DI(15, 31, 0, P_BUF >> 16));
+		w(DI(14, 30, 11, 8));
+		w(DI(14, 29, 0, 4));
+		w(DI(50, 1, 31, 0));
+		w(k ? 0x60000000 : bl(h.sqrt));
+		w(DI(54, 1, 31, 8));
+		const u32 head = pc_;
+		w(DI(13, 29, 29, -1));//addic.
+		w(0x4082FFFC);//bne
+		w(DI(36, 30, 31, 16));
+		w(DI(32, 0, 1, 20));
+		w(DI(14, 1, 1, 16));
+		w(0x7C0803A6);
+		w(BLR);
+		one o;
+		open(o, h, l);
+		CHECK(sites(o, AHS_ON) == !k);
+		nfn f;
+		f.ar = ar;
+		static u8 buf[1 << 16];
+		an_mod m;
+		an_init(m, buf, sizeof(buf), 0);
+		CHECK(aot_ir(f, o.p, aot_fn_at(o.p, P_CODE), 0, AIR_AFTER, err, sizeof(err)) && aot_ir_final(f, err, sizeof(err), 0) && an_add(m, f, 0));
+		u32 n = 0, r11 = 0, r30 = 0;
+		for (u32 i = 0; i < m.res.n; i++)
+		{
+			const an_res& r = m.res[i];
+			if (r.gpc != head)
+				continue;
+			n++;
+			for (u32 j = 0; j < r.nx; j++)
+			{
+				const an_exp& e = m.x[r.x0 + j];
+				r11 += e.op == ANX_SLOT && e.s == s_gpr(11);
+				r30 += e.op == ANX_SLOT && e.s == s_gpr(30);
+			}
+		}
+		//(r30 is r11 + 8 , behind the call r11 is something else)
+		CHECK(n && (k ? r11 || r30 : r30 && !r11));
+		an_free(m);
+		shut(o);
+	}
+	jit_board = board;
+	rt_fm_on = fm;
+}
+
 static int t_aot_hle()
 {
 	fails = 0;
@@ -625,6 +687,7 @@ static int t_aot_hle()
 	t_sqrt(h);
 	t_mem(h);
 	t_sites(h);
+	t_entry(h);
 	nir_arena_free(ar);
 	jit_fp_fast = fast;
 	*gc_ctx() = keep;

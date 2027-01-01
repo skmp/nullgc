@@ -41,16 +41,6 @@ int aot_build(aot_prog& p, const aot_args& a, const aot_id& id, const struct aot
 	return 0;
 }
 
-//---- aot_enter_valid.cpp
-s32 an_enter_rem(u32 id, bool after)
-{
-	return 0;
-}
-bool an_enter_valid(const nfn& f, const an_lay& l, an_pt* pt, u32 npt, char* err, u32 errcap)
-{
-	return true;
-}
-
 //---- aot_file.cpp
 bool aot_config_find(const aot_id& id, const char* prog, const char* cache, char* path, u32 cap)
 {
