@@ -74,7 +74,8 @@ static void usage()
 	printf("  --cycle-checks reduced|full  regions : look for events where they are entered and at loops , or at every block (default reduced)\n");
 	printf("  --jit-irq-regs keep|drop  regions : registers the code writes again before it reads them , right when an interrupt comes or not (default drop)\n");
 	printf("  --jit-alias-guard on|off  regions : loaded values stay over stores to other places , checked once on entry (default off)\n");
-	printf("  --fp fast|exact     jit , irint : the cpu's floating point : the host's plain ops (default on 32 bit arm) , or\n");
+	printf("  --fp fast|safe|exact  jit , irint : the cpu's floating point . fast , safe : the host's plain ops ; fast (default on\n");
+	printf("                      32 bit arm) : quicker ones too that may give another nan , sign of a zero or last bit . exact :\n");
 	printf("                      the hw's results and flags to the bit (default elsewhere , w/ --test and lockstep)\n");
 	printf("  --disc-speed N      the disc drive N times faster than the real one (1 , default , .. 1000)\n");
 	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped ; the threads' waits\n");
@@ -359,8 +360,12 @@ int main(int argc, char* argv[])
 			smc = strcmp(argv[i], "none") == 0 ? SMC_NONE : strcmp(argv[i], "flush") == 0 ? SMC_FLUSH
 			                                                                              : SMC_FULL;
 		}
-		else if (strcmp(a, "--fp") == 0 && more && (strcmp(argv[i + 1], "fast") == 0 || strcmp(argv[i + 1], "exact") == 0))
-			fpf = strcmp(argv[++i], "fast") == 0;
+		else if (strcmp(a, "--fp") == 0 && more && (strcmp(argv[i + 1], "fast") == 0 || strcmp(argv[i + 1], "safe") == 0 || strcmp(argv[i + 1], "exact") == 0))
+		{
+			i++;
+			fpf = strcmp(argv[i], "fast") == 0 ? FP_FAST : strcmp(argv[i], "safe") == 0 ? FP_SAFE
+			                                                                            : FP_EXACT;
+		}
 		else if (strcmp(a, "--jit-regions") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
 			jit_regions = strcmp(argv[++i], "on") == 0;
 		else if (strcmp(a, "--cycle-checks") == 0 && more && (strcmp(argv[i + 1], "reduced") == 0 || strcmp(argv[i + 1], "full") == 0))
@@ -599,9 +604,10 @@ int main(int argc, char* argv[])
 		return 2;
 	}
 #if defined(__arm__)
-	jit_fp_fast = fpf < 0 ? !test && !jit_lockstep : fpf != 0;
+	jit_fp_set(fpf >= 0 ? (u32)fpf : !test && !jit_lockstep ? FP_FAST
+	                                                        : FP_EXACT);
 #else
-	jit_fp_fast = fpf > 0;
+	jit_fp_set(fpf >= 0 ? (u32)fpf : FP_EXACT);
 #endif
 	if (!cfg->dsp_lle && !cfg->dsp_fpga && (cfg->dsp_rom || cfg->dsp_coef || cfg->dsp_stats))
 		printf("--dsp-rom , -coef , -stats do nothing w/o --dsp lle or fpga\n");

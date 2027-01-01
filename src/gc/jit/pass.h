@@ -26,10 +26,28 @@ struct jit_profile
 	bool pins;//registers across blocks (pins.h) : the lifter makes a preheader for their loads
 };
 
-//--fp fast|exact : fast (the default on 32 bit arm) : the fp code is the host's plain ops (ff_* , ops_fp.def) , results
-//may be a bit off , fpscr's result bits (fprf fi fr xx) stay as they were , no denormal marks . exact : the
-//interpreter's results to the bit (acc 2) . set before the core starts
-extern bool jit_fp_fast;
+//--fp fast|safe|exact : fast (the default on 32 bit arm) and safe : the fp code is the host's plain ops (ff_* , ops_fp.def) ,
+//results may be a bit off , fpscr's result bits (fprf fi fr xx) stay as they were , no denormal marks . fast alone : whatever is
+//quicker and mostly right (which nan , a zero's sign , last bits) . exact : the interpreter's results to the bit (acc 2) . set
+//before the core starts
+enum : u32
+{
+	FP_EXACT,
+	FP_SAFE,
+	FP_FAST
+};
+extern bool jit_fp_fast;//fast and safe
+extern bool jit_fp_loose;//fast alone , asked only where jit_fp_fast is on
+static INLINE void jit_fp_set(u32 tier)
+{
+	jit_fp_fast = tier != FP_EXACT;
+	jit_fp_loose = tier == FP_FAST;
+}
+static INLINE const char* jit_fp_name()
+{
+	return !jit_fp_fast ? "exact" : jit_fp_loose ? "fast"
+	                                             : "safe";
+}
 
 //debug switches , from the environment (jit_debug_env) or set by tests
 //NGC_JIT_VALIDATE=1 : validate after every pass ; NGC_JIT_DUMP=form,lift,.. or all : print the region after those

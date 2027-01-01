@@ -248,19 +248,20 @@ static bool fast_op(u32 g)
 	//estimates : not the hw's
 	return lift_table.f[g] && (desc(g).flags & F_FPU) && g != GOP_fresx && g != GOP_frsqrtex && g != GOP_ps_res && g != GOP_ps_rsqrte;
 }
-static u32 fast_run(fz_cfg c)
+//--fp safe , fast
+static u32 fast_run(fz_cfg c, u32 tier)
 {
 	c.tweak = tw_fast;
 	c.nofpscr = true;
 	c.iters = 40;
-	jit_fp_fast = true;
+	jit_fp_set(tier);
 	u32 bad = 0, n = 0;
 	for (u32 g = 0; g < gisa::GOP_COUNT; g++)
 		if (fast_op(g) && (!getenv("NGC_FP_ONLY") || !strcmp(getenv("NGC_FP_ONLY"), gisa::desc(g).name)))
 		{
 			u32 b = fz_op(g, c);
 			if (b)
-				printf("  jit_fp fast : %s %u mismatches\n", gisa::desc(g).name, b);
+				printf("  jit_fp %s : %s %u mismatches\n", jit_fp_name(), gisa::desc(g).name, b);
 			bad += b;
 			n++;
 		}
@@ -284,11 +285,11 @@ static u32 fast_run(fz_cfg c)
 			u += t_unal(true);
 			e += t_edges(true);
 		}
-		printf("  jit_fp fast%s : sequences %u , int to float %u , unaligned %u , edges %u bad\n", c.jit ? " , jit" : "", b, i, u, e);
+		printf("  jit_fp %s%s : sequences %u , int to float %u , unaligned %u , edges %u bad\n", jit_fp_name(), c.jit ? " , jit" : "", b, i, u, e);
 		bad += b + i + u + e;
 	}
-	jit_fp_fast = false;
-	printf("  jit_fp fast%s : %u ops , %u mismatches\n", c.jit ? " , jit" : "", n, bad);
+	printf("  jit_fp %s%s : %u ops , %u mismatches\n", jit_fp_name(), c.jit ? " , jit" : "", n, bad);
+	jit_fp_set(FP_EXACT);
 	return bad;
 }
 
@@ -336,7 +337,8 @@ static int t_jit_fp()
 	for (u32 len = 2; len <= 16; len *= 2)
 		bad += fz_seq(ops, sizeof(ops) / 4, len, c);
 	CHECK(bad == 0);
-	bad += fast_run(c);
+	bad += fast_run(c, FP_SAFE);
+	bad += fast_run(c, FP_FAST);
 	CHECK(bad == 0);
 	//the jit (A32 hosts w/ a runtime)
 	bool a32 = jit_host().hd == &kA32;
@@ -354,7 +356,8 @@ static int t_jit_fp()
 				jb += fz_op(g, c);
 		for (u32 len = 2; len <= 16; len *= 2)
 			jb += fz_seq(ops, sizeof(ops) / 4, len, c);
-		jb += fast_run(c);
+		jb += fast_run(c, FP_SAFE);
+		jb += fast_run(c, FP_FAST);
 		printf("  jit_fp jit : %llu runs , %llu skipped , %u mismatches\n", (unsigned long long)(fz_jit_runs - r0), (unsigned long long)(fz_jit_skips - s0), jb);
 		CHECK(jb == 0);
 		CHECK(fz_jit_skips == s0);

@@ -12,7 +12,7 @@
 #include "gc/gekko/bits.h"
 #include "pass.h"
 
-bool jit_fp_fast;
+bool jit_fp_fast, jit_fp_loose;
 
 //insn fields
 #define I_D(op) (((op) >> 21) & 31)

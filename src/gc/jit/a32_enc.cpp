@@ -710,6 +710,11 @@ void a_vabs(cbuf& c, u32 dd, u32 dm, u32 cc)
 {
 	v2(c, E(vabs_d), dd, dm, cc);
 }
+void a_vmla(cbuf& c, u32 op, u32 dd, u32 dn, u32 dm, u32 cc)
+{
+	static const aenc* const e[] = { &E(vmla_d), &E(vmls_d), &E(vnmla_d), &E(vnmls_d) };
+	v3(c, *e[op - VS_MLA], dd, dn, dm, cc);
+}
 void a_vneg(cbuf& c, u32 dd, u32 dm, u32 cc)
 {
 	v2(c, E(vneg_d), dd, dm, cc);

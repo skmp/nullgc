@@ -595,9 +595,9 @@ static void e_fpx1i(ectx& E, u32 id)
 }
 
 //---- --fp fast ----
-static void to_single(cbuf& c, u32 d)
+static void to_single(cbuf& c, u32 d, u32 m = DX)
 {
-	a_vcvt_sd(c, S14, DX);
+	a_vcvt_sd(c, S14, m);
 	a_vcvt_ds(c, d, S14);
 }
 static u64 pow2_bits(s32 e)
@@ -621,36 +621,31 @@ static void e_ff(ectx& E, u32 id)
 			to_single(c, R);
 		return;
 	}
-	case OP_a32_ff3:
+	case OP_a32_ff3: {
+		//(the product in d31 : on the a9 quicker than in the result's register , an op into one of its operands waits)
+		const u32 V = (x & 4) ? R : DX, T = (x & 2) ? DX : V;
 		a_vmul(c, DX, A, B);
 		if (x & 1)
-			a_vsub(c, DX, DX, C);
+			a_vsub(c, T, DX, C);
 		else
-			a_vadd(c, DX, DX, C);
+			a_vadd(c, T, DX, C);
 		if (x & 2)
-			a_vneg(c, DX, DX);
-		if (x & 4)
-			a_vmov_dd(c, R, DX);
-		else
+			a_vneg(c, V, DX);
+		if (!(x & 4))
 			to_single(c, R);
 		return;
+	}
 	case OP_a32_ff1:
 		if (!x)
-			a_vmov_dd(c, DX, A);
-		else
 		{
-			e_chk(E, ap_vldr(c, E.pool, DX, pow2_bits(0)), "an fp constant", id);
-			if (x == 1)
-				a_vdiv(c, DX, DX, A);
-			else
-			{
-				a_vsqrt(c, D7, A);
-				a_vdiv(c, DX, DX, D7);
-			}
+			to_single(c, R, A);
+			return;
 		}
-		if (x == 2)
-			a_vmov_dd(c, R, DX);
-		else
+		if (x != 1)
+			a_vsqrt(c, D7, A);
+		e_chk(E, ap_vldr(c, E.pool, DX, pow2_bits(0)), "an fp constant", id);
+		a_vdiv(c, x == 2 ? R : DX, DX, x == 1 ? A : D7);
+		if (x != 2)
 			to_single(c, R);
 		return;
 	case OP_a32_ffsel:
@@ -674,10 +669,12 @@ static void e_ff(ectx& E, u32 id)
 		a_mov(c, R, a_imm(1), AC_VS);
 		return;
 	case OP_a32_ffctiw:
-		a_vcvt_id(c, S14, A, true, x & 1);
+		//(d16 .. have no s registers)
+		a_vcvt_id(c, R < 16 ? 2 * R : S14, A, true, x & 1);
 		a_movk(c, IP, 0xFFF80000);
-		a_vmov_dr(c, D7, 1, IP);
-		a_vmov_dd(c, R, D7);
+		a_vmov_dr(c, R < 16 ? R : D7, 1, IP);
+		if (R >= 16)
+			a_vmov_dd(c, R, D7);
 		return;
 	case OP_a32_fflds:
 		a_vmov_sr(c, S14, A);
@@ -960,6 +957,11 @@ static void e_fs(ectx& E, u32 id)
 		a_vs3(c, op[x & 3], R, so(f, id, 0), so(f, id, 1));
 		return;
 	}
+	case OP_a32_fd3: {
+		static const u8 op[4] = { VS_MLA, VS_NMLS, VS_NMLA, VS_MLS };
+		a_vmla(c, op[x & 3], R, ro(f, n.a[0]), ro(f, n.a[1]));
+		return;
+	}
 	case OP_a32_fs1: {
 		u32 A = so(f, id, 0);
 		if (x == 3)
@@ -1163,7 +1165,7 @@ bool a32_emit_fp(ectx& E, u32 id)
 	const nfn& f = *E.f;
 	const irn& n = f.n[id];
 	cbuf& c = *E.c;
-	if (n.op >= OP_a32_ffcvs && n.op <= OP_a32_fmst2)
+	if (n.op >= OP_a32_ffcvs && n.op <= OP_a32_fd3)
 	{
 		e_fs(E, id);
 		return true;

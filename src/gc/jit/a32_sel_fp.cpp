@@ -123,7 +123,12 @@ static bool sel_al4(sctx& S, u32 id, const irn& n)
 //the ff* ops : their rows in the same order
 static bool sel_ff(sctx& S, u32 id, const irn& n)
 {
-	sel_row(S, id, n, (u16)(OP_a32_ff2 + (n.op - OP_ff2)), false, S.f->aux[id]);
+	const u32 x = S.f->aux[id];
+	//(a c that is wanted later is moved first : on the a9 still quicker than vmul vadd)
+	if (n.op == OP_ff3 && (x & 4) && jit_fp_loose)
+		sel_row(S, id, n, OP_a32_fd3, false, x & 3);
+	else
+		sel_row(S, id, n, (u16)(OP_a32_ff2 + (n.op - OP_ff2)), false, x);
 	return true;
 }
 

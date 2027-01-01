@@ -223,7 +223,8 @@ SMC_OPT = Option("Code Checks", "Smc",
                  [("flush", "On Flush"), ("full", "Full"), ("none", "None")],
                  "flush")
 # the cpu's floating point (nullGC --fp)
-FP_OPT = Option("CPU Float", "Fp", [("fast", "Fast"), ("exact", "Exact")],
+FP_OPT = Option("CPU Float", "Fp",
+                [("fast", "Fast"), ("safe", "Safe"), ("exact", "Exact")],
                 "fast")
 # times the real drive's speed (nullGC --disc-speed)
 DISC_OPT = Option("Disc Speed", "DiscSpeed",
