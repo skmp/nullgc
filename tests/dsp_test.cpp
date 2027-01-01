@@ -10,6 +10,8 @@
 #include "gc/host/audio_out.h"
 #include "gc/host/video_out.h"
 #include "gc/mem/mem.h"
+#include <algorithm>
+#include <vector>
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d : %s\n",__FILE__,__LINE__,#c); } } while(0)
@@ -573,6 +575,248 @@ static void t_aid()
 	WriteMem32(0xCC003004, 0);
 }
 
+//the ai dma block by block , an event each (what it is on hw , and was here) , beside the one that catches up : the same samples to the
+//sink at the same cycles , the same interrupts , the same position whenever it's read
+struct aid_ref
+{
+	u32 start, ctl, addr, left, rate;
+	bool run;
+	u64 next;
+	std::vector<s16> q;
+	std::vector<s16> out;//at 48 khz
+	std::vector<u64> at, irq;//cycle of each push and its frames , of each interrupt
+	s32 l, r;
+	u32 pos;
+};
+static aid_ref rf;
+static std::vector<s16> a_out;
+static std::vector<u64> a_at, a_irq;
+static void aid_sink(const s16* lr, u32 frames, u32 rate)
+{
+	a_out.insert(a_out.end(), lr, lr + frames * 2);
+	a_at.push_back(sched_now());
+	a_at.push_back(frames);
+}
+static u64 ref_cyc()
+{
+	return rf.rate == 48000 ? 81000 : 121500;
+}
+static void ref_flush(u32 rate)
+{
+	const size_t n = rf.out.size();
+	for (size_t i = 0; i < rf.q.size(); i += 2)
+	{
+		const s16 *x = &rf.q[i], v[2] = { x[0], x[1] };
+		if (rate == 48000)
+		{
+			rf.out.insert(rf.out.end(), v, v + 2);
+			rf.pos = 0;
+		}
+		else
+		{
+			for (; rf.pos < 3; rf.pos += 2)
+			{
+				rf.out.push_back((s16)(rf.l + (v[0] - rf.l) * (s32)rf.pos / 3));
+				rf.out.push_back((s16)(rf.r + (v[1] - rf.r) * (s32)rf.pos / 3));
+			}
+			rf.pos -= 3;
+		}
+		rf.l = v[0];
+		rf.r = v[1];
+	}
+	if (rf.q.size())
+	{
+		rf.at.push_back(sched_now());
+		rf.at.push_back((rf.out.size() - n) / 2);
+	}
+	rf.q.clear();
+}
+static void ref_latch()
+{
+	rf.addr = rf.start & 0x03FFFFE0;
+	rf.left = rf.ctl & 0x7FFF;
+	rf.irq.push_back(sched_now());
+}
+static void ref_stop()
+{
+	rf.run = false;
+	rf.next = ~0ull;
+	ref_flush(rf.rate);
+}
+static void ref_tick()
+{
+	for (u32 i = 0; i < 8; i++)
+	{
+		const bool ram = rf.addr + 32 <= RAM_SIZE;
+		rf.q.push_back(ram ? (s16)g_r16(rf.addr + i * 4 + 2) : 0);
+		rf.q.push_back(ram ? (s16)g_r16(rf.addr + i * 4) : 0);
+	}
+	if (rf.q.size() == 512)
+		ref_flush(rf.rate);
+	rf.addr = (rf.addr + 32) & 0x03FFFFE0;
+	rf.next += ref_cyc();
+	if (!--rf.left)
+	{
+		ref_latch();
+		if (!rf.left)
+			ref_stop();
+	}
+}
+static u32 aid_evs;
+static void aid_seen()//the interrupt , taken back at once
+{
+	if (!(csr() & DSP_CSR_AIDINT))
+		return;
+	a_irq.push_back(sched_now());
+	WriteMem16(DSPR(DSP_CSR), DSP_CSR_BOOTROM | DSP_CSR_HALT | DSP_CSR_AIDINT);
+}
+static void aid_to(u64 t)
+{
+	for (;;)
+	{
+		const u64 k = std::min(sched_first(), rf.next);
+		if (k > t)
+			break;
+		const u64 id = gc_ctx()->dsp.aid_ev;
+		sched_cyc = std::max(sched_cyc, k);
+		sched_run_due();
+		aid_evs += gc_ctx()->dsp.aid_ev != id;
+		if (rf.next <= sched_cyc)
+			ref_tick();
+		aid_seen();
+	}
+	sched_cyc = t;
+	sched_run_due();
+}
+static bool aid_same()
+{
+	const bool ok = a_out == rf.out && a_at == rf.at && a_irq == rf.irq;
+	if (!ok)
+		printf("  ai dma : %zu %zu samples (%s) , %zu %zu pushes (%s) , %zu %zu interrupts (%s)\n", a_out.size(), rf.out.size(), a_out == rf.out ? "same" : "differ", a_at.size() / 2, rf.at.size() / 2, a_at == rf.at ? "same" : "differ", a_irq.size(), rf.irq.size(), a_irq == rf.irq ? "same" : "differ");
+	return ok;
+}
+static u32 aid_seed;
+static u32 aid_rnd(u32 n)
+{
+	aid_seed = aid_seed * 1103515245 + 12345;
+	return (aid_seed >> 8) % n;
+}
+static void aid_w(u32 off, u32 v)
+{
+	if (off == DSP_AID_HI)
+	{
+		rf.start = v & 0x03FFFFE0;
+		WriteMem32(DSPR(off), v);
+		return;
+	}
+	const bool on = (v & 0x8000) != 0;
+	rf.ctl = v;
+	WriteMem16(DSPR(off), (u16)v);
+	if (on && !rf.run)
+	{
+		ref_latch();
+		rf.run = rf.left != 0;
+		rf.next = rf.run ? sched_now() + ref_cyc() : ~0ull;
+	}
+	else if (!on && rf.run)
+		ref_stop();
+	aid_seen();
+}
+static void aid_rate(u32 rate)
+{
+	//(the block that plays keeps its end)
+	if (rate != rf.rate)
+		ref_flush(rf.rate);
+	rf.rate = rate;
+	WriteMem32(0xCC006C00, rate == 32000 ? AI_CR_AFR : 0);
+}
+static void aid_begin()
+{
+	gc_reset(0x80003100);
+	for (u32 i = 0; i < 0x20000; i += 4)
+		g_w32(0x10000 + i, i * 0x9E3779B1u);
+	for (u32 i = 0; i < 0x200; i += 4)
+		g_w32(RAM_SIZE - 0x200 + i, i * 0x85EBCA6Bu + 1);
+	audio_sink_set(aid_sink);
+	WriteMem16(DSPR(DSP_CSR), DSP_CSR_BOOTROM | DSP_CSR_HALT | DSP_CSR_AIDINT);
+	rf = {};
+	rf.next = ~0ull;
+	rf.rate = 48000;
+	aid_rate(48000);
+	a_out.clear();
+	a_at.clear();
+	a_irq.clear();
+	aid_evs = 0;
+}
+static void t_aid_lazy()
+{
+	static const u16 len[] = { 1, 20, 31, 32, 33, 100, 700 };
+	for (const u32 rate : { 48000u, 32000u })
+		for (const u32 n : len)
+		{
+			aid_begin();
+			aid_rate(rate);
+			aid_w(DSP_AID_HI, 0x10000);
+			aid_w(DSP_AID_CTL, 0x8000 | n);
+			const u64 t0 = sched_now(), c = ref_cyc();
+			aid_to(t0 + n * c - 1);
+			CHECK(ReadMem16(DSPR(DSP_AID_LEFT)) == 1 && a_irq.size() == 1);
+			aid_to(t0 + n * c);
+			CHECK(ReadMem16(DSPR(DSP_AID_LEFT)) == n && a_irq.size() == 2 && a_irq[1] == t0 + n * c);
+			//(nobody asks for the position : an event each 32 blocks or a buffer)
+			aid_evs = 0;
+			aid_to(t0 + 5 * n * c + c / 2);
+			CHECK(aid_evs <= 4 * (n / 32 + 2));
+			CHECK(ReadMem16(DSPR(DSP_AID_LEFT)) == rf.left && aid_same());
+			//(a buffer of no length : it ends behind this one)
+			aid_w(DSP_AID_CTL, 0x8000);
+			aid_to(t0 + 8 * n * c);
+			CHECK(!rf.run && !dsp_aid_runs() && ReadMem16(DSPR(DSP_AID_LEFT)) == 0 && aid_same());
+		}
+	u32 bad = 0;
+	for (u32 k = 0; k < 200; k++)
+	{
+		aid_seed = k * 7919 + 1;
+		aid_begin();
+		bool left = true;
+		for (u32 i = 0; i < 120; i++)
+		{
+			const u64 now = sched_now();
+			//(sometimes right at a block's end , or beside it)
+			const u64 b = rf.run && aid_rnd(3) == 0 ? rf.next + aid_rnd(4) * ref_cyc() + aid_rnd(3) - 1 : now + aid_rnd(aid_rnd(2) ? 200000 : 6000000);
+			aid_to(std::max(b, now));
+			switch (aid_rnd(10))
+			{
+			case 0:
+				aid_w(DSP_AID_HI, aid_rnd(8) ? 0x10000 + aid_rnd(0x800) * 32 : aid_rnd(2) ? RAM_SIZE - 0x200 + aid_rnd(18) * 32
+				                                                                          : 0x03FFFF00 + aid_rnd(8) * 32);
+				break;
+			case 1:
+				aid_w(DSP_AID_CTL, 0x8000 | (aid_rnd(6) ? len[aid_rnd(7)] : aid_rnd(3)));
+				break;
+			case 2:
+				aid_w(DSP_AID_CTL, aid_rnd(2) ? 0 : rf.ctl | 0x8000);
+				break;
+			case 3:
+				aid_rate(aid_rnd(2) ? 48000 : 32000);
+				break;
+			case 4:
+			case 5:
+			case 6:
+				left = left && ReadMem16(DSPR(DSP_AID_LEFT)) == rf.left;
+			}
+		}
+		aid_w(DSP_AID_CTL, 0);
+		if (!aid_same() || !left)
+		{
+			printf("  ai dma : %u , the position %s\n", k, left ? "same" : "differs");
+			bad++;
+		}
+	}
+	CHECK(!bad);
+	audio_sink_set(0);
+}
+
 static int dsp_tests()
 {
 	fails = 0;
@@ -583,6 +827,7 @@ static int dsp_tests()
 	t_f355();
 	t_aram();
 	t_aid();
+	t_aid_lazy();
 	gc_reset(0x80003100);
 	return fails;
 }

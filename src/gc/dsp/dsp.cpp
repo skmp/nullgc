@@ -10,6 +10,7 @@
 #include "gc/ai/ai_stream.h"
 #include "gc/gc_config.h"
 #include "dsp_lle.h"
+#include <algorithm>
 
 #define dsp (gc_ctx()->dsp)
 
@@ -23,6 +24,7 @@ static const dsp_core* core = &dsp_core_hle;
 static s16 aid_q[AID_Q_FRAMES * 2];
 static u32 aid_qn;
 static u32 aid_qrate;
+static u64 aid_next;//when the block that plays is over (the next one to queue)
 
 static void dsp_update_irq()
 {
@@ -174,18 +176,10 @@ static void ar_start()
 
 //ai dma : 32 byte blocks of be s16 stereo (r , l : the right one first) , 8 frames each , at the ai dma rate
 //AIDINT when a buffer starts (start/length latched) , so the next one can be programmed while it plays
-void dsp_aid_flush()
-{
-	if (aid_qn)
-		ais_dma_push(aid_q, aid_qn, aid_qrate);
-	aid_qn = 0;
-}
-
-bool dsp_aid_runs()
-{
-	return dsp.aid_run != 0;
-}
-
+//no event for each block : one for the last of the buffer (the latch) , or for the one that fills the queue . the blocks before it are
+//done then , or when somebody looks (aid_catch_up) , each as of its own time . their samples are read from ram then too , later than the
+//dma would : a guest that writes over what of this buffer has played already , w/o having asked for the position , is heard w/ the new
+//ones . a buffer's interrupt comes behind its samples
 static u64 aid_block_cyc()
 {
 	//8 frames : 81000 @ 48k , 121500 @ 32k
@@ -203,47 +197,97 @@ static void aid_latch()
 	dsp_update_irq();
 }
 
+static void aid_push()
+{
+	if (aid_qn)
+		ais_dma_push(aid_q, aid_qn, aid_qrate);
+	aid_qn = 0;
+}
+
+//n blocks into the queue , it has room for them
+static void aid_copy(u32 n)
+{
+	s16* q = aid_q + aid_qn * 2;
+	aid_qn += n * 8;
+	//a dma : the write combining view w/ two (gmem.h)
+	gmem_cm_flush();
+	while (n)
+	{
+		const u32 a = dsp.aid_addr;
+		const bool ram = a + 32 <= RAM_SIZE;
+		const u32 k = std::min(n, ((ram ? RAM_SIZE : 0x04000000) - a) / 32), w = k * 8;
+		if (ram)
+		{
+			//(uncached there : by words)
+			const u8* const p = gptr_dma(a, 4);
+			const ptrdiff_t d = gptr_dma(a + 4, 4) - p;
+			for (u32 i = 0; i < w; i++)
+			{
+				u32 v;
+				memcpy(&v, p + (ptrdiff_t)i * d, 4);
+				q[i * 2] = (s16)v;
+				q[i * 2 + 1] = (s16)(v >> 16);
+			}
+		}
+		else
+			memset(q, 0, w * 4);
+		q += w * 2;
+		dsp.aid_addr = (a + k * 32) & 0x03FFFFE0;
+		n -= k;
+	}
+}
+
+//all blocks whose time is over , but for the buffer's last one : that is the event's
+static void aid_catch_up()
+{
+	const u64 now = sched_now();
+	if (!dsp.aid_run || !dsp.aid_left || now < aid_next)
+		return;
+	const u64 cyc = aid_block_cyc();
+	u32 n = (u32)std::min<u64>((now - aid_next) / cyc + 1, dsp.aid_left - 1);
+	aid_next += n * cyc;
+	aid_qrate = ai_dma_rate();
+	dsp.aid_left -= n;
+	while (n)
+	{
+		const u32 k = std::min(n, (AID_Q_FRAMES - aid_qn) / 8);
+		aid_copy(k);
+		if (aid_qn == AID_Q_FRAMES)
+			aid_push();
+		n -= k;
+	}
+}
+
+static void aid_tick(u32 param, u32 late);
+static void aid_book()
+{
+	sched_cancel(dsp.aid_ev);
+	const u32 n = std::min<u32>(dsp.aid_left, (AID_Q_FRAMES - aid_qn) / 8);
+	dsp.aid_ev = sched_add(aid_next + (n - 1) * aid_block_cyc(), aid_tick, 0);
+}
+
 static void aid_stop()
 {
+	aid_catch_up();
 	sched_cancel(dsp.aid_ev);
 	dsp.aid_ev = 0;
 	dsp.aid_run = 0;
-	dsp_aid_flush();
+	aid_push();
 	ais_dma_stop();
 }
 
 static void aid_tick(u32 param, u32 late)
 {
 	dsp.aid_ev = 0;
-	u32 rate = ai_dma_rate();
-	if (aid_qn && rate != aid_qrate)
-		dsp_aid_flush();
-	aid_qrate = rate;
-	u32 a = dsp.aid_addr;
-	s16* q = aid_q + aid_qn * 2;
-	if (a + 32 <= RAM_SIZE)
+	aid_catch_up();
+	//the buffer's last
+	if (aid_next <= sched_now())
 	{
-		//a dma : the write combining view w/ two (gmem.h)
-		gmem_cm_flush();
-		//(uncached there : by words)
-		for (u32 i = 0; i < 8; i++)
-		{
-			u32 v;
-			memcpy(&v, gptr_dma(a + i * 4, 4), 4);
-			q[i * 2] = (s16)v;
-			q[i * 2 + 1] = (s16)(v >> 16);
-		}
-	}
-	else
-		memset(q, 0, 16 * sizeof(s16));
-	aid_qn += 8;
-	if (aid_qn == AID_Q_FRAMES)
-		dsp_aid_flush();
-	dsp.aid_addr = (a + 32) & 0x03FFFFE0;
-	if (dsp.aid_left)
-		dsp.aid_left--;
-	if (dsp.aid_left == 0)
-	{
+		aid_qrate = ai_dma_rate();
+		aid_copy(1);
+		if (aid_qn == AID_Q_FRAMES)
+			aid_push();
+		aid_next += aid_block_cyc();
 		aid_latch();
 		//a 0 length buffer plays nothing , wait for a new one
 		if (dsp.aid_left == 0)
@@ -252,7 +296,24 @@ static void aid_tick(u32 param, u32 late)
 			return;
 		}
 	}
-	dsp.aid_ev = sched_add(sched_now() - late + aid_block_cyc(), aid_tick, 0);
+	aid_book();
+}
+
+void dsp_aid_flush()
+{
+	aid_catch_up();
+	aid_push();
+}
+
+void dsp_aid_rate()
+{
+	if (dsp.aid_run)
+		aid_book();
+}
+
+bool dsp_aid_runs()
+{
+	return dsp.aid_run != 0;
 }
 
 static void aid_ctl_write(u16 v)
@@ -264,7 +325,8 @@ static void aid_ctl_write(u16 v)
 		if (dsp.aid_left == 0)
 			return;
 		dsp.aid_run = 1;
-		dsp.aid_ev = sched_in(aid_block_cyc(), aid_tick, 0);
+		aid_next = sched_now() + aid_block_cyc();
+		aid_book();
 	}
 	else if (!(v & 0x8000) && dsp.aid_run)
 		aid_stop();
@@ -372,6 +434,8 @@ static u16 dsp_r16_x(u32 off, bool side)
 	case DSP_AID_CTL:
 		return dsp.aid_ctl;
 	case DSP_AID_LEFT:
+		mem_io_timed++;
+		aid_catch_up();
 		return dsp.aid_left;
 	//unused halves of 32 bit accesses (0x08 + csr , 0x34 + ai dma control , 0x38 + blocks left)
 	case 0x08:
