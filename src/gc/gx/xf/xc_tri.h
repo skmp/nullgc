@@ -10,9 +10,11 @@ enum
 	XT_QUADS,
 	XT_STRIP,
 	XT_FAN,
+	XT_JOIN,//strips one after the other , a slot for each vertex (xw.tr)
 	XT_N
 };
-#define XC_TRI (XC_WIN + 8)
+#define XT_LIST 8//| XT_TRIS , XT_QUADS : the vertices have places in the window (xc_list.h)
+#define XC_TRI (XC_SLOTS / 2 + 2)//a window's , at most (quads)
 static struct
 {
 	alignas(16) u32 w[XC_TRI][2];//the prim's words 0 , 1 (w/o its state header)
@@ -57,6 +59,7 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 		xa = vld1q_dup_u32(xw.xy);
 	}
 	u32 *w = xk.w[0], *tp = xk.t, *dp = xk.d, *kp = xk.k;
+	const u32* jp = xw.tr + XC_FIRST;
 	for (s32 n = (s32)nt; n > 0; n -= 4)
 	{
 		vu4 cb, cc, xb, xc;
@@ -89,7 +92,7 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 		}
 		else
 		{
-			if (T == XT_STRIP)
+			if (T == XT_STRIP || T == XT_JOIN)
 			{
 				ca = vld1q_u32(cp);
 				xa = vld1q_u32(xp);
@@ -112,6 +115,14 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 		vu4 rj = vtstq_u32(vandq_u32(vandq_u32(ca, cb), cc), rjm);
 		vu4 cl = vbicq_u32(vtstq_u32(vorrq_u32(vorrq_u32(ca, cb), cc), ocm), rj);
 		vu4 on = vcgtq_s32(vdupq_n_s32(n), vreinterpretq_s32_u32(ix));//past the last one : nothing
+		vu4 tr = flip;
+		if (T == XT_JOIN)
+		{
+			tr = vld1q_u32(jp);
+			jp += 4;
+			on = vandq_u32(on, vtstq_u32(tr, tr));
+			tr = vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_u32(tr), 31));
+		}
 		vu4 dr = vandq_u32(rj, drm);
 		nrej = vsubq_u32(nrej, vandq_u32(dr, on));
 		on = vbicq_u32(on, dr);
@@ -128,8 +139,8 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 			ok = vtstq_s32(ar, ar);
 		else
 		{
-			if (T == XT_STRIP)
-				ar = vsubq_s32(veorq_s32(ar, vreinterpretq_s32_u32(flip)), vreinterpretq_s32_u32(flip));
+			if (T == XT_STRIP || T == XT_JOIN)
+				ar = vsubq_s32(veorq_s32(ar, vreinterpretq_s32_u32(tr)), vreinterpretq_s32_u32(tr));
 			ok = C == 1 ? vcgtq_s32(ar, vdupq_n_s32(0)) : vcltq_s32(ar, vdupq_n_s32(0));
 		}
 		ncull = vsubq_u32(ncull, vbicq_u32(on, ok));
@@ -174,7 +185,7 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 
 #define XT_C(T) { xc_test<T, 0>, xc_test<T, 1>, xc_test<T, 2> }
 typedef void xc_test_fn(const u32* cp, const u32* xp, u32 nt, u32 odd);
-static xc_test_fn* const xt_test[XT_N][3] = { XT_C(0), XT_C(1), XT_C(2), XT_C(3) };
+static xc_test_fn* const xt_test[XT_N][3] = { XT_C(0), XT_C(1), XT_C(2), XT_C(3), XT_C(4) };
 
 //---- the arm's side
 static gx_csink* xs;//the draw's , 0 : no triangle yet , or nothing is drawn
@@ -185,11 +196,11 @@ static struct
 {
 	u32 vw, vb;//words , bytes a vertex
 	u32 sz;//bytes of a vertex in the stream
-	bool hash;//look for the same vertices
+	bool hash;//look for the same vertices (not in strips)
 	u32 n;//vertices to do
 	u32 at;//the next one's place
 	u8* o;//and where it's written
-	const u8* s[XC_WIN + 4];
+	const u8* s[XC_SLOTS];
 } xe;
 //the vertices of the piece that are in the segment , by the position's bits (the last one in each place) . the same bytes
 //in the stream are the same vertex , in any window of it
@@ -264,6 +275,19 @@ static INLINE bool xc_same(const u8* a, const u8* b, u32 sz)
 #undef XC_W
 }
 
+//a place for vertex i
+static INLINE u32 xc_place(u32 i)
+{
+	GXC(gxc_new(i, false));
+	u32 a = xe.at;
+	u8* o = xe.o;
+	xe.at = a + xe.vw / 2;
+	xe.o = o + xe.vb;
+	vst1q_u32((u32*)o, vld1q_u32(xw.v[i]));
+	xe.s[xe.n++] = xw.s[i];
+	xw.at[i] = a;
+	return a;
+}
 //vertex i isn't in the segment : a place for it , or another one w/ the same bytes
 static __attribute__((noinline)) u32 xc_new(u32 i)
 {
@@ -283,20 +307,15 @@ static __attribute__((noinline)) u32 xc_new(u32 i)
 		e->s = s;
 		e->at = xe.at;
 	}
-	GXC(gxc_new(i, false));
-	u32 a = xe.at;
-	u8* o = xe.o;
-	xe.at = a + xe.vw / 2;
-	xe.o = o + xe.vb;
-	vst1q_u32((u32*)o, vld1q_u32(v));
-	xe.s[xe.n++] = s;
-	xw.at[i] = a;
-	return a;
+	return xc_place(i);
 }
+//(a strip has hardly a vertex twice : not looked for , a list's were already)
+template<u32 T>
 static INLINE u32 xc_at(u32 i)
 {
 	u32 a = xw.at[i];
-	return __builtin_expect(a != XC_NONE, 1) ? a : xc_new(i);
+	return __builtin_expect(a != XC_NONE, 1) ? a : T == XT_STRIP || T == XT_JOIN || T & XT_LIST ? xc_place(i)
+	                                                                                            : xc_new(i);
 }
 
 //no vertex of the window is in the arena
@@ -342,6 +361,15 @@ static void xc_attrs(u8* o)
 	for (u32 i = n; i & 3; i++)
 		xe.s[i] = xe.s[n - 1];
 	xc_run(xc_steps, xe.s, (n + 3) & ~3u, o);
+}
+//more than XC_WIN of them : as many at once as the steps' buffers hold
+static __attribute__((noinline)) void xc_attrsl(u8* o)
+{
+	const u32 n = xe.n;
+	for (u32 i = n; i & 3; i++)
+		xe.s[i] = xe.s[n - 1];
+	for (u32 i = 0; i < n; i += XC_WIN, o += XC_WIN * xe.vb)
+		xc_run(xc_steps, xe.s + i, n - i < XC_WIN ? (n - i + 3) & ~3u : XC_WIN, o);
 }
 //all of it to the arena
 static INLINE void xc_put(u32 np, u32 nr)
@@ -402,9 +430,9 @@ static INLINE void xc_ix(u32 v, u32 i, u32 odd, u32* a, u32* b, u32* c)
 		*b = *a + 1 + (i & 1);
 		*c = *a + 2 + (i & 1);
 	}
-	else if (T == XT_STRIP)
+	else if (T == XT_STRIP || T == XT_JOIN)
 	{
-		u32 o = (i ^ odd) & 1;
+		u32 o = T == XT_JOIN ? xw.tr[v + i] >> 31 : (i ^ odd) & 1;
 		*a = v + i + o;
 		*b = v + i + 1 - o;
 		*c = v + i + 2;
@@ -418,10 +446,22 @@ static INLINE void xc_ix(u32 v, u32 i, u32 odd, u32* a, u32* b, u32* c)
 }
 
 static void xc_clip3(u32 a, u32 b, u32 c);//xc_clip.h
+static const u8* xq_ix;
+static u32 xq_nv;//how many
+template<u32 T>
+static INLINE void xc_map(u32* a, u32* b, u32* c)
+{
+	if (!(T & XT_LIST))
+		return;
+	*a = xq_ix[*a];
+	*b = xq_ix[*b];
+	*c = xq_ix[*c];
+}
 //the triangles xc_test left (a clipped one ends a run)
 template<u32 T>
 XC_FN xc_emit(u32 v, u32 odd)
 {
+	const u32 nv = T & XT_LIST ? xq_nv : XC_WIN;
 	u32 g = 0, ng = (xk.n + 3) / 4, np = xk.nd, m = ng ? xk.k[0] : 0;
 	if (__builtin_expect(xk.nc != 0, 0))
 	{
@@ -443,7 +483,7 @@ XC_FN xc_emit(u32 v, u32 odd)
 			}
 			if (np && xc_begun())
 			{
-				u32 o, nr = 0, *w = xc_open_run(np, XC_WIN, xc_refs(g, h + 1 < ng ? h + 1 : ng), &o), *p = w;
+				u32 o, nr = 0, *w = xc_open_run(np, np * 3 < nv ? np * 3 : nv, xc_refs(g, h + 1 < ng ? h + 1 : ng), &o), *p = w;
 				gx_csink* k = xs;
 				for (u32 left = np; left; left--, p += 4, o += 4)
 				{
@@ -451,14 +491,15 @@ XC_FN xc_emit(u32 v, u32 odd)
 						m = xk.k[++g];
 					u32 i = g * 4 + ((u32)__builtin_ctz(m) >> 3), a, b, c;
 					m &= m - 1;
-					xc_ix<T>(v, i, odd, &a, &b, &c);
-					a = xc_at(a);
-					b = xc_at(b);
-					c = xc_at(c);
+					xc_ix<(T & ~(u32)XT_LIST)>(v, i, odd, &a, &b, &c);
+					xc_map<T>(&a, &b, &c);
+					a = xc_at<T>(a);
+					b = xc_at<T>(b);
+					c = xc_at<T>(c);
 					xc_prim(p, xk.w[i][0], xk.w[i][1] | k->st, a, b, c);
 					nr += xc_bin(k, xk.t[i], xk.d[i], o);
 				}
-				xc_attrs((u8*)(w + np * 4));
+				(T & XT_LIST ? xc_attrsl : xc_attrs)((u8*)(w + np * 4));
 				xc_put(np, nr);
 			}
 			if (h >= ng)
@@ -468,7 +509,8 @@ XC_FN xc_emit(u32 v, u32 odd)
 			q &= ~(((q & 0x02020202) & (0 - (q & 0x02020202))) - 1);
 			u32 i = g * 4 + ((u32)__builtin_ctz(q) >> 3), a, b, c;
 			m = q & (q - 1);
-			xc_ix<T>(v, i, odd, &a, &b, &c);
+			xc_ix<(T & ~(u32)XT_LIST)>(v, i, odd, &a, &b, &c);
+			xc_map<T>(&a, &b, &c);
 			xc_clip3(a, b, c);
 		}
 	}
@@ -478,7 +520,7 @@ XC_FN xc_emit(u32 v, u32 odd)
 	u32 rm = np * GX_TILES;
 	if (rm > xs->cl)
 		rm = xc_refs(0, ng);
-	u32 o, nr = 0, *w = xc_open_run(np, np * 3 < XC_WIN ? np * 3 : XC_WIN, rm, &o), *p = w;
+	u32 o, nr = 0, *w = xc_open_run(np, np * 3 < nv ? np * 3 : nv, rm, &o), *p = w;
 	gx_csink* k = xs;
 	const u32 st = k->st;
 	for (; g < ng; m = xk.k[++g])
@@ -486,19 +528,20 @@ XC_FN xc_emit(u32 v, u32 odd)
 		for (; m; m &= m - 1, p += 4, o += 4)
 		{
 			u32 i = g * 4 + ((u32)__builtin_ctz(m) >> 3), a, b, c;
-			xc_ix<T>(v, i, odd, &a, &b, &c);
-			a = xc_at(a);
-			b = xc_at(b);
-			c = xc_at(c);
+			xc_ix<(T & ~(u32)XT_LIST)>(v, i, odd, &a, &b, &c);
+			xc_map<T>(&a, &b, &c);
+			a = xc_at<T>(a);
+			b = xc_at<T>(b);
+			c = xc_at<T>(c);
 			xc_prim(p, xk.w[i][0], xk.w[i][1] | st, a, b, c);
 			nr += xc_bin(k, xk.t[i], xk.d[i], o);
 		}
 	}
-	xc_attrs((u8*)(w + np * 4));
+	(T & XT_LIST ? xc_attrsl : xc_attrs)((u8*)(w + np * 4));
 	xc_put(np, nr);
 }
 typedef void xc_emit_fn(u32 v, u32 odd);
-static xc_emit_fn* const xt_emit[XT_N] = { xc_emit<0>, xc_emit<1>, xc_emit<2>, xc_emit<3> };
+static xc_emit_fn* const xt_emit[XT_N] = { xc_emit<0>, xc_emit<1>, xc_emit<2>, xc_emit<3>, xc_emit<4> };
 
 //the scissor limit (gx_su_lost) : takes the lost ones out
 template<u32 T>
@@ -522,4 +565,4 @@ XC_FN xc_limit(const u32* xy, u32 v, u32 odd)
 		}
 }
 typedef void xc_limit_fn(const u32* xy, u32 v, u32 odd);
-static xc_limit_fn* const xt_limit[XT_N] = { xc_limit<0>, xc_limit<1>, xc_limit<2>, xc_limit<3> };
+static xc_limit_fn* const xt_limit[XT_N] = { xc_limit<0>, xc_limit<1>, xc_limit<2>, xc_limit<3>, xc_limit<4> };

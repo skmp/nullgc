@@ -11,6 +11,7 @@
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/gx_fifo.h"
 #include "gc/gx/backend.h"
+#include "gc/gx/xf/xf.h"
 #include "gc/gx/clipper/clipper.h"
 #include "gc/gx/meas/gx_rec.h"
 #include "gc/gx/meas/gx_ideal.h"
@@ -311,7 +312,7 @@ static void usage()
 	       "  --noise kb       another thread reads that much memory , over and over\n"
 	       "  --wall           the clock's time , not this thread's\n"
 	       "  --xf fast|exact  another transform than it was recorded w/\n"
-	       "  --verts old      --gx-verts old\n"
+	       "  --verts v        --gx-verts\n"
 	       "  --each           a line a frame\n");
 #if NGC_GX_COUNT
 	printf("  --gx-count file  the counters (one pass) , the report there (- : here)\n");
@@ -351,8 +352,11 @@ int main(int argc, char** argv)
 			a_small = !strcmp(argv[++i], "small");
 		else if (a == "--xf" && (!strcmp(v, "fast") || !strcmp(v, "exact")))
 			xf = !strcmp(argv[++i], "fast");
-		else if (a == "--verts" && (!strcmp(v, "old") || !strcmp(v, "fast")))
+		else if (a == "--verts" && (!strcmp(v, "old") || !strcmp(v, "single") || !strcmp(v, "fast")))
+		{
 			gc_cfg.gx_old_verts = !strcmp(argv[++i], "old");
+			xf_no_join = !strcmp(argv[i], "single");
+		}
 #if NGC_GX_COUNT
 		else if (a == "--gx-count")
 			gxc_file = argv[++i];

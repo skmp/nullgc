@@ -1,7 +1,7 @@
 //--xf-fast : the transform unit in plain f32 (xf_fp.h) , the same source , and the choice between the two (per xf_init)
 #define XF_FAST_TU 1
 #include "xf.h"
-bool xf_no_raw;
+bool xf_no_raw, xf_no_join, xf_no_reuse;
 #include "xf.cpp"
 #include "xf_prim.cpp"
 #ifdef __ARM_NEON
@@ -19,6 +19,7 @@ bool xf_no_raw;
 #include "xc_tg.h"
 #include "xc_tri.h"
 #include "xc_clip.h"
+#include "xc_list.h"
 #include "xc_sel.h"
 #endif
 #include "gc/gc_config.h"
@@ -129,9 +130,21 @@ void xf_piece(const gx_vtx* v, u32 n, bool last)
 void xf_piece_raw(const gx_stream* s, u32 n, bool last)
 {
 #ifdef __ARM_NEON
-	if (f_xc)
+	//(a short one alone : the search costs more than it finds)
+	if (f_xc && xw_d.prim <= GX_PRIM_TRIS && xo.find && !xf_no_reuse && !(last && n < XQ_MIN && !xw_d.kn))
+		xc_list(s, n, last);
+	else if (f_xc)
 		xc_piece(s, n, last);
 	else
 		dir_raw(s, n, last);
 #endif
+}
+
+u32 xf_join(const gx_stream* s, u32 n, xf_run* r)
+{
+#ifdef __ARM_NEON
+	if (f_xc && !xf_no_join)
+		return xc_join(s, n, r);
+#endif
+	return 0;
 }

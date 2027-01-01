@@ -1,5 +1,6 @@
 #a recording is what happened : nullGC --gx-rec w/ a tape , then gxreplay to a tape , the recorded frames' bytes have to be the same
 #  gx_rec.py nullGC_headless gxreplay dol tmpdir skip:frames fields [--run "prefix"] [nullGC options ..]
+#each draw alone (--gx-verts single) : which ones go together , and so where their vertices are , depends on where the bytes ended then
 #prefix : in front of both programs (qemu-arm -L ..)
 #emu "unit:ngc_unit" : its gx_rec test's stream (gx_rec_test.cpp) , dol : the seed , skip:frames 1:12 , fields : 1 the consumer inline
 #--full : a file that can't get longer than 100 KB : the run goes on , the recording isn't there afterwards
@@ -32,7 +33,7 @@ try:
 	if full:
 		#(sigxfsz stays ignored , a write fails)
 		rc, o = run(pre + [emu, "--headless", "--gx-backend", "clipper", "--clipper-io", "tape:/dev/null", "--frames", fields, "--gx-rec", f["rec.gxr"],
-		                   "--gx-rec-frames", fr] + a + [dol],
+		                   "--gx-rec-frames", fr, "--gx-verts", "single"] + a + [dol],
 		            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (100000, 100000)), restore_signals=False)
 		if rc or "WRITING FAILED" not in o or os.path.exists(f["rec.gxr"]):
 			fail("no room for the file : exit %d , the file is %sthere" % (rc, "" if os.path.exists(f["rec.gxr"]) else "not "), o)
@@ -43,7 +44,7 @@ try:
 		rc, o = run(pre + [emu[5:], "gx_rec"], env=dict(os.environ, **e))
 	else:
 		rc, o = run(pre + [emu, "--headless", "--gx-backend", "clipper", "--clipper-io", "tape:" + f["live.tape"], "--frames", fields, "--gx-rec", f["rec.gxr"],
-		                   "--gx-rec-frames", fr] + a + [dol])
+		                   "--gx-rec-frames", fr, "--gx-verts", "single"] + a + [dol])
 	m0 = re.search(r"gx rec: \d+ frames to .* , tape at (\d+)", o)
 	m1 = re.search(r"gx rec: (\d+) frames in .* , tape at (\d+)", o)
 	if rc or not m0 or not m1 or "WRITING FAILED" in o:
@@ -51,7 +52,7 @@ try:
 	if m1.group(1) != fr.split(":")[1]:
 		fail("%s frames recorded , not %s" % (m1.group(1), fr), o)
 	print(m1.group(0))
-	rc, o = run(pre + [rep, "--io", "tape:" + f["rep.tape"], f["rec.gxr"]])
+	rc, o = run(pre + [rep, "--io", "tape:" + f["rep.tape"], "--verts", "single", f["rec.gxr"]])
 	m = re.search(r"the frames are bytes (\d+) \.\. (\d+)", o)
 	if rc or not m:
 		fail("the replay (%d)" % rc, o)

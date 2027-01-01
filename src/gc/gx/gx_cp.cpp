@@ -430,6 +430,7 @@ static u32 draw_more(gx_src* s)
 	return k * vsz;
 }
 
+//count : not 0
 static void draw_begin(u32 op, u32 count, bool lag)
 {
 	dr.prim = (op >> 3) & 7;
@@ -446,12 +447,8 @@ static void draw_begin(u32 op, u32 count, bool lag)
 		dr.lag = true;
 		vtx_cp_changed(CPR_VAT_A + dr.vat);
 	}
-	dr.vsz = vtx_plan_of(dr.vat)->size;
-	if (!count)
-	{
-		lag_end();
-		return;
-	}
+	const vtx_plan* p = vtx_plan_of(dr.vat);
+	dr.vsz = p->size;
 	dr.on = true;
 	if (gx_be->nodraw)
 	{
@@ -462,7 +459,7 @@ static void draw_begin(u32 op, u32 count, bool lag)
 	vtx_begin(dr.vat);
 	GXC(gxc_draw(dr.prim, dr.vat, count, vtx_plan_of(dr.vat)));
 	//(records don't come from a draw w/o vertex data)
-	dr.how = dr.vsz || gx_be->cbegin ? xf_open(dr.prim, vtx_plan_of(dr.vat)) : XF_WHOLE;
+	dr.how = dr.vsz || gx_be->cbegin ? xf_open(dr.prim, p) : XF_WHOLE;
 	vtx_stats.raw += dr.how == XF_RAW;
 	//no vertex data at all : all there already
 	if (!dr.vsz)
@@ -480,6 +477,49 @@ static void draw_begin(u32 op, u32 count, bool lag)
 		draw_xf();
 		draw_end();
 	}
+}
+
+//a draw's first vertices , right behind its command op (s is there) : w/ the draws behind it (xf_join) , or its own
+static u32 draw_first(const gx_src* s, u32 op)
+{
+	gx_src v = *s;
+	v.pos += 3;
+	if (v.pos >= v.top)
+		v.pos -= v.top - v.base;
+	v.avail -= 3;
+	v.lim = v.lim > 3 ? v.lim - 3 : 0;
+	if (dr.how != XF_RAW || dr.lag || gx_be->nodraw)
+		return draw_more(&v);
+	u32 b = v.top - v.pos;
+	b = v.avail < b ? v.avail : b;
+	xf_run r;
+	r.op = op;
+	r.bytes = v.lim < b ? v.lim : b;
+	gx_stream st;
+	st.init_ram(v.pos, 0);
+	u32 n = xf_join(&st, dr.count, &r);
+	if (!n)
+		return draw_more(&v);
+#if NGC_GX_REC
+	//each draw's own
+	for (u32 o = 0, k = dr.count; gxr_on && o < n;)
+	{
+		gxr_arrays(vtx_plan_of(dr.vat), &st, k);
+		st.skip(k * dr.vsz);
+		o += k * dr.vsz;
+		for (k = 0; o < n && !k; o += 3)
+		{
+			st.skip(1);
+			k = st.r16();
+		}
+	}
+#endif
+	gx_stats.draws += r.draws;
+	gx_stats.vertices += r.verts;
+	gx_stats.cmds += r.draws - 1 + r.empty;
+	vtx_stats.raw += r.draws - 1;
+	dr.on = false;
+	return n;
 }
 
 static void run_dl(u32 addr, u32 size);
@@ -582,7 +622,13 @@ u32 gx_cp_exec(gx_src* s)
 			n = 3;
 			if (!src_get(s, 1, 2, &st))
 				return 0;
-			draw_begin(op, st.r16(), lag);
+			u32 cnt = st.r16();
+			//(nothing , whatever the state)
+			if (!cnt)
+				break;
+			draw_begin(op, cnt, lag);
+			if (dr.on)
+				n += draw_first(s, op);
 			break;
 		}
 		//not a command : skipped a byte at a time (the hw behaviour isn't documented)

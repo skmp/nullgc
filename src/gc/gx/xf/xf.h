@@ -51,7 +51,19 @@ struct gx_stream;
 u32 xf_open(u32 prim, const vtx_plan* p);
 void xf_piece(const gx_vtx* v, u32 n, bool last);
 void xf_piece_raw(const gx_stream* s, u32 n, bool last);
+//draws in a row , the same but for their counts and nothing between them : the n vertices at s , a draw's right after its xf_open
+//(XF_RAW) , and the draws behind it , as many as are whole in r->bytes from s on , drawn as one w/ the backend . in all of these
+//bytes a command may start . how many it took , 0 : none (xf_piece_raw then) , else it was the end of the draw
+struct xf_run
+{
+	u32 op, bytes;//the draw's command
+	//what was in them : draws , their vertices , the draws w/o any besides
+	u32 draws, verts, empty;
+};
+u32 xf_join(const gx_stream* s, u32 n, xf_run* r);
+extern bool xf_no_join;//--gx-verts single : each draw alone , not w/ the ones right behind it (to compare ; not in gc_config.h : the aot version is made from that)
 extern bool xf_no_raw;//tests : XF_LOADED for XF_RAW , w/ compact prims XF_WHOLE (the scalar path's)
+extern bool xf_no_reuse;//tests : lists w/ compact prims as the other prims , every vertex transformed , by the kernels in c++ , any light by xl_light
 //tests : count the kernels of xc.h that run ; those of group g (0 : there is none)
 extern bool xc_cov;
 u32 xc_cov_get(u32 g, const char** name, u32* n, const u32** hits);

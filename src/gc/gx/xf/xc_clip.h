@@ -150,7 +150,7 @@ static __attribute__((noinline)) void xc_clip3(u32 a, u32 b, u32 c)
 	u32 o, *w = xc_open_run(np, n, nr, &o), at[XF_CLIP_MAX];
 	for (u32 i = 0; i < n; i++)
 		if (l[i] >= in && l[i] < in + 3)
-			at[i] = xc_at(ix[l[i] - in]);
+			at[i] = xc_at<XT_N>(ix[l[i] - in]);
 	xc_attrs((u8*)(w + np * 4));
 	for (u32 i = 0; i < n; i++)
 	{
