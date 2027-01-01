@@ -2791,6 +2791,194 @@ static void t_odd()
 	}
 }
 
+//small functions in their callers (aot_inl.cpp) : which calls , the ir , what is said of those that can't be
+static u32 calls_(const nfn& f)
+{
+	u32 n = 0;
+	for (u32 i = 0; i < f.nseq; i++)
+		n += f.n[f.seq[i]].op == OP_call;
+	return n;
+}
+static void t_inline()
+{
+	start();
+	u32 f[12];
+	//two insns ; an if and an early return ; writes where it is told (the caller's frame) ; goes on in the first
+	f[0] = pc_;
+	ADDI(3, 3, 1);
+	BLR;
+	f[1] = pc_;
+	CMPWI(3, 0);
+	w(0x4D820020);//beqlr
+	bc(BGT, pc_ + 8);
+	ADDI(3, 3, 5);
+	ADDI(3, 3, 6);
+	BLR;
+	f[2] = pc_;
+	STW(4, 0, 3);
+	BLR;
+	f[3] = pc_;
+	ADDI(3, 3, 2);
+	b(f[0]);
+	//varargs : cr1.eq is a value like others
+	f[4] = pc_;
+	bc(0x40860000u, pc_ + 8);//bne cr1
+	ADDI(3, 3, 9);
+	BLR;
+	//a loop ; r1 moves ; lr is read ; what the caller left on the stack ; a syscall ; itself
+	f[5] = pc_;
+	ADDI(3, 3, -1);
+	CMPWI(3, 0);
+	bc(BGT, pc_ - 8);
+	BLR;
+	f[6] = pc_;
+	STWU(1, -16, 1);
+	ADDI(1, 1, 16);
+	BLR;
+	f[7] = pc_;
+	MFLR(3);
+	MTLR(3);
+	BLR;
+	f[8] = pc_;
+	LWZ(3, 8, 1);
+	BLR;
+	f[9] = pc_;
+	w(0x44000002);
+	BLR;
+	f[10] = pc_;
+	CMPWI(3, 0);
+	w(0x4D820020);
+	ADDI(3, 3, -1);
+	b(f[10]);
+	//too big but for who asks for it
+	f[11] = pc_;
+	for (u32 k = 0; k < 60; k++)
+		ADDI(3, 3, k);
+	BLR;
+	const u32 m = pc_;
+	MFLR(0);
+	STWU(1, -32, 1);
+	STW(0, 36, 1);
+	u32 at[12];
+	for (u32 k = 0; k < 12; k++)
+	{
+		if (k == 2)
+			ADDI(3, 1, 8);
+		if (k == 4)
+			w(0x4CC63182);//crclr 6
+		at[k] = pc_;
+		bl(f[k]);
+	}
+	LWZ(4, 8, 1);
+	LWZ(0, 36, 1);
+	MTLR(0);
+	ADDI(1, 1, 32);
+	BLR;
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	bl(m);
+	b(pc_);
+	nir_arena* const ar = nir_arena_new();
+	nfn g;
+	g.ar = ar;
+	char msg[512], cfg[128];
+	for (u32 y = 0; y < 4; y++)
+	{
+		snprintf(cfg, sizeof(cfg), y == 1 ? "fn %08X noinline\n" : y == 2   ? "fn %08X inline\n"
+		                                                           : y == 3 ? "nopass inline\n"
+		                                                                    : "",
+		         f[y == 1 ? 1 : 11]);
+		tprog t;
+		prog(t, e, cfg);
+		const u32 i = aot_fn_at(t.p, m);
+		const aot_fn& x = fn(t, m);
+		u32 ni = x.ni, n = 0;
+		for (u32 k = 0; k < x.ns; k++)
+		{
+			const aot_site& s = t.p.site[x.s0 + k];
+			const u32 q = (u32)(std::find(at, at + 12, s.pc) - at);
+			CHECK(q < 12 && s.inl == (y != 3 && (q < 5 || (y == 2 && q == 11)) && !(y == 1 && q == 1)));
+			ni += s.inl ? t.p.fn[t.p.tgt[s.t0]].ni : 0;
+			n += s.inl;
+		}
+		CHECK(!t.p.cfg_bad && x.ns == 12 && t.p.site[fn(t, f[3]).s0].inl == (y != 3));
+		//the insns of all , a call less each , the program's answer is another function's too : what it leaves for its callers stays
+		CHECK(aot_ir(g, t.p, i, 0, AIR_AFTER, msg, sizeof(msg)) || !printf("  %s\n", msg));
+		CHECK(g.ng == ni + (y != 3) * fn(t, f[0]).ni && calls_(g) == 12 - n && aot_cur.nin == n + 1 + (y != 3));
+		CHECK(aot_owner(0) == i && !aot_inlined(0));
+		for (u32 k = 0; k < g.ng; k++)
+			if (g.g[k].gpc == f[3])
+				CHECK(aot_inlined(k) && aot_owner(k) == aot_fn_at(t.p, f[3]) && aot_call_pc(g, k) == at[3]);
+			else if (g.g[k].gpc == f[0] && aot_owner(k) != aot_fn_at(t.p, m) && k && g.g[k - 1].gpc == f[3] + 4)
+				CHECK(aot_call_pc(g, k) == at[3]);
+		//(nobody gets in there by this function)
+		avec<an_pt> pt = { 0, 0, 0 };
+		CHECK(aot_ir_final(g, msg, sizeof(msg), aot_cur.nopass) || !printf("  %s\n", msg));
+		an_points(g, pt);
+		CHECK(pt.n);
+		for (u32 k = 0; k < pt.n; k++)
+			CHECK(pt[k].gpc >= m);
+		av_free(pt);
+		CHECK(aot_ir(g, t.p, i, 0, AIR_BEFORE, msg, sizeof(msg)) && g.ng == x.ni && calls_(g) == 12);
+		//one that may be left is none , whoever says so
+		if (!y)
+		{
+			t.p.site[x.s0 + 9].inl = true;
+			CHECK(!aot_ir(g, t.p, i, 0, AIR_AFTER, msg, sizeof(msg)) && strstr(msg, "inline: ") && strstr(msg, "may leave"));
+		}
+		done(t);
+	}
+	//a float where a device is , only the caller knows : nobody is left for the interpreter there
+	{
+		const u32 h = pc_;
+		w(0xC0230000);//lfs 1 , 0(3)
+		w(0xD0230004);//stfs
+		BLR;
+		const u32 h0 = pc_;
+		LIS(1, P_SP >> 16);
+		LIS(3, 0x8001);
+		bl(h);
+		LIS(3, 0xCC00);
+		bl(h);
+		b(pc_);
+		tprog t;
+		const bool fast = jit_fp_fast;
+		const u32 msr = gc_ctx()->msr, fpscr = gc_ctx()->fpscr;
+		jit_fp_fast = true;
+		gc_ctx()->msr |= 0x2000;
+		gc_ctx()->fpscr = 0;
+		mtag_update();
+		prog(t, h0, "nopass variants");
+		CHECK(t.p.site[fn(t, h0).s0].inl && t.p.site[fn(t, h0).s0 + 1].inl);
+		CHECK(aot_ir(g, t.p, aot_fn_at(t.p, h0), 0, AIR_AFTER, msg, sizeof(msg)) || !printf("  %s\n", msg));
+		CHECK(!calls_(g));
+		jit_fp_fast = fast;
+		gc_ctx()->msr = msr;
+		gc_ctx()->fpscr = fpscr;
+		mtag_update();
+		done(t);
+	}
+	nir_arena_free(ar);
+	//asked for and it can't be : said , the build stops . one we do ourselves is none
+	for (u32 k = 5; k < 11; k++)
+	{
+		tprog t;
+		snprintf(cfg, sizeof(cfg), "fn %08X inline\n", f[k]);
+		prog(t, e, cfg);
+		CHECK(t.p.cfg_bad);
+		done(t);
+		snprintf(cfg, sizeof(cfg), "nopass inline\nfn %08X inline\n", f[k]);
+		prog(t, e, cfg);
+		CHECK(!t.p.cfg_bad);
+		done(t);
+	}
+	aot_config c;
+	aot_config_init(c);
+	CHECK(aot_config_parse(c, "fn 80004000 inline\nfn 80004000 noinline\nfn 80004100 inline", msg, sizeof(msg)) && c.fn.n == 2 && c.fn[0].fl == ACF_NOINLINE && c.fn[1].fl == ACF_INLINE);
+	CHECK(!aot_config_parse(c, "fn 80004000 inline 3", msg, sizeof(msg)));
+	aot_config_free(c);
+}
+
 static int t_aot_find()
 {
 	fails = 0;
@@ -2822,6 +3010,7 @@ static int t_aot_find()
 	t_sibling();
 	t_tool();
 	t_odd();
+	t_inline();
 	t_random();
 	jit_fp_fast = fast0;
 	jit_debug.validate = val0;

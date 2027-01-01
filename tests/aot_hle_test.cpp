@@ -368,6 +368,52 @@ static void t_sqrt(const hle_fns& h)
 	}
 	CHECK(!bad);
 }
+static void t_mem(const hle_fns& h)
+{
+	static u8 a[0x400], b[0x400];
+	gc_context* c = gc_ctx();
+	u32 did = 0;
+	for (u32 i = 0; i < 4000; i++)
+	{
+		const bool cpy = i & 1;
+		const u32 n = i % 7 ? (u32)rnd64() % 40 : (u32)rnd64() % 300, d = P_BUF + (u32)rnd64() % 0x200, s = P_BUF + (u32)rnd64() % 0x200, v = (u32)rnd64();
+		const bool lap = cpy && n && d < s + n && s < d + n;
+		for (u32 k = 0; k < sizeof(a); k += 4)
+			g_w32((P_BUF & 0x01FFFFFF) + k, (u32)rnd64());
+		memcpy(a, gptr(P_BUF & 0x01FFFFFF, sizeof(a)), sizeof(a));
+		const u64 x[3] = { d, cpy ? s : v, n };
+		u64 r = 0;
+		(cpy ? ev_hcpy : ev_hset)(&r, x, 0);
+		memcpy(b, gptr(P_BUF & 0x01FFFFFF, sizeof(b)), sizeof(b));
+		CHECK((r == 0) == lap);
+		if (lap)
+		{
+			CHECK(!memcmp(a, b, sizeof(a)));
+			continue;
+		}
+		did++;
+		memcpy(gptr(P_BUF & 0x01FFFFFF, sizeof(a)), a, sizeof(a));
+		for (u32 k = 0; k < 3; k++)
+			c->gpr[3 + k] = (u32)x[k];
+		CHECK(guest(cpy ? h.memcpy : h.memset) == r && c->gpr[3] == d);
+		CHECK(!memcmp(gptr(P_BUF & 0x01FFFFFF, sizeof(b)), b, sizeof(b)));
+	}
+	CHECK(did > 2000);
+	//what isn't done : the pipe , mmio , the locked cache , the efb , the end of ram , too long
+	static const u32 no[][3] = { { 0xCC008000, P_BUF, 32 }, { P_BUF, 0xCC003000, 4 }, { 0xE0000000, P_BUF, 32 }, { P_BUF, 0xE0000000, 32 }, { 0xC8000000, P_BUF, 32 }, { 0x81800000 - 16, P_BUF, 32 }, { P_BUF, 0x81800000 - 4, 5 }, { P_BUF, P_BUF + 0x10000, 0x8000 }, { P_BUF, P_BUF + 0x10000, 0xFFFFFFFF }, { P_BUF, 0x7FFFFFFF, 4 } };
+	for (u32 i = 0; i < sizeof(no) / sizeof(no[0]); i++)
+	{
+		const u64 x[3] = { no[i][0], no[i][1], no[i][2] };
+		u64 r = 1;
+		ev_hcpy(&r, x, 0);
+		CHECK(!r);
+		if (no[i][0] == P_BUF && no[i][2] < 0x8000)
+			continue;
+		r = 1;
+		ev_hset(&r, x, 0);
+		CHECK(!r);
+	}
+}
 
 static nir_arena* ar;
 static char err[512];
@@ -577,6 +623,7 @@ static int t_aot_hle()
 	CHECK(irint_cache_init());
 	irint_cache_drop();//(other tests' code there)
 	t_sqrt(h);
+	t_mem(h);
 	t_sites(h);
 	nir_arena_free(ar);
 	jit_fp_fast = fast;
