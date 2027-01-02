@@ -52,6 +52,7 @@ Each of these was open or wrong in the first version, and five people would have
 | 2 | cse, dse, dce | M | SSA | the same; event heads may have dse's lazy compares | cse, dse |
 | 3 | `pipe` | M | known pipe writes `gp_w*` | `gp_put*` off a position that is a value | `ANP_PIPE` |
 | 4 | `share` | M | SSA | SSA; values over blocks, out of loops, `hptr` and accesses off it | `ANP_SHARE`, `ANP_HPTRS` |
+| | `unswitch`, `note` | M | SSA | `note`: `nt_open`, `nt_put`, `nt_end` in the copies of a loop | `ANP_UNSWITCH`, `ANP_NOTE` |
 | 5 | dce | M | | | |
 | 6 | `promote` | M | `ld_slot` / `st_slot` of guest slots | slots are values, `vm=` on every site | `ANP_ALLOC` |
 | 7 | a32_legal, select over SSA | M > H | SSA | H, SSA (`h_phi`), `vm=` kept | with 6 |
@@ -486,6 +487,35 @@ The A9 has no prefetcher that helps here, and a miss holds up everything behind 
 What is always in the L1 loses by it, 2 to 7 cycles a time around; nbench's assignment (101 by 101 words, by rows and by columns) took 9.2 s and not 8.9 with a `pld` in its column walks. Nobody can know that from the code: only the loop's own count, the element's size and, for steps, the loop around it are looked at. `nopass ahead strides` shows what it does to a program.
 
 `cmpk` goes with it: `lfs`, `fcmpu` with a number that isn't 0 or a NaN, `beq` or `bne` only, no other use of the single: its word is compared in the core. Only where the element was asked for: a core load that misses holds up the core, a VFP load only its queue.
+
+### Vertices by their numbers (`aot_note.cpp`)
+
+A game's own copy loop loads a vertex's number from a list, makes base + number * size and copies the bytes there into the gather pipe. The GX thread then looks for equal vertices by comparing those bytes. The loop had the numbers in a register, so it stores them beside the FIFO, 2 bytes a pass (`gx_note.h` has the format, the order in memory and who ends one). Nothing in the FIFO changes, and without a note the GX thread searches.
+
+`P_note` runs behind `unswitch`, so each copy of a loop with a test that doesn't change is a loop of its own here. It takes an inner loop that
+
+- has one way in, one way around and one way out, no call, no store but to the pipe, and the pipe's position in a value over its head;
+- is counted by 1 up or down against a value from outside (`!=`, `<`, `>`, signed or not; `<=` and `>=` signed, against a number), so the passes are known in front. Too many would be a wrong picture, so a count it can't work out exactly is no note;
+- writes the same number of bytes on every way around, a multiple of 4, 128 at most, all in front of the test;
+- loads a number of 8 or 16 bits by which 8 bytes or more come.
+
+Each value in the loop has a class: made of the number, read from memory at an address made of the number, or of something else that changes. A 4 byte word of the vertex is covered if all of it was read at such an address or stays the same over the loop. All else is the note's `rest`, which the GX thread compares: a second pointer that steps along, the number itself, a word that a changing test picks.
+
+| Row | Where | What |
+|---|---|---|
+| `nt_open pos, passes, rest` (aux: bytes of a pass) | the block in front of the loop | calls `an_note`, that opens a note or puts 0 in the context's word `NT_CTX` |
+| `nt_put n` | behind the number's load | `ldr ip`, `cmp`, `strhne`, `strne`: 4 instructions, 5 cycles of the cost model |
+| `nt_end` | the block behind the loop | `NT_CTX` = 0 |
+
+`NT_CTX` says where the next number goes; 0 is nowhere. That makes each other way out and in safe without a row there. An event, a slow access or an exit gets to `gx_note_end` (`gp_settle`, `gp_hold_in`, `unwind`), which cuts the note to the passes that are whole and clears the word. A way in from the dispatcher into the middle of the loop finds 0 and stores nothing until the next start. The end of a slice that the stub books itself (`ANT_TIME`) lets nobody else run, so the note goes on.
+
+There is no barrier: the numbers are in the ring before the look that publishes the pass's bytes, and that has one. A full ring (16 KB, a note is 16 bytes and 2 a pass) costs the call in front of the loop, then 4 instructions a pass that store nothing.
+
+A note costs the call in front of the loop and 4 instructions a pass. It pays where the vertices repeat and the GX thread has to search for them; a loop that only draws strips gains nothing. The code doesn't show which it is, so the config says it: `fn ADDR nonote` [owner: a line, no rule that guesses]. The pass still looks at that function's loops, in all its variants, and counts those that would take notes, but changes nothing: the code is the one of `nopass note`. The log and the .sum have the count; a line for a function without such a loop is said to do nothing and doesn't stop the build. Unlike the other `fn` lines it makes no function of an address inside one (a loop's, from a profile): that stops the build, and the message says whose address it is.
+
+The validator (`nv_step`, beside the pipe's, on M and H) follows each way from `nt_open` to `nt_end`: one number a pass, in front of any look at the pipe that could show the pass's last byte, as many bytes as were said, no call, no way out of the function. The checker has rules for the three rows like for any other.
+
+Test `aot_note`: loops of all these shapes and random ones, as IR and as A32 code, left at each look at the time and entered again there, with other bytes in the table behind it. Each note is asked of the FIFO's bytes: two passes with one number have the same bytes but for the rest. `gx_note` runs such loops against the GX thread, `aot_fuzz` has them in its random programs.
 
 ### When is a stepped pointer right
 

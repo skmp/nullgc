@@ -149,11 +149,12 @@ enum : u64
 	ANP_VARARGS = 1ull << 51,//f1-f8 of a call that says there are none
 	ANP_HALVES = 1ull << 52,//what a result nobody reads was made of , a half of a pair too
 	ANP_LANES = 1ull << 53,//a half of a pair nobody reads is anything
-	ANP_AGAIN = 1ull << 54//a float loaded twice , where nothing goes by twos
+	ANP_AGAIN = 1ull << 54,//a float loaded twice , where nothing goes by twos
+	ANP_NOTE = 1ull << 55//the numbers of loops that copy vertices by a list , for the gx thread
 };
 
 //---- config file ----
-enum : u8
+enum : u16
 {
 	ACF_FASTMEM = 1 << 0,
 	ACF_CTXSW = 1 << 1,
@@ -162,12 +163,14 @@ enum : u8
 	ACF_CARRY = 1 << 4,//registers it only stores , or has an exception look at , are kept for somebody
 	ACF_ABI = 1 << 5,//who calls it unknown to us keeps to the abi
 	ACF_INLINE = 1 << 6,//part of whoever calls it , whatever that takes , never
-	ACF_NOINLINE = 1 << 7
+	ACF_NOINLINE = 1 << 7,
+	ACF_NONOTE = 1 << 8//its loops tell the gx thread no numbers (aot_note.cpp)
 };
 struct aot_cfn
 {
 	u32 pc;
-	u8 fl;//ACF_*
+	u16 fl;//ACF_*
+	bool start;//a function if anybody branches there : a line says more of it than nonote
 	char name[64];//"" none
 	sset in, out;
 	u8 hle;//we do it ourselves (aot_hle.h) , 1 + its number
@@ -349,6 +352,7 @@ struct aot_sum
 	u32 assumed;//AA_*
 	u32 k0, nk;//aot_prog.known : at entry , whoever calls
 	u32 r0, nr;//aot_prog.resume : guest pcs
+	u32 nonote;//loops whose numbers the gx thread isn't told because of the config's line (aot_cur.nonote)
 };
 //a copy of a function for some known values at entry , [0] is always the generic one (nk = 0) : it has every resume point , and
 //knows only what all of its variants' callers have too (after a special return a variant goes on in it)
@@ -615,6 +619,7 @@ void aot_live_down(aot_prog& p);//aot_sums : the live_outs only
 //abi_fprs : reads of f14-f31 that may be meant for what a function left there that nobody is told of . how many , after aot_sums
 u32 aot_fprs_read(const aot_prog& p, void (*say)(void* u, u32 fn, u32 pc, u32 regs, u32 from), void* u);
 void aot_fprs_say(const aot_prog& p);//.. as lines of the log
+void aot_nonote_say(const aot_prog& p, bool only);//the nonote lines , what each did . after the ir ; only : of the AFN_ONLY ones
 //the config's junk line , to see in a run that an assumption about code nobody knows is wrong : the scratch registers fn[i] doesn't read
 //by it (nor lets through to a caller that does) , those its callers don't . none : nothing is assumed of it
 void aot_junk(const aot_prog& p, u32 i, sset* in, sset* out);
@@ -699,6 +704,7 @@ struct aot_curt
 	bool lines;//the config's access lines count (not in AIR_BEFORE)
 	const aot_in* in;
 	u32 nin;
+	u32 nonote;//loops P_note left as they are , the config says so
 };
 extern aot_curt aot_cur;
 const aot_in& aot_in_of(u32 gi);

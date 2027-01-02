@@ -203,6 +203,7 @@ u32 x_get(u32 loc);//the function's : a register , ..
 void x_put(u32 loc, u32 v);
 u32 x_load(u32 at, u32 n);
 void x_store(u32 at, u32 v, u32 n);
+void x_store_if(u32 cond, u32 at, u32 v, u32 n);//.. by a store w/ a condition
 void x_pld(u32 at);
 u32 x_ctx(s32 ofs);//(an offset from mem_base) its address
 u32 x_opnd(const nfn& f, u32 id, u32 k);//operand k : a word or a double

@@ -169,6 +169,8 @@ static void head(const wout& w, const aot_prog& p, u32 g, u32 v)
 		w2(w, "\n  check    %u :", k);
 		known(w, p, y.k0, y.nk);
 	}
+	if (f.sum.nonote)
+		w2(w, "\n  nonote   loops %u", f.sum.nonote);
 	w2(w, "\n  assumed  %s\n  resume  ", aot_assume_str(f.sum.assumed | aot_ir_assumed(p, i), t, sizeof(t)));
 	for (u32 k = 0; k < f.sum.nr; k++)
 		w2(w, " %08X", p.resume[f.sum.r0 + k]);
@@ -308,6 +310,7 @@ static void one(const wout& w, aot_prog& p, u32 i, u32 v, bool jit, nir_arena* a
 		}
 		aot_count(f, &m[k]);
 		p.fn[ci].sum.assumed |= aot_cur.assumed;
+		p.fn[ci].sum.nonote = aot_cur.nonote;
 		t_ir(t, part, f);
 		//(before's registers are counted , not written)
 		if (!aot_ir_final(f, e + n, sizeof(e) - n, k == AIR_BEFORE ? (u64)(ANP_ALLOC | ANP_FRAME) : aot_cur.nopass))

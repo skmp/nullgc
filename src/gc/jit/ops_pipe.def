@@ -11,3 +11,8 @@ OP(gp_adv,   L_M, "i32 #i32 > i32",    OF_SIDE,                                 
 OP(gp_chk,   L_M, "i32 #i32 > i32",    OF_TIME | OF_SIDE,                                      ev_gp_chk)
 OP(gp_done,  L_M, "i32 >",             OF_SIDE,                                                ev_gp_done)
 OP(gp_close, L_M, "i32 #i32 >",        OF_TIME | OF_SIDE,                                      ev_gp_close)
+//a loop's numbers for the gx thread (gc/aot/aot_note.cpp , gc/gx/gx_note.h) . nt_open p , passes , rest , aux the bytes of one : a note from
+//the position p on , if there is one now ; nt_put : the next pass's number , if there is ; nt_end : none goes on
+OP(nt_open,  L_M, "i32 i32 #i32 >",    OF_SIDE,                                                ev_nt_open)
+OP(nt_put,   L_M, "i32 >",             OF_SIDE,                                                ev_nt_put)
+OP(nt_end,   L_M, ">",                 OF_SIDE,                                                ev_nt_end)

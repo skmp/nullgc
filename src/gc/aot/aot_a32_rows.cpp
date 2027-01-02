@@ -7,6 +7,7 @@
 #include "gc/gc_context.h"
 #include "gc/gekko/bits.h"
 #include "gc/gekko/gisa.h"
+#include "gc/gx/gx_note.h"
 #include "gc/jit/a32.h"
 #include "gc/jit/a32_sel.h"
 #include "gc/jit/rt.h"
@@ -724,6 +725,29 @@ static bool mem(u32 op)
 			burst();
 		return true;
 	}
+	case OP_a32_ntopen: {
+		xcall c = {};
+		c.cf = ACF_an_note;
+		c.a[0] = A(0);
+		c.a[1] = A(1);
+		c.a[2] = xk(aux);
+		c.a[3] = xk(okind(f.n[G.id].a[2]) == K_POOL ? (u32)f.pool[pool_idx(f.n[G.id].a[2])] : imm(2));
+		c.n = 4;
+		x_keep(f, G.id);
+		x_c(f, G.id, c, 0);
+		x_kept();
+		return true;
+	}
+	case OP_a32_ntput: {
+		const u32 at = x_load(ctx(CTX_OFS(NT_CTX)), 4);
+		const u32 is = x_cc(x_sub(at, xk(0)).v, NE);
+		x_store_if(is, at, A(0), 2);
+		x_store_if(is, ctx(CTX_OFS(NT_CTX)), xadd(at, xk(2)), 4);
+		return true;
+	}
+	case OP_a32_ntend:
+		x_store(ctx(CTX_OFS(NT_CTX)), xk(0), 4);
+		return true;
 	case OP_a32_gpcp:
 	case OP_a32_gpcpw:
 	case OP_a32_gpcps: {

@@ -178,6 +178,17 @@ void x_store(u32 at, u32 v, u32 n)
 {
 	xs_store(K.R, at, v, n);
 }
+void x_store_if(u32 cond, u32 at, u32 v, u32 n)
+{
+	xstate& s = K.R;
+	const u32 mk = xs_mark(s);
+	xs_store(s, at, v, n);
+	for (u32 k = mk, e = xs_mark(s); k < e; k += 2)
+	{
+		const u32 l = s.log[k], is = xs_get(s, l), was = s.log[k + 1] ? s.log[k + 1] : xs_none(s, l);
+		xs_set(s, l, xsel(cond, is, was));
+	}
+}
 void x_pld(u32 at)
 {
 	xs_set(K.R, XL_PLD, xmk(X_ST, 0, xs_get(K.R, XL_PLD), at));
@@ -624,6 +635,8 @@ void x_keep(const nfn& f, u32 id)
 	xstate& M = K.M.s;
 	if (!stub_ev(ANT_KEEP, &e) || !pushed(f, id, &kept) || !same(true))
 		return;
+	if (e.cond)
+		return (void)x_bad("the registers are only kept some of the time");
 	if (!kept)
 		return (void)x_bad("C may change every register , the lr isn't on the stack");
 	K.deep = true;
@@ -646,6 +659,8 @@ void x_kept()
 	xstate& M = K.M.s;
 	if (!stub_ev(ANT_KEPT, &e))
 		return;
+	if (e.cond)
+		return (void)x_bad("the registers only come back some of the time");
 	const u32 sp = xs_get(M, A_SP);
 	if (!K.deep || xadd(sp, xk(KP_LR)) != K.dsp)
 		return (void)x_bad("the registers aren't where they were kept");

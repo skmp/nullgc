@@ -44,6 +44,7 @@ static int t_aot_fuzz()
 		memset(&sh_n, 0, sizeof(sh_n));
 		memset(&uw_n, 0, sizeof(uw_n));
 		memset(&pr_n, 0, sizeof(pr_n));
+		memset(nt_n, 0, sizeof(nt_n));
 		u32 shp[7] = { 0, 0, 0, 0, 0, 0, 0 };//programs w/ each of its
 		u32 bad = 0, runs = 0, insns = 0, saves[4] = { 0, 0, 0, 0 }, gone[4] = { 0, 0, 0, 0 };
 		for (u32 i = es ? (u32)atoi(es) : 1 + from, e = es ? i : from + n; i <= e; i++)
@@ -109,13 +110,13 @@ static int t_aot_fuzz()
 			printf("  aot_fuzz %s : %llu calls done here , %llu left to the function's own code\n", kn[k], (unsigned long long)af_st.hle, (unsigned long long)af_st.hleno);
 		const bool pipe = (k & 3) == AF_PIPE;
 		if (pipe)
-			printf("  aot_fuzz %s : %llu functions w/ the position in a value , %llu over event heads , %u bytes too far\n", kn[k], (unsigned long long)af_st.piped, (unsigned long long)af_st.held, gp_far);
+			printf("  aot_fuzz %s : %llu functions w/ the position in a value , %llu over event heads , %u bytes too far ; %u loops note their numbers\n", kn[k], (unsigned long long)af_st.piped, (unsigned long long)af_st.held, gp_far, nt_n[NTW_OK]);
 		printf("  aot_fuzz %s : programs w/ shared values %u , loads %u , tests for ram %u , values before a loop %u , i * m stepped %u , pointers stepped %u , over blocks %u ; %u loops that go down\n", kn[k], shp[0], shp[1], shp[2], shp[3], shp[4], shp[5], shp[6], sh_n.hdown);
 		printf("  aot_fuzz %s : %u loops w/ %u tests in front of them , %u copies\n", kn[k], uw_n.loops, uw_n.tests, uw_n.copies);
 		if ((k & 3) == AF_FAST)
 			printf("  aot_fuzz %s : of two singles %u loads , %u ops , %u stores , %u loads of the same ; %llu runs not compared , a nan's sign\n", kn[k], pr_n.load, pr_n.op, pr_n.store, pr_n.again, (unsigned long long)af_st.fpd);
 		//(there was something to test : asked of a whole run , a few programs may have none)
-		const bool some = (!(k & AF_HLE) || (af_st.hle && af_st.hleno)) && (!pipe || (af_st.piped && af_st.held)) && uw_n.loops && uw_n.copies > uw_n.loops && shp[0] && shp[1] && shp[2] && shp[3] && shp[4] && (k == AF_FPX || (shp[5] && shp[6] && sh_n.hdown)) && af_st.vars && af_st.vcalls && af_st.consts && af_st.cin && af_st.cout && gone[0] && gone[1] && af_st.hss && af_st.hsl && af_st.inl && af_st.jfills && af_st.jbits && ((k & 3) != AF_FAST || (pr_n.load && pr_n.op && pr_n.store));
+		const bool some = (!(k & AF_HLE) || (af_st.hle && af_st.hleno)) && (!pipe || (af_st.piped && af_st.held && nt_n[NTW_OK])) && uw_n.loops && uw_n.copies > uw_n.loops && shp[0] && shp[1] && shp[2] && shp[3] && shp[4] && (k == AF_FPX || (shp[5] && shp[6] && sh_n.hdown)) && af_st.vars && af_st.vcalls && af_st.consts && af_st.cin && af_st.cout && gone[0] && gone[1] && af_st.hss && af_st.hsl && af_st.inl && af_st.jfills && af_st.jbits && ((k & 3) != AF_FAST || (pr_n.load && pr_n.op && pr_n.store));
 		fails += (!es && n >= 60 && !some) || bad || gone[2] || gone[3] || rmk_bad || gp_far;
 	}
 	af_term();

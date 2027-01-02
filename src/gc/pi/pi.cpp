@@ -6,6 +6,7 @@
 #include "gc/mem/gpipe.h"
 #include "gc/gekko/exceptions.h"
 #include "gc/gx/gx.h"
+#include "gc/gx/gx_note.h"
 #include "gc/cp/cp.h"
 #include "gc/pe/pe.h"
 #include "gc/dsp/dsp.h"
@@ -108,6 +109,8 @@ static void pi_w32(u32 off, u32 v)
 		return;
 	case PI_FIFO_WPTR:
 		gx_park();
+		if (gx_note_unsent())
+			gx_note_reset();
 		//the wii's flag can't be written (measured) , the gamecube's can (the 2006 layout , choice)
 		pi.fifo_wptr = v & (gc_cfg.wii_fifo ? PI_FIFO_ADDR : PI_FIFO_ADDR | PI_FIFO_WRAP);
 		gx_unpark();

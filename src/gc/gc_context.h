@@ -226,6 +226,8 @@ CTX_REACH(dec_base, 0, 4095);
 //code would be another one . (spr[2] - spr[66] : gc/aot/aot_run.h's , aot_regs.h's)
 #define CTX_SSLICE 69
 #define CTX_SFREE 67
+//where a loop of aot code puts its next number for the gx thread (gc/gx/gx_note.h) , 0 : nowhere
+#define CTX_NOTE 71
 static INLINE u64* ctx_spr64(u32 i)
 {
 	return (u64*)&gc_ctx()->spr[i];

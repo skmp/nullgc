@@ -192,6 +192,26 @@ void aot_fprs_say(const aot_prog& p)
 	if (n)
 		aot_say("abi_fprs    %u such reads in %u functions : if one is meant for it the assumption is wrong for this program\n", n, k.n);
 }
+void aot_nonote_say(const aot_prog& p, bool only)
+{
+	for (u32 k = 0; k < p.cfg->fn.n; k++)
+	{
+		const aot_cfn& c = p.cfg->fn[k];
+		const u32 i = c.fl & ACF_NONOTE ? aot_fn_at(p, c.pc) : AOT_NONE;
+		if (i == AOT_NONE || (only && !(p.fn[i].fl & AFN_ONLY)))
+			continue;
+		const aot_fn& f = p.fn[i];
+		u32 n = 0;
+		for (u32 v = 0; v < f.nv; v++)
+			n += p.fn[p.var[f.v0 + v].at].sum.nonote;
+		const char* const why = f.fl & (AFN_BIG | AFN_BAD | AFN_LEFT) ? "the function has no code here" : aot_on(*p.cfg, ANP_NOTE) ? "no loop there would take notes"
+		                                                                                                                           : "nopass note is there";
+		if (n)
+			aot_say("nonote      %08X : loops w/o notes %u\n", c.pc, n);
+		else
+			aot_say("nonote      %08X : the line does nothing , %s\n", c.pc, why);
+	}
+}
 static void assumed(const aot_prog& p)
 {
 	char b[256];
@@ -432,6 +452,7 @@ bool aot_report(const aot_prog& p, const char* path, const aot_tot& t, const cha
 	edges(p);
 	assumed(p);
 	aot_fprs_say(p);
+	aot_nonote_say(p, true);
 	access(p);
 	code(p, t);
 	bool ok = say_to != 0;

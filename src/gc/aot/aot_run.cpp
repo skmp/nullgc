@@ -18,6 +18,7 @@
 #include "gc/gekko/mtag.h"
 #include "gc/gekko/timer.h"
 #include "gc/gc_config.h"
+#include "gc/gx/gx_note.h"
 #include "gc/jit/a32_regs.h"
 #include "gc/jit/idle.h"
 #include "gc/jit/irint.h"
@@ -170,6 +171,10 @@ void an_idle()
 {
 	__atomic_store_n(&gc_ctx()->AN_QUIET, 1, __ATOMIC_RELAXED);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+void an_note(u32 pos, u32 passes, u32 pass, u32 rest)
+{
+	gx_note_loop((u32)(uintptr_t)mem_base - pos, passes, pass, rest);
 }
 void an_want()
 {
@@ -610,6 +615,7 @@ static u32 unwind(const af_site* s, an_regs* R, u8* sp, bool told = false)
 	w.on = false;
 	w.sp = 0;
 	an_st.exits++;
+	gx_note_end(gc_ctx()->gp_fill);
 	//(who has left it to a side block , or to a frame of its own : where he goes back to)
 	u32 lr = fn_of(s).pc == AF_NONE || (fn_of(s).fl & AFF_SIDE) ? AF_NONE : site_gpc(s);
 	for (;;)

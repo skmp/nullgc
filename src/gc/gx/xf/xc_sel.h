@@ -1313,18 +1313,19 @@ static INLINE void xc_list_stale(const u8** s, u32 m)
 	s[m] = s[m + 1] = s[m + 2] = s[m - 1];
 	xc_stale(s, m);
 }
-//the n vertices of xq.s , nt triangles (xc_list.h)
-static INLINE void xc_list_win(u32 n, u32 nt)
+//the n vertices of xq.s , nt triangles (xc_list.h) , num : all of them have a number in xq.id
+static INLINE void xc_list_win(u32 n, u32 nt, bool num)
 {
 	xc_pofs = xo.pofs;
 	xe.hash = false;
-	//(xc_find9 , then the one w/ a branch)
-	xc_find_fn* find = xo.find;
-	if (find == xt_find[XQ_K_N] && xq.few)
-		find = xt_find[sizeof(xt_find) / sizeof(xt_find[0]) - 1];
-	XC_MARK(find);
-	const u32 nv = find(n, xe.sz, xo.psz);
-	xq.few = (n - nv) * 4 < n;
+	u32 nv;
+	if (num)
+		nv = xc_findn(n, xe.sz);
+	else
+	{
+		XC_MARK(xo.find);
+		nv = xo.find(n, xe.sz, xo.psz);
+	}
 	const u8** s = xw.s;
 	s[nv] = s[nv + 1] = s[nv + 2] = s[nv - 1];
 	xc_coded = false;
@@ -1392,7 +1393,7 @@ static __attribute__((noinline)) void xc_list(const gx_stream* st, u32 n, bool l
 	const u8** s = xq.s;
 	xs = 0;
 	xs_on = false;
-	u32 kn = xw_d.kn;
+	u32 kn = xw_d.kn, key = gx_nt_key;
 	do
 	{
 		u32 m = xo.ln - kn;
@@ -1400,6 +1401,13 @@ static __attribute__((noinline)) void xc_list(const gx_stream* st, u32 n, bool l
 		n -= m;
 		for (u32 i = kn; i < kn + m; i++, p -= sz)
 			s[i] = p;
+		if (!kn)
+		{
+			xq.rest = 0;
+			xq.kid = true;
+		}
+		const bool num = xo.pm <= GX_VA_DIRECT && key && gx_note_take(key, m, sz, xq.id + kn, &xq.rest) && xq.kid;
+		key += key ? m * sz : 0;
 		if (xo.pm > GX_VA_DIRECT)
 			m = xc_skip(s + kn, m);
 		if (m)
@@ -1413,16 +1421,22 @@ static __attribute__((noinline)) void xc_list(const gx_stream* st, u32 n, bool l
 		{
 			nt++;
 			s[l] = s[l - 1];
+			if (num)
+				xq.id[l] = xq.id[l - 1];
 			u = l + 1;
 		}
 		if (!xw_d.test)
 			gx_stats.tris_rej += nt;
 		else if (nt)
-			xc_list_win(u, nt);
+			xc_list_win(u, nt, num);
 		if (end)
 			break;
 		for (u32 i = 0; i < kn; i++)
 			s[i] = s[u + i];
+		if (num)
+			for (u32 i = 0; i < kn; i++)
+				xq.id[i] = xq.id[u + i];
+		xq.kid = num;
 	}
 	while (n);
 	xw_d.kn = kn;
@@ -1596,11 +1610,14 @@ static u32 xc_join(const gx_stream* st, u32 n, xf_run* r)
 	r->draws = r->verts = r->empty = 0;
 	//o : bytes done , p there ; the next draw : hd bytes of a command , n vertices
 	u32 o = 0, hd = 0;
+	const u32 key = gx_nt_key;
 	bool more = true;
 	while (more && o < XC_JOIN)
 	{
 		u32 m = 0, nt = 0, od = 0;
 		x1_fl = 0xAAAAAAAAAAAAAAAAull;
+		bool num = list && key && xo.pm <= GX_VA_DIRECT;
+		xq.rest = 0;
 		while (more && m + n <= win)
 		{
 			const u8** s = s0 + m;
@@ -1638,6 +1655,8 @@ static u32 xc_join(const gx_stream* st, u32 n, xf_run* r)
 					nt += n - 2;
 				}
 			}
+			if (__builtin_expect(num, 0) || (NT_SPY && list && key))
+				num = gx_note_take(key + o + hd, n, sz, xq.id + m, &xq.rest) && num;
 			p = q;
 			o += hd + n * sz;
 			hd = 3;
@@ -1663,7 +1682,7 @@ static u32 xc_join(const gx_stream* st, u32 n, xf_run* r)
 			if (!xw_d.test)
 				gx_stats.tris_rej += nt;
 			else
-				xc_list_win(m, nt);
+				xc_list_win(m, nt, num);
 			continue;
 		}
 		u32 np = m - 2;

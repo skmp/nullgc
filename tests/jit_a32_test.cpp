@@ -187,6 +187,7 @@ static const ecase ecases[] = {
 	{ "pld [r12, #-28]", [](cbuf& c) { a_pld(c, A32_IP, -28); }, "1c f0 5c f5" },
 	{ "pld [r11, #4095]", [](cbuf& c) { a_pld(c, A32_BASE, 4095); }, "ff ff db f5" },
 	{ "strh r2, [r3, #2]", [](cbuf& c) { a_strh(c, A_R2, A_R3, 2); }, "b2 20 c3 e1" },
+	{ "strhne r2, [r12], #2", [](cbuf& c) { a_strh_post(c, A_R2, A_R12, 2, AC_NE); }, "b2 20 cc 10" },
 	{ "ldrsb r4, [r5, #-1]", [](cbuf& c) { a_ldrsb(c, A_R4, A_R5, -1); }, "d1 40 55 e1" },
 	{ "ldrsh r6, [r7]", [](cbuf& c) { a_ldrsh(c, A_R6, A_R7, 0); }, "f0 60 d7 e1" },
 	{ "ldrd r0, r1, [r2, #8]", [](cbuf& c) { a_ldrd(c, A_R0, A_R2, 8); }, "d8 00 c2 e1" },

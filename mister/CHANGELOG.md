@@ -2,6 +2,26 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-aot-pre10
+
+A quick local build: put together without tests, no game has run with it. AOT files made before it don't fit any more.
+
+- **AOT Code and the GX thread:** a game's own loops that copy vertices by a list of numbers tell the GX thread these numbers, so it doesn't have to
+  search for equal vertices in what they sent. `nopass note` in a game's config leaves it out. Without such a loop, or with AOT Code off, it searches as before.
+- **AOT Code:** data is no longer asked for ahead of time where a loop goes over the same data again, and not twice for the same piece. Fixes for
+  `assume result_last` and `assume abi_fprs`, and for a rare loop that stopped the making of an AOT file.
+
+## r4-aot-pre9
+
+A local build for trying the GX thread's changes. No game has run with it yet, and the parts were measured and tested one by one, not together.
+
+- **GX thread, draws and commands:** registers that are written with the value they have already are skipped quickly, and a draw sets up only what differs
+  from the draw before. Replaying two recorded scenes of a game on a board, the GX thread takes 10 % less time in the easy one and 14 % less in the heavy one.
+- **GX thread, triangles:** whether they are in view, which way they face and which tiles they touch is worked out in one loop, eight at a time
+  (about 3 % less in both scenes).
+- **GX thread, equal vertices** in triangle lists are found in one pass (1 to 2 % less).
+- Where the GX thread has to wait for the CPU, or the CPU is the slower one, a game gains less than that.
+
 ## r4-aot-pre8
 
 A local build. AOT files made before it don't fit any more, the launcher offers to make them again. No game has run with it yet.

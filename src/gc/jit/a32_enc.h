@@ -310,6 +310,7 @@ bool a_strd(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
 //pre indexed w/ writeback [rn , #ofs]! , post indexed [rn] , #ofs (word)
 bool a_str_pre(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
 bool a_ldr_post(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
+bool a_strh_post(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
 //[rn , +-rm sh #n] (word / byte) : a_ix(rm , sh , n) adds , a_ixn subtracts
 struct a_idx
 {

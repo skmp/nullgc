@@ -3,6 +3,8 @@
 //same boxes , x and y ; z , colors , texcoords , 1/w up to the rounding of the float math . and every kernel there is has to run
 #include "unit.h"
 #include "gx_util.h"
+#include "nt_code.h"
+#include "gc/jit/jit.h"
 #include "gc/gx/gx.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/backend.h"
@@ -13,16 +15,24 @@
 #include "gc/gx/clipper/crl_enc.h"
 #include "gc/gx/gx_stream.h"
 #include "gc/gx/gx_fifo.h"
+#include "gc/gx/gx_note.h"
 #include "gc/gx/vtx/vtx.h"
 #include "gc/mem/gmem.h"
 #include "gc/gc_config.h"
+#include "gc/gc.h"
+#include "gc/gc_context.h"
+#include "gc/mem/gpipe.h"
+#include "gc/mem/mem.h"
+#include "gc/pi/pi.h"
 #include "platform/plat.h"
 #include <math.h>
 #include <vector>
 #include <algorithm>
+#include <map>
 
 #ifdef __ARM_NEON
 #include "gx_recs.h"
+void wpar_write(u32 v);//(gc/gekko/cpu_ops_ls.h : its macros are for the interpreter)
 static int fails;
 #define CHECK GXT_CHECK
 #define CHECK_EQ GXT_EQ
@@ -1124,8 +1134,45 @@ struct jn_run
 	u32 skipped, raw, begins;
 };
 #define JN_RING 0x00440000
+//a copy loop's note (gx_note.h) for the stream's bytes from at on
+struct jn_note
+{
+	u32 at, pass, rest;
+	u32 n;//passes that are its own , it said ix.size() : it was left there
+	std::vector<u16> ix;
+};
+//the loops' part for the bytes up to e : numbers in time or some later , the end before anything behind it
+static void jn_notes(const std::vector<jn_note>& l, u32 key0, u32 e)
+{
+	static u16* x;
+	static u32 i, at;
+	if (!e)
+	{
+		i = at = 0;
+		x = 0;
+		return;
+	}
+	for (; i < l.size() && l[i].at < e; i++, at = 0)
+	{
+		const jn_note& o = l[i];
+		if (!at)
+		{
+			gx_nt.on = 1;
+			gx_nt.k = key0;
+			x = gx_note_open(o.at, (u32)o.ix.size(), o.pass, o.rest);
+			at = 1;
+		}
+		for (; at <= o.n && o.at + (at - 1) * o.pass < e; at++)
+			if (x)
+				x[at - 1] = o.ix[at - 1];
+		if (o.at + o.n * o.pass >= e)
+			return;
+		if (o.n < o.ix.size())
+			gx_note_end(o.at + o.n * o.pass + fn(o.pass));
+	}
+}
 //cut : where the bytes there end , then where a breakpoint is (0 : none) , for each of its pairs ; then all of them
-static void jn_feed(gx_backend* be, const std::vector<u8>& b, u32 first, u32 size, const std::vector<u32>& cut, u32 seed, bool xc, bool no, jn_run* o)
+static void jn_feed(gx_backend* be, const std::vector<u8>& b, u32 first, u32 size, const std::vector<u32>& cut, u32 seed, bool xc, bool no, jn_run* o, const std::vector<jn_note>* nt = 0)
 {
 	rs_ = seed;
 	be->cbegin = xc ? q_begin : 0;
@@ -1152,9 +1199,14 @@ static void jn_feed(gx_backend* be, const std::vector<u8>& b, u32 first, u32 siz
 		g_w8(JN_RING + (first + i) % size, b[i]);
 	u32 at = 0;
 	o->at.clear();
+	gx_note_reset();
+	if (nt)
+		jn_notes(*nt, 0, 0);
 	for (u32 c = 0; c <= cut.size(); c += 2)
 	{
 		const u32 e = c < cut.size() ? cut[c] : (u32)b.size(), bp = c < cut.size() ? cut[c + 1] : 0;
+		if (nt)
+			jn_notes(*nt, JN_RING + first, e);
 		while (at < e)
 		{
 			gx_src s;
@@ -1163,9 +1215,13 @@ static void jn_feed(gx_backend* be, const std::vector<u8>& b, u32 first, u32 siz
 			s.pos = JN_RING + (first + at) % size;
 			s.avail = s.lim = e - at;
 			s.dl = false;
+			s.nt = gx_note_any();
+			s.lap = gx_nt.rlap;
 			if (bp > at && bp - at < s.lim)
 				s.lim = bp - at;
 			u32 n = gx_cp_exec(&s);
+			if ((first + at) % size + n >= size)
+				gx_note_lap();
 			at += n;
 			//(over the breakpoint : it stops there)
 			if (!n || (bp && at >= bp && at - n < bp))
@@ -1234,6 +1290,11 @@ static void jn_state(std::vector<u8>& b, u32 k)
 		b.push_back(GXC_NOP);
 }
 static std::vector<u8> jn_old;//the last draw's vertices
+struct jn_lst
+{
+	u32 at, n, sz;
+};
+static std::vector<jn_lst> jn_l;//the lists' , where they are in the stream (rq_notes)
 static void jn_draw(std::vector<u8>& b, const attr a[13], u32 lo, u32 pr, u32 nv)
 {
 	std::vector<u8> v;
@@ -1260,6 +1321,8 @@ static void jn_draw(std::vector<u8>& b, const attr a[13], u32 lo, u32 pr, u32 nv
 	v.assign(all.begin() + (long)no, all.end());
 	if (nv)
 		old = v;
+	if (sz && pr < GX_PRIM_STRIP)
+		jn_l.push_back({ (u32)b.size(), nv, sz });
 	b.insert(b.end(), v.begin(), v.end());
 }
 static void jn_stream(std::vector<u8>& b, const attr a[13], u32 lo, const u32 vat[3], u32 nd)
@@ -1405,6 +1468,395 @@ static void t_join(gx_backend* be)
 	CHECK(bj * 3 < ba * 2);
 }
 
+//lists w/ notes of the loops that copied them (gx_note.h) against each vertex on its own : an array's elements by a list of
+//numbers , all of the vertex or but some words of it , notes of other sizes , for a part of a draw , for two halves , loops that were
+//left , w/o a note at all
+struct nt_str
+{
+	std::vector<u8> b;
+	std::vector<jn_note> l;
+};
+//lie : two numbers of a note are one , though their bytes differ
+static void nt_stream(nt_str& o, const attr a[13], u32 lo, u32 nd, bool lie)
+{
+	o.b.clear();
+	o.l.clear();
+	for (u32 k = 0; k < 3; k++)
+		jn_state(o.b, k);
+	for (u32 i = 0; i < nd; i++)
+	{
+		static const u8 pt[8] = { GX_PRIM_TRIS, GX_PRIM_QUADS, GX_PRIM_TRIS, GX_PRIM_TRIS, GX_PRIM_TRIS, GX_PRIM_STRIP, GX_PRIM_QUADS, GX_PRIM_FAN };
+		const u32 pr = pt[fn(8)], na = 2 + fn(fn(2) ? 40 : 400);
+		u32 nv = fn(3) ? 12 + fn(200) : 3 + fn(fn(8) ? 20 : 900);
+		if (fn(4))
+			nv = nv / 12 * 12 + 12;
+		std::vector<u8> v;
+		verts(a, lo, na, v);
+		const u32 sz = (u32)v.size() / na, nw = (sz + 3) / 4;
+		u32 rest = fn(3) ? 0 : 1u << fn(nw);
+		if (rest && !fn(3))
+			rest |= 1u << fn(nw);
+		if (fn(3) == 0)
+			jn_state(o.b, fn(4));
+		o.b.push_back((u8)(GXC_DRAW | pr << 3 | 1));
+		put_n(o.b, nv, 2);
+		const u32 at = (u32)o.b.size(), base = fn(65535 - na);
+		std::vector<u16> ix;
+		for (u32 k = 0, c = 0; k < nv; k++)
+		{
+			const u32 x = k > 3 && fn(5) < 3 ? ix[k - 1 - fn(k < 8 ? k : 8)] - base : fn(4) ? c++ % na
+			                                                                                : fn(na);
+			ix.push_back((u16)(base + x));
+			const size_t p = o.b.size();
+			o.b.insert(o.b.end(), v.begin() + (long)(x * sz), v.begin() + (long)((x + 1) * sz));
+			for (u32 r = rest; r; r &= r - 1)
+				if (fn(2))
+					o.b[p + std::min((u32)__builtin_ctz(r) * 4 + fn(4), sz - 1)] ^= 1;
+		}
+		if (!sz || !fn(10))
+			continue;
+		if (lie)
+			for (u32 k = 1; k < nv; k++)
+				if (ix[k] != ix[0])
+				{
+					ix[k] = ix[0];
+					break;
+				}
+		jn_note t = { at, sz, rest, nv, ix };
+		const u32 how = fn(8);
+		if (how == 0 && nv > 30)
+		{
+			//two loops , the numbers mean other things in the second
+			const u32 h = 12 + fn(nv - 24);
+			jn_note s = { at + h * sz, sz, rest, nv - h, std::vector<u16>(ix.begin() + h, ix.end()) };
+			for (u16& x : s.ix)
+				x ^= 1;
+			t.n = h;
+			t.ix.resize(h);
+			o.l.push_back(t);
+			o.l.push_back(s);
+			continue;
+		}
+		if (how == 1)
+			//left in the middle
+			t.n = fn(nv);
+		if (how == 2)
+		{
+			//another size , its numbers mean nothing here
+			t.pass = sz + 1;
+			t.n = nv * sz / t.pass;
+			t.ix.assign(t.n, 7);
+			t.rest = 0;
+		}
+		if (how == 3)
+			t.ix[fn(nv)] = NT_NONE;
+		if (how == 4)
+		{
+			//not from the first vertex on
+			t.at += sz;
+			t.n--;
+			t.ix.erase(t.ix.begin());
+		}
+		if (t.ix.size())
+			o.l.push_back(t);
+	}
+	o.b.push_back(GXC_NOP);
+}
+static void nt_head(std::vector<u8>& h, u32 lo, u32 hi, const u32 vat[3])
+{
+	for (u32 k = 0; k < 3; k++)
+		jn_reg(h, GXC_LOAD_CP, CPR_VAT_A + 1 + k * 16, 1, vat[k]);
+	jn_reg(h, GXC_LOAD_CP, CPR_VCD_LO, 1, lo);
+	jn_reg(h, GXC_LOAD_CP, CPR_VCD_HI, 1, hi);
+	h.push_back(GXC_NOP);
+}
+static void nt_state(u32 n, attr a[13], u32* lo, u32* hi, u32 vat[3])
+{
+	gxt_fifo(0x00400000, 0x40000);
+	state(n % 4 != 0);
+	formats(n % 4 != 0, a, lo, hi, vat);
+	while (n % 8 && a[0].mode != 1)
+		formats(n % 4 != 0, a, lo, hi, vat);
+	if (n % 3 == 1)
+	{
+		one_fmt(a, lo, hi, vat);
+		one_state();
+	}
+	arrays(a);
+}
+static void t_note(gx_backend* be)
+{
+	rs_ = 0x3456789;
+	u32 wrong = 0, runs = 0, seen = 0, lies = 0;
+	u64 used = 0, all = 0;
+	q.blend = true;
+	for (u32 n = 0; n < 500; n++)
+	{
+		if (n % 100 == 0)
+			kern(n ? XKM_SYNC : XKM_OFF, 0);
+		attr a[13];
+		u32 lo, hi, vat[3];
+		nt_state(n, a, &lo, &hi, vat);
+		const bool lie = n % 20 == 1;
+		nt_str o;
+		nt_stream(o, a, lo, 1 + fn(12), lie);
+		std::vector<u8> h;
+		nt_head(h, lo, hi, vat);
+		o.b.insert(o.b.begin(), h.begin(), h.end());
+		for (jn_note& x : o.l)
+			x.at += (u32)h.size();
+		const u32 seed = rs_, nb = (u32)o.b.size();
+		for (u32 c = 0; c < 4; c++)
+		{
+			rs_ = seed + c * 77 + 1;
+			const u32 size = (nb + 63) & ~31u, first = fn(size);
+			std::vector<u32> cut;
+			for (u32 at = 0; c && at < nb;)
+			{
+				u32 l = 1 + fn(c == 1 ? 3000 : c == 2 ? 300
+				                                      : 60);
+				at = at + l < nb ? at + l : nb;
+				cut.push_back(at);
+				cut.push_back(fn(3) ? 0 : at - fn(l));
+			}
+			jn_run r[3];
+			const u32 u0 = gx_nt.used;
+			jn_feed(be, o.b, first, size, cut, seed, true, false, &r[0], &o.l);
+			used += gx_nt.used - u0;
+			jn_feed(be, o.b, first, size, cut, seed, true, true, &r[1]);
+			all += r[1].st.vertices;
+			const bool ok = jn_same(r[0], r[1]);
+			runs++;
+			if (lie)
+			{
+				lies++;
+				seen += !ok;
+				continue;
+			}
+			if (!ok && wrong++ < 12)
+				printf("note : n %u cut %u : %u bytes , ring %X + %X , vcd %05X %04X , %zu %zu prims , tris %u %u , stops %s\n", n, c, nb, first, size, lo, hi, r[0].g.size(), r[1].g.size(), r[0].st.tris, r[1].st.tris, r[0].at == r[1].at ? "same" : "differ");
+		}
+	}
+	kern(XKM_OFF, 0);
+	q.blend = false;
+	q.s.st = 0x155 << 8;
+	printf("gx_xc : notes : %u streams , %u wrong ; %.1f of %.1f k vertices had a number ; of %u w/ a wrong one %u were seen\n", runs, wrong, used / 1e3, all / 1e3, lies, seen);
+	CHECK_EQ(wrong, 0);
+	CHECK(used * 6 > all);
+	CHECK(seen * 8 > lies);
+}
+
+//the same w/ the gx thread : this one is the cpu , its loops note and write the pipe , w/ and w/o anybody looking at the pipe in the
+//middle , rings so small that they go round many times . code : a game's loops as aot code
+enum
+{
+	NH_RUN,
+	NH_MOVE,//the guest moves the pipe w/ a loop's last bytes in it : they never come (wpar) or go elsewhere (the pi's wptr) , other vertices are there
+	NH_LEFT,//a loop is left in the pass that goes round the ring's end , the rest of it is another vertex's
+};
+static u32 nt_moved, nt_left, nt_bad;
+//notes that are there w/ passes behind key . the prims say it now and then only : the number has to be another one's of the same window
+static u32 nt_past(u32 key)
+{
+	u32 n = 0;
+	for (u32 r = __atomic_load_n(&gx_nt.r, __ATOMIC_ACQUIRE); r != gx_nt.w;)
+	{
+		const gx_note* h = (const gx_note*)(gx_nt.b + (r & (NT_SIZE - 1)));
+		n += h->pass && h->n && h->key >> NT_LAP == key >> NT_LAP && h->key + h->n * h->pass > key;
+		r += h->pass ? (u32)sizeof(*h) + ((h->max * 2 + 15) & ~15u) : NT_SIZE - (r & (NT_SIZE - 1));
+	}
+	return n;
+}
+static void nt_cpu(const nt_str& o, bool notes, bool code, u32 seed, u32 looks, u32 how)
+{
+	rs_ = seed;
+	gc_context* c = gc_ctx();
+	if (how == NH_MOVE)
+		wpar_write(GP_ADDR);
+	u32 at = 0;
+	const auto byte = [&] {
+		gp_append<u8>(o.b[at]);
+		at++;
+	};
+	const auto look = [&] {
+		const u32 k = fn(looks);
+		if (k == 0)
+			gx_poll_irq();
+		else if (k == 1)
+			gp_settle();
+		else if (k == 2)
+			gx_poll();
+		else if (k == 3)
+		{
+			gx_park();
+			gx_unpark();
+		}
+		return k < 4;
+	};
+	for (const jn_note& l : o.l)
+	{
+		const auto other = [&](u32 i) {
+			return (i * 7 + 3) % (l.n / 2 + 1);
+		};
+		while (at < l.at)
+			byte();
+#if NGC_AOT && NGC_JIT_A32
+		if (code && nt_code_run(&o.b[at], l.n, l.pass, l.rest, l.ix.data(), seed + at))
+		{
+			at += l.n * l.pass;
+			continue;
+		}
+#endif
+		u16* x = notes ? gx_note_open(c->gp_fill, (u32)l.ix.size(), l.pass, l.rest) : 0;
+		for (u32 i = 0; i < l.n; i++)
+		{
+			//the loop's event head
+			if (look() && !gx_nt.last)
+				x = 0;
+			if (x)
+				x[i] = l.ix[i];
+			const u32 lap = gx_nt.lap;
+			bool oth = false;
+			for (u32 k = 0; k < l.pass; k++)
+			{
+				if (oth)
+				{
+					gp_append<u8>(o.b[l.at + other(i) * l.pass + k]);
+					at++;
+				}
+				else
+					byte();
+				if (how == NH_LEFT && !oth && gx_nt.lap != lap)
+				{
+					gp_settle();
+					x = 0;
+					oth = true;
+					nt_left += k + 1 < l.pass;
+				}
+			}
+		}
+		if (l.n < l.ix.size() && notes)
+			gx_note_end(c->gp_fill);
+		const u32 p = gp_part(c);
+		if (how != NH_MOVE || !l.n || p < l.pass || at + GP_BURST > o.b.size())
+			continue;
+		//(a byte of the burst that isn't full)
+		const auto now = [&](u32 i) {
+			const u32 r = at - p + i - l.at, v = r / l.pass;
+			return i >= p % l.pass && i < p ? o.b[l.at + other(v) * l.pass + r % l.pass] : o.b[at - p + i];
+		};
+		if (fn(2))
+			gp_settle();
+		//(where the burst that isn't full goes)
+		const u32 to = gx_nt.k + c->gp_fill - p;
+		if (fn(2))
+		{
+			wpar_write(GP_ADDR);
+			nt_bad += nt_past(to);
+			for (u32 i = 0; i < p; i++)
+				gp_append<u8>(now(i));
+		}
+		else
+		{
+			//(the link is on : the cp's wptr moves on w/ a burst that went elsewhere , and it reads what was there)
+			const u32 w = ReadMem32(0xCC003014) & PI_FIFO_ADDR;
+			for (u32 i = 0; i < GP_BURST; i++)
+				g_w8(w + i, now(i));
+			WriteMem32(0xCC003014, 0x00500000);
+			nt_bad += nt_past(to);
+			for (u32 i = p; i < GP_BURST; i++)
+				gp_append<u8>(0);
+			gp_settle();
+			at += GP_BURST - p;
+			WriteMem32(0xCC003014, c->gx.wptr);
+		}
+		nt_moved++;
+	}
+	while (at < o.b.size())
+		byte();
+	while (gp_part(c))
+		gp_append<u8>(GXC_NOP);
+	gx_sync();
+	gx_tri_flush();
+}
+static void t_note2(gx_backend* be, u32 how)
+{
+	rs_ = 0x4567891;
+	u32 wrong = 0, runs = 0, made = 0;
+	u64 used = 0, all = 0, cused = 0;
+	kern(XKM_OFF, 0);
+	gc_cfg.gx_relaxed = true;
+#if NGC_AOT && NGC_JIT_A32
+	nt_code_begin();
+#endif
+	static const u32 sizes[] = { 1024, 4096, 0x4000, 0x20000 };
+	for (u32 n = 0; n < 120; n++)
+	{
+		const u32 s0 = rs_;
+		attr a[13];
+		u32 lo, hi, vat[3], v[2];
+		nt_str o;
+		std::vector<prim> g[2];
+		for (u32 f = 0; f < 2; f++)
+		{
+			//(a reset , the same state again)
+			rs_ = s0;
+			be->cbegin = 0;
+			gxt_mode(false, 0x00400000, 0x40000);
+			nt_state(n, a, &lo, &hi, vat);
+			primer();
+			if (!f)
+				nt_stream(o, a, lo, 20 + fn(40), false);
+			std::vector<u8> h;
+			nt_head(h, lo, hi, vat);
+			gxt_fifo(0x00440000, sizes[n / 2 % 4]);
+			be->cbegin = q_begin;
+			be->pend = q_end;
+			for (u8 x : h)
+				gp_append<u8>(x);
+			gx_sync();
+			q_close();
+			q_open();
+			got.clear();
+			xf_no_reuse = xf_no_join = f != 0;
+			const u32 u0 = gx_nt.used, m0 = gx_nt.made, v0 = gx_stats.vertices;
+			nt_cpu(o, !f, !f && n % 2 && !how, s0, n % 3 ? 1000 : 40, how);
+			v[f] = gx_stats.vertices - v0;
+			used += gx_nt.used - u0;
+			cused += n % 2 ? gx_nt.used - u0 : 0;
+			made += gx_nt.made - m0;
+			q_close();
+			q_open();
+			g[f] = got;
+		}
+		xf_no_reuse = xf_no_join = false;
+		all += v[1];
+		runs++;
+		jn_run r[2];
+		r[0].g = g[0];
+		r[1].g = g[1];
+		memset(&r[0].st, 0, sizeof(r[0].st));
+		r[1].st = r[0].st;
+		r[0].skipped = r[1].skipped = r[0].raw = r[1].raw = 0;
+		if ((!jn_same(r[0], r[1]) || v[0] != v[1]) && wrong++ < 12)
+			printf("note , threads : n %u ring %X : %zu bytes , vcd %05X %04X , %zu %zu prims , vertices %u %u\n", n, sizes[n / 2 % 4], o.b.size(), lo, hi, g[0].size(), g[1].size(), v[0], v[1]);
+	}
+	gc_cfg.gx_relaxed = false;
+	gxt_mode(true, 0x00400000, 0x40000);
+	static const char* const hn[] = { "", " , the pipe moved", " , left at the ring's end" };
+	printf("gx_xc : notes , two threads%s : %u streams , %u wrong , %u notes , %.1f of %.1f k vertices had a number\n", hn[how], runs, wrong, made, used / 1e3, all / 1e3);
+	CHECK_EQ(wrong, 0);
+	CHECK(used * 8 > all);
+#if NGC_AOT && NGC_JIT_A32
+	u32 loops, left;
+	CHECK_EQ(nt_code_end(&loops, &left), 0);
+	if (how)
+		return;
+	printf("gx_xc : notes , two threads : %u loops were aot code , left %u times in the middle , %.1f k vertices of these had a number\n", loops, left, cused / 1e3);
+	CHECK(loops && left && cused);
+#endif
+}
+
 //lists of equal vertices (xf/xc_list.h) against the same w/o the search and the loops by hand : the same prims in the same order ,
 //every word of their vertices , and by the vertex kernels (how) against today's . equal ones 1 to 300 back , or w/ a bit of any byte changed , in one piece or several , then a
 //draw that leaves attributes out
@@ -1473,6 +1925,15 @@ static void t_reuse(gx_backend* be, u32 how)
 			if (!fn(4))
 				b[i * sz + fn(sz)] ^= 1;
 		}
+		if (sz == 36 && nv > 1 && !fn(3))
+			//two that aren't the same but have one key (xc_find9's : the last word turned by 9 is xored w/ the 5th)
+			for (u32 i = 0; i < 4; i++)
+			{
+				const u32 x = 1 + fn(nv - 1), k = 1 + fn(x < 8 ? x : 8), bit = 12 + fn(10), o = bit - 9;
+				std::copy(b.begin() + (long)((x - k) * sz), b.begin() + (long)((x - k + 1) * sz), b.begin() + (long)(x * sz));
+				b[x * sz + 35 - bit / 8] ^= (u8)(1 << bit % 8);
+				b[x * sz + 19 - o / 8] ^= (u8)(1 << o % 8);
+			}
 		if (n % 5 == 0 && !fn(3))
 			//positions that aren't numbers , or nearly : the loop by hand
 			for (u32 i = 0; i < 6; i++)
@@ -1692,8 +2153,37 @@ enum
 	RW_OLD = 2,//no kernels
 	RW_ONE = 4,//each draw alone
 	RW_NOFIND = 8,//lists' vertices as they come , no kernels
-	RW_CUT = 16//the stream comes in pieces
+	RW_CUT = 16,//the stream comes in pieces
+	RW_NOTE = 32,//the lists' vertices have numbers (gx_note.h)
+	RW_LIE = 64//.. a wrong one in each
 };
+//notes as the lists' loops would have made them : the same bytes have one number or , now and then , another one ; some words of a vertex
+//may not be by it ; some loops were left
+static void rq_notes(std::vector<jn_note>& l, const std::vector<u8>& b, bool lie)
+{
+	for (const jn_lst& d : jn_l)
+	{
+		const u32 nw = (d.sz + 3) / 4, rest = fn(3) || d.sz < 8 ? 0 : 1u << fn(nw), base = fn(30000);
+		std::map<std::vector<u8>, u32> seen;
+		jn_note o = { d.at, d.sz, rest, fn(8) ? d.n : fn(d.n), {} };
+		for (u32 i = 0; i < d.n; i++)
+		{
+			std::vector<u8> v(b.begin() + (long)(d.at + i * d.sz), b.begin() + (long)(d.at + (i + 1) * d.sz));
+			for (u32 k = 0; k < d.sz; k++)
+				v[k] = rest >> k / 4 & 1 ? 0 : v[k];
+			const auto e = seen.emplace(v, i);
+			o.ix.push_back((u16)(base + (fn(20) ? e.first->second : d.n + i)));
+		}
+		for (u32 i = 1; lie && i < d.n; i++)
+			if (o.ix[i] != o.ix[0])
+			{
+				o.ix[i] = o.ix[0];
+				break;
+			}
+		l.push_back(o);
+	}
+}
+static u64 rq_used, rq_lies, rq_seen;//vertices w/ a number , streams w/ a wrong one , .. that were found
 static void rq_run(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 way, u32 lw, u32 lc)
 {
 	rs_ = seed;
@@ -1717,9 +2207,16 @@ static void rq_run(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 way, 
 	verify(b.size() < size);
 	for (u32 i = 0; i < b.size(); i++)
 		g_w8(JN_RING + i, b[i]);
+	std::vector<jn_note> l;
+	gx_note_reset();
+	jn_notes(l, 0, 0);
+	if (way & RW_NOTE)
+		rq_notes(l, b, way & RW_LIE);
+	const u32 u0 = gx_nt.used;
 	for (u32 at = 0, e = 0; e < b.size();)
 	{
 		e = way & RW_CUT ? std::min(e + 1 + fn(fn(3) ? 400 : 4000), (u32)b.size()) : (u32)b.size();
+		jn_notes(l, JN_RING, e);
 		while (at < e)
 		{
 			gx_src s;
@@ -1728,6 +2225,8 @@ static void rq_run(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 way, 
 			s.pos = JN_RING + at;
 			s.avail = s.lim = e - at;
 			s.dl = false;
+			s.nt = gx_note_any();
+			s.lap = gx_nt.rlap;
 			const u32 n = gx_cp_exec(&s);
 			if (!n)
 				break;
@@ -1735,6 +2234,8 @@ static void rq_run(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 way, 
 		}
 		CHECK(e < b.size() || at == e);
 	}
+	rq_used += way & RW_LIE ? 0 : gx_nt.used - u0;
+	gx_note_reset();
 	gx_tri_flush();
 	CHECK(!gx_cp_draw_pending());
 	crl_enc_close(0);
@@ -1950,7 +2451,7 @@ struct rq_sum
 };
 static void rq_look(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 lw, u32 lc, u32 plants, rq_sum* z, const char* name, u32 n)
 {
-	static const u8 ways[] = { 0, RW_REC, RW_REC | RW_OLD, RW_REC | RW_CUT, RW_REC | RW_ONE, RW_REC | RW_OLD | RW_NOFIND, RW_OLD };
+	static const u8 ways[] = { 0, RW_REC, RW_REC | RW_OLD, RW_REC | RW_CUT, RW_REC | RW_ONE, RW_REC | RW_NOTE, RW_REC | RW_NOTE | RW_CUT, RW_REC | RW_OLD | RW_NOFIND, RW_OLD };
 	rc_states st;
 	static rc_tiles t[2];
 	char why[160] = "";
@@ -1958,7 +2459,7 @@ static void rq_look(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 lw, 
 	z->streams++;
 	//(twice : what the last window left for the first one is then the same for all of them)
 	rq_run(be, b, seed, 0, lw, lc);
-	for (u32 k = 0; k < (lw ? 7u : 6u); k++)
+	for (u32 k = 0; k < (lw ? 9u : 8u); k++)
 	{
 		rq.map = fn(2);
 		rq_run(be, b, seed, ways[k], lw, lc);
@@ -2018,6 +2519,20 @@ static void rq_look(gx_backend* be, const std::vector<u8>& b, u32 seed, u32 lw, 
 			z->found[q] += y.bad || !rc_same(&t[0], &y, why);
 		}
 	}
+	if (n % 8 == 1 && jn_l.size())
+	{
+		//(what comes behind it stays what it was : gx_xc's streams have to use every kernel)
+		const u32 rs = rs_;
+		rq_run(be, b, seed, RW_REC | RW_NOTE | RW_CUT | RW_LIE, lw, lc);
+		rc_open(&t[1], &st);
+		for (const rc_seg& s : rq.s)
+			if (!rc_add(&t[1], &s, &rq.sc))
+				break;
+		rq_lies++;
+		rq_seen += t[1].bad || !rc_same(&t[0], &t[1], why) || memcmp(s0, rq.st, sizeof(s0));
+		rc_open(&t[1], 0);
+		rs_ = rs;
+	}
 	rc_open(&t[0], 0);
 }
 static void t_recs(gx_backend* be, u32 nn)
@@ -2026,8 +2541,10 @@ static void t_recs(gx_backend* be, u32 nn)
 	kern(XKM_SYNC, 0);
 	rq_sum z;
 	memset(&z, 0, sizeof(z));
+	rq_used = rq_lies = rq_seen = 0;
 	for (u32 n = 0; n < nn; n++)
 	{
+		jn_l.clear();
 		const bool easy = n % 4 != 0;
 		//small ones w/ few chunks or words , or up to larger than the screen
 		//(near : a window's references are more than the lists have left , before they are full)
@@ -2153,6 +2670,7 @@ static void t_recs(gx_backend* be, u32 nn)
 				b.push_back((u8)fn(255));
 		}
 		const u32 w = z.wrong;
+		jn_l.clear();
 		rq_look(be, b, rs_, 0, 0, 0, &z, "full", 0);
 		CHECK_EQ(z.wrong, w);
 	}
@@ -2167,6 +2685,8 @@ static void t_recs(gx_backend* be, u32 nn)
 	for (u32 i = 0; i < RQ_PLANTS; i++)
 		printf(" %u/%u", z.found[i], z.plant[i]);
 	printf("\n");
+	printf("gx_xc : records : w/ notes : %.1f k vertices had a number ; of %llu streams w/ wrong ones %llu were seen\n", rq_used / 1e3, (unsigned long long)rq_lies, (unsigned long long)rq_seen);
+	CHECK(rq_used > nn * 100 && rq_seen * 4 > rq_lies);
 	CHECK_EQ(z.wrong, 0);
 	CHECK(z.kind[0] > 1000 && z.kind[1] > 1000 && z.kind[2] > 1000 && z.part > 1000 && z.twice > 10 && z.split > 10);
 	CHECK(z.top / 4 > GV_REF_AT - 1200);
@@ -2186,6 +2706,282 @@ static int gx_xrec_tests()
 	return fails;
 }
 UNIT_TEST(gx_xrec, gx_xrec_tests);
+
+//---- any registers between the draws , there and back , masked , by lists , copies , tmem loads ; against a run where each draw makes all
+//anew (gx_all_new)
+static u32 rv_bv[256][3], rv_xv[0x100][3], rv_ncopy;
+static u32 rv_dl;
+static bool rv_hard;//w through 0 , infinities , nans
+#define RV_DL 0x00580000
+static const u8 rv_xr[] = { 0x05, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x18, 0x19, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57 };
+static void rv_op(const gx_snap* st, u32 reg)
+{
+	if (reg == BP_COPY)
+	{
+		crl_enc_close(0);
+		crl_enc_copy(st);
+		rv_ncopy++;
+	}
+	else if (reg == BP_PRELOAD || reg == BP_TLUT_LOAD)
+	{
+		crl_enc_tmem_close();
+		crl_enc_tmem(st, reg);
+	}
+	else if (reg == BP_TEX_INVAL)
+		crl_enc_tex_inval(st);
+}
+static u32 rv_bpr()
+{
+	static const u8 a[] = { 0x00, 0x00, 0x27, 0x28, 0x2A, 0x2F, 0x30, 0x31, 0x35, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x06, 0x10, 0x1F, 0x25, 0x8C, 0x90, 0x8D, 0x91, 0xAF, 0xB3, 0x80, 0x84, 0x88, 0x94, 0x98, 0xBB, 0xC0, 0xC1, 0xDE, 0xDF, 0xE0, 0xE1, 0xE2, 0xE7, 0xE0, 0xE1, 0xE8, 0xE9, 0xEE, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xFD };
+	return a[fn(sizeof(a))];
+}
+static void rv_init(std::vector<u8>& b)
+{
+	for (u32 r = 0; r < 256; r++)
+		for (u32 k = 0; k < 3; k++)
+		{
+			u32 v = fn(4096) << 12 | fn(4096);
+			if (r == BP_GENMODE)
+				v = (v & 0x07FC00 & ~(3u << 14)) | fn(9) | fn(3) << 4 | (fn(3) ? 0 : fn(4)) << 14;
+			if (r == BP_PE_CTRL)
+				v = (v & ~7u) | (k == 1 ? 2 : 0);
+			//(image 1 , 2 : one differs in the place alone , the preload bit in one of them)
+			if (k && ((r & 0xDC) == 0x8C || (r & 0xDC) == 0x90))
+				v = (rv_bv[r][0] & ~0x7FFFu) | (v & 0x7FFF);
+			if ((r & 0xDC) == 0x8C)
+				v = (v & ~(1u << 21)) | (u32)(k == 2) << 21;
+			rv_bv[r][k] = v;
+		}
+	static const u8 a[] = { 0x00, 0x27, 0x28, 0x2A, 0x2F, 0x30, 0x31, 0x35, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x06, 0x10, 0x1F, 0x25, 0x8C, 0x90, 0x8D, 0x91, 0xAF, 0xB3, 0x80, 0x84, 0x88, 0x94, 0x98, 0xBB, 0xC0, 0xC1, 0xDE, 0xDF, 0xE8, 0xE9, 0xEE, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xFD };
+	for (u8 r : a)
+		rq_bp(b, r, rv_bv[r][0]);
+	for (u32 i = 0; i < 8; i++)
+		rq_bp(b, 0xE0 + i, rv_bv[0xE0 + i][0] & 0x7FFFFF), rq_bp(b, 0xE0 + i, rv_bv[0xE0 + i][0] | 0x800000);
+	for (u8 r : rv_xr)
+	{
+		for (u32 k = 0; k < 3; k++)
+		{
+			u32 v = gx_xf.reg[r];
+			if (k)
+				v = r == 0x05 ? fn(4) : r == 0x09              ? fn(3)
+				                        : r < 0x0E             ? fn(65536) << 16 | fn(65536)
+				                          : r < 0x12           ? fn(0x8000)
+				                            : r == 0x12        ? fn(2)
+				                              : r == 0x18      ? fn(3) * 3 | (9 + fn(4) * 3) * 0x01041040u
+				                                : r == 0x19    ? (9 + fn(4) * 3) * 0x00041041u
+				                                  : r == 0x3F  ? fn(9)
+				                                    : r < 0x48 ? fn(13) << 7 | fn(4) << 1 | (fn(5) ? 0 : 2 << 4)
+				                                               : fn(10) * 3 | fn(2) << 8;
+			rv_xv[r][k] = v;
+		}
+		jn_reg(b, GXC_LOAD_XF, XF_REG_BASE + r, 4, rv_xv[r][0]);
+	}
+	jn_reg(b, GXC_LOAD_CP, CPR_ARRAY_BASE + 12, 1, ARR);
+	jn_reg(b, GXC_LOAD_CP, CPR_ARRAY_STRIDE + 12, 1, 16);
+	//(the matrices and lights that are written)
+	for (u32 k = 0; k < 12; k++)
+	{
+		b.push_back(GXC_LOAD_XF);
+		put_n(b, 3 << 16 | k * 4, 4);
+		for (u32 i = 0; i < 4; i++)
+			put_n(b, gx_xf.mem[k * 4 + i], 4);
+	}
+	b.push_back(GXC_LOAD_XF);
+	put_n(b, 7 << 16 | XF_LIGHTS, 4);
+	for (u32 i = 0; i < 8; i++)
+		put_n(b, gx_xf.mem[XF_LIGHTS + i], 4);
+}
+static void rv_some(std::vector<u8>& b, u32 big, u32 vat0)
+{
+	for (u32 n = fn(2) ? 1 : fn(fn(3) ? 6 : 60); n; n--)
+	{
+		const u32 k = fn(24), r = rv_bpr(), x = rv_xr[fn(sizeof(rv_xr))];
+		if (k < 6)
+			rq_bp(b, r, rv_bv[r][fn(3)]);
+		else if (k < 9)
+		{
+			//there and back
+			rq_bp(b, r, rv_bv[r][1 + fn(2)]);
+			if (fn(3) == 0)
+				rq_bp(b, BP_COPY, fn(2) << 11);
+			rq_bp(b, r, rv_bv[r][0]);
+		}
+		else if (k == 9)
+		{
+			rq_bp(b, BP_MASK, fn(4) ? 0xFF << fn(16) : fn(4096) << 12);
+			rq_bp(b, r == 0x43 || r == 0 ? 0x41 : r, rv_bv[r == 0x43 || r == 0 ? 0x41 : r][fn(3)]);
+			//(a whole one again : the next run starts w/ it)
+		}
+		else if (k < 13)
+			jn_reg(b, GXC_LOAD_XF, XF_REG_BASE + x, 4, rv_xv[x][fn(3)]);
+		else if (k < 15)
+		{
+			jn_reg(b, GXC_LOAD_XF, XF_REG_BASE + x, 4, rv_xv[x][1 + fn(2)]);
+			jn_reg(b, GXC_LOAD_XF, XF_REG_BASE + x, 4, rv_xv[x][0]);
+		}
+		else if (k == 15 && !fn(3))
+			rq_any(b, big);
+		else if (k == 16)
+			rq_bp(b, fn(2) ? BP_COPY : fn(3)   ? BP_TEX_INVAL
+			                           : fn(2) ? BP_TLUT_LOAD
+			                                   : BP_PRELOAD,
+			      fn(2) << 11 | fn(64));
+		else if (k == 17)
+			rq_bp(b, BP_TOKEN, fn(65536));
+		else if (k == 18)
+		{
+			b.push_back(GXC_LOAD_XF);
+			const u32 a = fn(24) * 2;
+			put_n(b, 1 << 16 | a, 4);
+			static const u32 hv[] = { 0, 0x80000000, 0x7FC00000, 0x7F800000, 0xFF800000, 0x7F7FFFFF, 1, 0x4B000000, 0xCF000000, 0x3F800000 };
+			put_n(b, rv_hard && !fn(3) ? hv[fn(10)] : gx_xf.mem[a] ^ fn(2) << 20, 4);
+			put_n(b, gx_xf.mem[a + 1] ^ fn(2) << 20, 4);
+		}
+		else if (k == 19)
+			jn_reg(b, GXC_LOAD_XF, XF_LIGHTS + 3, 4, fn(2) ? fn(256) * 0x01010101u : fn(65536) << 16);
+		else if (k == 20)
+			b.push_back(GXC_NOP);
+		else if (k == 21)
+			jn_reg(b, GXC_LOAD_INDX_A, 0, 0, fn(64) << 16 | 3 << 12 | (XF_LIGHTS + 16 + fn(4) * 4));
+		else if (k == 22 && !fn(4))
+			rq_scis(b);
+		else
+			jn_reg(b, GXC_LOAD_CP, CPR_VAT_A + 1, 1, vat0 ^ fn(4) << 26);
+	}
+}
+static int gx_xstate_tests()
+{
+	gx_backend* be = t_begin();
+	be->op = rv_op;
+	const char* e = getenv("NGC_XSTATE_N");
+	const u32 N = e ? (u32)atoi(e) : 400;
+	rs_ = 0x5A5A123;
+	kern(XKM_SYNC, 0);
+	u32 wrong = 0, prims = 0, diff = 0;
+	for (u32 n = 0; n < N; n++)
+	{
+		jn_l.clear();
+		rv_hard = n % 4 == 3;
+		if (n % 100 == 99)
+			kern(XKM_SYNC, 0);
+		gxt_fifo(0x00400000, 0x40000);
+		const bool easy = n % 3 != 0;
+		state(easy);
+		attr a[13];
+		u32 lo, hi, vat[3];
+		formats(easy, a, &lo, &hi, vat);
+		if (n % 5 == 1)
+		{
+			one_fmt(a, &lo, &hi, vat);
+			one_state();
+		}
+		for (u32 k = 0; k < 3; k++)
+			xf_f(k * 12, { 0.3f, 0, 0, 0, 0, 0.3f, 0, 0, 0, 0, 0.1f, gx_xf_reg(XF_PROJ_TYPE) ? -0.25f : -2 });
+		if (rv_hard)
+		{
+			for (u32 k = 0; k < 3; k++)
+				xf_f(k * 12 + 8, { fr(-1, 1), 0, fn(2) ? 2.0f : 0.1f, fn(3) ? 0.0f : fr(-1, 0.3f) });
+			if (fn(2))
+				a[0].lo = -3, a[0].hi = 3;
+		}
+		mtx_n = 3;
+		arrays(a);
+		std::vector<u8> b;
+		for (u32 k = 0; k < 3; k++)
+			jn_reg(b, GXC_LOAD_CP, CPR_VAT_A + 1 + k * 16, 1, vat[k]);
+		jn_reg(b, GXC_LOAD_CP, CPR_VCD_LO, 1, lo);
+		jn_reg(b, GXC_LOAD_CP, CPR_VCD_HI, 1, hi);
+		b.push_back(GXC_NOP);
+		for (u32 k = 0; k < 3; k++)
+			jn_state(b, k);
+		rv_init(b);
+		rq_view(b, fn(3), true);
+		if (fn(2))
+			rq_scis(b);
+		else
+			rq_bp(b, BP_SCISSOR_TL, 342 | 342 << 12), rq_bp(b, BP_SCISSOR_BR, (342 + 527) | (342 + 639) << 12), rq_bp(b, BP_SCISSOR_OFS, 171 | 171 << 10);
+		jn_old.clear();
+		rv_dl = RV_DL;
+		for (u32 i = 0, nd = 4 + fn(40); i < nd; i++)
+		{
+			const bool dl = !fn(6) && rv_dl < 0x005F0000;
+			std::vector<u8> c;
+			std::vector<jn_lst> keep = jn_l;
+			std::vector<u8>& o = dl ? c : b;
+			for (u32 j = dl ? 1 + fn(3) : 1; j; j--)
+			{
+				if (fn(8))
+					rv_some(o, 2, vat[0]);
+				if (!fn(4))
+					jn_reg(o, GXC_LOAD_CP, CPR_VAT_A + 1, 1, vat[0] ^ fn(4) << 26);
+				const u32 pr = fn(8) ? fn(5) == 4 ? (u32)GX_PRIM_FAN : fn(2)   ? (u32)GX_PRIM_TRIS
+				                                                       : fn(2) ? (u32)GX_PRIM_STRIP
+				                                                               : (u32)GX_PRIM_QUADS
+				                     : 5 + fn(3);
+				jn_draw(o, a, lo, pr, fn(3) ? 3 + fn(60) : fn(200));
+			}
+			if (dl)
+			{
+				jn_l = keep;
+				while (c.size() & 31)
+					c.push_back(GXC_NOP);
+				for (size_t k = 0; k < c.size(); k++)
+					g_w8(rv_dl + (u32)k, c[k]);
+				if (!fn(3))
+					jn_reg(b, GXC_LOAD_CP, CPR_VAT_A + 1, 1, vat[0] ^ fn(4) << 26);
+				b.push_back(GXC_CALL_DL);
+				put_n(b, rv_dl, 4);
+				put_n(b, (u32)c.size(), 4);
+				rv_dl += (u32)c.size();
+			}
+		}
+		//(the mask is through)
+		rq_bp(b, 0x41, rv_bv[0x41][0]);
+		rq_bp(b, 0x41, rv_bv[0x41][0]);
+		const u32 seed = rs_;
+		static const u32 ways[] = { RW_REC | 0x100, RW_REC, RW_REC | RW_CUT, RW_REC | RW_NOTE, RW_REC | RW_NOTE | RW_CUT, 0, RW_REC | RW_OLD | RW_NOFIND };
+		rc_states st;
+		static rc_tiles t[2];
+		char why[160] = "";
+		u32 s0[4] = {};
+		gx_all_new = true;
+		rq_run(be, b, seed, 0, 0, 0);
+		const gx_snap bp0 = gx_bp;
+		static gx_xf_regs xf0;
+		xf0 = gx_xf;
+		for (u32 k = 0; k < 7; k++)
+		{
+			gx_all_new = ways[k] >> 8;
+			rq.map = k & 1;
+			rq_run(be, b, seed, ways[k] & 255, 0, 0);
+			rc_tiles* x = &t[k > 0];
+			rc_open(x, &st);
+			for (const rc_seg& s : rq.s)
+				if (!rc_add(x, &s, 0))
+					break;
+			if (!k)
+				memcpy(s0, rq.st, sizeof(s0)), prims += rq.prims;
+			why[0] = 0;
+			const bool regs = memcmp(bp0.bp, gx_bp.bp, sizeof(bp0.bp)) || memcmp(bp0.tevreg, gx_bp.tevreg, sizeof(bp0.tevreg)) || memcmp(&xf0, &gx_xf, sizeof(xf0));
+			if (x->bad || regs || (k && !rc_same(&t[0], x, why)) || memcmp(s0, rq.st, sizeof(s0)))
+				if (wrong++ < 20)
+					printf("gx_xstate : n %u way %X : %u prims , regs %u , stats %u %u %u %u / %u %u %u %u : %s%s\n", n, ways[k], rq.prims, regs, s0[0], s0[1], s0[2], s0[3], rq.st[0], rq.st[1], rq.st[2], rq.st[3], x->bad ? x->why : "", why);
+			if (k)
+				rc_open(x, 0);
+		}
+		diff += (u32)st.size();
+		rc_open(&t[0], 0);
+	}
+	gx_all_new = false;
+	crl_enc_term();
+	rq.s.clear();
+	printf("gx_xstate : %u streams , %u wrong , %u prims , %u states , %u copies , %u vertices w/ a number\n", N, wrong, prims, diff, rv_ncopy, (u32)rq_used);
+	CHECK_EQ(wrong, 0);
+	kern(XKM_OFF, 0);
+	t_end();
+	return fails;
+}
+UNIT_TEST(gx_xstate, gx_xstate_tests);
 
 static int gx_xc_tests()
 {
@@ -2301,6 +3097,21 @@ static int gx_xc_tests()
 	return fails;
 }
 UNIT_TEST(gx_xc, gx_xc_tests);
+
+static int gx_note_tests()
+{
+	gx_backend& be = *t_begin();
+	t_note(&be);
+	for (u32 h = NH_RUN; h <= NH_LEFT; h++)
+		t_note2(&be, h);
+	printf("gx_xc : the pipe moved %u times w/ vertices in it , %u notes had them still , %u passes left at the ring's end\n", nt_moved, nt_bad, nt_left);
+	CHECK(nt_moved > 100 && nt_left > 1000);
+	CHECK_EQ(nt_bad, 0);
+	CHECK_EQ(q.bad, 0);
+	t_end();
+	return fails;
+}
+UNIT_TEST(gx_note, gx_note_tests);
 
 //---- the vertex kernels against today's on one state that lasts : each draw twice , all bits the same . what a kernel keeps of the
 //state (x1_mem , xc_state) has to be new after any write

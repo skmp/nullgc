@@ -5,8 +5,8 @@ gives the same function alone , a config file is read , tools/aot_diff.py says w
 import sys, os, re, struct, subprocess, tempfile
 
 HEAD = ['callers', 'calls', 'in', 'out', 'live_out', 'saves', 'def', 'keeps', 'frame', 'mem', 'known', 'assumed', 'resume', 'conv', 'regs', 'calls', 'code', 'stats', 'rows']
-PASSES = ['consts', 'variants', 'lean', 'branches', 'sums', 'saves', 'join', 'cse', 'dse', 'gp_runs', 'hptr', 'idiom', 'pipe', 'share', 'pairs', 'again', 'hptrs', 'hle', 'inline', 'alloc', 'sink', 'bits', 'copies', 'known', 'fold', 'carry', 'near', 'early', 'unit', 'high', 'peep', 'frame', 'charge', 'unswitch', 'order', 'conv', 'hsaves', 'fconv', 'fctiw', 'ftemp', 'root', 'indexed', 'ahead', 'strides', 'cmpk', 'fuse', 'kept', 'varargs', 'halves', 'lanes']
-SOME = ['inlined', 'table', 'variant', 'check', 'a32', 'native', 'entries']  # not in every one
+PASSES = ['consts', 'variants', 'lean', 'branches', 'sums', 'saves', 'join', 'cse', 'dse', 'gp_runs', 'hptr', 'idiom', 'pipe', 'share', 'pairs', 'again', 'hptrs', 'hle', 'inline', 'alloc', 'sink', 'bits', 'copies', 'known', 'fold', 'carry', 'near', 'early', 'unit', 'high', 'peep', 'frame', 'charge', 'unswitch', 'order', 'conv', 'hsaves', 'fconv', 'fctiw', 'ftemp', 'root', 'indexed', 'ahead', 'strides', 'cmpk', 'note', 'fuse', 'kept', 'varargs', 'halves', 'lanes']
+SOME = ['inlined', 'table', 'variant', 'check', 'a32', 'native', 'entries', 'nonote']  # not in every one
 
 
 def check(ok, what):
@@ -105,6 +105,11 @@ def main():
             check('@%s name=some_name ' % pc in y and 'lr_paired' not in z, n + ' : --aot-config')
             r = subprocess.run([sys.executable, '-B', diff, a + '.sum', b + '.sum'], stdout=subprocess.PIPE, universal_newlines=True)
             check(r.returncode == 1 and 'assumed lr_paired' in r.stdout, n + ' : aot_diff , other')
+            with open(c, 'w') as g:
+                g.write('fn %s nonote\n' % pc)
+            rc, x, _, z = run(exe, d, b, '--aot-nojit', '--aot-config', c)
+            say = 'nonote      %s : the line does nothing , no loop there would take notes\n' % pc
+            check(rc == 0 and 'aot:   ' + say in x and '\n  ' + say in z, n + ' : a nonote line for nothing')
             with open(c, 'w') as g:
                 g.write('assume no_such\n')
             check(run(exe, d, b, '--aot-config', c)[0] == 2, n + ' : a bad config is taken')

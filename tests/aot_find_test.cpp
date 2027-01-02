@@ -151,6 +151,10 @@ static void done(tprog& t)
 	aot_prog_free(t.p);
 	aot_config_free(t.c);
 }
+static bool is_fn(const tprog& t, u32 pc)
+{
+	return aot_fn_at(t.p, pc) != AOT_NONE;
+}
 static const aot_fn& fn(const tprog& t, u32 pc)
 {
 	static aot_fn none;
@@ -541,6 +545,34 @@ static void t_config()
 	prog(t, e, cfg);
 	CHECK(!t.p.cfg_bad && t.p.site[fn(t, e).s0].abi);
 	done(t);
+	//a loop's head , as a profile has it : a name makes a function of it , nonote alone doesn't , it's said . with another line for it it's one
+	start();
+	const u32 o = pc_;
+	LI(3, 8);
+	const u32 l = pc_;
+	ADDI(3, 3, -1);
+	CMPWI(3, 0);
+	w(BNE | ((l - pc_) & 0xFFFC));
+	BLR;
+	prog(t, o);
+	CHECK(!t.p.cfg_bad && is_fn(t, o) && !is_fn(t, l));
+	const u32 nf = t.p.fn.n, ni = fn(t, o).ni;
+	done(t);
+	snprintf(cfg, sizeof(cfg), "fn %08X nonote\n", l);
+	prog(t, o, cfg);
+	CHECK(t.p.cfg_bad && !is_fn(t, l) && t.p.fn.n == nf && fn(t, o).ni == ni);
+	done(t);
+	snprintf(cfg, sizeof(cfg), "fn %08X nonote\n", o);
+	prog(t, o, cfg);
+	CHECK(!t.p.cfg_bad && t.p.fn.n == nf && fn(t, o).ni == ni);
+	done(t);
+	for (u32 k = 0; k < 2; k++)
+	{
+		snprintf(cfg, sizeof(cfg), k ? "fn %08X name l\nfn %08X nonote\n" : "fn %08X nonote\nfn %08X name l\n", l, l);
+		prog(t, o, cfg);
+		CHECK(!t.p.cfg_bad && is_fn(t, l));
+		done(t);
+	}
 }
 
 //---- facts ----
@@ -2485,10 +2517,6 @@ static void t_gap_tail()
 	done(t);
 }
 //---- what is one function ----
-static bool is_fn(const tprog& t, u32 pc)
-{
-	return aot_fn_at(t.p, pc) != AOT_NONE;
-}
 static void t_parts()
 {
 	tprog t;
@@ -3321,6 +3349,8 @@ static void t_inline()
 	aot_config_init(c);
 	CHECK(aot_config_parse(c, "fn 80004000 inline\nfn 80004000 noinline\nfn 80004100 inline", msg, sizeof(msg)) && c.fn.n == 2 && c.fn[0].fl == ACF_NOINLINE && c.fn[1].fl == ACF_INLINE);
 	CHECK(!aot_config_parse(c, "fn 80004000 inline 3", msg, sizeof(msg)));
+	CHECK(aot_config_parse(c, "fn 80004000 nonote\nfn 80004100 noinline", msg, sizeof(msg)) && c.fn.n == 2 && c.fn[0].fl == (ACF_NOINLINE | ACF_NONOTE) && c.fn[1].fl == ACF_NOINLINE);
+	CHECK(!aot_config_parse(c, "fn 80004000 nonote 1", msg, sizeof(msg)) && strstr(msg, "line 1: ") && strstr(msg, " nonote , ") && !aot_config_parse(c, "fn nonote", msg, sizeof(msg)));
 	aot_config_free(c);
 }
 

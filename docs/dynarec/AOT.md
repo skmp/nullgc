@@ -50,7 +50,7 @@ Memory: the analysis is a few functions' IR and the tables. Crash: 71 MB for the
 1. **Load.** The disc's executable (or a .dol) into guest RAM, sections known (text / data / bss).
 2. **Find functions.** From the entry, follow direct calls; then pointers to code in data and built in code (lis/addi); then gaps between functions. Each function records how it was found: `entry call tail ptr gap`.
    Nothing is run through twice by guess: a branch to another function is a tail call, a tail two functions share is in both, code nobody reaches inside a function is left out. A function whose address is in the data, built in code (any `lis` / `addi` or `ori` pair of a function counts, and a `lis` alone: the low half may be 0) or named by a branch in unreached code is `address_taken`: not all its callers are known.
-   **What is one function.** A branch over another function's start with no frame up looks like a call in the place of a return, and makes a function there at first. It stays one if somebody calls it, its address is somewhere or the config names it, or if all of this holds: more than one function goes there, each without a frame, and it never gets back to one of them (it would be a piece of that one's loop). Else it is a part, and a branch to it is one inside a function: of the one all ways to it go through (the dominators of the graph of who goes to whom), or, where there is none, of each that gets there, with a copy each (`PART_COPY`, 1024 instructions in all; above that it stays a function). So a tail call to a function nobody else has is part of its caller. (`parts`)
+   **What is one function.** A branch over another function's start with no frame up looks like a call in the place of a return, and makes a function there at first. It stays one if somebody calls it, its address is somewhere or the config names it (a `nonote` line alone doesn't), or if all of this holds: more than one function goes there, each without a frame, and it never gets back to one of them (it would be a piece of that one's loop). Else it is a part, and a branch to it is one inside a function: of the one all ways to it go through (the dominators of the graph of who goes to whom), or, where there is none, of each that gets there, with a copy each (`PART_COPY`, 1024 instructions in all; above that it stays a function). So a tail call to a function nobody else has is part of its caller. (`parts`)
    - **Too large.** One that gets over 8192 instructions with its parts is cut at the part that is the largest one a function may be; that line is on stdout: `aot: X : over 8192 insns w/ its parts , cut at Y`. No image has one. One that is that large without parts is still `too big`.
    - **Code behind a call that doesn't return** that only goes on in the middle of a function is nobody's.
    - **A jump table's address kept in the frame** (`vfprintf` in newlib) is found for a guess even if a pointer into the frame got out; and a table whose index has one constant before the cases are known. Else each case becomes a function, as its label is in the data. Whether the table is closed is still asked by the facts, without that guess.
@@ -183,6 +183,7 @@ variants 4                       # at most, per function
 nopass cse hptr                  # passes left out, names below
 fn 80031000 inline               # part of whoever calls it, up to 96 instructions; can't it be: exit code 2, and why
 fn 80031000 noinline             # never
+fn 80031000 nonote               # its loops tell the GX thread no vertex numbers, as with nopass note, this function alone; ADDR is where it starts, a loop's own address: exit code 2, and whose it is
 fn 80031000 variant r3=5 cr1.eq=0 gqr2=7   # a copy for these values, whatever it gains
 vertex vb16,nt0,nc1/1,p:1.4.3.0+0,c0:1.5.1.0+12,U0.m3   # a vertex type the game draws (VERTEX-KERNELS.md 2.1), as the log of a run prints it
 ```
@@ -215,6 +216,7 @@ Each can be left out alone with `nopass <name>`, in any combination; everything 
 | `ahead` | no `pld` of the element two or three numbers further on in a list (`base + list[i] * size`, 32 bytes or more). Worth it where the elements aren't in the L1; where they always are it costs 2 to 7 cycles a time around |
 | `strides` | no `pld` four steps ahead of a pointer that steps by 32 bytes or more with a load each time (there is none anyway where an outer loop walks the same lines again) |
 | `cmpk` | a single that is only compared with a number for `==` is loaded as a float in the loops of `ahead` too |
+| `note` | a loop that copies vertices by a list of their numbers doesn't tell the GX thread the numbers: it looks for equal vertices in the FIFO's bytes, as with the JIT. `fn ADDR nonote` does it for one function |
 | `alloc` | the old way: slots in the context over blocks, registers in a block |
 | `unswitch` | a test that doesn't change in a loop is made each time around |
 | `order` | a loop's blocks stay as the layout has them, its last one jumps to the head |
@@ -659,6 +661,7 @@ fn @80012340 name=- found=call insns=105 blocks=12 variants=2 variant=0
   known    gqr0=0 r4=0xCC008000 (all callers)
   variant  cr1.eq=0 : calls 12 weight 40 , gets psq 0 gpipe 0 mmio 0 branches 1 ram 0 , gone 9   ; in a variant: its values, what they give
   check    1 : gqr2=7                                      ; in a generic one: a variant for callers nobody knows
+  nonote   loops 1                                         ; with a `nonote` line: loops that would have told the GX thread their numbers
   assumed  os_transparent stack_private
   resume   80012388 80012410 ...
   conv     in: r1=r2:both r3=r0  out: r3=r0  saves: r5 r6    ; its places (Arguments and results in registers), ctx: none , the ARM registers it saves
@@ -697,6 +700,7 @@ program
   psq open / store open                                ; what isn't known, by where it comes from
   pipe words 3  written 0  loads of the others ..  gpipe w/ them .. , tested ..   ; what pipe_words would give, also with it off, and the stores that test for the pipe because of it
   nopass / jit regions                                 ; passes left out ; the JIT's regions in the .cost
+  nonote      80031000 : loops w/o notes 1             ; each such line: what it did, or that it does nothing and why (--aot-build's log too)
   assume / assumed X by functions ..                   ; what is on, how many functions relied on each
   generic ir / generic a32 / generic registers over calls  ; before -> after of all functions
   variants ir / variants a32 / variants registers ..      ; the variants are code the program didn't have: `+N`

@@ -70,6 +70,7 @@ static constexpr struct
 	{ "ahead", ANP_AHEAD },//elements by a list are asked for some numbers early
 	{ "strides", ANP_STRIDES },//.. what long steps get to
 	{ "cmpk", ANP_CMPK },//a single == a number by its bits , in such loops
+	{ "note", ANP_NOTE },//the numbers a loop copies vertices by are told the gx thread
 	{ "fuse", ANP_FUSE },//a single's product and sum in one insn
 };
 //(two branches' new ones had the same)
@@ -258,7 +259,9 @@ static const char* cf_line(aot_config& c, char** w, u32 n)
 		else if (!strcmp(w[2], "abi") && n == 3)
 			f.fl |= ACF_ABI;
 		else if ((!strcmp(w[2], "inline") || !strcmp(w[2], "noinline")) && n == 3)
-			f.fl = (u8)((f.fl & ~(ACF_INLINE | ACF_NOINLINE)) | (w[2][0] == 'i' ? ACF_INLINE : ACF_NOINLINE));
+			f.fl = (u16)((f.fl & ~(ACF_INLINE | ACF_NOINLINE)) | (w[2][0] == 'i' ? ACF_INLINE : ACF_NOINLINE));
+		else if (!strcmp(w[2], "nonote") && n == 3)
+			f.fl |= ACF_NONOTE;
 		else if (!strcmp(w[2], "hle") && n > 3)
 		{
 			u32 h = 0;
@@ -330,7 +333,8 @@ static const char* cf_line(aot_config& c, char** w, u32 n)
 			f.fl |= ACF_GIVEN;
 		}
 		else
-			return cf_bad("fn : name N (63 letters at most) , fastmem , context_switch , noreturn , carries , abi , inline , noinline , variant r3=.. , hle NAME or in .. out .. , not", w[2]);
+			return cf_bad("fn : name N (63 letters at most) , fastmem , context_switch , noreturn , carries , abi , inline , noinline , nonote , variant r3=.. , hle NAME or in .. out .. , not", w[2]);
+		f.start |= strcmp(w[2], "nonote") != 0;
 		return 0;
 	}
 	if (!strcmp(w[0], "site"))

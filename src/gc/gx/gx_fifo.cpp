@@ -12,6 +12,7 @@
 #include "gx_cp.h"
 #include "gx_fifo.h"
 #include "gx_act.h"
+#include "gx_note.h"
 #include "backend.h"
 #include "xf/xk.h"
 #include "gc/gc_config.h"
@@ -49,8 +50,6 @@
 #define FIFO_ADDR PI_FIFO_ADDR
 //the consumer publishes rptr/dist at least every this many bytes
 #define PUBLISH_BYTES 1024
-//rings smaller than this never block the producer (a command could be bigger than the room left)
-#define RING_MIN_BLOCK 256
 //--gx-spin auto , us : a handoff (sync , doorbell) is a few hundred ns while the other side spins , a condvar
 //round trip 10-100 us (two wake ups) , gl2gears syncs ~500 times a field . covers the gaps between the
 //cpu's bursts and the gx's short drains , a core idles at most this long after its last work before it sleeps
@@ -520,6 +519,8 @@ static bool gx_drain_run()
 	src.base = base;
 	src.top = top;
 	src.dl = false;
+	src.nt = gx_note_any();
+	src.lap = gx_nt.rlap;
 	GXR(gxr_ring(base, size, rd));
 	for (;;)
 	{
@@ -528,7 +529,10 @@ static bool gx_drain_run()
 		//up to the write pointer , w/ nothing new a stalled command stays stalled
 		u32 w1 = __atomic_load_n(&sh.wptr, __ATOMIC_RELAXED);
 		if (w1 != w)
+		{
 			w = ld(&sh.wptr);
+			src.nt = gx_note_any();
+		}
 		u32 avail = ring_to(w);
 		if (avail == ~0u || !avail || (stall && fp == w))
 		{
@@ -582,7 +586,11 @@ static bool gx_drain_run()
 		u32 a = ring_dist(rd, fp);
 		rd += n;
 		if (rd >= top)
+		{
 			rd -= size;
+			gx_note_lap();
+			src.lap = gx_nt.rlap;
+		}
 		xmoved += n;
 #if NGC_GX_REC
 		if (__builtin_expect(gxr_xfb, 0) && !dp)
@@ -924,6 +932,8 @@ void gx_fifo_written()
 	}
 	//only the burst at end wraps (end inclusive) , dist + 32 whatever it was (FIFO_ADDR wide , wraps , measured)
 	u32 w = sh.wptr;
+	if (w == sh.end)
+		gx_nt.lap += 1u << NT_LAP;
 	w = w == sh.end ? sh.base : (w + GP_BURST) & FIFO_ADDR;
 	//dist first : the consumer takes off what it fetches as soon as wptr moved , dist would go below 0 for a moment (a wrap :
 	//it looks like an overflow)
@@ -1063,6 +1073,7 @@ void gx_park()
 void gx_unpark()
 {
 	quiet = false;
+	gx_note_pos();
 	if (!gx_running)
 	{
 		if (gx_inline)
@@ -1103,6 +1114,7 @@ void gx_cfg_changed(u32 ptr)
 	else if (ptr == CP_F_DIST)
 		st(&sh.dist, c->fifo[CP_F_DIST] & FIFO_ADDR);
 	warn_rptr = false;
+	gx_note_reset();
 	if (!(sh.cr & CP_CR_BP_EN) || sh.bp != bp_old)
 		status_set(GXS_BP, false);
 	wm_update(dist_rd());
@@ -1288,6 +1300,7 @@ void gx_fifo_abort()
 	draw_flag = false;
 	//what was fetched of a command is dropped , rptr / dist stay
 	st(&sh.xrd, ld(&sh.rptr));
+	gx_note_reset();
 	status_set(GXS_DRAW | GXS_STALL, false);
 	gx_unpark();
 }
@@ -1388,6 +1401,7 @@ void gx_reset()
 	memset(&sh, 0, sizeof(sh));
 	rd = fp = 0;
 	pend = xmoved = 0;
+	gx_note_reset();
 	inl_sent = 0;
 	draw_flag = false;
 	warn_ring = warn_ovf = warn_rptr = false;
@@ -1451,6 +1465,7 @@ void gx_rp_ring(u32 base, u32 size, u32 at)
 	st(&sh.rptr, at);
 	st(&sh.xrd, at);
 	st_sc(&sh.wptr, at);
+	gx_note_reset();
 	draw_flag = gx_cp_draw_pending();
 	st(&sh.status, draw_flag ? GXS_DRAW : 0);
 }

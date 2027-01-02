@@ -449,3 +449,33 @@ For the window after a mostly rejected one (`x1.few`), 25 % of a real game's ver
   So the prims, their order and the arena are today's to the byte. No third kind of kernel, no layout between the two.
 - **No records** for such a window, as before: a core that takes them gets prims (counted, "after a mostly rejected window").
 - No position kernel yet, or no full one: today's way. Nothing drawn: no full kernel runs, nothing is put.
+
+## 10. Equal vertices
+
+Most vertices of lists (triangles, quads) are in the stream twice or more. Only the distinct ones of a window (at most 144 vertices) go to the kernels (`xf/xc_list.h`). Which ones are equal comes from one of two places:
+
+- **The bytes.** `xc_find9` (36 byte vertices, A32): a key of all 9 words, two vertices at once; places by the key in one pass without a branch; then the 36 bytes of each vertex that was found are compared with the other's. If one of these compares fails, the window is done again by `xc_find`, which compares before it gives a place. Other sizes and the PC use `xc_find`.
+- **A note.** A copy loop of the guest loads a number from a list and copies the bytes at base + number * size. The same number is the same bytes in one run of it, so the loop's code can store its numbers beside the FIFO (`gx_note.h`: the format, who may note, the order in memory). `xc_findn` takes them in place of the bytes. 4 byte words that don't come by the number (`rest`) are compared. Nothing in the FIFO changes, and without a note the draw takes the search.
+
+The notes come from the AOT code's loops (`aot_note.cpp`, [AOT-STAGES.md](AOT-STAGES.md), "Vertices by their numbers"); the JIT and the interpreter make none. `gxreplay --notes` makes them from equal bytes, the best case. `--feed other` writes the ring from a thread on the other core, as in a game.
+
+Both leave the picture as it was. Which vertices are sent once differs (a table entry can be lost to another vertex, which is then sent again), so the prims' vertex places do too. `gold_cmp -tris` and the test `gx_xc` compare the triangles. The test `gx_note` plays the loops' part: cut anywhere, left early, with other sizes, with a part not by the number, and from a second thread through the gather pipe, there also by AOT code.
+
+A note holds only for bytes that get to the FIFO. When the guest moves the pipe (WPAR, the PI's write pointer) while a loop's last bytes are still in it, other bytes come to their place: the GX thread is parked then and all notes are dropped (`gx_note_unsent`). The same test does that and asks the notes that are left. Rings under 256 bytes get no notes: the CPU doesn't wait for room there, so the two threads may not be in the same lap.
+
+`gx_xstate` is the test of the cheaper draws: any registers between the draws, there and back, masked, by display lists, with copies and TMEM loads, against a run where each draw makes all of its state anew.
+
+`gx_xrec` has notes too: the same random streams as records, in one piece and in many, with numbers made from equal bytes (some bytes with two numbers, some words not by the number, loops that were left). There they meet the draws in a row and the triangles' tests by the window's index list (8.3). With a wrong number planted in each list about half of the streams (59 of 114) differ; in the others no such number is used or its triangles aren't drawn.
+
+With the cheaper draws and the tests of 8.3, on the DE10, 2027-01-02, `gxreplay --feed other`, records, a file's kernels, ms a frame, medians of 4 rounds in turns (8 rounds the day before gave the same within 1 %):
+
+| | a recorded scene | | another one | |
+| --- | --- | --- | --- | --- |
+| before all of it | 14.11 | | 30.98 | |
+| all, no notes | 12.18 | -13.7 % | 25.83 | -16.6 % |
+| all, every list with notes | 11.43 | -19.0 % | 24.33 | -21.4 % |
+| all but the search in one pass | 12.39 | -12.2 % | 25.85 | -16.6 % |
+| all but the cheaper draws | 13.49 | -4.4 % | 30.07 | -2.9 % |
+| all but 8.3 | 12.69 | -10.1 % | 26.86 | -13.3 % |
+
+The notes are made from equal bytes here; a game's loops give fewer.

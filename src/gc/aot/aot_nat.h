@@ -302,6 +302,7 @@ bool an_sees(u32 op, u32 w);//C for op (OP_h_interp : insn w) sees f0-f13 in the
 void an_c_site(ectx& E, u32 id, u32 kind, u32 r, u32 pc_k, u32 d0, u32 d1);//e_site's
 //out of a cold tail , every register is kept
 void an_c_fp(ectx& E, u32 id, u32 op, u32 aux, const u8* ha, const u8* hr);//rt_a32_evall's
+void an_c_note(ectx& E, u32 id, u32 pos, u32 passes, u32 pass, u32 rest);//an_note
 void an_c_acc(ectx& E, u32 id, u32 op, u32 ea, u32 v, u32 aux, u32 r);//M op op , its value to gpr r (HR_NONE : none) , no v : aux
 void an_c_gst(ectx& E, u32 id, u32 op, u32 ea, u32 v);//store op of gpr v at gpr ea
 void an_c_al4(ectx& E, u32 id, u32 ea, u32 aux, u32 go);//raises . go : bytes a run has put in the pipe so far

@@ -17,3 +17,7 @@ HA(gpend,   "i32 #i32 >",       OF_SIDE,                    "r - > ! r12 lr",   
 HA(gpcp,    "unk i32 #i32 >",   OF_SIDE,                    "r r - > ! r12 d27 d28 d29 d30", HF_SCR | HF_MEM, 32)
 HA(gpcpw,   "unk i32 #i32 > i32", OF_SIDE,                  "r r - > r ! r12 d27 d28 d29 d30", HF_SCR | HF_MEM, 36)
 HA(gpcps,   "unk i32 #i32 > f32 f32", OF_SIDE,              "r r - > r r ! r12 d0 d1 d2 d3", HF_SCR | HF_MEM, 32)
+//a loop's numbers (gc/aot/aot_note.cpp) , the M rows one by one . ntopen : C , every register is kept
+HA(ntopen,  "i32 i32 #i32 >",   OF_SIDE,                    "r r - >",                  HF_MEM, 80)
+HA(ntput,   "i32 >",            OF_SIDE,                    "r > ! r12",                HF_WF | HF_MEM, 16)
+HA(ntend,   ">",                OF_SIDE,                    "> ! r12",                  HF_MEM, 8)

@@ -5,6 +5,7 @@
 #include "gc/gc_config.h"
 #include "gc/cp/cp.h"
 #include "gc/gx/gx.h"
+#include "gc/gx/gx_note.h"
 #include "gc/pe/pe.h"
 #include "gc/vi/vi.h"
 #include "gc/pi/pi.h"
@@ -65,6 +66,7 @@ void gp_settle()
 	if (!c->gp_lim)
 		gp_hold_end();
 #endif
+	gx_note_end(c->gp_fill);
 	if (!gp_in_ring(c))
 		return;
 	u32 n = gp_publish(c);
@@ -72,6 +74,7 @@ void gp_settle()
 		memcpy(gp_ptr(c, 0, n), gptr(c->gp_wptr, n), n);
 	c->gp_fill = n;
 	c->gp_lim = GP_BURST;
+	gx_note_pos();
 }
 
 //how far the ring can be written from the pi's wptr (all bursts there were published) , in gp_lim , false : not far enough
@@ -143,6 +146,7 @@ void gp_burst()
 			memcpy(gp_ptr(c, 0, n), gptr(c->gp_wptr, n), n);
 		c->gp_fill = n;
 		c->gp_lim = GP_BURST;
+		gx_note_pos();
 		return;
 	}
 	while (c->gp_fill >= GP_BURST)
@@ -152,6 +156,7 @@ void gp_burst()
 		{
 			memcpy(gptr(c->gp_wptr, n), gp_ptr(c, 0, n), n);
 			c->gp_fill = GP_RING + c->gp_wptr + n;
+			gx_note_pos();
 			return;
 		}
 		burst_1(c);
@@ -161,6 +166,7 @@ void gp_burst()
 			memmove(gp_ptr(c, 0, left), gp_ptr(c, GP_BURST, left), left);
 		c->gp_fill = left;
 	}
+	gx_note_pos();
 }
 
 void gp_reset()

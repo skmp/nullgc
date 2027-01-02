@@ -3,6 +3,7 @@
 #include "passes.h"
 #include "cpu_irint.h"
 #include "gc/gc_context.h"
+#include "gc/gx/gx_note.h"
 #include "gc/cpu_if.h"
 #include "gc/mem/gmem.h"
 #include "gc/mem/gpipe.h"
@@ -404,6 +405,7 @@ u32 irint_run(irx& x, const nfn& f)
 				if (!first && n.op == OP_gblk && c->scyc >= c->snext)
 				{
 					c->pc = c->npc = f.aux[id];
+					gx_note_end(c->gp_fill);
 					return EK_EVENT;
 				}
 				first = false;

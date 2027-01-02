@@ -718,6 +718,7 @@ int aot_build(aot_prog& p, const aot_args& a, const aot_id& id, const aot_text& 
 			nfn f;
 			f.ar = ar;
 			bool ok = aot_ir(f, p, i, v, AIR_AFTER, err, sizeof(err)) && aot_ir_final(f, err, sizeof(err), aot_cur.nopass);
+			p.fn[p.var[g.v0 + v].at].sum.nonote = aot_cur.nonote;
 			if (ok && !f.fr.on)
 				ok = no(err, sizeof(err), "it has no native frame (nopass frame or alloc)");
 			if (ok && !an_add(m, f, v))
@@ -735,6 +736,7 @@ int aot_build(aot_prog& p, const aot_args& a, const aot_id& id, const aot_text& 
 		}
 	}
 	aot_fprs_say(p);
+	aot_nonote_say(p, false);
 	m.entry = p.entry;
 	const u32 nf = m.fn.n;
 	for (u32 i = 0; i < nf; i++)

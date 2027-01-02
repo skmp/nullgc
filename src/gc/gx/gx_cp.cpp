@@ -3,6 +3,7 @@
 #include "gx_cp.h"
 #include "gx.h"
 #include "gx_fifo.h"
+#include "gx_note.h"
 #include "backend.h"
 #include "vtx/vtx.h"
 #include "xf/xf.h"
@@ -548,6 +549,7 @@ static u32 draw_more(gx_src* s)
 	GXC(gxc_piece(&st, k));
 	dr.done += k;
 	bool last = dr.done == dr.count;
+	gx_nt_key = s->nt ? s->pos + s->lap : 0;
 	if (dr.how == XF_RAW)
 		xf_piece_raw(&st, k, last);
 	else if (dr.how == XF_LOADED)
@@ -586,8 +588,19 @@ static INLINE bool bp_differs(u32 r)
 	return x != 0;
 }
 //a draw : who keeps something made from the regs hears of the ones that differ from the last draw's
+bool gx_all_new;//.. of all of them (tests)
 void gx_draw_state()
 {
+	if (__builtin_expect(gx_all_new, 0))
+	{
+		memset(gx_bp_chg, 0xFF, sizeof(gx_bp_chg));
+		gx_bp.seq = dw.seq = ++dw.top;
+		memset(dw.bp, 0, sizeof(dw.bp));
+		memset(dw.xf, 0, sizeof(dw.xf));
+		xf_changed(0, XF_MEM_SIZE);
+		xf_changed(XF_REG_BASE, XF_REG_SIZE);
+		return;
+	}
 	if (gx_bp.seq != dw.seq)
 	{
 		u32 any = 0;
@@ -674,7 +687,10 @@ static u32 draw_first(const gx_src* s, u32 op)
 	gx_src v = *s;
 	v.pos += 3;
 	if (v.pos >= v.top)
+	{
 		v.pos -= v.top - v.base;
+		v.lap += 1u << NT_LAP;
+	}
 	v.avail -= 3;
 	v.lim = v.lim > 3 ? v.lim - 3 : 0;
 	if (dr.how != XF_RAW || dr.lag || gx_be->nodraw)
@@ -686,6 +702,7 @@ static u32 draw_first(const gx_src* s, u32 op)
 	r.bytes = v.lim < b ? v.lim : b;
 	gx_stream st;
 	st.init_ram(v.pos, 0);
+	gx_nt_key = v.nt ? v.pos + v.lap : 0;
 	u32 n = xf_join(&st, dr.count, &r);
 	if (!n)
 		return draw_more(&v);
@@ -866,6 +883,8 @@ static void run_dl(u32 addr, u32 size)
 	s.avail = size;
 	s.lim = size;
 	s.dl = true;
+	s.nt = false;
+	s.lap = 0;
 	while (s.avail)
 	{
 		u32 n = gx_cp_exec(&s);
