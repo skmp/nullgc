@@ -2,6 +2,14 @@
 
 What is new in each test build since the one before it, newest first.
 
+## After r4-aot-pre11
+
+Not in a build yet. AOT files made before it don't fit any more.
+
+- **AOT Code, threads that wait:** a function that saves where its caller goes on and then only waits for another thread was taken for one that
+  never comes back, and the code behind it went on with old values. None of the seven games looked at so far does it this way: their code is the same as before.
+  `fn ADDR once` in a game's config says that a function returns once or not at all.
+
 ## r4-aot-pre11
 
 A local build. No game has run with it. Its new kernel module has been loaded on a board once, for a small test of the registers alone.

@@ -110,4 +110,8 @@ struct ajt
 };
 //the table of block b's bctr (relative to the function) , after aflow_run . false : none found
 bool aflow_table(aflow& f, u32 b, u32 lo, u32 hi, ajt* t);
+bool aot_again(aot_prog& p, u8* may);//(aot_again.cpp) of those that don't come back who does , by a context
+void aot_again_ret(aot_prog& p);
+u32 aot_again_by(const aot_prog& p, u32 fn);//(aot_again_valid.cpp) the same once more , for the checker : by which insn
+u32 aot_twice_by(const aot_prog& p, u32 fn);
 bool aot_text(const aot_prog& p, u32 pc);

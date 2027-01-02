@@ -72,6 +72,18 @@ enum
 	H_IDLE
 };
 static u32 how_ = H_NEXT, idle_, irq_;
+//yield : it waits for good (w/ its caller's address as the pc it goes on at : who loads that comes back behind the call) , how
+enum
+{
+	Y_SAVE,//saves , and returns when it is loaded
+	Y_LR,//the lr it was called w/
+	Y_ARG,//.. by another function
+	Y_TAIL,//.. and goes on in one that saves the rest
+	Y_IN,//w/ a frame : the address of its own end
+	Y_UP,//the one that saves looks in its caller's frame
+	Y_COUNT
+};
+static u32 wait_ = Y_SAVE, half_;
 static u32 sv_, ld_, yield_, trap_, h_, exit_, stop_, say_, vec_, main_[NTH], entry_, ld_end_;
 static std::vector<u32> fn_;
 static std::vector<bool> own_;//.. that never give the cpu away : what they leave is theirs
@@ -435,16 +447,108 @@ static void gen()
 		la(3, P_CTX);
 		w(DAB(31, 3, 3, 9, 266));
 	};
-	yield_ = pc_;
-	enter(32, 32);
-	mine();
-	go(sv_, 1);
-	w(DI(11, 0, 3, 0));
-	const u32 o = later();
-	go(next, 1);
-	go(ld_, 1);
-	aim(o, BNE);
-	leave();
+	if (wait_ == Y_SAVE)
+	{
+		yield_ = pc_;
+		enter(32, 32);
+		mine();
+		go(sv_, 1);
+		w(DI(11, 0, 3, 0));
+		const u32 o = later();
+		go(next, 1);
+		go(ld_, 1);
+		aim(o, BNE);
+		leave();
+	}
+	else
+	{
+		//(every other time nobody is ready)
+		const u32 find = pc_;
+		enter(32, 32);
+		w(DI(32, 9, 13, 44));
+		w(DI(26, 9, 9, 1));
+		w(DI(36, 9, 13, 44));
+		w(DI(11, 0, 9, 0));
+		const u32 z = later();
+		go(next, 1);
+		go(ld_, 1);
+		aim(z, BNE);
+		leave();
+		//a saved register used and brought back before the rest is saved
+		const u32 in = pc_, x = 14 + rn(18);
+		enter(32, 32);
+		w(DI(36, x, 1, 16));
+		li(x, rn(99));
+		w(DAB(31, 6, x, 1, 266));
+		w(DI(32, x, 1, 16));
+		leave();
+		const u32 regs = pc_;
+		w(DI(47, 14, 3, 56));
+		both_halves(54, 60);
+		if (wait_ == Y_UP)
+		{
+			w(DI(32, 5, 1, 0));
+			w(DI(32, 6, 5, 4));
+			w(DI(36, 5, 3, 4));
+			w(DI(36, 6, 3, 0));
+		}
+		w(BLR);
+		const u32 pc = pc_;
+		if (wait_ == Y_ARG)
+		{
+			w(DI(36, 4, 3, 0));
+			w(BLR);
+		}
+		const auto rest = [&] {
+			w(DI(36, 3, 1, 8));
+			go(in, 1);
+			w(DI(32, 3, 1, 8));
+			go(regs, 1);
+			const u32 l1 = pc_;
+			go(find, 1);
+			go(l1, 0);
+		};
+		const u32 more = pc_;
+		if (wait_ == Y_TAIL)
+			rest();
+		yield_ = pc_;
+		if (wait_ == Y_IN || wait_ == Y_UP)
+			enter(32, 32);
+		else if (wait_ != Y_ARG)
+			w(0x7C0802A6);
+		mine();
+		w(0x7D800026);//mfcr r12
+		w(DI(36, 12, 3, 8));
+		half_ = ~0u;
+		if (wait_ == Y_LR || wait_ == Y_TAIL)
+			w(DI(36, 0, 3, 0));
+		if (wait_ == Y_ARG)
+		{
+			w(DI(36, 1, 3, 4));
+			w(0x7C8802A6);//mflr r4
+			go(pc, 1);
+		}
+		else if (wait_ != Y_UP)
+			w(DI(36, 1, 3, 4));
+		const u32 to = pc_;
+		if (wait_ == Y_IN)
+			pc_ += 12;
+		if (wait_ != Y_IN && wait_ != Y_UP)
+			w(DI(37, 1, 1, -32));
+		if (wait_ == Y_TAIL)
+			go(more, 0);
+		else
+			rest();
+		if (wait_ == Y_IN)
+		{
+			half_ = pc_;
+			pc_ = to;
+			la(4, half_);
+			w(DI(36, 4, 3, 0));
+			pc_ = half_;
+			leave();
+		}
+	}
 	u32 sched = 0;
 	idle_ = irq_ = ~0u;
 	if (how_ == H_SCHED)
@@ -630,6 +734,7 @@ struct end_s
 	bool ok;
 };
 static jstep J;
+static u32 msr_;
 static u32 from_[LOG / 4], who_[2][LOG / 4];//(who wrote it)
 static void run(const aot_prog& p, bool junk, u64 seed, end_s& e)
 {
@@ -644,6 +749,9 @@ static void run(const aot_prog& p, bool junk, u64 seed, end_s& e)
 	for (u32 s = 0; s < S_CR + 8; s++)
 		slot_st(s, 0);
 	c->pc = c->npc = entry_;
+	//(the one before may have gone wrong into an exception)
+	c->msr = msr_;
+	mtag_update();
 	fz_seed(seed);
 	J.start(p, aot_fn_at(p, entry_));
 	J.on = junk;
@@ -674,8 +782,19 @@ static void run(const aot_prog& p, bool junk, u64 seed, end_s& e)
 			break;
 		}
 		//(it has gone wrong already)
-		if (J.st.empty())
+		if (J.st.empty() || (wait_ != Y_SAVE && e.n > 8 && (c->gpr[13] != P_VAR || P_SP - c->gpr[1] >= NTH * STK || ((pc == yield_ || pc == ld_) && g_r32(PA(P_VAR)) >= NTH) || (pc == ld_ && c->gpr[3] - P_CTX >= 0xC00))))
 			break;
+		if (pc == yield_ && wait_ != Y_SAVE)
+		{
+			cur = g_r32(PA(P_VAR));
+			was[cur] = J.st;
+			from[cur] = J.st.back();
+			//(its own end is nobody's function)
+			if (wait_ == Y_IN)
+				was[cur].back().mute = true;
+			else
+				was[cur].pop_back();
+		}
 		if (pc == trap_ || pc == sv_)
 		{
 			//(the handler saves for whom it was called , he has gone already)
@@ -703,7 +822,7 @@ static void run(const aot_prog& p, bool junk, u64 seed, end_s& e)
 			J.st = was[cur];
 			if (c->pc == main_[cur] && was[cur].empty())
 				J.st.push_back({ aot_fn_at(p, c->pc), ~0u, false });
-			else
+			else if (c->pc != half_)
 				J.back(from[cur]);
 			was[cur].clear();
 		}
@@ -750,6 +869,12 @@ static u32 one(u32 seed, u32 plant, const char* as, u64 nopass, bool tell)
 	gen();
 	char cfg[512];
 	snprintf(cfg, sizeof(cfg), "gqr 0 = 0\nfn %08X noreturn\nfn %08X in r1 r3 r13 out *\nfn %08X carries\n%s", ld_, ld_, sv_, as);
+	//(both save and come back once , when they are loaded : w/o a word they are as setjmp)
+	if (wait_ == Y_SAVE && (seed & 1))
+		snprintf(cfg + strlen(cfg), sizeof(cfg) - strlen(cfg), "\nfn %08X once\nfn %08X once\n", sv_, trap_);
+	//(who waits for good : what loads him reads all , as it would be w/o a line)
+	if (wait_ != Y_SAVE && (seed & 2))
+		snprintf(cfg, sizeof(cfg), "gqr 0 = 0\nfn %08X noreturn\n%s", ld_, as);
 	for (u32 i = 0; i < fn_.size(); i++)
 		g_w32(PA(P_TAB) + 4 * i, fn_[i]);
 	g_w32(PA(P_TAB) + 0x100, vec_);
@@ -773,9 +898,9 @@ static u32 one(u32 seed, u32 plant, const char* as, u64 nopass, bool tell)
 	p.entry = entry_;
 	p.mtag = gc_ctx()->mtag & ~MT_QID;
 	p.gqr_boot = 1;
+	aot_reads_plant = plant;
 	aot_find(p);
 	aot_graph(p);
-	aot_reads_plant = plant;
 	aot_prove(p);
 	u32 r = 0, at = 0;
 	const char* const say = made(p, &at);
@@ -809,7 +934,8 @@ static u32 one(u32 seed, u32 plant, const char* as, u64 nopass, bool tell)
 	run(p, true, seed + 1, b);
 	if (!a.ok)
 	{
-		printf("  aot_reads : program %u : no end , at %08X after %u insns\n", seed, gc_ctx()->pc, a.n);
+		if (!plant)
+			printf("  aot_reads : program %u : no end , at %08X after %u insns\n", seed, gc_ctx()->pc, a.n);
 		r |= 4;
 	}
 	if (!b.ok || a.n != b.n || a.at != b.at || memcmp(a.log, b.log, LOG))
@@ -955,6 +1081,128 @@ static const char* past(u32 how, u32 plant, bool* kept)
 	aot_config_free(c);
 	return r;
 }
+//sj(buf) keeps r1 and where it goes back to , nothing else : less than a whole context . it isn't called again , and returns once more
+static const char* twice()
+{
+	const char* r = 0;
+	for (u32 k = 0; k < 10 && !r; k++)
+	{
+		g_fill(PA(P_CODE), 0, 0x10000);
+		pc_ = P_CODE;
+		//(4 , 5 : r1 by who it calls . 6 : waits for good , the address in halves : only the config knows . 7 : by a jump to one . 8 : r1 by
+		//a loop that puts up more stack each time : it has to come to an end . 9 : waits for
+		//good , and gives away one that loads a context : whose is another's business)
+		const u32 h = pc_;
+		w(DI(36, 1, 3, 4));
+		w(BLR);
+		const u32 to = pc_;
+		if (k == 7)
+		{
+			w(0x7C0802A6);
+			w(DI(36, 0, 3, 0));
+			w(DI(36, 1, 3, 4));
+			li(3, 0);
+			w(BLR);
+		}
+		if (k == 9)
+		{
+			w(DI(32, 0, 3, 0));
+			w(DI(32, 1, 3, 4));
+			w(0x7C0803A6);
+			w(BLR);
+		}
+		const u32 sj = pc_;
+		if (k == 9)
+		{
+			la(4, to);
+			w(DI(36, 4, 3, 0));
+			w(0x48000000);
+		}
+		else if (k == 7)
+			go(to, 0);
+		else if (k == 8)
+		{
+			//r1 from r31 in the end
+			enter(31, 32);
+			w(DI(36, 3, 1, 8));
+			w(0x7C3F0B78);//mr r31 , r1
+			w(0x7C21216E);//stwux r1 , r1 , r4
+			const u32 l = pc_;
+			w(DI(37, 1, 1, -32));
+			w(DI(37, 1, 1, -32));
+			w(DI(13, 3, 3, -1));//addic. r3 , r3 , -1
+			go(l, 0);
+			pc_ -= 4;
+			w(0x4082FFF4);//bne l
+			w(0x7FE1FB78);//mr r1 , r31
+			leave();
+		}
+		else if (k < 4)
+		{
+			w(0x7C0802A6);
+			w(DI(36, 0, 3, 0));
+			w(DI(36, k == 3 ? 4 : 1, 3, 4));//(3 : the address alone , that is no context)
+			li(3, 0);
+			w(BLR);
+		}
+		else if (k == 6)
+		{
+			w(0x7C0802A6);
+			w(DI(44, 0, 3, 2));
+			w(0x5400843E);//srwi r0 , r0 , 16
+			w(DI(44, 0, 3, 0));
+			w(0x48000000);
+		}
+		else
+		{
+			enter(32, 32);
+			w(DI(36, 0, 3, 0));
+			go(h, 1);
+			li(3, 0);
+			leave();
+		}
+		entry_ = pc_;
+		la(1, P_SP);
+		la(13, P_VAR);
+		w(DI(37, 1, 1, -32));
+		la(3, P_CTX);
+		li(20, 7);
+		go(sj, 1);
+		w(DI(36, 20, 13, 0));
+		w(DI(36, 3, 13, 4));
+		w(0x48000000);
+		char cfg[64];
+		snprintf(cfg, sizeof(cfg), k == 2 ? "fn %08X once\n" : k == 6 ? "fn %08X context_switch\n"
+		                                                              : "",
+		         sj);
+		aot_config c;
+		aot_prog p;
+		aot_config_init(c);
+		verify(aot_config_parse(c, cfg, err, sizeof(err)));
+		aot_prog_init(p, &c);
+		aot_sect& s = av_add(p.sect);
+		s.addr = P_CODE;
+		s.size = pc_ - P_CODE;
+		s.kind = AX_TEXT;
+		p.entry = entry_;
+		p.mtag = gc_ctx()->mtag & ~MT_QID;
+		p.gqr_boot = 1;
+		aot_reads_plant = k == 1 || k == 5 ? (u32)ARP_AGAIN : 0u;
+		aot_find(p);
+		aot_graph(p);
+		aot_prove(p);
+		const aot_fn& f = p.fn[aot_fn_at(p, sj)];
+		u32 at = 0;
+		const bool is = (f.fl & AFN_AGAIN) && (f.fl & AFN_CTXSW), ok = !made(p, &at);
+		static const char* const say[] = { "not seen", "not missed", "said not to", "the address alone", "not seen , by who it calls", "not missed , by who it calls", "the config's", "not seen , by a jump", "a loop w/ r1", "who loads one given away" };
+		if (is != (k == 0 || k == 4 || k == 6 || k == 7) || ok != (k != 1 && k != 5))
+			r = say[k];
+		aot_reads_plant = 0;
+		aot_prog_free(p);
+		aot_config_free(c);
+	}
+	return r;
+}
 static int t_reads()
 {
 	const gc_context keep = *gc_ctx();
@@ -966,6 +1214,7 @@ static int t_reads()
 	jit_fp_set(FP_FAST);
 	gc_ctx()->fpscr = 0;
 	gc_ctx()->msr |= 0x2000;
+	msr_ = gc_ctx()->msr;
 	for (u32 i = 0; i < 8; i++)
 		gc_ctx()->spr_gqr[i] = 0;
 	mtag_gqr_changed();
@@ -1027,6 +1276,31 @@ static int t_reads()
 		fails += wr || no > n / 10 || (!es && n >= 60 && (!v || !r || only));
 	}
 	how_ = H_NEXT;
+	//who comes back by a context
+	for (wait_ = Y_LR; wait_ < Y_COUNT; wait_++)
+	{
+		u32 wr = 0, no = 0, v = 0, r = 0, only = 0, held = 0;
+		for (u32 i = from; i < from + (es ? 1 : n); i++)
+		{
+			const char* const as = i & 1 ? obs : "";
+			if (const u32 x = one(i, 0, as, 0, wr < 6))
+				x == 1 && one(i, 0, as, off[6], false) == 1 ? no++ : wr++;
+			held += one(i, ARP_HELD, as, 0, false) & 1;
+			const u32 x = one(i, ARP_AGAIN, as, 0, es != 0);
+			v += x & 1;
+			r += x >> 1 & 1;
+			if ((x & 2) && !(x & 1) && !only++)
+				printf("  aot_reads : program %u , one that waits for good (%u) : only the junk shows it\n", i, wait_);
+		}
+		printf("  aot_reads : comes back by a context (%u) : %u bad , %u not proven w/o the rules either ; taken for one that doesn't : found by the validator in %u , by the junk in %u , by the junk alone %u ; who is called not told : in %u\n", wait_, wr, no, v, r, only, held);
+		fails += wr || no > n / 10 || v < (es ? 1 : n) || only || held < (es ? 1 : n);
+	}
+	wait_ = Y_SAVE;
+	if (const char* const t = twice())
+	{
+		printf("  aot_reads : one that returns twice : %s\n", t);
+		fails++;
+	}
 	//the same w/ what is written by hand
 	static const char hand[] = "assume as_observed\nassume abi_fprs\nassume result_last\n";
 	u32 hb = 0, hl = 0;
