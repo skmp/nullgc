@@ -102,6 +102,7 @@ static INLINE u32 e_gpos(const nfn& f, u32 id)
 //pipe . fl : e_gpos's , go bytes behind the position . ord : an_flt's (0 as they lie)
 #if NGC_AOT
 void e_fault(ectx& E, u32 id, u32 fl, u32 go, const u8* ord = 0);
+void e_ldd(cbuf& c, u32 d, u32 rn, bool one);
 #endif
 
 void e_fail(ectx& E, const char* what, u32 id);

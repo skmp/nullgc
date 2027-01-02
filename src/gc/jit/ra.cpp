@@ -311,6 +311,7 @@ static u32 pick(rstate& S, u32 c, const u64* av, u32 hint, bool cross)
 {
 	const hdesc& d = *S.d;
 	const hclass& C = d.cls[c];
+	const u32 nr = C.few ? C.few : C.nregs;
 	u32 b = C.bank;
 	u64 al = d.bank[b].alloc, ce = d.bank[b].callee;
 	u64 busy = S.used[b] | av[b];
@@ -321,8 +322,8 @@ static u32 pick(rstate& S, u32 c, const u64* av, u32 hint, bool cross)
 			return hint;
 	}
 	u32 best = HR_NONE, bq = 9;
-	u64 low = C.nregs * C.units >= d.bank[b].nunits ? d.bank[b].low : 0;
-	for (u32 k = 0; k < C.nregs; k++)
+	u64 low = nr * C.units >= d.bank[b].nunits ? d.bank[b].low : 0;
+	for (u32 k = 0; k < nr; k++)
 	{
 		u32 h = mk_hr(c, k);
 		u64 m = hr_units(d, h);
@@ -338,7 +339,7 @@ static u32 pick(rstate& S, u32 c, const u64* av, u32 hint, bool cross)
 	if (best != HR_NONE)
 		return best;
 	s32 bs = 0x7FFFFFFF;
-	for (u32 k = 0; k < C.nregs; k++)
+	for (u32 k = 0; k < nr; k++)
 	{
 		u32 h = mk_hr(c, k);
 		u64 m = hr_units(d, h);

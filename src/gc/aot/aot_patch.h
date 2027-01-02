@@ -7,6 +7,7 @@
 struct ap_acc
 {
 	bool ok, ld, sx, fp;//fp : r is an s register
+	bool dup;//the word into both halves of r's double (r its low one)
 	bool up, x;//address = rn +- (x : rm << sh , else imm)
 	u8 n, k;//bytes of a word , how many . the highest one in host memory is the guest's first
 	u8 r;//the first register

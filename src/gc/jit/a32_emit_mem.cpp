@@ -191,6 +191,27 @@ static bool e_opt(ectx& E, u32 id)
 			v = A32_IP;
 		else if (vc == A32C_P)
 			v = 2 * v + (hma_lane(w) ^ 1);
+#if NGC_AOT
+		//(the aot's alone : P_unit , a pair above d15)
+		if (!E.nat && ((dup && hma_one(w)) || (!ld && vc == A32C_P && v >= 32)))
+		{
+			e_fail(E, "a pair's word as only the aot has it", id);
+			return true;
+		}
+		//(neon has no distance in it , a pair above d15 no s registers)
+		if (const bool up = !ld && vc == A32C_P && v >= 32; E.nat && (dup || up))
+		{
+			const s32 o = hma_d(w);
+			const u32 d = ld ? dreg(f, id) : 0;
+			if (dup && hma_one(w))
+				a_vone(c, d);
+			if (o && (up || !(o > 0 ? a_sub(c, A32_IP, p, a_imm((u32)o)) : a_add(c, A32_IP, p, a_imm((u32)-o)))))
+				e_fail(E, "an access out of reach", id);
+			e_fault(E, id, e_gpos(f, id), hma_go(w));
+			up ? a_vst1x(c, v, p) : e_ldd(c, d, o ? (u32)A32_IP : p, hma_one(w));
+			return true;
+		}
+#endif
 		if (!E.tmode)
 			rt_a32_fmsite(*E.b, kFm[x].mop, (u32)w, ld ? (u32)T_I32 : (u32)T_NONE, f.gidx[id], jit_rem_at(f, id), p, s ? mk_hr(A32C_S, v) : v, rn[x], ld, FMF_HP | e_gpos(f, id), hma_d(w), hma_go(w));
 #if NGC_AOT

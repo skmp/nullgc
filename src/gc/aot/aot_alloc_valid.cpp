@@ -344,6 +344,8 @@ static void row(u32 id, u32* s, bool chk)
 		const u32 hr = f.hreg[val_id(n.a[k])][val_res(n.a[k])];
 		if (hr == HR_NONE || hr_cls(hr) != hd_cls(kA32, res_ty(w.n[val_id(o.a[k])], val_res(o.a[k]))))
 			return bad("%%%u %s: operand %u in no register of its class", id, op_name(n.op), k);
+		if (hr_cls(hr) == A32C_P && hr_reg(hr) >= 16 && a32_p_low(w, id, k))
+			return bad("%%%u %s: operand %u is read by halves , its register has none", id, op_name(n.op), k);
 		if (chk && reg(s, hr) != val(o.a[k]))
 			return bad("%%%u %s: operand %u (%%%u) isn't in its register", id, op_name(n.op), k, val_id(o.a[k]));
 		if (h_fix_a(w, id, k) != HR_NONE && hr != h_fix_a(w, id, k))
@@ -394,6 +396,8 @@ static void row(u32 id, u32* s, bool chk)
 			continue;
 		if (hr == HR_NONE || hr_cls(hr) != hd_cls(kA32, res_ty(n, r)) || hr_reg(hr) >= kA32.cls[hr_cls(hr)].nregs || (hr_units(kA32, hr) & ~kA32.bank[hr_bank(kA32, hr)].alloc))
 			return bad("%%%u %s: result %u in no register it may have", id, op_name(n.op), r);
+		if (hr_cls(hr) == A32C_P && hr_reg(hr) >= 16 && a32_p_low(w, id, 3))
+			return bad("%%%u %s: the result is written by halves , its register has none", id, op_name(n.op));
 		const u32 b = hr_bank(kA32, hr);
 		const u64 u = hr_units(kA32, hr);
 		const u32 fix = h_fix_r(w, id, r);

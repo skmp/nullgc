@@ -123,6 +123,8 @@ struct lift_env
 	bool (*save)(void* u, lctx& L);
 	//the register the access at pc always goes to , said by the config . 0 : it says nothing
 	u32 (*reg)(void* u, u32 pc);
+	//the fpr halves insn g (word w) reads if of its results only live ([0] ps0 , [1] ps1) are wanted . 0 : all the table has
+	void (*half)(void* u, u32 g, u32 w, const u32* live, u32* use);
 };
 extern const lift_env* lift_fenv;//0 : all unknown
 #endif

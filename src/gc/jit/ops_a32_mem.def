@@ -37,7 +37,7 @@ HA(hptr,    "unk > *",          OF_PURE,                    "r > r",            
 HA(hld8,    "unk" HA_POS " > *",    OF_SIDE,                    "r" HA_PR " > r",                    HF_MEM,      4)
 HA(hld16,   "unk" HA_POS " > *",    OF_SIDE,                    "r" HA_PR " > r",                    HF_MEM,      4)
 HA(hld16s,  "unk" HA_POS " > *",    OF_SIDE,                    "r" HA_PR " > r",                    HF_MEM,      4)
-HA(hld32,   "unk" HA_POS " > *",    OF_SIDE,                    "r" HA_PR " > r ! r12",              HF_SCR | HF_MEM, 8)
+HA(hld32,   "unk" HA_POS " > *",    OF_SIDE,                    "r" HA_PR " > r ! r12",              HF_SCR | HF_MEM, 12)
 HA(hst8,    "unk unk" HA_POS " >",    OF_SIDE,                    "r r" HA_PR " >",                    HF_MEM,      4)
 HA(hst16,   "unk unk" HA_POS " >",    OF_SIDE,                    "r r" HA_PR " >",                    HF_MEM,      4)
 HA(hst32,   "unk unk" HA_POS " >",    OF_SIDE,                    "r r" HA_PR " >",                    HF_MEM,      4)

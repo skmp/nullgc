@@ -591,6 +591,15 @@ static void t_pairs()
 		BLR
 	};
 	CHECK(SAME(on, in, 0, 0) && pr_n.load && pr_n.store && left == EK_RET);
+	//nothing by twos , one word twice : loaded once , not w/ a store in between that may be to it , nor if one is only moved
+	static const u32 again[] = { LFS(1, 3, 0), FMULS(2, 1, 1), LFS(3, 3, 0), FMULS(4, 3, 2), STFS(4, 4, 0x20), BLR };
+	static const u32 st[] = { LFS(1, 3, 0), FMULS(2, 1, 1), STFS(2, 4, 0), LFS(3, 3, 0), FMULS(4, 3, 2), STFS(4, 4, 0x20), BLR };
+	static const u32 word[] = { LFS(1, 3, 0), FMULS(2, 1, 1), LFS(3, 3, 0), STFS(3, 4, 0), STFS(2, 4, 0x20), BLR };
+	static const reg_v one[] = { { 3, T_DATA }, { 4, T_DATA } };
+	CHECK(SAME(again, one, 0, 0) && pr_n.again == 1 && (used_ & AA_FLOAT_RAM) && left == EK_RET);
+	CHECK(SAME(again, one, 0, ANP_AGAIN) && !pr_n.again && left == EK_RET);
+	CHECK(SAME(st, one, 0, 0) && !pr_n.again && left == EK_RET);
+	CHECK(SAME(word, one, 0, 0) && !pr_n.again && left == EK_RET);
 	floats_ = false;
 }
 //seventy loops that each want a test in front : there is room for 64 in a function , the others' floats stay one by one

@@ -67,6 +67,8 @@ enum : u8
 	AI_NLD,//x doubles from d on , [n]
 	AI_NST,
 	AI_NST1,//single d , [n]
+	AI_NLD1,
+	AI_NLDD,//both halves of double d , [n]
 	AI_COUNT
 };
 enum : u8

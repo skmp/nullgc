@@ -743,6 +743,41 @@ static void e_ff(ectx& E, u32 id)
 }
 
 //---- --fp fast , f32 ----
+bool a32_p_low(const nfn& f, u32 id, u32 k)
+{
+	const irn& n = f.n[id];
+	const u32 x = f.aux[id];
+	switch (n.op)
+	{
+	case OP_a32_fp2:
+		return (x & 0xFF) == 3;
+	case OP_a32_fp2x:
+	case OP_a32_fp3x:
+		return k == 1;
+	case OP_a32_fppn:
+		return !(x & 1);
+	case OP_a32_hst32:
+		//(above d15 by vst1 , that has no distance)
+		return k == 1 && hma_d(f.pool[x]) != 0;
+	case OP_a32_fmst:
+		return k == 1 && okind(n.a[0]) != K_VAL;
+	case OP_a32_fppk:
+	case OP_a32_fppkd:
+	case OP_a32_fs1:
+	case OP_a32_fs2:
+	case OP_a32_fs3:
+	case OP_a32_fsrc:
+	case OP_a32_fssel:
+	case OP_a32_fcc:
+	case OP_a32_fsctiw:
+	case OP_a32_fsci:
+	case OP_a32_fsbits:
+	case OP_a32_fsstq:
+	case OP_a32_ffcvs:
+		return true;
+	}
+	return false;
+}
 //operand k of a row as an s register : its own , or a half of its pair (ps0 the high one)
 static u32 so(const nfn& f, u32 id, u32 k)
 {
@@ -818,6 +853,13 @@ static u32 e_kea(cbuf& c, u32 pa, s32* ofs)
 	}
 	return b;
 }
+#if NGC_AOT
+//a word at rn into both halves of d , one : into the high one alone (1.0 is in there)
+void e_ldd(cbuf& c, u32 d, u32 rn, bool one)
+{
+	one ? a_vld1x(c, 2 * d + 1, rn) : a_vld1d(c, d, rn);
+}
+#endif
 static void e_fmem(ectx& E, u32 id)
 {
 	const nfn& f = *E.f;
@@ -831,6 +873,17 @@ static void e_fmem(ectx& E, u32 id)
 	{
 		s32 o;
 		u32 b = e_kea(c, kv(f, n.a[0]) + (two ? 4 : 0), &o);
+#if NGC_AOT
+		if (ld && !two && E.nat && hr_cls(rres(f, id, 0)) == A32C_P)
+		{
+			if (f.aux[id] & FMA_ONE)
+				a_vone(c, v);
+			if (o)
+				e_chk(E, a_sub(c, IP, b, a_imm((u32)-o)), "a constant address", id);
+			e_ldd(c, v, o ? (u32)IP : b, f.aux[id] & FMA_ONE);
+			return;
+		}
+#endif
 		if (ld && !two && hr_cls(rres(f, id, 0)) == A32C_P)
 		{
 			e_chk(E, a_ldr(c, IP, b, o), "a constant address", id);
@@ -845,8 +898,14 @@ static void e_fmem(ectx& E, u32 id)
 	u16 mop = two ? (ld ? OP_fmldp : OP_fmstp) : (ld ? OP_ld32 : OP_st32);
 	u32 vh = two ? mk_hr(A32C_D, v) : ld ? (u32)IP
 	                                     : mk_hr(A32C_S, v);
+	bool dup = false;
+#if NGC_AOT
+	dup = E.nat && ld && !two && hr_cls(rres(f, id, 0)) == A32C_P;
+	if (dup && (f.aux[id] & FMA_ONE))
+		a_vone(c, v);
+#endif
 	a_bic(c, IP, ea, a_imm(E.tmode ? 0x80000000 : gmem_ea_mask()));
-	if (two || !ld)
+	if (two || !ld || dup)
 		a_sub(c, IP, A32_BASE, a_reg(IP));
 	if (!E.tmode)
 		rt_a32_fmsite(*E.b, mop, 0, !ld ? T_NONE : two ? T_V2F32
@@ -855,6 +914,11 @@ static void e_fmem(ectx& E, u32 id)
 #if NGC_AOT
 	if (E.nat)
 		e_fault(E, id, e_gpos(f, id), f.aux[id] >> FMA_GO_SHIFT);
+#endif
+#if NGC_AOT
+	if (dup)
+		e_ldd(c, v, IP, f.aux[id] & FMA_ONE);
+	else
 #endif
 	if (two)
 		ld ? a_vld1(c, v, IP) : a_vst1(c, v, IP);
@@ -928,6 +992,45 @@ static void e_pair(cbuf& c, u32 R, u32 h, u32 l)
 	}
 }
 #if NGC_AOT
+//.. by neon alone , h and l lanes of any d registers , d31 scratch
+static void e_pairn(cbuf& c, u32 R, u32 h, u32 l)
+{
+	const u32 H = h >> 1, L = l >> 1;
+	if (h == l)
+		a_vdup(c, R, h);
+	else if (!(h & 1) && (l & 1))
+		H == L ? a_vn2(c, VN_REV, R, H) : a_vext1(c, R, L, H);
+	else if (h & l & 1)
+	{
+		if (R == H)
+			a_vsri32(c, R, L);
+		else
+		{
+			a_vdup(c, DX, h);
+			a_vext1(c, R, L, DX);
+		}
+	}
+	else if (!((h | l) & 1))
+	{
+		if (R == L)
+			a_vsli32(c, R, H);
+		else
+		{
+			a_vdup(c, DX, l);
+			a_vext1(c, R, DX, H);
+		}
+	}
+	else if (H == L)
+	{
+		if (R != H)
+			a_vmov_dd(c, R, H);
+	}
+	else
+	{
+		a_vext1(c, DX, H, L);
+		a_vn2(c, VN_REV, R, DX);
+	}
+}
 //.. for the a9 , it has no such wait : each half by itself , one : ps1 is 1.0
 static void e_pair9(cbuf& c, u32 R, u32 h, u32 l, bool one)
 {
@@ -968,6 +1071,11 @@ static void e_fs(ectx& E, u32 id)
 	const nfn& f = *E.f;
 	const irn& n = f.n[id];
 	cbuf& c = *E.c;
+	for (u32 k = 0; k < 4; k++)
+		if (const u32 h = k == 3 ? (kOps[n.op].nr ? f.hreg[id][0] : (u32)HR_NONE) : k < kOps[n.op].na && okind(n.a[k]) == K_VAL ? f.hreg[val_id(n.a[k])][val_res(n.a[k])]
+		                                                                                                                        : (u32)HR_NONE;
+		    h != HR_NONE && hr_cls(h) == A32C_P && hr_reg(h) >= 16 && a32_p_low(f, id, k))
+			e_fail(E, "a half of a register that has none", id);
 	const u32 x = f.aux[id] & 0xFF;
 	const u32 R = kOps[n.op].nr ? hr_reg(rres(f, id, 0)) : 0;
 	switch (n.op)
@@ -1204,6 +1312,27 @@ static void e_fs(ectx& E, u32 id)
 		}
 		e_pair(c, R, so(f, id, 0), so(f, id, 1));
 		return;
+#if NGC_AOT
+	case OP_a32_fppn: {
+		const bool one = is_kop(n.a[1]);
+		if (!(x & 1))
+			e_pair9(c, R, so(f, id, 0), one ? 0 : so(f, id, 1), one);
+		else if (one)
+			e_fail(E, "a constant that is none", id);
+		else
+			e_pairn(c, R, so(f, id, 0), so(f, id, 1));
+		return;
+	}
+	case OP_a32_fpin:
+		(x & 1) ? a_vsli32(c, R, ro(f, n.a[1])) : a_vsri32(c, R, ro(f, n.a[1]));
+		return;
+#endif
+	case OP_a32_fsci:
+		a_vcvt_is(c, R, so(f, id, 0), x & 1);
+		return;
+	case OP_a32_ffci:
+		a_vcvt_id(c, R, ro(f, n.a[0]), true, x & 1);
+		return;
 	case OP_a32_fppkd: {
 		u32 h = ro(f, n.a[0]), l = ro(f, n.a[1]);
 		if (h == l)
@@ -1236,7 +1365,7 @@ bool a32_emit_fp(ectx& E, u32 id)
 	const nfn& f = *E.f;
 	const irn& n = f.n[id];
 	cbuf& c = *E.c;
-	if (n.op >= OP_a32_ffcvs && n.op <= OP_a32_fd3)
+	if (n.op >= OP_a32_ffcvs && n.op <= OP_a32_ffci)
 	{
 		e_fs(E, id);
 		return true;
@@ -1264,6 +1393,13 @@ bool a32_emit_fp(ectx& E, u32 id)
 		}
 		if (cls != A32C_D && cls != A32C_P)
 			return false;
+#if NGC_AOT
+		if (const u32 x = (u32)v, e = (x >> 25) & 0x3F; E.nat && cls == A32C_P && x == v >> 32 && !(x & 0x7FFFF) && (e == 0x1F || e == 0x20))
+		{
+			a_vn_fimm(c, hr_reg(f.hreg[id][0]), ((x >> 24) & 0x80) | (e == 0x1F) << 6 | ((x >> 19) & 0x3F));
+			return true;
+		}
+#endif
 		e_chk(E, ap_vldr(c, E.pool, hr_reg(f.hreg[id][0]), v), "an fp constant", id);
 		return true;
 	}

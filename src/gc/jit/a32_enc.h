@@ -494,6 +494,7 @@ void a_vsli32(cbuf& c, u32 dd, u32 dm);
 void a_vones(cbuf& c, u32 dd);
 void a_vsri32(cbuf& c, u32 dd, u32 dm);
 void a_vone(cbuf& c, u32 dd);
+void a_vn_fimm(cbuf& c, u32 dd, u32 imm8);//both halves , imm8 as a_vmov_si's
 //s32 pair <-> f32 pair , fbits 0..32 (to int : toward zero)
 bool a_vncvt(cbuf& c, u32 dd, u32 dm, bool to_int, u32 fbits);
 //q = widened d (bits 8 / 16 : the source's) , d = q narrowed to bits (8 / 16) w/ saturation , uns : to unsigned
@@ -504,6 +505,9 @@ void a_vld1(cbuf& c, u32 dd, u32 rn);
 void a_vst1(cbuf& c, u32 dd, u32 rn);
 void a_vld1n(cbuf& c, u32 dd, u32 n, u32 rn);
 void a_vst1n(cbuf& c, u32 dd, u32 n, u32 rn);
+//a lane : 2 * the double + the half , above s31 too . vld1d : the word in both halves
 void a_vst1x(cbuf& c, u32 sd, u32 rn);
+void a_vld1x(cbuf& c, u32 sd, u32 rn);
+void a_vld1d(cbuf& c, u32 dd, u32 rn);
 //sd = f32 bits v from the literal pool
 bool ap_vldr_s(cbuf& c, apool& p, u32 sd, u32 v);

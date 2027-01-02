@@ -32,6 +32,7 @@ using std::min;
 #define AL_MAXENT 400000
 
 u32 alloc_k[2];
+bool alloc_high = true;
 
 struct al_live
 {
@@ -92,6 +93,7 @@ struct al_st
 	u8 need[NV];//its slot is read somewhere
 	u8 gone[NV];//it has been out of the registers
 	u8 lazy[NV], hint[NV];
+	u8 low[NV];//AL_LOW : a pair by halves (a32_p_low) , AL_LIKE : it becomes one w/o a move
 	u8 hs[NV];//a slot that had it + 1
 	u32 cx[AL_NS];
 	u64 used[2], ok[2], lock[2];
@@ -770,6 +772,41 @@ static void webs(const nfn& f)
 				if (const opnd o = list_at(f, l, k); okind(o) == K_VAL && !is_k(f, vx(o)) && cls_of(f, vx(o)) == cls_of(f, id * 2))
 					A.web[web_of(vx(o))] = web_of(id * 2);
 }
+//pairs in s registers
+enum
+{
+	AL_LOW = 1,
+	AL_LIKE = 2
+};
+static void lows(const nfn& f)
+{
+	static u8 w[NV];
+	const auto is = [&](u32 v) { return cls_of(f, v) == A32C_P; };
+	memset(A.low, 0, f.nn * 2);
+	memset(w, 0, f.nn * 2);
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		const u32 id = f.seq[i];
+		const irn& n = f.n[id];
+		for (u32 k = 0; k < kOps[n.op].na; k++)
+			if (a_reg(f, n, k) && is(vx(n.a[k])) && (!alloc_high || a32_p_low(f, id, k)))
+				w[web_of(vx(n.a[k]))] = 1;
+		if (kOps[n.op].nr && is(id * 2) && (!alloc_high || a32_p_low(f, id, 3)))
+			w[web_of(id * 2)] = 1;
+	}
+	for (u32 v = 0; v < f.nn * 2; v++)
+		A.low[v] = w[web_of(v)] ? AL_LOW : 0;
+	for (u32 i = f.nseq; i-- > 0;)
+	{
+		const irn& n = f.n[f.seq[i]];
+		if (const hcon& r = hopi(n.op).r[0]; kOps[n.op].nr && r.k == HK_TIED && A.low[f.seq[i] * 2] && a_reg(f, n, r.reg) && is(vx(n.a[r.reg])))
+			A.low[vx(n.a[r.reg])] |= AL_LIKE;
+	}
+}
+static INLINE bool too_high(const nfn& f, u32 v, u32 hr)
+{
+	return (A.low[v] & AL_LOW) && hr_cls(hr) == A32C_P && hr_reg(hr) >= 16;
+}
 #define KEEP 40
 //used after a call : what it costs in a register calls take , the less the more this block runs than that call
 static u32 over(u32 v, u32 call)
@@ -787,7 +824,9 @@ static u32 pick(const nfn& f, u32 v, const u64* no, u32 want, u32 i, bool may)
 	const u32 c = cls_of(f, v);
 	const hclass& k = kA32.cls[c];
 	const u32 b = k.bank, w = web_of(v), hint = A.hint[v], wh = A.whr[w];
-	const u64 callee = kA32.bank[b].callee, low = c == A32C_D ? kA32.bank[b].low ^ (f.aux[v / 2] & 2 && (f.n[v / 2].op == OP_a32_fsctiw || f.n[v / 2].op == OP_a32_ffctiw) ? ~0ull : 0) : 0;
+	const u64 callee = kA32.bank[b].callee, low = c == A32C_D                ? kA32.bank[b].low ^ (f.aux[v / 2] & 2 && (f.n[v / 2].op == OP_a32_fsctiw || f.n[v / 2].op == OP_a32_ffctiw) ? ~0ull : 0)
+	                                              : c == A32C_P && !A.low[v] ? kA32.bank[b].low
+	                                                                         : 0;
 	u64 full = 0, cl = 0;
 	for (u32 u = 0; u < kA32.bank[b].nunits; u++)
 		full |= A.ru[b][u] ? 1ull << u : 0;
@@ -804,13 +843,14 @@ static u32 pick(const nfn& f, u32 v, const u64* no, u32 want, u32 i, bool may)
 	{
 		const u32 hr = mk_hr(c, r);
 		const u64 m = units(hr);
-		if ((m & ~A.ok[b]) || (m & (full | no[b] | A.lock[b] | A.hold[b])))
+		if (too_high(f, v, hr) || (m & ~A.ok[b]) || (m & (full | no[b] | A.lock[b] | A.hold[b])))
 			continue;
 		const bool sv = (m & callee) != 0;
 		s32 s = !sv ? (s32)want : want            ? 0
 		                          : A.used[b] & m ? 2
 		                                          : nw;
 		s += m & low ? 3 : 0;
+		s += c == A32C_P && r >= 16 && (A.low[v] & AL_LIKE) ? 2 : 0;
 		s += m & cl ? 12 : 0;
 		//(half a pair or a double taken already)
 		if (c == A32C_S)
@@ -833,7 +873,7 @@ static u32 pick(const nfn& f, u32 v, const u64* no, u32 want, u32 i, bool may)
 	{
 		const u32 hr = mk_hr(c, r);
 		const u64 m = units(hr);
-		if ((m & ~A.ok[b]) || (m & (no[b] | A.lock[b] | A.hold[b])))
+		if (too_high(f, v, hr) || (m & ~A.ok[b]) || (m & (no[b] | A.lock[b] | A.hold[b])))
 			continue;
 		u64 w = 0;
 		for (u64 x = m; x; x &= x - 1)
@@ -1146,7 +1186,7 @@ static void node(nfn& f, u32 b, u32 i, u32 id, u32 call)
 		bool twice = false;
 		for (u32 j = 0; j < o.na; j++)
 			twice |= j != k && isv[j] && va[j] == v;
-		if (!tmp[k] && (left(v) || twice || (vm != NIR_NOSMAP && A.mst[v] == A.mcur)))
+		if (!tmp[k] && (left(v) || twice || too_high(f, id * 2 + r, A.rg[v]) || (vm != NIR_NOSMAP && A.mst[v] == A.mcur)))
 		{
 			u64 nn[2] = { no[0] | cl[0], no[1] | cl[1] };
 			const u32 t = pick(f, id * 2 + r, nn, over(id * 2 + r, call), i + 1, true);
@@ -1439,7 +1479,7 @@ static void head(nfn& f, u32 b, u32 r)
 						want = KEEP;
 			if (!q)
 			{
-				if (hr == HR_NONE || hr_cls(hr) != c)
+				if (hr == HR_NONE || hr_cls(hr) != c || too_high(f, v, hr))
 					continue;
 				bool ok = true;
 				for (u64 m = units(hr); m; m &= m - 1)
@@ -2354,6 +2394,7 @@ static void alloc_run(nfn& f, const jit_profile& pf)
 		return nir_fail(f, "too many live values");
 	dists(f);
 	webs(f);
+	lows(f);
 	walk(f);
 	alloc_again = !A.bad && !f.oflow && thrown(f);
 	if (alloc_again)

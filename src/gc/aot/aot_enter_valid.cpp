@@ -107,6 +107,7 @@ struct gset//slots , and words of the frame that aren't in memory (bit : nir_fra
 	sset s;
 	u64 h;
 	u32 c;//of the cr fields among them the bits (0x80000000 : bit 0)
+	u32 r;//r3 r4 f1.0 f1.1 , a bit each : asked for there by the next call , or returned to who called w/o one (result_last)
 };
 struct segm
 {
@@ -2251,6 +2252,12 @@ static u32 loaded(u32 id, u32 h, u32 g)
 	                                                                                                                              : d.mem & MF_SX ? op == OP_a32_hld16s || op == OP_a32_fld16s
 	                                                                                                                                              : op == OP_a32_hld16 || op == OP_a32_fld16))
 		return asof(S_GPR + t, g + 1);
+	//(a word in both halves of a pair , or 1.0 in the other one)
+	if ((op == OP_a32_hld32 || op == OP_a32_fmld) && c == A32C_P)
+	{
+		const u32 y = loaded(id, mk_hr(A32C_S, 0), g);
+		return y == NOV ? NOV : two(y, (op == OP_a32_hld32 ? hma_one(f.pool[f.aux[id]]) : (f.aux[id] & FMA_ONE) != 0) ? k32(0x3F800000) : y, 0);
+	}
 	//(a pair of what two of them load)
 	if ((op == OP_a32_hld64 || op == OP_a32_fmld2) && c == A32C_P)
 	{
@@ -2690,6 +2697,11 @@ static void row(u32 id, u32 i, u32 e)
 			x = two(f32_of(of(n.a[0])), f32_of(of(n.a[1])), 0);
 		break;
 	//(.. , of two stores in one : each of them has a half)
+	case OP_a32_fpin:
+		if (const u32 g = f.gidx[id], k = f.aux[id] & 1, a = of(n.a[0]), b = of(n.a[1]); g < f.ng && f.g[g].gop < GOP_INVALID && (desc(f.g[g].gop).flags & F_STORE))
+			x = two(part(k ? b : a, k), part(k ? a : b, k), 0);
+		break;
+	case OP_a32_fppn:
 	case OP_a32_fppk: {
 		const auto lane = [&](u32 k) { return okind(n.a[k]) != K_VAL ? k32(0x3F800000) : hcls_of(f, n.a[k]) == A32C_P ? part(of(n.a[k]), f.aux[id] >> (8 + k) & 1)
 			                                                                                                          : of(n.a[k]); };
@@ -2756,6 +2768,12 @@ static void row(u32 id, u32 i, u32 e)
 	case OP_a32_fpstq:
 		if (const u32 y = E.ev[id] == NOV ? NOV : E.made[2 * E.ev[id]]; y != NOV && V(y).op == V_PART && V(y).b == 9)
 			x = y;
+		break;
+	//(the integer alone , the lower word of what the insn leaves)
+	case OP_a32_fsci:
+	case OP_a32_ffci:
+		if (const u32 g = f.gidx[id], y = E.ev[id] == NOV ? NOV : E.made[2 * E.ev[id]]; y != NOV && g < f.ng && (f.g[g].gop == GOP_fctiwx || f.g[g].gop == GOP_fctiwzx))
+			x = word_of(y, 9);
 		break;
 	case OP_a32_fclean:
 		x = f32_of(asof(f.aux[id], pos_of(id)));
@@ -4576,6 +4594,7 @@ static void g_or(gset& a, const gset& b)
 	ss_or(a.s, b.s);
 	a.h |= b.h;
 	a.c |= b.c;
+	a.r |= b.r;
 }
 static void g_and(gset& a, const gset& b)
 {
@@ -4583,12 +4602,21 @@ static void g_and(gset& a, const gset& b)
 	a.s.m[1] &= b.s.m[1];
 	a.h &= b.h;
 	a.c &= b.c;
+	a.r &= b.r;
 }
 static u32 cr_of(const sset& s)
 {
 	u32 r = 0;
 	for (u32 k = 0; k < 8; k++)
 		r |= ss_has(s, S_CR + k) ? 0xF0000000u >> (4 * k) : 0;
+	return r;
+}
+static const u32 kRes[4] = { S_GPR + 3, S_GPR + 4, S_PS0 + 1, S_PS1 + 1 };
+static u32 r_of(const sset& s)
+{
+	u32 r = 0;
+	for (u32 k = 4; k-- > 0;)
+		r = r << 1 | (ss_has(s, kRes[k]) ? 1 : 0);
 	return r;
 }
 static void g_add(gset& a, const sset& s)
@@ -4600,10 +4628,11 @@ static void g_del(gset& a, const sset& s)
 {
 	ss_andn(a.s, s);
 	a.c &= ~cr_of(s);
+	a.r &= ~r_of(s);
 }
 static bool g_eq(const gset& a, const gset& b)
 {
-	return ss_eq(a.s, b.s) && a.h == b.h && a.c == b.c;
+	return ss_eq(a.s, b.s) && a.h == b.h && a.c == b.c && a.r == b.r;
 }
 static const gset g_all = { ss_all(), 0, ~0u };
 //what the halves of fD are made of , by half : two letters a source , its field and its half (x : the same one)
@@ -4666,8 +4695,13 @@ static void g_insn(gset& x, u32 op, u32 w, gset* own = 0)
 	//(one that sets a bit whatever it was : a ^ a , a & ~a are 0 , ~(a ^ a) , a | ~a 1)
 	if (fine && (op == GOP_crxor || op == GOP_creqv || op == GOP_crandc || op == GOP_crorc) && (w >> 16 & 31) == (w >> 11 & 31))
 		d.use.crbits = 0;
+	//(a psq_st w/ its w set stores ps0 alone)
+	const bool half = fine || (aot_cur.p && !(aot_cur.nopass & (ANP_HALVES | ANP_SUMS)));//(the maps go by them too , aot_half_at)
+	if (half && ((op == GOP_psq_st || op == GOP_psq_stu) ? w >> 15 & 1 : (op == GOP_psq_stx || op == GOP_psq_stux) ? w >> 10 & 1
+	                                                                                                               : 0))
+		d.use.fps1 = 0;
 	//(a half that nobody wants wants nothing)
-	if (fine && jit_fp_fast && !stays && !d.def.crbits && halves(op, 0))
+	if (half && jit_fp_fast && !stays && !d.def.crbits && halves(op, 0))
 	{
 		u32 m[2] = { 0, 0 };
 		for (u32 h = 0; h < 2; h++)
@@ -4691,7 +4725,11 @@ static void g_insn(gset& x, u32 op, u32 w, gset* own = 0)
 		x.c >> (28 - 4 * k) & 15 ? ss_add(x.s, S_CR + k) : ss_del(x.s, S_CR + k);
 	if (!own)
 		return;
-	slots(d.def, true, [&](u32 s) { ss_del(own->s, s); });
+	slots(d.def, true, [&](u32 s) {
+		ss_del(own->s, s);
+		for (u32 k = 0; k < 4; k++)
+			own->r &= s == kRes[k] ? ~(1u << k) : ~0u;
+	});
 	if (any)
 		slots(d.use, false, [&](u32 s) { ss_add(own->s, s); });
 	own->c = (own->c & ~d.def.crbits) | (any ? d.use.crbits : 0);
@@ -5842,6 +5880,149 @@ static void g_fix(gset& a)//the cr's fields by the bits
 	for (u32 k = 0; k < 8; k++)
 		a.c >> (28 - 4 * k) & 15 ? ss_add(a.s, S_CR + k) : ss_del(a.s, S_CR + k);
 }
+//f14-f31 (abi_fprs) by register : what fn stores in its frame first (saves) , else what its insns write and it neither keeps nor was given
+static u32 own_fprs(u32 fn, bool saves)
+{
+	const aot_prog& p = *aot_cur.p;
+	const aot_fn& f = p.fn[fn];
+	const aot_cfn* const q = aot_config_fn(*p.cfg, f.pc);
+	u32 sv = 0, ld = 0, wr = 0, far = 0, rd = 0;
+	for (u32 i = 0; i < f.fa.nv; i++)
+		if (const aot_save& v = p.sv[f.fa.v0 + i]; v.k == ASK_PS0 || v.k == ASK_PS)
+			(v.fl & ASV_LD ? ld : sv) |= 1u << v.r;
+	if (saves)
+		return sv & 0xFFFFC000;
+	if (!(p.cfg->assume & AA_ABI_FPRS) || !f.fa.ok || f.fa.keeps || (f.fl & (AFN_CTXSW | AFN_HELPER)) || (q && (q->fl & (ACF_GIVEN | ACF_CARRY | ACF_CTXSW))))
+		return 0;
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 pc = p.blk[f.b0 + b].pc, n = p.blk[f.b0 + b].ng; n--; pc += 4)
+		{
+			const u32 w = g_fetch32(pc), op = decode(w), d = 1u << (w >> 21 & 31);
+			if (op >= GOP_INVALID)
+				return 0;
+			const defuse y = ud(op, w);
+			rd |= y.use.fps0 | y.use.fps1;
+			//lfd lfdu lfdx lfdux , by any register
+			if (w >> 26 == 50 || w >> 26 == 51 || (w >> 26 == 31 && ((w >> 1 & 0x3FF) == 599 || (w >> 1 & 0x3FF) == 631)))
+				far |= d;
+			switch (w >> 26)
+			{
+			case 48://lfs lfsu lfd lfdu , psq_l psq_lu
+			case 49:
+			case 50:
+			case 51:
+			case 56:
+			case 57:
+				((w >> 16 & 31) == 1 || (w >> 16 & 31) == 11 ? ld : wr) |= d;
+				break;
+			case 4:
+			case 31:
+			case 59:
+			case 63:
+				//(the compares , mtfsf and the like have no fD)
+				if ((y.def.fps0 | y.def.fps1) & d)
+					((desc(op).flags & F_LOAD) && ((w >> 16 & 31) == 1 || (w >> 16 & 31) == 11) ? ld : wr) |= d;
+				break;
+			}
+		}
+	for (u32 r = 14; r < 32; r++)
+		for (u32 h = S_PS0; h <= S_PS1; h += S_PS1 - S_PS0)
+			if (ss_has(f.fa.in, h + r) || ss_has(f.fa.carry, h + r))
+				ld |= 1u << r;
+	//(what it doesn't look at itself was somebody's that it gives back)
+	return wr & ~(ld | sv | (far & ~rd)) & 0xFFFFC000;
+}
+//r3 r4 f1 that are still there behind s , if who it calls writes registers its caller keeps and doesn't bring them back : he is given his
+static u32 res_past(const aot_site& s)
+{
+	const aot_prog& p = *aot_cur.p;
+	u32 r = 0;
+	for (u32 t = 0; t < s.nt && !aot_hle_at(p, s); t++)
+	{
+		const aot_fn& c = p.fn[p.tgt[s.t0 + t]];
+		bool g = (c.fl & AFN_HELPER) != 0;
+		for (u32 k = 14; k < 32; k++)
+			g |= (ss_has(c.fa.def, S_GPR + k) && !ss_has(c.fa.pres, S_GPR + k)) || (ss_has(c.fa.def, S_PS0 + k) && !ss_has(c.fa.pres, S_PS0 + k));
+		r |= g ? r_of(c.fa.pres) : 0;
+	}
+	return r;
+}
+//r3 r4 f1 (result_last) , kRes's bits : fn has written it , or one it called , and returns w/o another call (but one that gives registers back) . forward : what there is so far
+static u32 own_res(u32 fn)
+{
+	const aot_prog& p = *aot_cur.p;
+	const aot_fn& f = p.fn[fn];
+	static avec<u8> at;
+	at.n = 0;
+	for (u32 b = 0; b < f.nb; b++)
+		av_add(at) = 0;
+	u32 r = 0;
+	for (bool ch = true; ch;)
+	{
+		ch = false;
+		for (u32 b = 0; b < f.nb; b++)
+		{
+			const aot_blk& k = p.blk[f.b0 + b];
+			u32 x = at[b];
+			if (k.fl & AB_DEAD)
+				continue;
+			for (u32 i = 0; i < k.ng; i++)
+			{
+				const u32 w = g_fetch32(k.pc + 4 * i), op = decode(w);
+				if (op >= GOP_INVALID)
+					return 15;
+				sset s = ss_none();
+				slots(ud(op, w).def, false, [&](u32 t) { ss_add(s, t); });
+				x |= r_of(s);
+			}
+			const auto to = [&](u32 t, u32 v) {
+				if (t != AOT_NONE && (v & ~at[t]))
+					at[t] |= (u8)v, ch = true;
+			};
+			if (k.site != AOT_NONE)
+			{
+				const aot_site& s = p.site[k.site];
+				u32 y = s.all && s.nt ? 0 : 15;
+				for (u32 t = 0; t < s.nt; t++)
+				{
+					const aot_fn& c = p.fn[p.tgt[s.t0 + t]];
+					y |= c.fa.ok && !(c.fl & AFN_CTXSW) ? r_of(c.sum.made) : 15;
+				}
+				y |= x & res_past(s);
+				if (s.cond)
+					to(k.fall, x);
+				if (s.kind == LE_TAIL || s.kind == LE_ITAIL)
+					r |= y;
+				else
+					to(k.fall, y);
+				r |= k.fl & AB_LEAVE ? y : 0;
+				continue;
+			}
+			if (k.fl & (AB_RET | AB_LEAVE))
+				r |= x;
+			to(k.taken, x);
+			to(k.fall, x);
+			for (u32 j = 0; k.jt != AOT_NONE && j < p.jt[k.jt].nt; j++)
+				to(p.tgt[p.jt[k.jt].t0 + j], x);
+		}
+	}
+	return r;
+}
+//what c leaves for nobody though it is said to be read by somebody , if it isn't by an insn
+static sset nobodys(u32 c)
+{
+	const aot_prog& p = *aot_cur.p;
+	sset s = ss_none();
+	const u32 m = own_fprs(c, false);
+	for (u32 r = 14; r < 32; r++)
+		if (m >> r & 1)
+			ss_add(s, S_PS0 + r), ss_add(s, S_PS1 + r);
+	if (p.cfg->assume & AA_RESULT_LAST)
+		for (u32 k = 0; k < 4; k++)
+			if (!ss_has(p.fn[c].sum.made, kRes[k]))
+				ss_add(s, kRes[k]);
+	return s;
+}
 //live at a head : who is wanted , by the function's own insns or those it goes back to (sibling_private) ; what the function itself
 //reads , who just goes through to its callers isn't , of that by its insns
 struct wset
@@ -5928,13 +6109,38 @@ static void unsaid(bool nofp)
 			n++;
 		return n < E.i0[b + 1] && decided(k, &to, &no) && E.it[n].at != NOV && !aot_inlined(E.it[n].g0) && f.g[E.it[n].g0].gpc == no;
 	};
+	//who it goes back to , by insns . of r3 r4 f1 what it makes : up to the last call
+	const auto callers = [&](gset& o) {
+		g_add(o, me.sum.own_out);
+		if (!(p.cfg->assume & AA_RESULT_LAST))
+			return;
+		const u32 r = r_of(me.sum.own_out) & r_of(me.sum.made);
+		for (u32 k = 0; k < 4; k++)
+			if (r >> k & 1)
+				ss_del(o.s, kRes[k]);
+		o.r |= r;
+	};
 	//behind a call of s : not what only later calls read
 	const auto priv = [&](wset& z, const aot_site& s, const aot_seff& e) {
 		sset a = aot_site_priv(p, s, e), b = a;
+		for (u32 k = 0; k < 4; k++)
+		{
+			if (z.o.r >> k & 1)
+				ss_del(a, kRes[k]);
+			if (z.q.r >> k & 1)
+				ss_del(b, kRes[k]);
+		}
 		ss_andn(a, z.o.s);
 		ss_andn(b, z.q.s);
 		g_del(z.x, a);
 		g_del(z.r, b);
+	};
+	//r3 r4 f1 in front of a call that reads in
+	//(behind one that gives registers back , past : still who wanted it there)
+	const auto next = [&](wset& z, const sset& in, u32 past) {
+		const u32 r = r_of(in), on = p.cfg->assume & AA_RESULT_LAST ? 15 : 0;
+		z.o.r = on & (r | (z.o.r & past));
+		z.q.r = on & (r | (z.q.r & past));
 	};
 	//the saves of the n bytes of insns at pc , for guest insn g's function (was : behind them) : what one stores is read if it is given
 	//back and read then . that isn't the function's
@@ -5969,9 +6175,12 @@ static void unsaid(bool nofp)
 		{
 			u32 fn;
 			aot_seff q;
-			if (const aot_site* const s = site_at(g, &fn); s && aot_site_eff(p, *s, &q))
+			q.in = ss_all();
+			const aot_site* const s = site_at(g, &fn);
+			if (s && aot_site_eff(p, *s, &q))
 				priv(z, *s, q);
 			g_back(z.x, g), g_back(z.o, g), g_back(z.r, g), g_back(z.q, g);
+			next(z, q.in, s ? res_past(*s) : 0);
 			return;
 		}
 		const wset was = z;
@@ -5991,6 +6200,12 @@ static void unsaid(bool nofp)
 			ss_andn(r, keep);
 			g_del(z.o, r);
 			g_del(z.q, r);
+			//(nor is one of its insns , but it may be given them by the call before)
+			gset u = none;
+			g_insn(y, op, w, &u);
+			y = was.x;
+			if (p.cfg->assume & AA_RESULT_LAST)
+				z.o.r |= r_of(u.s), z.q.r |= r_of(u.s);
 		}
 		else if (!aot_no_reader(op))
 			g_insn(y, op, w, &z.o), y = was.x, g_insn(y, op, w, &z.q), y = was.x;
@@ -6020,7 +6235,7 @@ static void unsaid(bool nofp)
 		{
 			wset q = { none, none, none, none };
 			g_add(q.x, me.sum.live_out);
-			g_add(q.o, me.sum.own_out);
+			callers(q.o);
 			return q;
 		}
 		wset z = f.n[id].op == OP_h_exit ? to(f.aux[id]) : wset{ g_all, g_all, g_all, g_all };
@@ -6028,6 +6243,22 @@ static void unsaid(bool nofp)
 		if (k && g_eq(z.o, g_all) && (k->fall == AOT_NONE ? aot_no_fall(*k) : aot_no_reader(f.g[g].gop)))
 			z.o = z.q = none;
 		return z;
+	};
+	//what its insns read there , r3 r4 f1 for the next call or who called too ; the registers that is asked for
+	const auto mine_of = [&](const wset& z) {
+		sset x = z.o.s;
+		for (u32 k = 0; k < 4; k++)
+			if (z.o.r >> k & 1)
+				ss_add(x, kRes[k]);
+		return x;
+	};
+	const auto asked_of = [&]() {
+		sset x = ss_none();
+		for (u32 k = 0; k < 4 && (p.cfg->assume & AA_RESULT_LAST); k++)
+			ss_add(x, kRes[k]);
+		for (u32 k = 14; k < 32 && (p.cfg->assume & AA_ABI_FPRS); k++)
+			ss_add(x, S_PS0 + k), ss_add(x, S_PS1 + k);
+		return x;
 	};
 	//behind a call -> in front of it
 	const auto call = [&](wset& z, u32 id, bool tail, bool end) {
@@ -6039,16 +6270,24 @@ static void unsaid(bool nofp)
 		const bool kn = s && aot_site_eff(p, *s, &q);
 		if ((e.fl & EF_NORET) && !tail)
 			z = { none, none, none, none };
-		else if (kn)
+		const sset mine = mine_of(z), asked = asked_of();
+		if (kn && (tail || !(e.fl & EF_NORET)))
 			priv(z, *s, q);
 		for (u32 t = 0; end && s && !nofp && t < s->nt && !aot_hle_at(p, *s); t++)
 		{
-			const aot_sum& m = p.fn[p.tgt[s->t0 + t]].sum;
+			const u32 c = p.tgt[s->t0 + t];
+			const aot_sum& m = p.fn[c].sum;
 			E.id = id;
 			char n[16];
+			const sset nb = nobodys(c);
 			for (u32 i = 0; i < S_GUEST_END && m.ok; i++)
-				if (ss_has(z.x.s, i) && ss_has(m.out, i) && !ss_has(m.live_out, i))
-					bad("%s is read behind it , %08X isn't told", slot_name(i, n), p.fn[p.tgt[s->t0 + t]].pc);
+				if (ss_has(z.x.s, i) && ss_has(m.out, i) && !ss_has(m.live_out, i) && (!ss_has(nb, i) || ss_has(mine, i)))
+					bad("%s is read behind it , %08X isn't told", slot_name(i, n), p.fn[c].pc);
+			//(.. nor that an insn does , not only a later call)
+			const u32 sv = own_fprs(fn, true) & ~own_fprs(c, false);
+			for (u32 i = 0; i < S_CR && m.ok; i++)
+				if (ss_has(mine, i) && ss_has(z.x.s, i) && ss_has(asked, i) && ss_has(m.out, i) && !ss_has(m.own_out, i) && !(i >= S_PS0 && sv >> (i & 31) & 1))
+					bad("%s is read behind it by an insn , %08X isn't told", slot_name(i, n), p.fn[c].pc);
 		}
 		//(whoever a pointer leads to goes by obs_out)
 		const u32 ob = AA_OBSERVED | AA_CODE_COMPLETE;
@@ -6060,6 +6299,9 @@ static void unsaid(bool nofp)
 			for (u32 i = 0; i < S_GUEST_END; i++)
 				if (ss_has(z.x.s, i) && !ss_has(p.obs_out, i))
 					bad("%s is read behind it , nobody a pointer leads to is told", slot_name(i, n));
+			for (u32 i = 0; i < S_CR; i++)
+				if (ss_has(mine, i) && ss_has(asked, i) && !ss_has(p.obs_own, i))
+					bad("%s is read behind it by an insn , nobody a pointer leads to is told", slot_name(i, n));
 		}
 		if (end && s)
 			call_said(id, g, e);
@@ -6068,6 +6310,7 @@ static void unsaid(bool nofp)
 		{
 			//(a call is nobody's own reader)
 			z = tail ? wset{ g_all, g_all, g_all, g_all } : wset{ g_all, z.o, g_all, z.q };
+			next(z, ss_all(), 0);
 			return;
 		}
 		//(the row may know less than there is to know : w/o lr_paired nothing of one that may go back elsewhere . then all it doesn't write is in its in)
@@ -6091,6 +6334,7 @@ static void unsaid(bool nofp)
 		//(what one of a pointer's only keeps goes by the site , call_said)
 		in.c &= kn ? q.crb | cr_of(ca) : ~0u;
 		g_fix(in);
+		next(z, in.s, s ? res_past(*s) : 0);
 		const wset was = z;
 		g_or(z.x, in);
 		g_or(z.r, in);
@@ -6131,10 +6375,17 @@ static void unsaid(bool nofp)
 					hd[b] = hd[t], ch = true;
 	}
 	//from who it goes on in , back into one that is part of it : a call that has come back , for sibling_private
-	const auto back = [&](wset& z, u32 from, u32 to) {
+	const auto back = [&](wset& z, u32 from, u32 to, bool end) {
 		if (to == NOV || from == to)
 			return;
-		for (u32 v = to; v && v != from; v = aot_cur.in[v].up)
+		//(into one that is part of it : it hasn't come back)
+		const auto around = [&](u32 v) {
+			u32 u = from == NOV ? 0 : from;
+			while (u && u != v)
+				u = aot_cur.in[u].up;
+			return u == v;
+		};
+		for (u32 v = to; v && !around(v); v = aot_cur.in[v].up)
 		{
 			const aot_fn& c = p.fn[aot_cur.in[aot_cur.in[v].up].fn];
 			for (u32 k = 0; k < c.ns; k++)
@@ -6142,7 +6393,22 @@ static void unsaid(bool nofp)
 				{
 					aot_seff q;
 					aot_site_eff(p, t, &q);
+					//(no call that says it , but what it leaves and reads is known by the same)
+					const aot_sum& m = p.fn[aot_cur.in[v].fn].sum;
+					const sset mine = mine_of(z), asked = asked_of();
+					char n[16];
+					for (u32 i = 0; i < S_CR && end && !nofp && m.ok; i++)
+						if (ss_has(mine, i) && ss_has(z.x.s, i) && ss_has(asked, i) && ss_has(m.out, i) && !ss_has(m.live_out, i))
+							bad("%s is read behind %08X by an insn , it isn't told", slot_name(i, n), p.fn[aot_cur.in[v].fn].pc);
 					priv(z, t, q);
+					sset x = nobodys(aot_cur.in[v].fn);
+					ss_andn(x, z.o.s);
+					for (u32 i = 0; i < S_CR; i++)
+						if (i < S_PS0 + 14 || (i >= S_PS1 && i < S_PS1 + 14))
+							ss_del(x, i);
+					g_del(z.x, x);
+					g_del(z.r, x);
+					next(z, ss_none(), res_past(t) | r_of(m.made));
 				}
 		}
 	};
@@ -6159,7 +6425,7 @@ static void unsaid(bool nofp)
 			wset z = { none, none, none, none };
 			const bool tail = op == OP_a32_tail || op == OP_a32_taili;
 			if (tail || op == OP_a32_fret || op == OP_h_ret)
-				g_add(z.x, tail ? me.sum.live_out : eff_of(id).in), g_add(z.o, me.sum.own_out);
+				g_add(z.x, tail ? me.sum.live_out : eff_of(id).in), callers(z.o);
 			if (tail)
 				call(z, id, true, end);
 			else if (op == OP_h_exit || op == OP_h_exit_npc || op == OP_h_exit_ind)
@@ -6168,7 +6434,7 @@ static void unsaid(bool nofp)
 				if (const u32 t = f.b[b].succ[e]; t != NIR_NOBLK && !not_gone(b, e))
 				{
 					wset y = lo[t];
-					back(y, hd[t] == NOV ? 0 : hd[t], last);
+					back(y, hd[t] == NOV ? 0 : hd[t], last, end);
 					w_or(z, y);
 				}
 			for (u32 k = E.i0[b + 1]; k-- > E.i0[b];)
@@ -6185,7 +6451,7 @@ static void unsaid(bool nofp)
 						z = { none, none, none, none };
 					else
 					{
-						back(z, last, whose(k));
+						back(z, last, whose(k), end);
 						last = whose(k);
 						for (u32 g = E.it[k].g1; g-- > g0;)
 							insn(z, g);
@@ -6234,6 +6500,11 @@ static void all_said()
 		return;
 	if (!p->fn[aot_cur.fn].fa.ins)
 		return bad("nobody has looked at what %08X reads", p->fn[aot_cur.fn].pc);
+	const aot_fn& me = p->fn[aot_cur.fn];
+	const aot_cfn* const c = aot_config_fn(*p->cfg, me.pc);
+	if ((p->cfg->assume & AA_RESULT_LAST) && me.nb && me.fa.ok && !(me.fl & AFN_CTXSW) && !(c && (c->fl & ACF_GIVEN)))
+		if (const u32 r = own_res(aot_cur.fn) & ~r_of(me.sum.made))
+			return bad("it makes results (%X of r3 r4 f1) nobody is told of", r);
 	fine = true;
 	unsaid(false);
 	if (!E.bad && ss_any(p->fn[aot_cur.fn].fa.va))

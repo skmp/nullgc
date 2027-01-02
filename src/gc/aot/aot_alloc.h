@@ -18,6 +18,7 @@ extern u64 aot_words;//loads it made words
 extern const jit_pass P_mapk;//.. , the last before it
 extern const jit_pass P_alloc;
 //what is left out of the registers , for tests (0 : nothing) : general registers , units of the vfp bank
+extern bool alloc_high;//pairs may be above d15
 extern u32 alloc_k[2];
 //how many of the registers calls leave alone it may take : general ones , doubles
 extern u32 alloc_kept[2];

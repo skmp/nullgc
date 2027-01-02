@@ -1477,6 +1477,8 @@ static u32 access(u8* frame, const ap_acc& a, const aot_flt_at& s)
 			const u32 y = !a.sx ? (u32)r[0] : a.n == 1 ? (u32)(s32)(s8)r[0]
 			                                           : (u32)(s32)(s16)r[0];
 			memcpy(v, &y, 4);
+			if (a.dup)
+				memcpy(v + 4, &y, 4);
 		}
 		else
 		{

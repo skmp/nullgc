@@ -45,6 +45,14 @@ ap_acc ap_decode(u32 w)
 		a.up = true;
 		a.ok = (w & 15) == 15;
 	}
+	else if ((w & 0xFFB00FC0) == 0xF4A00C80)
+	{
+		//.. a word in both lanes
+		a.fp = a.ld = a.dup = true;
+		a.r = (u8)(2 * vd);
+		a.up = true;
+		a.ok = (w & 63) == 15;
+	}
 	else if (w >> 28 != 0xE)
 		return a;
 	else if ((w & 0x0F200E00) == 0x0D000A00)

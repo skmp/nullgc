@@ -13,7 +13,7 @@
 #include "gc/gekko/gisa.h"
 #include "gc/gx/xf/xk.h"
 
-static const char* const aa_names[] = { "os_transparent", "context_private", "stack_private", "code_constant", "lr_paired", "indirect_abi", "config", "local_bounds", "ps1_single", "code_complete", "sp_paired", "pipe_words", "unknown_abi", "hle_abi", "ptr_segment", "ptr_ram", "div_defined", "as_observed", "float_ram", "ptr_down", "sibling_private", "fctiw_low", "root_consts" };
+static const char* const aa_names[] = { "os_transparent", "context_private", "stack_private", "code_constant", "lr_paired", "indirect_abi", "config", "local_bounds", "ps1_single", "code_complete", "sp_paired", "pipe_words", "unknown_abi", "hle_abi", "ptr_segment", "ptr_ram", "div_defined", "as_observed", "float_ram", "ptr_down", "sibling_private", "fctiw_low", "root_consts", "abi_fprs", "result_last" };
 #define AA_COUNT (sizeof(aa_names) / sizeof(aa_names[0]))
 
 static const struct
@@ -43,15 +43,20 @@ static const struct
 	{ "kept", ANP_KEPT },//registers stored for somebody who can't get them back
 	{ "varargs", ANP_VARARGS },//f1-f8 of a call that says it has none
 	{ "halves", ANP_HALVES },//what results nobody reads are made of
+	{ "lanes", ANP_LANES },//P_lanes
 	{ "known", ANP_KNOWN },//masks , extensions that change nothing by what is known over blocks
 	{ "carry", ANP_CARRY },//ca stays in the host's flags
 	{ "near", ANP_NEAR },//host pointers for few accesses near each other
 	{ "fold", ANP_FOLD },//shifts in the operand of the insn that wants them
 	{ "early", ANP_EARLY },//context stores up to where the value is done with
+	{ "unit", ANP_UNIT },//what pairs are made of by neon , not by the vfp
+	{ "high", ANP_HIGH },//pairs above d15 first
+	{ "ftemp", ANP_FTEMP },//a fctiw(z)'s double in the own frame
 	{ "peep", ANP_PEEP },//.. of the next one , registers chosen
 	{ "share", ANP_SHARE },//values and loads over blocks , out of loops
 	{ "hptrs", ANP_HPTRS },//host pointers over blocks and loops
 	{ "pairs", ANP_PAIRS },//two floats at once : matrices , vectors
+	{ "again", ANP_AGAIN },//.. a float loaded twice where there are none
 	{ "frame", ANP_FRAME },//one native function : calls , returns , tables (without : the jit's sites)
 	{ "conv", ANP_CONV },//arguments , results and lr in registers
 	{ "hsaves", ANP_HSAVES },//saves of the callers' registers stay out of the guest's stack

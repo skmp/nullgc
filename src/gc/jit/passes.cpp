@@ -305,6 +305,16 @@ static void gd_rstep(const nfn& f, u32 gop, u32 w, u64* l)
 	//(w/ enabled exceptions they may keep frD)
 	if (d.fpx0 && !(f.mtag & MT_FPX0))
 		d.def.fps0 = d.def.fps1 = 0;
+#if NGC_AOT
+	if ((f.props & P_FN) && lift_fenv && lift_fenv->half)
+	{
+		const u32 v[2] = { (u32)(l[0] >> 32), (u32)l[1] };
+		u32 q[2] = { d.use.fps0, d.use.fps1 };
+		lift_fenv->half(lift_fenv->u, gop, w, v, q);
+		d.use.fps0 = q[0];
+		d.use.fps1 = q[1];
+	}
+#endif
 	l[0] = d.use.gprs | (u64)d.use.fps0 << 32 | (l[0] & ~(d.def.gprs | (u64)d.def.fps0 << 32));
 	l[1] = d.use.fps1 | gd_xs(d.use.xs) | (l[1] & ~(d.def.fps1 | gd_xs(d.def.xs)));
 }

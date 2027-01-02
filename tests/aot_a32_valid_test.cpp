@@ -250,6 +250,8 @@ static void muts(const nfn& f, const av_code& c, u32 at, std::vector<mut>* o)
 	case AI_NLD:
 	case AI_NST:
 	case AI_NST1:
+	case AI_NLD1:
+	case AI_NLDD:
 		is("a pair to or from elsewhere", w ^ 1u << 12);
 		is("a pair's access gone", nop);
 		return;

@@ -356,6 +356,15 @@ static const ecase ecases[] = {
 	{ "vst1.32 {d28-d29}, [r12]", [](cbuf& c) { a_vst1n(c, 28, 2, A_R12); }, "8f ca 4c f4" },
 	{ "vst1.32 {d3[1]}, [r12]", [](cbuf& c) { a_vst1x(c, 7, A_R12); }, "8f 38 8c f4" },
 	{ "vst1.32 {d15[0]}, [r3]", [](cbuf& c) { a_vst1x(c, 30, A_R3); }, "0f f8 83 f4" },
+	{ "vst1.32 {d17[1]}, [r12]", [](cbuf& c) { a_vst1x(c, 35, A_R12); }, "8f 18 cc f4" },
+	{ "vst1.32 {d30[0]}, [r3]", [](cbuf& c) { a_vst1x(c, 60, A_R3); }, "0f e8 c3 f4" },
+	{ "vld1.32 {d3[1]}, [r12]", [](cbuf& c) { a_vld1x(c, 7, A_R12); }, "8f 38 ac f4" },
+	{ "vld1.32 {d29[0]}, [lr]", [](cbuf& c) { a_vld1x(c, 58, A_LR); }, "0f d8 ee f4" },
+	{ "vld1.32 {d5[]}, [r12]", [](cbuf& c) { a_vld1d(c, 5, A_R12); }, "8f 5c ac f4" },
+	{ "vld1.32 {d22[]}, [r1]", [](cbuf& c) { a_vld1d(c, 22, A_R1); }, "8f 6c e1 f4" },
+	{ "vmov.f32 d7, #0.5", [](cbuf& c) { a_vn_fimm(c, 7, 0x60); }, "10 7f 86 f2" },
+	{ "vmov.f32 d20, #-2.0", [](cbuf& c) { a_vn_fimm(c, 20, 0x80); }, "10 4f c0 f3" },
+	{ "vmov.f32 d19, #31.0", [](cbuf& c) { a_vn_fimm(c, 19, 0x3F); }, "1f 3f c3 f2" },
 	//---- hints , udf ----
 	{ "nop", [](cbuf& c) { a_nop(c); }, "00 f0 20 e3" },
 	{ "nopeq", [](cbuf& c) { a_nop(c, AC_EQ); }, "00 f0 20 03" },
@@ -966,7 +975,7 @@ static void t_rows()
 	//after every x64 row (their ids don't move) , the last rows of the table (the fp rows , the aot's , the vertex kernels')
 	CHECK(OP_a32_add > OP_x64_evcallv);
 #if !NGC_AOT
-	CHECK(OP_a32_fd3 + 1 == OP_a32_vadd);
+	CHECK(OP_a32_ffci + 1 == OP_a32_vadd);
 #endif
 	CHECK(OP_a32_xpld == OP_COUNT - 1);
 	u32 n = 0;

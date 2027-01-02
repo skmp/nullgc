@@ -76,6 +76,10 @@ static u32 sv_, ld_, yield_, trap_, h_, exit_, stop_, say_, vec_, main_[NTH], en
 static std::vector<u32> fn_;
 static std::vector<bool> own_;//.. that never give the cpu away : what they leave is theirs
 static bool pure_;//the one being made
+//abi_fprs , result_last : functions written by hand among them , that write f14-f31 and bring nothing back , who calls them saves
+//them all . nobody reads r3 r4 f1 but who a call comes back to and the next one
+static bool hand_;
+static std::vector<u32> safe_;
 //something into the log , r : who . the place goes around
 static void put(u32 r, bool fp)
 {
@@ -220,6 +224,11 @@ static void call(u32 low)
 		go(stop_, 1);
 		aim(at, BNE);
 	}
+	else if (hand_ && rn(2))
+	{
+		go(safe_[rn((u32)safe_.size())], 1);
+		same = true;
+	}
 	else if (fn_.empty())
 		same = true;
 	else
@@ -238,7 +247,7 @@ static void call(u32 low)
 	}
 	pure_ &= same || k == 6;
 	//(somebody else's may be there)
-	if (!same)
+	if (!same || hand_)
 	{
 		for (u32 f = 1; f < 4; f++)
 			w(DI(48, f, 13, 28 + 4 * f));
@@ -277,6 +286,91 @@ static u32 varargs(bool back)
 	else
 		w(0x48000000);
 	return pc;
+}
+static void by_hand()
+{
+	safe_.clear();
+	u32 leaf[3];
+	for (u32& l : leaf)
+	{
+		l = pc_;
+		const u32 at = (w(DI(11, 0, 3, rn(4))), later());
+		for (u32 n = 1 + rn(5); n--;)
+			w(DAB(4, 14 + rn(6), 1 + rn(3), 1 + rn(3), 528 + 32 * rn(4)));
+		aim(at, rn(2) ? BNE : BEQ);
+		w(DAB(4, 20, 1 + rn(3), 1 + rn(3), 528));
+		w(DAB(4, 21 + rn(11), 20, 1 + rn(3), 21));
+		w(DAB(4, 1, 20, 1 + rn(3), 21));
+		li(3, rn(99));
+		w(BLR);
+	}
+	const u32 none = pc_;
+	li(9, rn(99));
+	w(BLR);
+	const auto fp = [] { w(DI(48, 1, 13, 32)), w(DI(48, 2, 13, 36)), w(DI(48, 3, 13, 40)); };
+	//what it asks for , in a register the abi has others keep
+	const auto ask = [&](u32 to) {
+		const u32 pc = pc_;
+		enter(32, 14);
+		fp();
+		floats(14);
+		work(32, 14, rn(5));
+		fp();
+		li(3, rn(4));
+		go(to, 1);
+		put(3, false);
+		put(1, true);
+		put(20, true);
+		w(DAB(4, 0, 20, 20, 624));
+		put(0, true);
+		floats(14);
+		work(32, 14, rn(5));
+		leave();
+		return pc;
+	};
+	safe_.push_back(ask(leaf[0]));
+	//one that keeps f14-f31 , or one that doesn't
+	const u32 way = pc_;
+	enter(32, 32);
+	w(DI(11, 0, 3, 0));
+	const u32 at = later();
+	go(leaf[1], 1);
+	const u32 o = later();
+	aim(at, BEQ);
+	go(safe_[0], 1);
+	aim(o, 0x48000000);
+	leave();
+	for (u32 k = 0; k < 2; k++)
+	{
+		safe_.push_back(pc_);
+		enter(32, 14);
+		fp();
+		floats(14);
+		li(3, k);
+		go(way, 1);
+		if (k)
+		{
+			fp();
+			floats(14);
+		}
+		for (u32 f = 14; f < 32; f += 1 + rn(4))
+			put(f, true);
+		leave();
+	}
+	//r3 f1 : what the last but one left , nobody's
+	const u32 two = pc_;
+	enter(32, 32);
+	fp();
+	go(leaf[2], 1);
+	go(none, 1);
+	leave();
+	safe_.push_back(pc_);
+	enter(32, 14);
+	go(two, 1);
+	fp();
+	floats(14);
+	work(32, 14, 3);
+	leave();
 }
 //f14-f31 at r3 : stfd psq_st , psq_l lfd
 static void both_halves(u32 a, u32 b)
@@ -456,6 +550,8 @@ static void gen()
 	aim(m, BNE);
 	go(next, 1);
 	go(ld_, 1);
+	if (hand_)
+		by_hand();
 	for (u32 n = 2 + rn(5); n--;)
 	{
 		const u32 pc = pc_, low = rn(4) ? 14 + rn(18) : 32, flow = rn(3) ? 32 : 32 - 1 - rn(4);
@@ -650,6 +746,7 @@ static u32 nkept, nva, nfill, nbits, ncall, nhalt;
 static u32 one(u32 seed, u32 plant, const char* as, u64 nopass, bool tell)
 {
 	fz_seed(seed);
+	hand_ = strstr(as, "abi_fprs") != 0;
 	gen();
 	char cfg[512];
 	snprintf(cfg, sizeof(cfg), "gqr 0 = 0\nfn %08X noreturn\nfn %08X in r1 r3 r13 out *\nfn %08X carries\n%s", ld_, ld_, sv_, as);
@@ -737,6 +834,127 @@ static u32 one(u32 seed, u32 plant, const char* as, u64 nopass, bool tell)
 	aot_config_free(c);
 	return r;
 }
+//two that are part of who calls , the one goes on in the other w/ what it made in r3 : it hasn't come back there
+static const char* into()
+{
+	g_fill(PA(P_CODE), 0, 0x10000);
+	pc_ = P_CODE;
+	const u32 st = pc_;
+	w(DI(36, 5, 3, 0));
+	w(DI(36, 5, 3, 4));
+	w(BLR);
+	const u32 mk = pc_;
+	la(3, P_LOG);
+	go(st, 0);
+	entry_ = pc_;
+	la(1, P_SP);
+	la(13, P_VAR);
+	w(DI(37, 1, 1, -32));
+	li(5, 1);
+	go(mk, 1);
+	li(3, 0);
+	li(5, 2);
+	go(mk, 1);
+	w(0x48000000);
+	char cfg[128];
+	snprintf(cfg, sizeof(cfg), "fn %08X inline\nfn %08X inline\nassume result_last\n", st, mk);
+	aot_config c;
+	aot_prog p;
+	aot_config_init(c);
+	verify(aot_config_parse(c, cfg, err, sizeof(err)));
+	aot_prog_init(p, &c);
+	aot_sect& s = av_add(p.sect);
+	s.addr = P_CODE;
+	s.size = pc_ - P_CODE;
+	s.kind = AX_TEXT;
+	p.entry = entry_;
+	p.mtag = gc_ctx()->mtag & ~MT_QID;
+	p.gqr_boot = 1;
+	aot_find(p);
+	aot_graph(p);
+	aot_reads_plant = 0;
+	aot_prove(p);
+	u32 at = 0;
+	const char* const r = made(p, &at);
+	aot_prog_free(p);
+	aot_config_free(c);
+	return r;
+}
+//a result made in front of who gives the registers back , _restgpr's shape or from a place of its own ; nobody knows who calls
+static const char* past(u32 how, u32 plant, bool* kept)
+{
+	g_fill(PA(P_CODE), 0, 0x10000);
+	pc_ = P_CODE;
+	const u32 rest = pc_;
+	w(DI(32, 30, 11, -8));
+	w(DI(32, 31, 11, -4));
+	w(BLR);
+	const u32 get = pc_;
+	w(DI(32, 30, 13, 0x40));
+	w(DI(32, 31, 13, 0x44));
+	w(BLR);
+	const u32 f = pc_;
+	w(0x7C0802A6);
+	w(DI(37, 1, 1, -32));
+	w(DI(36, 0, 1, 36));
+	w(DI(36, 30, 1, 24));
+	w(DI(36, 31, 1, 28));
+	w(DI(36, 30, 13, 0x40));
+	w(DI(36, 31, 13, 0x44));
+	li(30, 5);
+	li(31, 6);
+	w(DAB(31, 3, 30, 31, 266));
+	if (how)
+		go(get, 1);
+	else
+	{
+		w(DI(14, 11, 1, 32));
+		go(rest, 1);
+	}
+	w(DI(32, 0, 1, 36));
+	w(0x7C0803A6);
+	w(DI(14, 1, 1, 32));
+	w(BLR);
+	entry_ = pc_;
+	la(1, P_SP);
+	la(13, P_VAR);
+	la(12, P_TAB);
+	w(DI(32, 12, 12, 0));
+	w(0x7D8903A6);
+	w(0x4E800421);
+	w(0x48000000);
+	g_w32(PA(P_TAB), f);
+	char cfg[128];
+	snprintf(cfg, sizeof(cfg), "fn %08X abi\nassume result_last\n", f);
+	aot_config c;
+	aot_prog p;
+	aot_config_init(c);
+	verify(aot_config_parse(c, cfg, err, sizeof(err)));
+	aot_prog_init(p, &c);
+	aot_sect& s = av_add(p.sect);
+	s.addr = P_CODE;
+	s.size = pc_ - P_CODE;
+	s.kind = AX_TEXT;
+	aot_sect& d = av_add(p.sect);
+	d.addr = P_TAB;
+	d.size = 8;
+	d.kind = AX_DATA;
+	p.entry = entry_;
+	p.mtag = gc_ctx()->mtag & ~MT_QID;
+	p.gqr_boot = 1;
+	aot_find(p);
+	aot_graph(p);
+	aot_reads_plant = plant;
+	aot_prove(p);
+	u32 at = 0;
+	const char* const r = made(p, &at);
+	const u32 i = aot_fn_at(p, f);
+	*kept = i != AOT_NONE && ss_has(p.fn[i].sum.live_out, S_GPR + 3);
+	aot_reads_plant = 0;
+	aot_prog_free(p);
+	aot_config_free(c);
+	return r;
+}
 static int t_reads()
 {
 	const gc_context keep = *gc_ctx();
@@ -809,6 +1027,51 @@ static int t_reads()
 		fails += wr || no > n / 10 || (!es && n >= 60 && (!v || !r || only));
 	}
 	how_ = H_NEXT;
+	//the same w/ what is written by hand
+	static const char hand[] = "assume as_observed\nassume abi_fprs\nassume result_last\n";
+	u32 hb = 0, hl = 0;
+	for (u32 i = from; i < from + (es ? 1 : n); i++)
+	{
+		const char* const as = i % 3 ? hand : hand + 19;
+		u32 x = one(i, 0, as, off[i % 7], hb < 6);
+		if (x == 1 && one(i, 0, as, off[6], false) == 1)
+			hl++, x = 0;
+		hb += x != 0;
+	}
+	if (const char* const t = into())
+	{
+		printf("  aot_reads : one goes on in another : %s\n", t);
+		hb++;
+	}
+	for (u32 k = 0; k < 2; k++)
+	{
+		bool kept;
+		const char* t = past(k, 0, &kept);
+		if (t || !kept)
+			printf("  aot_reads : a result in front of who gives the registers back (%u) : %s\n", k, t ? t : "it is nobody's"), hb++;
+		t = past(k, ARP_THRU, &kept);
+		if (!t)
+			printf("  aot_reads : .. planted (%u) : the validator takes it\n", k), hb++;
+	}
+	printf("  aot_reads : abi_fprs , result_last : %u bad , %u not proven w/o the rules either\n", hb, hl);
+	fails += hb || hl > n / 10;
+	static const char* const hn[] = { "f14-f31 of who saves them", "what an insn reads behind a call", "who makes a result" };
+	static const u32 hp[] = { ARP_SAVED, ARP_TAKEN, ARP_MADE };
+	for (u32 k = 0; k < 3; k++)
+	{
+		u32 v = 0, r = 0, only = 0;
+		for (u32 i = from; i < from + (es ? 1 : n); i++)
+		{
+			const u32 x = one(i, hp[k], hand, 0, es != 0);
+			v += x & 1;
+			r += x >> 1 & 1;
+			if ((x & 3) == 2 && !only++)
+				printf("  aot_reads : program %u , plant %u : only the junk shows it\n", i, hp[k]);
+		}
+		printf("  aot_reads : planted , %s : found by the validator in %u , by the junk in %u , by the junk alone %u\n", hn[k], v, r, only);
+		//(a result that is forgotten is nobody's only where nobody knows who calls)
+		fails += !es && n >= 60 && (!v || (!r && hp[k] != ARP_MADE) || only);
+	}
 	static const char sib[] = "assume as_observed\nassume sibling_private\n";
 	u32 no = 0, lim = 0, pl[4] = { 0, 0, 0, 0 };
 	for (u32 i = from; i < from + (es ? 1 : n); i++)

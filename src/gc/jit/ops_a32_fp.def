@@ -84,9 +84,16 @@ HA(fpstq,   "unk > *",               OF_PURE,                "r > r ! d6 d7",   
 //fastmem (ops_a32_mem.def's rules : the access a site , ip scratch) or a constant ram ea (an imm operand : vldr / vstr
 //below r11 , no site) . fmld : bic ; ldr ip , [r11 , -ip] ; vmov . fmst : vst1.32 {d[x]} , fmld2 / fmst2 : vld1 / vst1 of
 //the 8 bytes at the second word (a0 its ea) , a double or a pair
-HA(fmld,    "unk" HA_POS " > *",         OF_SIDE,                "r" HA_PR " > r ! r12",              HF_SCR | HF_MEM, 16)
+HA(fmld,    "unk" HA_POS " > *",         OF_SIDE,                "r" HA_PR " > r ! r12",              HF_SCR | HF_MEM, 20)
 HA(fmst,    "unk unk" HA_POS " >",         OF_SIDE,                "r r" HA_PR " > ! r12",              HF_SCR | HF_MEM, 12)
 HA(fmld2,   "unk" HA_POS " > *",         OF_SIDE,                "r" HA_PR " > r ! r12",              HF_SCR | HF_MEM, 12)
 HA(fmst2,   "unk unk" HA_POS " >",         OF_SIDE,                "r r" HA_PR " > ! r12",              HF_SCR | HF_MEM, 12)
 //--fp fast alone (jit_fp_loose) : ff3 of doubles in one insn , the sum in c's register
 HA(fd3,     "unk unk unk > *",       OF_PURE,                "r r r > =2",               0,      4)
+//the aot's pairs of singles (gc/aot/aot_unit.cpp) , lanes as fppk's . fppn : aux 1 by neon (whole d registers , any) , 0 by the vfp
+//(half by half) . fpin : a0 w/ one half of a1 in place of its own : aux 0 ps0's in ps1 , 1 ps1's in ps0
+HA(fppn,    "unk unk > *",           OF_PURE,                "r r > r",                  0,      8)
+HA(fpin,    "unk unk > *",           OF_PURE,                "r r > =0",                 0,      4)
+//fctiw(z)'s integer alone , in an s register : of an f32 (fsci) , an f64 (ffci) . aux 1 : toward zero
+HA(fsci,    "unk > *",               OF_PURE,                "r > r",                    0,      4)
+HA(ffci,    "unk > *",               OF_PURE,                "r > r",                    0,      4)
