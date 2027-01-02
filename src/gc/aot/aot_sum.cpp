@@ -766,9 +766,11 @@ static lset live_out_of(const aot_prog& p, const aot_fn& f, u32 b, const sset& r
 	const bool tail = s.kind == LE_TAIL || s.kind == LE_ITAIL;
 	if (tail)
 		*after = back;
+	else if ((f.fl & AFN_AGAIN) && !(k.fl & AB_BACK) && !(aot_reads_plant & ARP_HELD))
+		*after = out;//(who it was called by goes on , from a context that is still to be saved maybe)
 	else if (!(k.fl & AB_NORET))
 		*after = fall;
-	if (!own && !tail && !(k.fl & AB_NORET))
+	if (!own && !tail && !(k.fl & AB_NORET) && (!(f.fl & AFN_AGAIN) || (k.fl & AB_BACK)))
 	{
 		sset x = aot_site_priv(p, s, e);
 		if (const lset* o = k.fall == AOT_NONE ? 0 : w ? &B[k.fall].wo
@@ -1023,6 +1025,7 @@ static void back_of(aot_prog& p, aot_fn& f)
 			const bool ends = (k.fl & AB_YES) || g == GOP_bx || ((g == GOP_bcx || g == GOP_bclrx) && (w >> 21 & 0x14) == 0x14);
 			a = ((k.fl & AB_LEAVE) && !blr) || ((g == GOP_bx || g == GOP_bcx) && k.taken == AOT_NONE) || (!ends && k.fall == AOT_NONE);
 		}
+		a |= (f.fl & AFN_AGAIN) != 0;
 		k.fl = (u16)((k.fl & ~(AB_BACK | AB_AWAY)) | (r ? AB_BACK : 0) | (a ? AB_AWAY : 0));
 	}
 	for (bool ch = true; ch;)

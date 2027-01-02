@@ -254,6 +254,8 @@ static const char* cf_line(aot_config& c, char** w, u32 n)
 			f.fl |= ACF_CTXSW;
 		else if (!strcmp(w[2], "noreturn") && n == 3)
 			f.fl |= ACF_NORET;
+		else if (!strcmp(w[2], "once") && n == 3)
+			f.fl |= ACF_ONCE;
 		else if (!strcmp(w[2], "carries") && n == 3)
 			f.fl |= ACF_CARRY;
 		else if (!strcmp(w[2], "abi") && n == 3)
@@ -333,7 +335,7 @@ static const char* cf_line(aot_config& c, char** w, u32 n)
 			f.fl |= ACF_GIVEN;
 		}
 		else
-			return cf_bad("fn : name N (63 letters at most) , fastmem , context_switch , noreturn , carries , abi , inline , noinline , nonote , variant r3=.. , hle NAME or in .. out .. , not", w[2]);
+			return cf_bad("fn : name N (63 letters at most) , fastmem , context_switch , noreturn , once , carries , abi , inline , noinline , nonote , variant r3=.. , hle NAME or in .. out .. , not", w[2]);
 		f.start |= strcmp(w[2], "nonote") != 0;
 		return 0;
 	}

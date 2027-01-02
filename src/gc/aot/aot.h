@@ -164,7 +164,8 @@ enum : u16
 	ACF_ABI = 1 << 5,//who calls it unknown to us keeps to the abi
 	ACF_INLINE = 1 << 6,//part of whoever calls it , whatever that takes , never
 	ACF_NOINLINE = 1 << 7,
-	ACF_NONOTE = 1 << 8//its loops tell the gx thread no numbers (aot_note.cpp)
+	ACF_NONOTE = 1 << 8,//its loops tell the gx thread no numbers (aot_note.cpp)
+	ACF_ONCE = 1 << 9//nobody goes on behind a call of it but by its return
 };
 struct aot_cfn
 {
@@ -395,6 +396,7 @@ enum : u32
 	AFN_HLR = 1 << 18,//(aot_hsaves) reads its lr to save it , calls and brings it back , nothing else
 	AFN_HALT = 1 << 21,//(aot_live_up) never returns and goes nowhere else : ends in a loop that does nothing for anybody
 	AFN_MAIN = 1 << 22,//only the program's start gets to it , by calls and jumps that are all known : nobody was interrupted to run it
+	AFN_AGAIN = 1 << 23,//(aot_again) saves where its caller goes on : who loads that comes back behind the call , once more or at all
 	AFN_HSP = 1 << 19,//.. : where r1 is isn't known all the way , it saves in the guest's stack
 	AFN_LRX = 1 << 17//(aot_find) a blr of it goes to an address it was given or loaded , not from the stack : it leaves there
 };
@@ -602,7 +604,9 @@ enum : u32
 	ARP_TAKEN = 32,//what the insns it comes back to read isn't asked (abi_fprs , result_last)
 	ARP_MADE = 64,//one result in two is forgotten (result_last)
 	ARP_SAVED = 128,//f14-f31 of one that saves them are nobody's either (abi_fprs)
-	ARP_THRU = 256//a result doesn't get past a call that gives registers back (result_last)
+	ARP_THRU = 256,//a result doesn't get past a call that gives registers back (result_last)
+	ARP_AGAIN = 512,//nobody comes back through a context (aot_again)
+	ARP_HELD = 1024//.. they do , but who is called before it is saved isn't told
 };
 extern u32 aot_reads_plant;
 //.. k , w/o a block behind it : no insn is there , or it calls and another function's code follows

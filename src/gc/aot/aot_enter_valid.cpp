@@ -26,6 +26,7 @@
 //dispatcher , its state at the entry the context's
 #include "aot_conv.h"
 #include "aot_nat.h"
+#include "aot_flow.h"
 #include "aot_hle.h"
 #include "aot_opt.h"
 #include "gc/gekko/gisa.h"
@@ -5824,6 +5825,26 @@ static void call_said(u32 id, u32 g, const ir_eff& e)
 		return;
 	E.id = id;
 	const aot_blk* const k = blk_at(fn, s->pc, &b);
+	//who it calls saved a context it comes back by : then it is no end , and nothing is known behind it
+	for (u32 t = 0; t < s->nt; t++)
+	{
+		const u32 c = p.tgt[s->t0 + t];
+		const aot_cfn* const q = aot_config_fn(*p.cfg, p.fn[c].pc);
+		if (q && (q->fl & (ACF_NORET | ACF_ONCE)))
+			continue;
+		if (const u32 x = e.fl & EF_NORET ? aot_again_by(p, c) : 0)
+			bad("%08X doesn't return , but it comes back by what it keeps at %08X", p.fn[c].pc, x);
+		if (const u32 x = (e.fl & (EF_NORET | EF_UNK)) || (p.fn[c].fl & AFN_CTXSW) ? 0 : aot_twice_by(p, c))
+			bad("%08X comes back once more by what it keeps at %08X", p.fn[c].pc, x);
+	}
+	//this one is such , and doesn't get back from here by itself : all there is may be wanted by who called it
+	const aot_cfn* const me = aot_config_fn(*p.cfg, p.fn[fn].pc);
+	if (k && !(k->fl & AB_BACK) && p.fn[fn].pc != p.entry && !(me && (me->fl & (ACF_NORET | ACF_ONCE))) && aot_again_by(p, fn))
+		for (u32 t = 0; t < s->nt; t++)
+			if (const aot_sum& m = p.fn[p.tgt[s->t0 + t]].sum; m.ok)
+				for (u32 i = 0; i < S_CR; i++)
+					if (ss_has(m.out, i) && !ss_has(m.live_out, i))
+						bad("%08X keeps its caller's registers , %08X isn't told", p.fn[fn].pc, p.fn[p.tgt[s->t0 + t]].pc), i = S_CR;
 	sset keep = ss_none(), fl = ss_none();
 	//(.. said to be read : the row may have more , what goes over in a register)
 	aot_seff y;

@@ -939,7 +939,10 @@ static bool find_noret(aot_prog& p)
 	u8* may = (u8*)calloc(n + 1, 1);
 	avec<u32> st = { 0, 0, 0 };
 	u8* on = (u8*)malloc(p.blk.n + 1);
-	for (bool ch = true; ch;)
+	for (u32 i = 0; i < n; i++)
+		p.fn[i].fl &= ~(u32)AFN_AGAIN;
+	//(aot_again : by a context it has saved)
+	for (bool ch = true; ch || aot_again(p, may);)
 	{
 		ch = false;
 		for (u32 i = 0; i < n; i++)
@@ -1322,6 +1325,7 @@ void aot_find(aot_prog& p)
 			break;
 	}
 	//(link's blocks , the marks are close's : the same functions)
+	aot_again_ret(p);
 	find_taken(p);
 	cfg_check(p);
 }

@@ -28,7 +28,7 @@ static void found(const aot_prog& p)
 	{
 		u32 fl;
 		const char* n;
-	} fl[] = { { AFN_CALLERS, "all callers known" }, { AFN_TAKEN, "address taken" }, { AFN_NORET, "never return" }, { AFN_REC, "recursive" }, { AFN_CTXSW, "whole contexts" }, { AFN_HELPER, "save helpers" }, { AFN_BAL, "stack back" }, { AFN_LR, "return to their lr" }, { AFN_LRX, "blr by a pointer" }, { AFN_ESC, "frame's address out" }, { AFN_SARGS, "stack arguments" }, { AFN_DUP, "share code" }, { AFN_CUT, "end in a call" }, { AFN_ILL, "end in an illegal insn" }, { AFN_JTX, "tables open" } };
+	} fl[] = { { AFN_CALLERS, "all callers known" }, { AFN_TAKEN, "address taken" }, { AFN_NORET, "never return" }, { AFN_AGAIN, "come back by a context" }, { AFN_REC, "recursive" }, { AFN_CTXSW, "whole contexts" }, { AFN_HELPER, "save helpers" }, { AFN_BAL, "stack back" }, { AFN_LR, "return to their lr" }, { AFN_LRX, "blr by a pointer" }, { AFN_ESC, "frame's address out" }, { AFN_SARGS, "stack arguments" }, { AFN_DUP, "share code" }, { AFN_CUT, "end in a call" }, { AFN_ILL, "end in an illegal insn" }, { AFN_JTX, "tables open" } };
 	u32 how[AF_GAP + 1] = { 0, 0, 0, 0, 0 }, ni = 0, big = 0, bad = 0, most = 0;
 	for (u32 i = 0; i < p.nbase; i++)
 	{

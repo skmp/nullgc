@@ -1719,7 +1719,7 @@ static void facts_fn(aot_prog& p, u32 i)
 	}
 	if (aot_is_helper(p, f))
 		f.fl |= AFN_HELPER;
-	else if (pop(R.st_g & R14_31) >= 16 || pop(R.st_f & R14_31) >= 16 || pop(R.ld_g & ng) >= 16 || pop(R.ld_f & nf) >= 16 || R.sp_new || (c && (c->fl & ACF_CTXSW)))
+	else if (pop(R.st_g & R14_31) >= 16 || pop(R.st_f & R14_31) >= 16 || pop(R.ld_g & ng) >= 16 || pop(R.ld_f & nf) >= 16 || R.sp_new || (f.fl & AFN_AGAIN) || (c && (c->fl & ACF_CTXSW)))
 		f.fl |= AFN_CTXSW;
 	//a context saved : its registers are for whoever goes on from there , nobody looks at them (context_private)
 	const u32 cp = AA_CONTEXT_PRIVATE | AA_OS_TRANSPARENT;
@@ -1729,7 +1729,8 @@ static void facts_fn(aot_prog& p, u32 i)
 		a.keeps = AKE_CFG;
 		R.assumed |= AA_CONFIG;
 	}
-	else if ((f.fl & AFN_CTXSW) && st && !(c && (c->fl & ACF_CTXSW)) && (p.cfg->assume & cp) == cp)
+	//(.. if it returns : else they are its caller's)
+	else if ((f.fl & AFN_CTXSW) && st && (R.rets || !(f.fl & AFN_AGAIN)) && !(c && (c->fl & ACF_CTXSW)) && (p.cfg->assume & cp) == cp)
 	{
 		a.keeps = (u8)(R.st_f == 0xFFFFFFFF ? AKE_OWN | AKE_FPR : AKE_OWN);
 		R.assumed |= cp;
