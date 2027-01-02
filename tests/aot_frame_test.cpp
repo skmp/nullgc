@@ -274,6 +274,7 @@ static void t_points()
 }
 
 static u32 dev;//the load at this pc is a device's , 0 : none
+static u32 hid;//AA_STACK_PRIVATE and no AFN_ESC : nobody else gets to the frame , is said
 //---- the maps' checker ---- aot_enter_valid.cpp : body as it is , or w/ its ways in changed by turn . "" : it has nothing to say
 //live : what its callers read , its summary says it writes r3
 static const char* checked(const char* gis, const char* body, void (*turn)(an_pt* pt, u32 n) = 0, const sset* live = 0)
@@ -304,6 +305,7 @@ static const char* checked(const char* gis, const char* body, void (*turn)(an_pt
 		x.sum.ok = true;
 		x.sum.live_out = live ? *live : ss_none();
 		ss_add(x.sum.out, s_gpr(3));
+		c.assume = hid;
 		if (live)
 			aot_cur.p = &p, aot_cur.fn = 0;
 		if (dev)
@@ -473,6 +475,18 @@ static void t_checked()
 	                          "  %7 = a32_call <in r5 out r6> aux=0x80005000 gi=1 sm=[r3:reg:r4]\n  %8 = a32_fchg #0\n  %9:i32 = h_stctx r3, %4\n  %10 = a32_fret _, <in r3>\n";
 	CHECK(says(checked(g7b, t7b), ""));
 	CHECK(says(turned(g7b, t7b, "sm=[r3:reg:r4]", "sm=[]"), "left w/o r3"));
+	//r3 = r1 - 8 , given to a call : said to be nobody else's it may still be written there
+	static const char g7c[] = "gi 0 @80004000 3861FFF8 +0\ngi 1 @80004004 48001001 +1\n";
+	static const char t7c[] = "b0 @00000000 succ=b1,-\n  %0 = a32_prol\n  %1:i32 = h_ldctx r1 hr=r4\n  %2 = h_br b1\n"
+	                          "b1 @80004000 succ=-,- g=0+2\n  %3 = a32_gchg #2 aux=0x80004000 gi=0\n  %4:i32 = a32_add %1, #-8 gi=0 hr=r5\n  %5:i32 = h_stctx r3, %4 gi=0\n"
+	                          "  %6:i32 = h_const aux=0x80004008 gi=1 hr=r0\n  %7:i32 = h_stctx lr, %6 gi=1\n  %8 = a32_call <in r3 out r6> aux=0x80005000 gi=1\n  %9 = a32_fchg #0\n  %10 = a32_fret _, <in r3>\n";
+	sset r3 = ss_none();
+	ss_add(r3, s_gpr(3));
+	CHECK(says(checked(g7c, t7c, 0, &r3), ""));
+	hid = AA_STACK_PRIVATE;
+	CHECK(says(checked(g7c, t7c, 0, &r3), "r3 is an address in the frame"));
+	CHECK(says(turned(g7c, t7c, "<in r3 out r6>", "<in out r6>", &r3), ""));
+	hid = 0;
 
 	//cr1 = r3 < > 7 waits in the map
 	static const char g8[] = "gi 0 @80004000 2C830007 +0\ngi 1 @80004004 38840001 +0\n";
@@ -755,7 +769,8 @@ static int t_random()
 		//word three ways bring . fp exact , 890003 : left w/ an argument the way in had left out . fp fast , 830024 : two bits next to
 		//each other of one word taken for one . int , 1030017 : orc of a register w/ itself . fp fast hle , 1100004 :
 		//a word by one pointer behind a double by another . int , 1105010 : a cr field two ways bring w/ another so than theirs . fp
-		//fast hle , 1105006 : ps_sum1's sum of two pairs done twice . pipe hle , 1210007 : our sqrt had the name of f1.1)
+		//fast hle , 1105006 : ps_sum1's sum of two pairs done twice . pipe hle , 1210007 : our sqrt had the name of f1.1 .
+		//pipe 25 is among the first 40 : af_sums didn't say that a callee was told where in the frame to write)
 		static const struct
 		{
 			u32 k, i;

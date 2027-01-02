@@ -5124,6 +5124,11 @@ static void way_out(u32 id, u32 i, u32 b, u32 k)
 			return bad("goes back w/ %s changed in the context : its summary doesn't say so%s", slot_name(s, t), shown(x, E.first[E.cx + s]));
 	if (c.h)
 		return bad("left w/o the frame's word for %s", slot_name(f.fr.hs[__builtin_ctzll(c.h)].slot, t));
+	//(a place in the frame that it is told of : not if nobody else gets there , it may write what is taken for unchanged behind it)
+	u32 off;
+	for (u32 r = 3; r < 11 && (op0 == OP_a32_call || op0 == OP_a32_calli) && hidden(); r++)
+		if (ss_has(eff_of(id).in, s_gpr(r)) && root(asof(s_gpr(r), g), &off) == mk(V_IN, S_GPR + 1))
+			return bad("r%u is an address in the frame , said to be nobody else's", r);
 	//(what it is passed both of them tell)
 	if (is_call(f.n[id].op))
 		each(id, [&](u32 j) {

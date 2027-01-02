@@ -5,6 +5,7 @@
 #include "rt.h"
 #include "region.h"
 #include "gc/gc_context.h"
+#include "gc/sched.h"
 #include "gc/mem/gmem.h"
 #include "gc/gekko/cpu_ops.h"
 #include <fenv.h>
@@ -279,7 +280,10 @@ u32 ls_block(u32 rfl)
 		rd(wl[i].pa, wl[i].len, wl[i].nw);
 	for (u32 i = nwl; i-- > 0;)
 		wr(wl[i].pa, wl[i].len, wl[i].old);
+	//(an event the interpreter's run added stays , e.g. a draw done the gx thread had sent : it isn't added again)
+	const u64 fr = sched_free;
 	memcpy(cx, s0, LS_CPU);
+	sched_free = fr;
 	//host rounding follows fpscr[rn] (an mtfs* in the block moved it)
 	static const int rm[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
 	fesetround(rm[c->fpscr & 3]);
