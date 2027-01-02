@@ -246,17 +246,9 @@ struct aot_want
 	const char* version;//64 hex digits
 	const char* flags;//aot_flags_text's
 	const char* config;//64 hex digits , 0 : none beside the emulator , the file's own lines hold
-	bool verts;//only its vertex kernels are wanted : flags isn't compared , no other section is read , all else in the aot_mod is 0
 };
-enum : u8
-{
-	AFT_NO,
-	AFT_KERNELS,//all but its flags (w->verts)
-	AFT_ALL
-};
-//checks all of it . 0 : why says what isn't right (a line of the list aot_open prints) , *fits (AFT_*) : by its text it is one of ours , it's
-//damaged
-const aot_mod* aot_file_load(const char* path, const aot_want& w, char* why, u32 cap, u8* fits = 0);
+//checks all of it . 0 : why says what isn't right (a line of the list aot_open prints)
+const aot_mod* aot_file_load(const char* path, const aot_want& w, char* why, u32 cap);
 void aot_file_free(const aot_mod* m);
 const char* aot_version();//of the sources (cmake/aot_version.cmake) , 64 hex digits
 //everything but the config the code depends on , of the options as they are now . the length
@@ -264,10 +256,6 @@ u32 aot_flags_text(char* b, u32 cap);
 //at the start , --aot on , once the options are what they'll be , before gc_init : looks for gc_cfg's game or dol . 0 : no file or
 //more than one , it has said so (exit code 3)
 const aot_mod* aot_open();
-//.. --aot off : the vertex kernels of a file that fits , nothing else of it . 0 : none , it has said so , they are made while it runs ; *bad :
-//there is one but it is damaged , or two w/ other kernels : it has said so , the end (exit code 3) . the ones for this run's flags go first ,
-//what is wrong w/ another then doesn't matter
-const aot_mod* aot_open_verts(bool* bad);
 u32 aot_file_types(const aot_mod* m);//types of vertices in it
 
 //---- its place ---- bytes for what is there from the start : CODE up to cold and a veneer (AF_VENEER) for each C function

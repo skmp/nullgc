@@ -191,7 +191,7 @@ def types(d, cache, conf, dol, config, cfg):
     check(struct.unpack_from('<4sI', now['VERT']) == (b'XKRN', 2) and {k: v for k, v in was.items() if k != 'VERT'} == {k: v for k, v in now.items() if k != 'VERT'}, 'the other sections')
     a = re.sub(rb'\nbuilt: [^\n]*', b'', head(p)[1])
     check(run('--aot-build', cache, dol)[0] == 0 and re.sub(rb'\nbuilt: [^\n]*', b'', head(p)[1]) == a, 'the same bytes twice')
-    # a run w/ --aot off on a pc has no kernels : it doesn't look
+    # --aot off doesn't look
     rc, t = run('--cpu', 'jit', '--max-cycles', '100000', dol)
     check('cpu thread run' in t and 'aot:' not in t, '--aot off here', t)
     wipe(cache)

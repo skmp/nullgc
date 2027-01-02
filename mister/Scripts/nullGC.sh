@@ -3613,11 +3613,10 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if GX_OPT.current(view) == "inline":
         cmd.append("--gx-inline")
     cmd += cpu_options(view)
-    # (off: nullGC looks there too, for the vertex kernels alone)
-    cmd += ["--aot", AOT_OPT.current(view),
-            "--aot-cache", aot_cache_dir(view, game)]
+    # (off is nullGC's default, a build without NGC_AOT_RUN has no such option)
     if AOT_OPT.current(view) == "on":
-        cmd += ["--aot-side-room", "4096"]
+        cmd += ["--aot", "on", "--aot-cache", aot_cache_dir(view, game),
+                "--aot-side-room", "4096"]
     cmd += ["--disc-speed", DISC_OPT.current(view)]
     cmd += ["--time-rec", TIMEREC_OPT.current(view)]
     if FPS_OPT.enabled(view):

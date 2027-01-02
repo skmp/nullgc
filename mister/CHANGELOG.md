@@ -2,6 +2,13 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-aot-pre8
+
+A local build.
+
+- **AOT Code Off:** the game's AOT file isn't looked at any more, not for its vertex kernels either: they are made while the game runs. A damaged file, or
+  two that fit, can't keep a game from starting then.
+
 ## r4-aot-pre7
 
 A local build. AOT files made before it don't fit any more, the launcher offers to make them again. No game has run with all of it on a board yet.

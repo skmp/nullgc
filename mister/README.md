@@ -28,7 +28,7 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Setting | Values | nullGC |
 |---|---|---|
 | CPU Core | JIT (default) / Interpreter / IR Interpreter | `--cpu jit` / none / `--cpu irint` (a store written before the JIT keeps its `Cpu = interp`) |
-| AOT Code | Off (default) / On | `--aot on --aot-cache <game dir>/aotcache`: the game's code is made ahead of time, and has to be there. No file that fits: the launcher offers to make it (below). nullGC itself doesn't start without one and says why (Last Run). Needs CPU Core JIT, Cycle Checks Reduced and IRQ Registers Fast. Off: `--aot off --aot-cache ..`, none of the game's code comes from a file. If a file is there that fits, its vertex kernels alone are used (below), and the log says so |
+| AOT Code | Off (default) / On | `--aot on --aot-cache <game dir>/aotcache`: the game's code is made ahead of time, and has to be there. No file that fits: the launcher offers to make it (below). nullGC itself doesn't start without one and says why (Last Run). Needs CPU Core JIT, Cycle Checks Reduced and IRQ Registers Fast. Off: no file is looked at |
 | Idle Skip | Normal (default) / Aggressive / Off | `--idle-skip`: a loop that only waits skips to the next event; Aggressive also jumps ahead in loops that count or poll the video position (faster, not exact). Safe: Normal, or Off when a game hangs or runs at a wrong speed |
 | CPU Float | Fast (default) / Safe / Exact | `--fp`: Fast is the A9's own floating point, not the GameCube's to the bit. Safe is that without the shortcuts that may change a last bit, a zero's sign or a NaN. For wrong physics, geometry or cameras try Safe, then Exact (slower). AOT files are made for one of the three |
 | Code Checks | On Flush (default) / Full / None | `--smc`: when the JIT looks whether the game changed its code: when it flushes its icache, at every block, or never. Safe: Full (slower), for crashes after a load |
@@ -71,9 +71,8 @@ that it replaces it.
 
 **Vertex kernels** are the GX thread's code for each kind of vertex a game draws, not the game's own code. nullGC makes them while the game
 runs. A config can name them, a line `vertex NAME` each: then they are made with the file, with a longer search for faster code (3 to 18
-seconds each), and are there from the first picture on. They are used with AOT Code Off too, CPU Float and the other settings
-don't matter then. No file that fits, one of another version or config: a line in the log, and they are made while the game runs. A file
-that fits and is damaged, or two that fit with different kernels, stop the start (one made for the CPU Float in use goes before one that isn't) (Last Run has their names). At the end of a run the log
+seconds each), and are there from the first picture on. With AOT Code Off no file is looked at, they are all
+made while the game runs. At the end of a run the log
 (`/tmp/nullGC/nullGC.log`) has the types the file didn't have as such lines: paste them into the game's `aotconfig/<game id>.cfg` and make the file again.
 
 AOT Cache in the menu has the files in `aotcache/` of the game dir in use and of the microSD: game, size, date and whether it matches

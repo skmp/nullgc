@@ -223,9 +223,9 @@ static void usage()
 	printf("                      dropped (always w/ the deterministic modes ; --wav is never stretched)\n");
 #if NGC_AOT_RUN
 	printf("  --aot m             on : the cpu runs the program's aot file (docs/dynarec/AOT-FILE.md) , w/o one that fits nullGC doesn't\n");
-	printf("                      start (exit 3) ; off (default) : the jit alone , nothing of the cpu's is taken from a file\n");
-	printf("  --aot-kernels m     on (default) : the vertex kernels of the program's aot file are used , --aot on or off (off : if there is\n");
-	printf("                      a file that fits , nothing else of it) ; off : all of them are made while it runs . 32 bit arm , w/ --gx-kernels\n");
+	printf("                      start (exit 3) ; off (default) : the jit alone , no file is looked for\n");
+	printf("  --aot-kernels m     w/ --aot on : on (default) : the vertex kernels of the program's aot file are used ; off : all of\n");
+	printf("                      them are made while it runs , as w/ --aot off . 32 bit arm , w/ --gx-kernels\n");
 	printf("  --aot-cache dir     where the files are (default : aotcache/ beside the program) , looked for beside the program first\n");
 	printf("  --aot-version       the version of the code generator and the options its code is for\n");
 	printf("  --aot-side-room KB  room for side entries (where interrupted code goes on) , each is loaded when somebody goes there first\n");
@@ -883,18 +883,11 @@ int main(int argc, char* argv[])
 			return 3;
 		}
 	}
-	//(who has none of them doesn't look)
-	const aot_mod* av = 0;
-	if (NGC_JIT_A32 && aot_kern && xk_mode != XKM_OFF && cfg->xf_fast)
+	//(w/ --aot off nobody looks for a file)
+	if (am && aot_kern && xk_mode != XKM_OFF && cfg->xf_fast)
 	{
-		bool bad = false;
-		av = am ? am : aot_open_verts(&bad);
-		if (bad)
-			return 3;
-		if (av)
-			xk_file_use(av->vert, av->nvert);
-		if (am)
-			printf("aot: vertex kernels : %u types\n", aot_file_types(am));
+		xk_file_use(am->vert, am->nvert);
+		printf("aot: vertex kernels : %u types\n", aot_file_types(am));
 	}
 #endif
 
@@ -1056,8 +1049,6 @@ int main(int argc, char* argv[])
 #if NGC_AOT_RUN
 	//(the vertex kernels' table had it until now)
 	xk_file_use(0, 0);
-	if (av != am)
-		aot_file_free(av);
 	aot_file_free(am);
 #endif
 
