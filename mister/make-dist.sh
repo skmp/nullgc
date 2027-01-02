@@ -11,10 +11,12 @@
 #                when it's there ; none : guest ram mirrored on the board (DE10.md 3.1)
 #  BUILD_DIR     build dir (default a temp dir , removed after)
 #  DIST_DIR      where the zip goes (default mister/dist , gitignored)
-#  JOBS          build jobs (default 6)
+#  JOBS          build jobs (default 6) , nullGC_headless first , then nullGC_aot
+#  GX_REC=ON     w/ the recorder of the gx thread's input (NGC_GX_REC) , a local build to measure with
+#  QEMU_ARM      qemu-arm , to ask both binaries for their --aot-version (none : only the versions are compared)
 #  LGPL_TEXT     the LGPL 2.1 text (default /usr/share/common-licenses/LGPL-2.1) : nullGC_headless has glibc linked in
 #  DIRTY_OK=1    build from a tree w/ local changes (SOURCE.txt says so) ; else only a clean commit
-#zip: Scripts/nullGC.sh (NULLGC_VERSION stamped r<release> <commit>) , nullGC/{nullGC_headless,clipper.rbf,
+#zip: Scripts/nullGC.sh (NULLGC_VERSION stamped r<release> <commit>) , nullGC/{nullGC_headless,nullGC_aot,clipper.rbf,
 #clipper.mhz,clipper.strips,clipper-load,LICENSE,NOTICE,LICENSE.DejaVu,LICENSE.NotoSansJP,COPYING.LIB,SOURCE.txt,
 #SHA256SUMS,CHANGELOG.md,nullGC-source.tar.gz[,mem_wc.ko]} ;
 #unzipped at /media/fat . clipper-load loads both rbfs (clipper.rbf , menu.rbf on the way back) : no GPL loader
@@ -98,6 +100,7 @@ ZIP=$DIST_DIR/nullGC-r$REL.zip
 
 echo "make-dist: release r$REL -> $ZIP"
 echo "  nullGC_headless  armhf , static , $ROOT (cmake/toolchains/armhf-mister.cmake , $ARM_TC)"
+echo "  nullGC_aot       the same w/ NGC_AOT=ON : makes aot files"
 echo "  clipper-load     make -C fpga/board/de10nano"
 echo "  nullGC           $NGC_VER ($NGC_COMMIT)"
 echo "  clipper.rbf      $RBF , $CLIPPER_MHZ MHz , --clipper-strips $CLIPPER_STRIPS"
@@ -126,21 +129,42 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/Scripts" "$STAGE/nullGC"
 OUT=$STAGE/nullGC
 
-#nullGC_headless : armhf , only that target . static : the 2 GB fastmem window is mapped first , no library is in its way
+#nullGC_headless : armhf , only that target . static : the 2 GB fastmem window is mapped first , no library is in its way . it runs
+#aot files (the launcher's AOT Code) , nullGC_aot makes them
 cmake -G Ninja -S "$ROOT" -B "$BUILD_DIR/nullgc" \
 	-DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/armhf-mister.cmake" -DNGC_ARM_TOOLCHAIN="$ARM_TC" \
-	-DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static
+	-DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static -DNGC_AOT_RUN=ON -DNGC_GX_REC=${GX_REC:-OFF}
 nice cmake --build "$BUILD_DIR/nullgc" --target nullGC_headless -j "$JOBS"
 cp "$BUILD_DIR/nullgc/nullGC_headless" "$OUT/"
+#nullGC_aot : the same sources w/ the ir's sizes for whole functions , which would slow the jit : a binary of its own
+cmake -G Ninja -S "$ROOT" -B "$BUILD_DIR/aot" \
+	-DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/armhf-mister.cmake" -DNGC_ARM_TOOLCHAIN="$ARM_TC" \
+	-DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static -DNGC_AOT=ON
+nice cmake --build "$BUILD_DIR/aot" --target nullGC_headless -j "$JOBS"
+cp "$BUILD_DIR/aot/nullGC_headless" "$OUT/nullGC_aot"
+#what one makes the other has to take : the version , and w/ an emulator the flags of the launcher's defaults
+cmp "$BUILD_DIR/nullgc/gen/aot_version.cpp" "$BUILD_DIR/aot/gen/aot_version.cpp" || die "nullGC_headless and nullGC_aot have different --aot-version"
+if command -v "${QEMU_ARM:-qemu-arm}" > /dev/null; then
+	for b in nullGC_headless nullGC_aot; do
+		"${QEMU_ARM:-qemu-arm}" "$OUT/$b" --cpu jit --idle-skip normal --fp fast --smc flush --jit-regions on --cycle-checks reduced --jit-irq-regs drop \
+			--gx-sync relaxed --aot-version | grep -E '^(version|flags|format): ' > "$BUILD_DIR/$b.ver" || die "$b --aot-version failed"
+	done
+	cmp "$BUILD_DIR/nullGC_headless.ver" "$BUILD_DIR/nullGC_aot.ver" || die "nullGC_headless and nullGC_aot want different aot files (--aot-version)"
+	sed 's/^/  aot /' "$BUILD_DIR/nullGC_aot.ver"
+else
+	echo "make-dist: no qemu-arm : only the aot version was compared , not the flags" >&2
+fi
 
 #clipper-load (MIT , ours) . glibc dynamic : the MiSTer image's (Main_MiSTer is built w/ this toolchain and links it so)
 make -C "$ROOT/fpga/board/de10nano" CROSS="$ARM_TC/bin/arm-none-linux-gnueabihf-" OUT="$OUT/clipper-load" LDSTATIC=
 
-#nullGC_headless : no loader . clipper-load : the board's loader , only glibc's libraries needed
+#nullGC_headless , nullGC_aot : no loader . clipper-load : the board's loader , only glibc's libraries needed
 RE="$ARM_TC/bin/arm-none-linux-gnueabihf-readelf"
-if "$RE" -l "$OUT/nullGC_headless" | grep -q "interpreter:"; then
-	die "$OUT/nullGC_headless: not static"
-fi
+for b in "$OUT/nullGC_headless" "$OUT/nullGC_aot"; do
+	if "$RE" -l "$b" | grep -q "interpreter:"; then
+		die "$b: not static"
+	fi
+done
 for b in "$OUT/clipper-load"; do
 	"$RE" -l "$b" | grep -q "interpreter: /lib/ld-linux-armhf.so.3" || die "$b: not linked against /lib/ld-linux-armhf.so.3"
 	BAD=$("$RE" -d "$b" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | grep -vxE 'lib(c|m|pthread|dl|rt)\.so\.[0-9]+|ld-linux-armhf\.so\.3' || true)
@@ -163,7 +187,7 @@ NGC_URL=$(git -C "$ROOT" remote get-url origin 2> /dev/null | sed 's#^git@github
 	echo "Built with mister/make-dist.sh: $TC, CMAKE_BUILD_TYPE=Release, stripped."
 	echo "clipper-load links glibc dynamically (the MiSTer image's)."
 	echo
-	echo "nullGC_headless links the GNU C Library $GLIBC statically. glibc is under the GNU Lesser"
+	echo "nullGC_headless and nullGC_aot link the GNU C Library $GLIBC statically. glibc is under the GNU Lesser"
 	echo "General Public License 2.1 (COPYING.LIB). Its source is the toolchain's, the Arm GNU"
 	echo "Toolchain 10.2-2020.11 source release (developer.arm.com, GNU Toolchain downloads)."
 	echo "To relink against another glibc (LGPL 2.1 section 6): build from nullGC's source above with"
@@ -173,7 +197,7 @@ NGC_URL=$(git -C "$ROOT" remote get-url origin 2> /dev/null | sed 's#^git@github
 #replaces it on the card
 git -C "$ROOT" archive --format=tar --prefix="nullGC-r$REL-${NGC_COMMIT:0:7}/" "$NGC_COMMIT" | gzip -n -9 > "$OUT/nullGC-source.tar.gz"
 
-"$ARM_TC/bin/arm-none-linux-gnueabihf-strip" "$OUT/nullGC_headless" "$OUT/clipper-load"
+"$ARM_TC/bin/arm-none-linux-gnueabihf-strip" "$OUT/nullGC_headless" "$OUT/nullGC_aot" "$OUT/clipper-load"
 cp "$RBF" "$OUT/clipper.rbf"
 echo "$CLIPPER_MHZ" > "$OUT/clipper.mhz"
 #(always there : unzipped over a trial's)
@@ -187,7 +211,7 @@ cp "$LGPL_TEXT" "$OUT/COPYING.LIB"
 #the launcher w/ the release in its title
 sed 's/^NULLGC_VERSION = "dev"$/NULLGC_VERSION = "'"$NGC_VER"'"/' "$ROOT/mister/Scripts/nullGC.sh" > "$STAGE/Scripts/nullGC.sh"
 grep -qx "NULLGC_VERSION = \"$NGC_VER\"" "$STAGE/Scripts/nullGC.sh" || die "the launcher's NULLGC_VERSION line not found"
-chmod 755 "$STAGE/Scripts/nullGC.sh" "$OUT/nullGC_headless" "$OUT/clipper-load"
+chmod 755 "$STAGE/Scripts/nullGC.sh" "$OUT/nullGC_headless" "$OUT/nullGC_aot" "$OUT/clipper-load"
 
 (cd "$STAGE" && find Scripts nullGC -type f | sort | xargs sha256sum > "$BUILD_DIR/sums" && mv "$BUILD_DIR/sums" nullGC/SHA256SUMS)
 rm -f "$ZIP"

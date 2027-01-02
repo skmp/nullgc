@@ -20,7 +20,7 @@ games are slow.
    the SD card's; at boot the launcher waits up to 30 s of uptime for it, as DreamSTer).
 3. From the MiSTer menu: Scripts, `nullGC`. Or over ssh, as root: `/media/fat/Scripts/nullGC.sh`.
 
-The menu: Configure (global settings), Last Run (after a launch: its exit status and log tail, kept in
+The menu: Configure (global settings), AOT Cache (below), Last Run (after a launch: its exit status and log tail, kept in
 `/tmp/nullGC` until a reboot; from the HDMI the only place to see them, MiSTer is back right after a run), Exit To
 MiSTer, and the games. Picking a game opens its settings (each one
 "Use Global" until changed) with Launch on top. The settings:
@@ -28,8 +28,9 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Setting | Values | nullGC |
 |---|---|---|
 | CPU Core | JIT (default) / Interpreter / IR Interpreter | `--cpu jit` / none / `--cpu irint` (a store written before the JIT keeps its `Cpu = interp`) |
+| AOT Code | Off (default) / On | `--aot on --aot-cache <game dir>/aotcache`: the game's code is made ahead of time, and has to be there. No file that fits: the launcher offers to make it (below). nullGC itself doesn't start without one and says why (Last Run). Needs CPU Core JIT, Cycle Checks Reduced and IRQ Registers Fast. Off: `--aot off --aot-cache ..`, none of the game's code comes from a file. |
 | Idle Skip | Normal (default) / Aggressive / Off | `--idle-skip`: a loop that only waits skips to the next event; Aggressive also jumps ahead in loops that count or poll the video position (faster, not exact). Safe: Normal, or Off when a game hangs or runs at a wrong speed |
-| CPU Float | Fast (default) / Safe / Exact | `--fp`: Fast is the A9's own floating point, not the GameCube's to the bit. Safe is that without the shortcuts that may change a last bit, a zero's sign or a NaN. For wrong physics, geometry or cameras try Safe, then Exact (slower). |
+| CPU Float | Fast (default) / Safe / Exact | `--fp`: Fast is the A9's own floating point, not the GameCube's to the bit. Safe is that without the shortcuts that may change a last bit, a zero's sign or a NaN. For wrong physics, geometry or cameras try Safe, then Exact (slower). AOT files are made for one of the three |
 | Code Checks | On Flush (default) / Full / None | `--smc`: when the JIT looks whether the game changed its code: when it flushes its icache, at every block, or never. Safe: Full (slower), for crashes after a load |
 | JIT Regions | On (default) / Off | `--jit-regions`: hot loops compiled as a whole. Safe: Off |
 | Cycle Checks | Reduced (default) / Full | `--cycle-checks`: JIT regions look for interrupts where they start and at loops, or at every block. Safe: Full (slower), for hangs |
@@ -57,6 +58,23 @@ MiSTer, and the games. Picking a game opens its settings (each one
 | Speed Limit | 100% (default) / Off | `--throttle`: no faster than the console (the sound needs it; Prefer Audio always does); Off, or the Null GX Backend: as fast as it goes |
 | Audio Stretch | On (default) / Off | `--audio-stretch`: a game that is too slow has its sound slowed down with it, at the same pitch, down to a fifth of the speed (slower: gaps, faded); with Speed Limit Off a game that is too fast has faster sound, up to 3 times. At full speed nothing is changed. About 20 to 40 ms later than Off at full speed (simulated), more after slow parts, up to 0.1 s after a slow part. Off: gaps, or what is too much is dropped |
 | Show Stats | Off / On | `--stats-band`: speed, VI fields / s, copies / s, core busy, waits, clock, cpu in a band above the picture |
+
+**AOT files**: with AOT Code On and no file that fits, Launch asks whether to make it. `nullGC_aot` then does it, with
+the game's own settings, and shows the stage, the percent and the time left; the game starts after it. The question says how long
+it takes (measured: a game with a program of 1.5 MB 8 minutes, a homebrew of 1.8 MB 11; the others are guessed from their size) and which config is used:
+`aotconfig/<game id>.cfg` in the game's directory or beside the `aotcache/` in use, or none, then only what is proven about the game is
+used. (A USB game directory with an `aotcache/` of its own needs its `aotconfig/` there too: the microSD's isn't looked at then.)
+It doesn't start without enough space (8 times the program), and says when little memory is free. Cancel asks, and leaves nothing behind.
+Afterwards the launcher offers to delete the game's files that don't match any more (a new nullGC, other settings, another config);
+those of another disc or version with the same id stay. Only one file may fit: a build beside one that does, with another config, says
+that it replaces it.
+
+AOT Cache in the menu has the files in `aotcache/` of the game dir in use and of the microSD: game, size, date and whether it matches
+(the game's own settings, config and program; "its disc isn't here" when no image with its program is); per file its header, Build Again
+and Delete; Build For A Game; Last Build, the log of the last one (`/tmp/nullGC/aot.log`, until a reboot); delete all that don't
+match, or all. A game's own page has AOT File, with its state. A build runs at a low priority (`nice` 10) and never beside a
+running nullGC. A PC makes the same file in half a minute: `nullGC_headless --aot-build DIR --disc game.iso` of the same release's sources,
+built with `NGC_AOT=ON`.
 
 **Pad Mapping**: the evdev devices; per device the GC port, the stick deadzone and a press-to-map row per target
 (the d-pad, A B X Y Z Start, digital L R, the analog triggers, both sticks, Exit Emulator, and Screenshot,
@@ -117,8 +135,8 @@ something else is only that.
          --scanlines off|fields --deinterlace auto|off [--stats-band]
          [--pad-map /tmp/nullGC/pads.cfg] --pads N --sram /media/fat/saves/nullGC/sram.bin
          --screenshot-dir /media/fat/screenshots/GameCube [--gx-inline]
-         [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|exact] [--smc flush|full|none --jit-regions on|off
-         --cycle-checks reduced|full --jit-irq-regs drop|keep]
+         [--cpu jit|irint --idle-skip normal|aggressive|off --fp fast|safe|exact] [--smc flush|full|none --jit-regions on|off
+         --cycle-checks reduced|full --jit-irq-regs drop|keep] --aot on|off --aot-cache <game dir>/aotcache [--aot-side-room 4096]
          --disc-speed 16|1 --time-rec video|audio [--fps-target auto|60|50|30|25] [--gx-sync relaxed|strict] [--fpga-irq async|sync] [--clipper-mem mirror] [--gx-verts fast|old]
          [--throttle] --audio-stretch on|off [--dsp fpga --dsp-stats [--dsp-rom <file> --dsp-coef <file>]] --speed-log 5 --disc <image>
 
@@ -136,7 +154,7 @@ something else is only that.
 
 It writes only `/media/fat/config/nullGC.CFG` (the settings and mappings, through `nullGC.CFG.tmp`), `/media/fat/saves/nullGC/` (the sram),
 `/media/fat/screenshots/GameCube/` (screenshots, made at the first one),
-`/tmp/nullGC/` (pads.cfg, the log, the status) and `/tmp/CORENAME`. Memory cards are not emulated.
+`/tmp/nullGC/` (pads.cfg, the log, the status) and `/tmp/CORENAME`. AOT Cache deletes files of `aotcache/`, when told to; `nullGC_aot` makes them, and `aotcache/` if it isn't there. Memory cards are not emulated.
 
 ## The loader
 
@@ -159,12 +177,12 @@ default output `mister/mem_wc/mem_wc.ko` (ignored by git) is make-dist's default
 the `-MiSTer` vermagic and that it is nullGC's (the `abi` parameter) and built from the tree's own sources (`build`, their hash). Without it the release mirrors guest RAM.
 
 Builds `nullGC_headless` (armhf, Release, `cmake/toolchains/armhf-mister.cmake`, the MiSTer toolchain from
-~/toolchains or /opt) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given
+~/toolchains or /opt), `nullGC_aot` (the same with `NGC_AOT=ON`; make-dist stops when their `--aot-version` differ) and `clipper-load` (its Makefile) in a temp dir (or `BUILD_DIR`), takes the rbf as given
 (default `/tmp/ngc-board-$USER/output_files/clipper.rbf`, `fpga/board/de10nano/build.sh`'s; it never runs Quartus)
 and writes `nullGC-r<release>.zip` to `DIST_DIR` (default `mister/dist`, ignored by git). `--dry-run` checks the
 inputs only. `mister/CHANGELOG.md` has to start with the release's own section (`## r<release>`: what changed since the
 last one), else make-dist stops. Only from a clean commit (`DIRTY_OK=1` builds a dirty tree; the version and SOURCE.txt say so). The
-launcher in the zip says `r<release> <commit>` under its title. `nullGC_headless` is static: the 2 GB fastmem window is
+launcher in the zip says `r<release> <commit>` under its title. `nullGC_headless` and `nullGC_aot` are static: the 2 GB fastmem window is
 mapped before anything else can take the addresses. So the zip has glibc's license (`COPYING.LIB`, the LGPL 2.1, from
 `LGPL_TEXT`, default `/usr/share/common-licenses/LGPL-2.1`) and `SOURCE.txt` says which glibc it is and how to relink.
 `clipper.strips` goes with the rbf: `on` (`CLIPPER_STRIPS=on`) for a trial bitstream that takes strip and list records and
@@ -177,7 +195,7 @@ that only glibc's libraries are needed. `SOURCE.txt` has nullGC's repository and
 (`git archive`; the test images, submodules, are not in it, SOURCE.txt has their commits). NOTICE's font licenses ship too.
 
     Scripts/nullGC.sh
-    nullGC/nullGC_headless  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper.strips  nullGC/clipper-load
+    nullGC/nullGC_headless  nullGC/nullGC_aot  nullGC/clipper.rbf  nullGC/clipper.mhz  nullGC/clipper.strips  nullGC/clipper-load
     nullGC/LICENSE  nullGC/NOTICE  nullGC/LICENSE.DejaVu  nullGC/LICENSE.NotoSansJP
     nullGC/COPYING.LIB  nullGC/SOURCE.txt  nullGC/SHA256SUMS  nullGC/CHANGELOG.md  nullGC/nullGC-source.tar.gz  [nullGC/mem_wc.ko]
 
@@ -189,6 +207,7 @@ The config store and its per game overrides, the game scan (SD / USB dirs, exten
 codec, the pads.cfg writer (against DE10.md 5's example), device id suffixing, the nullGC command line (Guest RAM), mem_wc.ko loaded (an older one swapped), the
 `/proc/iomem` check, and MiSTer restored on every path (fakes for the processes: an exception in the UI and in
 the launch, a failed `clipper-load` or `--post`, SIGTERM / SIGHUP, a dead tty (EIO stdout), a missing payload never
-killing MiSTer), Last Run (status and tail, a failed load's reason, a stale one cleared), the Exit Emulator check
+killing MiSTer), Last Run (status and tail, a failed load's reason, a stale one cleared), AOT files (which one fits, the questions, a build that works, fails, is cancelled or killed: the
+real screens on a pty, a fake `nullGC_aot`), the Exit Emulator check
 (defaults, a map w/o it, ssh), the gamepad navigation fallbacks, signal dispositions not inherited, the children's sessions, the timeouts. They parse
 as Python 3.9 (MiSTer's).

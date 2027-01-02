@@ -17,7 +17,8 @@ the way back has timeouts.
 
 Writes only STORE_PATH (through STORE_PATH.tmp), SAVES_DIR, TMP_DIR and
 /tmp/CORENAME (plus the cpufreq knobs while Overclock is on, put back);
-nullGC itself writes the screenshots, in SHOT_DIR.
+nullGC itself writes the screenshots, in SHOT_DIR, nullGC_aot the aot files,
+in aotcache/ of a game dir.
 """
 
 # NOTE: despite the ".sh" extension this file is Python 3 (as DreamSTer.sh).
@@ -26,6 +27,7 @@ import configparser
 import curses
 import fcntl
 import glob
+import hashlib
 import os
 import re
 import select
@@ -33,6 +35,7 @@ import signal
 import struct
 import subprocess
 import sys
+import textwrap
 import time
 
 TITLE = "nullGC"
@@ -63,6 +66,7 @@ MISTER_BIN = "/media/fat/MiSTer"
 MENU_RBF = "/media/fat/menu.rbf"
 INPUT_GLOB = "/dev/input/event*"
 IOMEM_PATH = "/proc/iomem"
+MEMINFO_PATH = "/proc/meminfo"
 # the core's ddr3 (BOARD.md 9.5 / 9.6): linux must not own any of it
 WINDOW_LO = 0x30000000
 WINDOW_HI = 0x40000000
@@ -87,6 +91,11 @@ def nullgc_path(name):
 
 def nullgc_bin():
     return nullgc_path("nullGC_headless")
+
+
+def aot_bin():
+    """What makes aot files (the same sources, built with NGC_AOT)."""
+    return nullgc_path("nullGC_aot")
 
 
 def clipper_rbf():
@@ -119,6 +128,10 @@ def pads_cfg_path():
 
 def log_path():
     return os.path.join(TMP_DIR, "nullGC.log")
+
+
+def aot_log_path():
+    return os.path.join(TMP_DIR, "aot.log")
 
 
 def sram_path():
@@ -222,6 +235,10 @@ CPU_OPT = Option("CPU Core", "Cpu",
 IDLE_OPT = Option("Idle Skip", "IdleSkip",
                   [("normal", "Normal"), ("aggressive", "Aggressive"),
                    ("off", "Off")], "normal")
+# the game's code made ahead of time (nullGC --aot): on needs a file that fits
+# in aotcache/, the launcher offers to make it; nullGC doesn't run without.
+# off: of a file that fits only its vertex kernels are used, if there is one
+AOT_OPT = Option("AOT Code", "Aot", [("off", "Off"), ("on", "On")], "off")
 # when the jit looks for changed guest code (nullGC --smc)
 SMC_OPT = Option("Code Checks", "Smc",
                  [("flush", "On Flush"), ("full", "Full"), ("none", "None")],
@@ -384,7 +401,7 @@ WEAVE_OPT = WeaveOption("480i to 480p", "Deinterlace",
                         [("auto", "On"), ("off", "Off")], "auto")
 STATS_OPT = Option("Show Stats", "Stats", [("off", "Off"), ("on", "On")],
                    "off")
-ALL_OPTIONS = [CPU_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
+ALL_OPTIONS = [CPU_OPT, AOT_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                IRQ_OPT,
                DISC_OPT, GXB_OPT, GX_OPT,
                GXS_OPT, FIQ_OPT, PADS_OPT,
@@ -755,6 +772,501 @@ def dsp_error(view):
         ["", "Fix this or set Audio DSP to Off (HLE)"]
 
 
+# ------------------------------------------------------------------- aot ---
+# aotcache/ and aotconfig/ in a game dir (docs/dynarec/AOT-FILE.md):
+# nullGC_aot makes the files (so does a pc's nullGC_headless --aot-build).
+# Here the text at their start is read and compared with the game, its config
+# and the options; nullGC looks at all of it and has the last word
+
+AOT_EXTENSION = ".ngcaot"
+AOT_TEXT_MAX = 1 << 20
+AOT_NAMES = ("game", "title", "dol-sha256", "version", "flags",
+             "config-sha256", "binary-offset", "binary-bytes", "functions",
+             "built")
+AOT_QUERY_SECONDS = 10
+# why a file isn't usable: another game's settings can't change these
+AOT_OTHER_DISC = "of another disc or version of the game"
+AOT_NO_DISC = "its disc isn't here"
+# nullGC_aot on the DE10-Nano (800 MHz), for each MB of program: seconds (a
+# game's 1.5 MB took 320, a homebrew's 1.8 MB 390) and MB of memory
+AOT_SECONDS_PER_MB = 350
+# and for each vertex line of the game's config (3 to 18, by the type)
+AOT_SECONDS_PER_TYPE = 8
+AOT_MB_BASE = 100
+AOT_MB_PER_MB = 60
+AOT_NICE = 10
+# its exit codes (aot.h AOX_*)
+AOT_EXIT = {
+    1: "some functions were left out",
+    2: "the game's config or the options are wrong",
+    3: "nullGC refused the code it made (a check failed)",
+    5: "the file couldn't be written (no space, or read only)",
+    6: "the game's program can't be read",
+    7: "there was not enough memory",
+    8: "nullGC_aot crashed",
+}
+AOT_STAGES = {
+    "start": "Starting", "load": "Reading the game",
+    "functions": "Finding the functions",
+    "facts": "Looking at the code", "facts w/ them": "Looking at the code",
+    "constants , variants": "Looking for constants",
+    "summaries": "What the functions do to each other",
+    "vertex kernels": "Making the vertex code",
+    "code": "Making the code", "link": "Putting it together",
+    "write": "Writing the file", "done": "Done",
+}
+
+
+def aot_dirs(cfg):
+    """The aotcache/ dirs there are: the game dirs in use, the microSD's."""
+    dirs = []
+    for root in resolve_game_dirs(cfg) + [os.path.normpath(SYSTEM_DIR)]:
+        d = os.path.join(root, "aotcache")
+        if d not in dirs and os.path.isdir(d):
+            dirs.append(d)
+    return dirs
+
+
+def aot_cache_dir(cfg, game):
+    """--aot-cache for a game: aotcache/ in the game dir it is under, else
+    the microSD's."""
+    for root in resolve_game_dirs(cfg):
+        d = os.path.join(root, "aotcache")
+        if os.path.normpath(game).startswith(root.rstrip("/") + "/") and \
+                os.path.isdir(d):
+            return d
+    return os.path.join(os.path.normpath(SYSTEM_DIR), "aotcache")
+
+
+def read_aot_header(path):
+    """(the header's lines up to "end", {name: value}, what is wrong or
+    None)."""
+    lines, names = [], {}
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            left = AOT_TEXT_MAX
+            while left > 0:
+                raw = f.readline(left)
+                left -= len(raw)
+                line = raw.decode("ascii", "replace")
+                if not line.endswith("\n") or \
+                        (not lines and line != "ngcaot 1\n"):
+                    break
+                line = "".join(c if " " <= c <= "~" else "?"
+                               for c in line[:-1])
+                lines.append(line)
+                if line == "end":
+                    break
+                name, sep, value = line.partition(": ")
+                if sep and not line.startswith("| "):
+                    names.setdefault(name, value)
+    except OSError as e:
+        return lines, names, "can't be read (%s)" % (e.strerror or e)
+    if not lines:
+        return lines, names, "no aot file of this format"
+    if lines[-1] != "end" or any(n not in names for n in AOT_NAMES):
+        return lines, names, "damaged"
+    try:
+        whole = int(names["binary-offset"]) + int(names["binary-bytes"])
+    except ValueError:
+        return lines, names, "damaged"
+    if whole != size:
+        return lines, names, "damaged (%d bytes, not %d)" % (size, whole)
+    return lines, names, None
+
+
+AOT_BODIES = {}
+
+
+def aot_body_good(path, names):
+    """binary-sha256 is the binary part's (nullGC looks too). Read once as
+    long as the file stays as it is."""
+    try:
+        st = os.stat(path)
+        key = (path, st.st_size, st.st_mtime_ns, names.get("binary-sha256"))
+        if key not in AOT_BODIES:
+            sha = hashlib.sha256()
+            with open(path, "rb") as f:
+                f.seek(int(names["binary-offset"]))
+                for b in iter(lambda: f.read(1 << 18), b""):
+                    sha.update(b)
+            AOT_BODIES[key] = sha.hexdigest() == key[3]
+        return AOT_BODIES[key]
+    except (OSError, ValueError):
+        return False
+
+
+def aot_program(game):
+    """What nullGC knows a disc image by (aot_identify): {"game", "title",
+    "dol" (sha-256), "bytes"}. OSError / ValueError when it can't be read."""
+    with open(game, "rb") as f:
+        h = f.read(0x440)
+        if len(h) < 0x440 or h[0x1C:0x20] != b"\xc2\x33\x9f\x3d":
+            raise ValueError("no disc image")
+        base = struct.unpack_from(">I", h, 0x420)[0]
+        f.seek(base)
+        d = f.read(0x100)
+        if len(d) < 0x100:
+            raise ValueError("no executable in it")
+        ofs = struct.unpack_from(">18I", d, 0)
+        size = struct.unpack_from(">18I", d, 0x90)
+        end = max([0x100] + [o + n for o, n in zip(ofs, size) if n])
+        if end > 48 << 20:
+            raise ValueError("no executable in it")
+        sha = hashlib.sha256()
+        f.seek(base)
+        left = end
+        while left:
+            b = f.read(min(left, 1 << 18))
+            if not b:
+                raise ValueError("its executable is cut off")
+            sha.update(b)
+            left -= len(b)
+    return {"game": aot_game_id(h), "dol": sha.hexdigest(), "bytes": end,
+            "title": h[0x20:0x3E0].split(b"\0")[0].decode("ascii", "replace")}
+
+
+def aot_game_id(head):
+    return "".join(chr(c) if c < 0x80 and chr(c).isalnum() else "_"
+                   for c in head[:6])
+
+
+def aot_config_find(game, program, cache):
+    """The game's config as nullGC and nullGC_aot look for it: aotconfig/
+    next to the game, then next to the cache dir. None: there is none."""
+    for d in (os.path.dirname(game), os.path.dirname(cache)):
+        for n in ("%s-%s.cfg" % (program["game"], program["dol"][:16]),
+                  "%s.cfg" % program["game"]):
+            p = os.path.join(d, "aotconfig", n)
+            if os.path.isfile(p):
+                return p
+    return None
+
+
+def aot_config_hash(data):
+    """config-sha256 of a config's bytes (aot_text_make): its lines without
+    comments, empty ones and spaces at the ends."""
+    sha = hashlib.sha256()
+    for line in data.split(b"\n"):
+        if line.endswith(b"\r"):
+            line = line[:-1]
+        text = "".join(" " if c == 9 else chr(c) if 0x20 <= c < 0x7F
+                       else "\\x%02x" % c for c in line)
+        text = text.split("#")[0].strip(" ")
+        if text:
+            sha.update(text.encode("ascii") + b"\n")
+    return sha.hexdigest()
+
+
+def aot_config_types(data):
+    """How many vertex lines a config has."""
+    return sum(line.split(b"#")[0].split()[:1] == [b"vertex"]
+               for line in data.split(b"\n"))
+
+
+def cpu_options(view):
+    """nullGC's options for the cpu; what aot code is made for among them."""
+    # interp is nullGC's default, no --cpu for it
+    cmd = []
+    if CPU_OPT.current(view) != "interp":
+        cmd += ["--cpu", CPU_OPT.current(view),
+                "--idle-skip", IDLE_OPT.current(view),
+                "--fp", FP_OPT.current(view)]
+    if CPU_OPT.current(view) == "jit":
+        cmd += ["--smc", SMC_OPT.current(view)]
+        cmd += ["--jit-regions", RGN_OPT.current(view)]
+        cmd += ["--cycle-checks", CYC_OPT.current(view)]
+        cmd += ["--jit-irq-regs", IRQ_OPT.current(view)]
+    return cmd
+
+
+def aot_options(view):
+    """nullGC's options that say which code a game needs, as a launch has
+    them (nullGC_aot takes the same)."""
+    cmd = cpu_options(view)
+    if GX_OPT.current(view) == "inline":
+        return cmd + ["--gx-inline"]
+    return cmd + ["--gx-sync", GXS_OPT.current(view)]
+
+
+def aot_build_of(view):
+    """(version, flags) nullGC wants of a file with the view's options, None
+    when it can't say (no aot in it)."""
+    cmd = [nullgc_bin()] + aot_options(view)
+    try:
+        r = subprocess.run(cmd + ["--aot-version"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=AOT_QUERY_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = {}
+    for line in r.stdout.decode("ascii", "replace").splitlines():
+        name, sep, value = line.partition(": ")
+        if sep:
+            names[name] = value
+    if r.returncode or "version" not in names or "flags" not in names:
+        return None
+    return names["version"], names["flags"]
+
+
+class AotFile:
+    """One file: what its header says, and why this nullGC won't take it
+    (None: it will, as far as that says)."""
+
+    def __init__(self, path, build, program=None, config=None):
+        """program, config: aot_program's of the game and its config's hash
+        (None: not known, not compared)."""
+        self.path = path
+        self.name = os.path.basename(path)
+        self.note = None
+        self.lines, self.names, self.why = read_aot_header(path)
+        try:
+            st = os.stat(path)
+            self.size, mtime = st.st_size, st.st_mtime
+        except OSError:
+            self.size, mtime = 0, 0
+        self.date = self.names.get("built", "")[:10] or \
+            time.strftime("%Y-%m-%d", time.localtime(mtime))
+        # False: another program's, nothing to compare with this one
+        self.ours = not program or \
+            self.names.get("dol-sha256") == program["dol"]
+        if self.why is None:
+            if build is None:
+                self.why = "this nullGC has no aot"
+            elif not self.ours:
+                self.why = AOT_OTHER_DISC
+            elif self.names["version"] != build[0]:
+                self.why = "another version"
+            elif self.names["flags"] != build[1]:
+                self.why = "other options"
+            elif config and self.names["config-sha256"] != config:
+                self.why = "another config"
+            elif not aot_body_good(path, self.names):
+                self.why = "damaged"
+
+    def game(self):
+        game = self.names.get("game", "")
+        title = self.names.get("title", "")
+        return ("%s %s" % (game, title)).strip() or self.name
+
+    def status(self):
+        if self.why is None:
+            return self.note or "usable"
+        return "not usable: " + self.why
+
+
+def scan_aot(cfg, build):
+    files = []
+    for d in aot_dirs(cfg):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        files += [AotFile(os.path.join(d, n), build) for n in names
+                  if n.endswith(AOT_EXTENSION) and not n.startswith(".")
+                  and os.path.isfile(os.path.join(d, n))]
+    files.sort(key=lambda f: (f.game().lower(), f.path))
+    return files
+
+
+def aot_files_in(d, game):
+    """Paths of a game id's files in a dir (nullGC goes by the name)."""
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    return [os.path.join(d, n) for n in sorted(names)
+            if n.startswith(game + "-") and n.endswith(AOT_EXTENSION)]
+
+
+class AotState:
+    """A game with a view's settings: what a file has to match, which are
+    there. error: why it can't be said, a line."""
+
+    def __init__(self, view, game, build=None):
+        self.game = game
+        self.error = self.program = self.config = self.build = None
+        self.files, self.fit = [], []
+        # a new file's config-sha256
+        self.want = aot_config_hash(b"")
+        self.types = 0
+        self.cache = aot_cache_dir(view, game)
+        try:
+            self.program = aot_program(game)
+        except OSError as e:
+            self.error = "can't read the game (%s)" % (e.strerror or e)
+            return
+        except ValueError as e:
+            self.error = "can't read the game (%s)" % e
+            return
+        self.config = aot_config_find(game, self.program, self.cache)
+        want = None
+        if self.config:
+            try:
+                with open(self.config, "rb") as f:
+                    data = f.read()
+                self.want = want = aot_config_hash(data)
+                self.types = aot_config_types(data)
+            except OSError as e:
+                self.error = "can't read %s (%s)" % (self.config,
+                                                     e.strerror or e)
+                return
+        self.build = build or aot_build_of(view)
+        if self.build is None:
+            self.error = "this nullGC has no aot"
+            return
+        # (as nullGC: next to the game first, then the cache)
+        dirs = [os.path.join(os.path.dirname(game), "aotcache")]
+        if os.path.realpath(dirs[0]) == os.path.realpath(self.cache):
+            dirs = []
+        dirs.append(self.cache)
+        for d in dirs:
+            here = [AotFile(p, self.build, self.program, want)
+                    for p in aot_files_in(d, self.program["game"])]
+            self.files += here
+            if not self.fit:
+                self.fit = [f for f in here if f.why is None]
+
+    def ours(self):
+        """The files of this very program (another disc's or version's may
+        have the same id)."""
+        return [f for f in self.files if f.ours]
+
+    def beside(self):
+        """Files that fit and that a new one doesn't replace by its name:
+        with another config, or next to the game. nullGC wants one."""
+        return [f for f in self.files if f.why is None and
+                (f.names["config-sha256"] != self.want or
+                 os.path.dirname(f.path) != self.cache)]
+
+    def text(self):
+        """One line, for the game's own page."""
+        if self.error:
+            return self.error
+        if len(self.fit) > 1:
+            return "%d fit, one has to go" % len(self.fit)
+        if self.fit:
+            return "fits (%s)" % self.fit[0].date
+        if self.ours():
+            return "doesn't match: %s" % self.ours()[-1].why
+        return "none"
+
+    def config_text(self):
+        if not self.config:
+            return "Config: none, only what is proven is used"
+        return "Config: %s%s" % (self.config, " (%d vertex type%s)" % (
+            self.types, "" if self.types == 1 else "s") if self.types else "")
+
+    def seconds(self):
+        return int(AOT_SECONDS_PER_MB * self.program["bytes"] / 1e6 +
+                   AOT_SECONDS_PER_TYPE * self.types)
+
+    def memory(self):
+        """MB nullGC_aot takes, about."""
+        return int(AOT_MB_BASE + AOT_MB_PER_MB * self.program["bytes"] / 1e6)
+
+    def space(self):
+        """Bytes nullGC_aot wants free (aot_watch.cpp)."""
+        return 8 * self.program["bytes"] + (1 << 20)
+
+
+def aot_command(view, st):
+    return [aot_bin()] + aot_options(view) + \
+        ["--aot-progress", "--aot-build", st.cache, "--disc", st.game]
+
+
+def aot_busy():
+    """nullGC or another build runs (over ssh, say): its name, else None."""
+    for name in ("nullGC_headless", "nullGC_aot"):
+        try:
+            if subprocess.call(["pidof", name], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL) == 0:
+                return name
+        except OSError:
+            return None
+    return None
+
+
+def free_space(d):
+    """Bytes free where d is or will be, None when nobody knows."""
+    while d and not os.path.isdir(d) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    try:
+        v = os.statvfs(d)
+    except OSError:
+        return None
+    return v.f_bavail * v.f_frsize
+
+
+def free_memory():
+    """MB available, None when nobody knows."""
+    try:
+        with open(MEMINFO_PATH) as f:
+            m = re.search(r"^MemAvailable:\s*(\d+) kB", f.read(), re.M)
+    except OSError:
+        return None
+    return int(m.group(1)) // 1024 if m else None
+
+
+def aot_sweep(d):
+    """Halves of files a killed build left. Only while none runs."""
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for n in names:
+        if re.search(r"\.ngcaot\.\d+\.tmp$", n):
+            try:
+                os.unlink(os.path.join(d, n))
+            except OSError:
+                pass
+
+
+def minutes_text(s):
+    return "less than a minute" if s < 45 else "about a minute" if s < 90 \
+        else "about %d minutes" % int(s / 60 + 0.5)
+
+
+def clock_text(s):
+    return "%d:%02d" % (int(s) // 60, int(s) % 60)
+
+
+def delete_aot(files):
+    """What couldn't be deleted, a line each."""
+    errors = []
+    for f in files:
+        try:
+            os.unlink(f.path)
+        except OSError as e:
+            errors.append("%s: %s" % (f.name, e.strerror or e))
+    return errors
+
+
+def size_text(n):
+    return "%.1f MB" % (n / 1e6) if n >= 100000 else "%.1f kB" % (n / 1e3)
+
+
+def aot_cant(view):
+    """Why there is no aot code for the view's options: the error's lines,
+    else []. (nullGC_aot has none for full cycle checks and kept registers:
+    functions within others, facts of a whole function.)"""
+    for opt, value in ((CPU_OPT, "jit"), (CYC_OPT, "reduced"),
+                       (IRQ_OPT, "drop")):
+        if opt.current(view) != value:
+            text = dict(opt.choices)[value]
+            return ["ERROR: AOT Code is On, but %s isn't %s" % (
+                        opt.label, text), "",
+                    "Set %s to %s or AOT Code to Off" % (opt.label, text)]
+    return []
+
+
+def aot_error(view):
+    """aot_cant's with AOT Code on. (No file that fits: aot_ready asks.
+    nullGC has the last word, it stops with the reason, Last Run.)"""
+    return aot_cant(view) if AOT_OPT.current(view) == "on" else []
+
+
 def should_wait_for_external(cfg, game_dirs, games, system_dir=None):
     return (not _configured_game_dirs(cfg) and not games and
             game_dirs == [os.path.normpath(system_dir or SYSTEM_DIR)])
@@ -792,6 +1304,7 @@ def wait_for_external_game_dir(timeout, usb_glob=None, poll_interval=None,
 PRUNED_DIR_NAMES = frozenset((
     "#recycle", "$recycle.bin", "recycle", ".trash-1000", ".trash-0",
     ".trash", "lost+found", ".system_volume_info", ".fseventsd",
+    "aotcache", "aotconfig",
 ))
 # what --disc reads: gcm images, nkit .iso / .gcm included (its fst is a
 # gcm's; the retail images nullGC boots are nkit), no ciso, gcz, rvz
@@ -1609,17 +2122,21 @@ def rebuild_nav():
         NAV[0] = NavPump()
 
 
-def nav_getch(scr):
-    """Blocking getch that also takes evdev navigation."""
+def nav_getch(scr, wait=None, also=()):
+    """Blocking getch that also takes evdev navigation. wait: at most that
+    many seconds, or until one of the fds in also has something: -1."""
     nav = NAV[0]
     empty = 0
+    end = None if wait is None else time.monotonic() + wait
     while True:
         if nav is not None:
             ch = nav.next_key()
             if ch is not None:
                 return ch
-        rl = [0] + (nav.fds() if nav else [])
+        rl = [0] + (nav.fds() if nav else []) + list(also)
         timeout = 0.05 if (nav and nav.held) else 1.0
+        if end is not None:
+            timeout = max(0.0, min(timeout, end - time.monotonic()))
         try:
             r, _, _ = select.select(rl, [], [], timeout)
         except OSError:
@@ -1629,6 +2146,10 @@ def nav_getch(scr):
         scr.timeout(-1)
         if ch != -1:
             return ch
+        if any(fd in r for fd in also):
+            return -1
+        if end is not None and time.monotonic() >= end:
+            return -1
         # stdin at EOF reads ready forever: back off
         empty = empty + 1 if 0 in r else 0
         if empty >= 4:
@@ -1681,6 +2202,10 @@ def safe_addstr(scr, y, x, text, attr=0):
         scr.addstr(y, x, text[: max(0, w - x - 1)], attr)
     except curses.error:
         pass
+    except UnicodeEncodeError:
+        # (a file name that is no utf-8)
+        safe_addstr(scr, y, x, text.encode("ascii", "replace").decode("ascii"),
+                    attr)
 
 
 def draw_title(scr, subtitle="", art=False):
@@ -1749,30 +2274,60 @@ def text_screen(scr, subtitle, lines):
     nav_getch(scr)
 
 
-def confirm_screen(scr, lines, subtitle="Are you sure?", yes="Yes", no="No"):
-    """Two-way dialog, True on yes; starts on no."""
-    sel = 1
+def confirm_screen(scr, lines, subtitle="Are you sure?", yes="Yes", no="No",
+                   sel=1, wait=None):
+    """Two-way dialog, True on yes; starts on no (sel 0: on yes). wait: no,
+    when nobody touches anything for that many seconds. A text the terminal
+    is too small for: UP/DOWN scroll it."""
+    top = 0
     while True:
         draw_title(scr, subtitle)
         h, w = scr.getmaxyx()
-        y = max(4, h // 2 - len(lines) // 2 - 2)
-        for i, line in enumerate(lines):
-            safe_addstr(scr, y + i, max(0, (w - len(line)) // 2), line,
-                        curses.A_BOLD if i == 0 else 0)
-        yb = min(h - 3, y + len(lines) + 2)
-        x = max(0, w // 2 - 14)
+        text = [(t, curses.A_BOLD if i == 0 else 0)
+                for i, line in enumerate(lines)
+                for t in (wrap_lines([line], w - 2) if len(line) > w - 2
+                          else [line])]
+        # rows 3 .. h - 4, the buttons, an empty one, the keys
+        room = max(1, h - 6)
+        if len(text) > room:
+            text = [t for t in text if t[0]]
+        last = max(0, len(text) - room)
+        top = min(top, last)
+        shown = text[top:top + room]
+        y = max(3, min(h // 2 - len(shown) // 2 - 2, h - 3 - len(shown)))
+        for i, (line, attr) in enumerate(shown):
+            safe_addstr(scr, y + i, max(0, (w - len(line)) // 2), line, attr)
+        yb = min(h - 3, y + len(shown) + 2)
+        x = max(0, min(w // 2 - 14, w - len(yes) - len(no) - 17))
         for i, lab in enumerate(("  %s  " % yes, "  %s  " % no)):
             if i == sel:
                 safe_addstr(scr, yb, x, "> " + lab, color(C_SEL, curses.A_BOLD))
             else:
                 safe_addstr(scr, yb, x, "  " + lab)
             x += len(lab) + 8
-        safe_addstr(scr, h - 1, 1, "LEFT/RIGHT: select   ENTER/A: confirm",
-                    color(C_DIM))
+        keys = "LEFT/RIGHT: select   ENTER/A: confirm"
+        if last:
+            keys = "UP/DOWN: more text (%d/%d)   ENTER/A" % (top + 1, last + 1)
+        if wait:
+            keys = "%s in %d s   %s" % (no, wait, keys) \
+                if len(keys) + 16 > w else "%s   (%s in %d s)" % (keys, no,
+                                                                  wait)
+        safe_addstr(scr, h - 1, 1, keys, color(C_DIM))
         scr.refresh()
-        ch = nav_getch(scr)
-        if ch in (curses.KEY_LEFT, curses.KEY_RIGHT, curses.KEY_UP,
-                  curses.KEY_DOWN):
+        if wait is not None:
+            ch = nav_getch(scr, 1)
+            if ch == -1:
+                wait -= 1
+                if wait <= 0:
+                    return False
+                continue
+            wait = None
+        else:
+            ch = nav_getch(scr)
+        if last and ch in (curses.KEY_UP, curses.KEY_DOWN):
+            top = max(0, min(last, top + (1 if ch == curses.KEY_DOWN else -1)))
+        elif ch in (curses.KEY_LEFT, curses.KEY_RIGHT, curses.KEY_UP,
+                    curses.KEY_DOWN):
             sel ^= 1
         elif ch in KEY_ENTER:
             return sel == 0
@@ -1816,9 +2371,9 @@ def list_screen(scr, subtitle, rows, render, sel=0, footer=""):
 
 
 def main_menu_screen(scr, games, game_dirs):
-    """("configure",), ("lastrun",), ("game", label, path) or None to
-    exit."""
-    system_rows = [("configure", "Configure")]
+    """("configure",), ("aot",), ("lastrun",), ("game", label, path) or
+    None to exit."""
+    system_rows = [("configure", "Configure"), ("aot", "AOT Cache")]
     if last_run_lines():
         system_rows.append(("lastrun", "Last Run"))
     system_rows.append(("exit", "Exit To MiSTer"))
@@ -2108,7 +2663,10 @@ def configure_screen(scr, cfg, subtitle, launch=False):
     game_scope = cfg._game is not None
     rows = [("launch",)] if launch else []
     rows += [("back",), ("header", "nullGC"), ("opt", CPU_OPT),
-             ("opt", IDLE_OPT), ("opt", FP_OPT), ("opt", SMC_OPT),
+             ("opt", AOT_OPT)]
+    if game_scope:
+        rows += [("aotfile",)]
+    rows += [("opt", IDLE_OPT), ("opt", FP_OPT), ("opt", SMC_OPT),
              ("opt", RGN_OPT), ("opt", CYC_OPT), ("opt", IRQ_OPT),
              ("opt", DISC_OPT),
              ("opt", GXB_OPT), ("opt", GX_OPT), ("opt", GXS_OPT),
@@ -2127,9 +2685,21 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", TIMEREC_OPT), ("opt", FPS_OPT), ("opt", LIMIT_OPT),
              ("opt", STRETCH_OPT),
              ("header", "Danger Zone"), ("restore",)]
-    state = {"sel": 0}
+    state = {"sel": 0, "aot": None}
+
+    def aot_state():
+        """The game's AotState, None with AOT Code off or impossible (it
+        takes a moment: again only when an option it hangs on has changed)."""
+        if AOT_OPT.current(cfg) != "on" or aot_cant(cfg):
+            return None
+        key = aot_options(cfg)
+        if state["aot"] is None or state["aot"][0] != key:
+            state["aot"] = (key, AotState(cfg, cfg._game))
+        return state["aot"][1]
 
     def enabled(row):
+        if row[0] == "aotfile":
+            return aot_state() is not None
         if row[0] == "inputmap" and game_scope:
             return input_mapping_per_game(cfg)
         if row[0] == "opt":
@@ -2144,6 +2714,13 @@ def configure_screen(scr, cfg, subtitle, launch=False):
             draw_row(scr, y, "Back", "", selected)
         elif kind == "inputmap":
             draw_row(scr, y, "Pad Mapping ...", "", selected, enabled(row))
+        elif kind == "aotfile":
+            st = aot_state()
+            draw_row(scr, y, "%-24s" % "AOT File ...",
+                     st.text() if st else "AOT Code is Off"
+                     if AOT_OPT.current(cfg) != "on" else
+                     "not with these settings", selected,
+                     st is not None)
         elif kind == "restore":
             draw_row(scr, y, "Reset To Global Settings" if game_scope
                      else "Restore Defaults", "", selected)
@@ -2168,6 +2745,10 @@ def configure_screen(scr, cfg, subtitle, launch=False):
             if enabled(row):
                 input_mapper(scr, cfg)
                 rebuild_nav()
+        elif ch in KEY_ENTER and row[0] == "aotfile":
+            if enabled(row):
+                aot_game_screen(scr, cfg, aot_state())
+                state["aot"] = None
         elif ch in KEY_ENTER and row[0] == "restore":
             if game_scope:
                 if confirm_screen(scr, RESET_TO_GLOBAL_WARNING, "Danger Zone"):
@@ -2199,6 +2780,451 @@ def configure_screen(scr, cfg, subtitle, launch=False):
                     continue
                 set_option_value(cfg, opt, new)
                 save_cfg(cfg)
+
+
+def wrap_lines(lines, w):
+    """Lines no wider than w, cut at spaces (a path anywhere)."""
+    out = []
+    for line in lines:
+        out += textwrap.wrap(line, max(10, w)) or [""]
+    return out
+
+
+def aot_build_screen(scr, label, st, stage, percent, spent, rest):
+    """nullGC_aot at work. Nothing but Cancel to select."""
+    draw_title(scr, "Making AOT Code")
+    h, w = scr.getmaxyx()
+    bar = max(10, min(60, w - 14))
+    full = int(bar * percent / 100)
+    rows = [(label, curses.A_BOLD), None,
+            (AOT_STAGES.get(stage, stage), 0),
+            ("[%s%s] %3d %%" % ("#" * full, "." * (bar - full), int(percent)),
+             color(C_VALUE)),
+            ("%s so far, %s to go" % (
+                clock_text(spent), "about " + clock_text(rest)
+                if rest is not None else "?"), 0), None,
+            (st.config_text(), color(C_DIM)), None]
+    if h < 3 + len(rows) + 3:
+        rows = [r for r in rows if r]
+    y = 3
+    for r in rows:
+        if r and y < h - 2:
+            safe_addstr(scr, y, 2, r[0], r[1])
+        y += 1
+    draw_row(scr, min(y, h - 2), "Cancel", "", True)
+    safe_addstr(scr, h - 1, 1, "ENTER/A: cancel", color(C_DIM))
+    scr.refresh()
+
+
+def aot_run(scr, view, st):
+    """nullGC_aot, with its screen. (its exit status, None when it was
+    cancelled ; the log's lines). The whole log is in aot_log_path()."""
+    label = "%s %s" % (st.program["game"], st.program["title"])
+    said = ["start", 0.0, 0.0, float(st.seconds())]
+    lines = []
+    try:
+        os.makedirs(st.cache, exist_ok=True)
+        os.makedirs(TMP_DIR, exist_ok=True)
+        # (a game's name may be no utf-8)
+        log = open(aot_log_path(), "w", encoding="utf-8",
+                   errors="surrogateescape")
+    except OSError as e:
+        return 5, ["aot: %s: %s" % (e.filename, e.strerror)]
+    cmd = aot_command(view, st)
+    cancelled = False
+    with log:
+        log.write("+ %s\n" % " ".join(cmd))
+        log.flush()
+        try:
+            p = subprocess.Popen(cmd, cwd=NULLGC_DIR,
+                                 stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT,
+                                 start_new_session=True,
+                                 preexec_fn=lambda: os.nice(AOT_NICE))
+        except (OSError, subprocess.SubprocessError) as e:
+            return 8, ["can't start %s: %s" % (cmd[0], e)]
+        # a signal, an exception: stop_child on the way out
+        CHILD[0] = p
+        fd = p.stdout.fileno()
+        os.set_blocking(fd, False)
+        rest = b""
+        while True:
+            try:
+                b = os.read(fd, 65536)
+            except BlockingIOError:
+                b = None
+            if b == b"":
+                break
+            if b:
+                rest += b
+                *whole, rest = rest.split(b"\n")
+                for raw in whole:
+                    line = raw.decode("ascii", "replace")
+                    m = re.match(r"aot-progress: ([\d.]+) (\d+) (\d+) (.+)$",
+                                 line)
+                    if m:
+                        said = [m.group(4)] + [float(x)
+                                               for x in m.groups()[:3]]
+                        continue
+                    lines.append(line)
+                    try:
+                        log.write(line + "\n")
+                        log.flush()
+                    except OSError:
+                        pass  # (the ram disk is full)
+            aot_build_screen(scr, label, st, *said)
+            if cancelled:
+                time.sleep(0.05)
+                continue
+            if nav_getch(scr, 1.0, [fd]) in KEY_ENTER and confirm_screen(
+                    scr, ["Stop making the AOT code?", "", label, "",
+                          "What is done so far is lost."],
+                    "Cancel", yes="Stop", no="Go On"):
+                # (it may have ended meanwhile)
+                if p.poll() is None:
+                    cancelled = True
+                    stop_child()
+        p.stdout.close()
+        try:
+            status = p.wait(5)
+        except subprocess.TimeoutExpired:
+            stop_child()
+            status = p.poll()
+            status = 8 if status is None else status
+        CHILD[0] = None
+    if status < 0:
+        # killed itself: what it had begun
+        aot_sweep(st.cache)
+        status = 128 - status
+    return (None if cancelled and status not in (0, 1) else status), lines
+
+
+def aot_failed(scr, status, lines):
+    """Why there is no file, and the last lines of the log."""
+    why = AOT_EXIT.get(status) or (
+        "nullGC_aot was killed by signal %d (%s)" % (
+            status - 128, signal_name(status - 128)) if status > 128
+        else "nullGC_aot exited with status %d" % status)
+    h, w = scr.getmaxyx()
+    head = wrap_lines(["Not made: " + why, "All of the log: %s (AOT Cache, "
+                       "Last Build)" % aot_log_path(), ""], w - 3)
+    tail = wrap_lines([x for x in lines if x.startswith("aot: ") or
+                       x.startswith("Verify")] or lines, w - 3)
+    room = max(1, h - 5 - len(head))
+    text_screen(scr, "Making AOT Code", head + tail[-room:])
+
+
+def aot_offer(scr, view, st, launch=False):
+    """Asks, makes the game's file, offers to delete the old ones. True:
+    there is one that fits now. launch: the game starts after it."""
+    err = aot_cant(view)
+    if not err and st.error:
+        err = ["ERROR: " + st.error, "", os.path.basename(st.game)]
+    if not err and not os.path.isfile(aot_bin()):
+        err = ["ERROR: missing: %s" % aot_bin(), "",
+               "Unzip the release again, or make the file on a PC"]
+    busy = None if err else aot_busy()
+    if busy:
+        err = ["ERROR: %s is running" % busy, "",
+               "AOT code can't be made meanwhile"]
+    if not err:
+        # first: what a power cut left may be what fills the card
+        aot_sweep(st.cache)
+    space = None if err else free_space(st.cache)
+    if space is not None and space < st.space():
+        err = ["ERROR: not enough space in", st.cache, "",
+               "%s free, it needs up to %s" % (size_text(space),
+                                               size_text(st.space()))]
+    if err:
+        error_screen(scr, err)
+        return False
+    p = st.program
+    _, w = scr.getmaxyx()
+    lines = ["No AOT file fits this game. Make it now?" if launch else
+             "Make this game's AOT file?", "",
+             "%s %s" % (p["game"], p["title"])]
+    if st.ours() and not st.fit:
+        lines.append("(there is one, but it doesn't match: %s)" %
+                     st.ours()[-1].why)
+    lines += ["", "It takes %s. The game starts after it." %
+              minutes_text(st.seconds()) if launch else
+              "It takes %s." % minutes_text(st.seconds())]
+    mem = free_memory()
+    if mem is not None and mem < st.memory():
+        lines += ["", "Only %d MB of memory are free, it may need %d: "
+                  "it could fail." % (mem, st.memory())]
+    # two that fit, and the game wouldn't start
+    replaced = st.beside()
+    if replaced:
+        lines += ["", "The file that fits now (%s) has another config or "
+                  "place. The new one replaces it: it is deleted after the "
+                  "build." % ", ".join(f.date for f in replaced)]
+    lines += [""] + wrap_lines([st.config_text()], w - 4)
+    if not confirm_screen(scr, lines, "AOT Code", yes="Make It", no="Back",
+                          sel=1 if replaced else 0):
+        return False
+    status, log = aot_run(scr, view, st)
+    if status is None:
+        return False
+    if status not in (0, 1):
+        aot_failed(scr, status, log)
+        return False
+    new = AotState(view, st.game, st.build)
+    beside = {f.path for f in new.beside()}
+    if not [f for f in new.files if f.why is None and f.path not in beside]:
+        # (the config was changed while it ran, another nullGC's nullGC_aot)
+        aot_failed(scr, status, ["aot: made, but it doesn't fit: %s" %
+                                 new.text()] + log)
+        return False
+    if beside:
+        errors = delete_aot([f for f in new.files if f.path in beside])
+        if errors:
+            error_screen(scr, ["ERROR: the file before it isn't deleted"] +
+                         errors[:8])
+            return False
+    old = [f for f in new.ours() if f.why is not None]
+    if old and confirm_screen(
+            scr, ["Done. Delete this game's old files?", "",
+                  "%d that don't match any more, %s" % (
+                      len(old), size_text(sum(f.size for f in old)))],
+            "AOT Code", yes="Delete", no="Keep", wait=30 if launch else None):
+        errors = delete_aot(old)
+        if errors:
+            error_screen(scr, ["ERROR: not deleted"] + errors[:8])
+    return True
+
+
+def aot_ready(scr, view):
+    """Before a launch: with AOT Code on there has to be a file that fits.
+    False: back to the menu."""
+    if AOT_OPT.current(view) != "on":
+        return True
+    draw_title(scr, "Looking for the AOT file ...")
+    scr.refresh()
+    st = AotState(view, view._game)
+    if len(st.fit) > 1:
+        error_screen(scr, ["ERROR: more than one AOT file fits", ""] +
+                     [f.name for f in st.fit[:6]] +
+                     ["", "Delete all but one (AOT Cache), or put the config",
+                      "into aotconfig/"])
+        return False
+    return bool(st.fit) or aot_offer(scr, view, st, launch=True)
+
+
+def aot_game_screen(scr, view, st):
+    """A game's AOT file from its own page: what there is, make it."""
+    if st.error:
+        error_screen(scr, ["ERROR: " + st.error])
+        return
+    rows = [("back",), ("build",)] + [("header", "Files")] + \
+        ([("file", f) for f in st.files] or [])
+    if not st.files:
+        rows[-1] = ("header", "No file")
+    rows.append(("header", st.config_text()))
+
+    def render(row, y, selected):
+        if row[0] == "file":
+            draw_row(scr, y, "%s  %s" % (row[1].date, row[1].status()),
+                     size_text(row[1].size), selected)
+        else:
+            draw_row(scr, y, {"back": "Back", "build": "Build Again"
+                              if st.ours() else "Build"}[row[0]], "", selected)
+    sel = 0
+    while True:
+        ch, sel, idx = list_screen(scr, "AOT File", rows, render, sel,
+                                   "UP/DOWN: select   ENTER/A: select")
+        if ch not in KEY_ENTER:
+            continue
+        if rows[idx][0] == "build":
+            aot_offer(scr, view, st)
+            return
+        if rows[idx][0] == "back" or aot_file_screen(scr, rows[idx][1]):
+            return
+
+
+def aot_pick_screen(scr, store, games):
+    """AOT Cache, Build For A Game: which, then the question."""
+    rows = [("back", "Back"), ("header", "Disc Images")] + \
+        [("game", label, path) for label, path in games]
+    sel = min(1, len(games))
+    while True:
+        ch, sel, idx = list_screen(
+            scr, "Build AOT Code For ...", rows,
+            lambda row, y, cur: draw_row(scr, y, row[1], "", cur), sel,
+            "UP/DOWN: select   ENTER/A: select")
+        if ch not in KEY_ENTER:
+            continue
+        if rows[idx][0] == "game":
+            view = game_view(store, rows[idx][2])
+            draw_title(scr, "Looking at the game ...")
+            scr.refresh()
+            aot_offer(scr, view, AotState(view, rows[idx][2]))
+        return
+
+
+class AotGames:
+    """The game an aot file belongs to, by its id: then its own settings and
+    its config count, else the global ones."""
+
+    def __init__(self, cfg, store, games):
+        self.cfg, self.store, self.by_id = cfg, store, {}
+        self.states, self.builds = {}, {}
+        for _, path in games if store else ():
+            try:
+                with open(path, "rb") as f:
+                    self.by_id.setdefault(aot_game_id(f.read(6)),
+                                          []).append(path)
+            except OSError:
+                pass
+
+    def build_of(self, view):
+        key = tuple(aot_options(view))
+        if key not in self.builds:
+            self.builds[key] = aot_build_of(view)
+        return self.builds[key]
+
+    def state(self, path):
+        if path not in self.states:
+            view = game_view(self.store, path)
+            self.states[path] = (view, AotState(view, path,
+                                                self.build_of(view)))
+        return self.states[path]
+
+    def of(self, f):
+        """(view, AotState) of a file's game, None when no image with its
+        program is there: another disc or version with the same id says
+        nothing about it. (A header too damaged to name one: by the id.)"""
+        found = None
+        dol = f.names.get("dol-sha256")
+        for path in self.by_id.get(f.names.get("game"), ()):
+            view, st = self.state(path)
+            if st.program and dol in (None, st.program["dol"]):
+                # (two images of it: the one whose settings it fits)
+                if found is None or any(x.path == f.path for x in st.fit):
+                    found = view, st
+        return found
+
+    def scan(self):
+        self.states = {}
+        files = scan_aot(self.cfg, self.build_of(self.cfg))
+        for f in files:
+            own = self.of(f)
+            if own and own[1].build and f.names.get("version"):
+                f.why = next((x.why for x in own[1].files
+                              if os.path.realpath(x.path) ==
+                              os.path.realpath(f.path)), f.why)
+            elif self.store and own is None and \
+                    f.why in (None, "other options"):
+                # its own settings aren't known: not to be called bad
+                f.why, f.note = None, AOT_NO_DISC
+        return files
+
+
+def aot_file_screen(scr, f, own=None):
+    """One file: its header, build again (own: its game's view and
+    AotState), delete. True when it was deleted or another one was made."""
+    rows = [("back",), ("inspect",)]
+    if own and f.why is not None:
+        rows += [("build",)]
+    rows += [("header", "Danger Zone"), ("delete",)]
+    names = {"back": "Back", "inspect": "Show Header", "delete": "Delete",
+             "build": "Build Again"}
+    sel = 0
+    while True:
+        ch, sel, idx = list_screen(
+            scr, "%s: %s" % (f.name, f.status()), rows,
+            lambda row, y, cur: draw_row(scr, y, names[row[0]], "", cur),
+            sel, "UP/DOWN: select   ENTER/A: select")
+        if ch not in KEY_ENTER:
+            continue
+        kind = rows[idx][0]
+        if kind == "back":
+            return False
+        if kind == "inspect":
+            text_screen(scr, f.name, f.lines or [f.status()])
+        elif kind == "build":
+            if aot_offer(scr, *own):
+                return True
+        elif confirm_screen(scr, ["Delete this file?", "", f.game(), f.name,
+                                  "", "Making it again takes some minutes."],
+                            "AOT Cache"):
+            errors = delete_aot([f])
+            if errors:
+                error_screen(scr, ["ERROR: not deleted"] + errors)
+                return False
+            return True
+
+
+def aot_screen(scr, cfg, store=None, games=()):
+    """The files in aotcache/, make one. (On or off is an option: Configure,
+    or the game's own.)"""
+    draw_title(scr, "AOT Cache")
+    scr.refresh()
+    known = AotGames(cfg, store, games)
+    sel = 0
+    while True:
+        files = known.scan()
+        bad = [f for f in files if f.why is not None]
+        rows = [("back",)]
+        if games:
+            rows += [("new",)]
+        if os.path.isfile(aot_log_path()):
+            rows += [("log",)]
+        rows += [("header", "Files")]
+        rows += [("file", f) for f in files] or \
+            [("header", "none in %s" % (", ".join(aot_dirs(cfg)) or
+                                        aot_cache_dir(cfg, "")))]
+        if files:
+            rows += [("header", "Danger Zone")]
+            if bad:
+                rows += [("bad",)]
+            rows += [("all",)]
+
+        def render(row, y, selected):
+            if row[0] == "file":
+                f = row[1]
+                draw_row(scr, y, "%-36s" % f.game()[:36], "%9s  %s  %s" % (
+                    size_text(f.size), f.date, f.status()), selected)
+            else:
+                draw_row(scr, y, {
+                    "back": "Back",
+                    "new": "Build For A Game ...",
+                    "log": "Last Build",
+                    "bad": "Delete All That Don't Match (%d)" % len(bad),
+                    "all": "Delete All (%d)" % len(files)}[row[0]], "",
+                    selected)
+
+        n = sum(1 for r in rows if r[0] != "header")
+        ch, sel, idx = list_screen(scr, "AOT Cache", rows, render,
+                                   min(sel, n - 1),
+                                   "UP/DOWN: select   ENTER/A: select")
+        if ch not in KEY_ENTER:
+            continue
+        kind = rows[idx][0]
+        if kind == "back":
+            return
+        if kind == "new":
+            aot_pick_screen(scr, store, games)
+            continue
+        if kind == "log":
+            h, _ = scr.getmaxyx()
+            text_screen(scr, "Last Build (%s)" % aot_log_path(),
+                        log_tail(aot_log_path(), max(1, h - 5)))
+            continue
+        if kind == "file":
+            aot_file_screen(scr, rows[idx][1], known.of(rows[idx][1]))
+            continue
+        what = files if kind == "all" else bad
+        if confirm_screen(scr, ["Delete %d file(s)?" % len(what), "",
+                                "All of the cache" if kind == "all" else
+                                "Those that don't match their game's settings "
+                                "and config, or this nullGC",
+                                "Making one again takes some minutes."],
+                          "AOT Cache"):
+            errors = delete_aot(what)
+            if errors:
+                error_screen(scr, ["ERROR: not deleted"] + errors[:8])
 
 
 def ui(scr):
@@ -2273,6 +3299,9 @@ def ui_loop(scr):
         if res[0] == "configure":
             configure_screen(scr, cfg, "Configure")
             continue
+        if res[0] == "aot":
+            aot_screen(scr, cfg, store, games)
+            continue
         if res[0] == "lastrun":
             text_screen(scr, "Last Run (%s)" % log_path(), last_run_lines())
             continue
@@ -2283,9 +3312,11 @@ def ui_loop(scr):
             if not over_ssh() and not exit_mapped(view):
                 error_screen(scr, NO_EXIT_ERROR)
                 continue
-            err = dsp_error(view)
+            err = dsp_error(view) or aot_error(view)
             if err:
                 error_screen(scr, err)
+                continue
+            if not aot_ready(scr, view):
                 continue
             return store, res[2]
 
@@ -2581,16 +3612,11 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     cmd += ["--screenshot-dir", SHOT_DIR]
     if GX_OPT.current(view) == "inline":
         cmd.append("--gx-inline")
-    # interp is nullGC's default, no --cpu for it
-    if CPU_OPT.current(view) != "interp":
-        cmd += ["--cpu", CPU_OPT.current(view),
-                "--idle-skip", IDLE_OPT.current(view),
-                "--fp", FP_OPT.current(view)]
-    if CPU_OPT.current(view) == "jit":
-        cmd += ["--smc", SMC_OPT.current(view)]
-        cmd += ["--jit-regions", RGN_OPT.current(view)]
-        cmd += ["--cycle-checks", CYC_OPT.current(view)]
-        cmd += ["--jit-irq-regs", IRQ_OPT.current(view)]
+    cmd += cpu_options(view)
+    cmd += ["--aot", AOT_OPT.current(view),
+            "--aot-cache", aot_cache_dir(view, game)]
+    if AOT_OPT.current(view) == "on":
+        cmd += ["--aot-side-room", "4096"]
     cmd += ["--disc-speed", DISC_OPT.current(view)]
     cmd += ["--time-rec", TIMEREC_OPT.current(view)]
     if FPS_OPT.enabled(view):
@@ -2613,7 +3639,9 @@ EXIT_MEANINGS = {
     # nullGC.cpp's: 2 for anything before the run, 3 for a failed backend
     2: "bad arguments, the image could not load, the clipper io (/dev/mem, "
        "no NGX1 core?) or the pad map / evdev devices could not open",
-    3: "the clipper backend failed during the run (core error / timeout)",
+    3: "the clipper backend failed during the run (core error / timeout), or "
+       "the game's AOT file: none fits and AOT Code is On, or, with Off too, "
+       "it is damaged or two fit (the log says which)",
     4: "the cpu hit an invalid instruction",
 }
 
@@ -2752,7 +3780,7 @@ def launch(store, game):
         except OSError:
             pass
     view = game_view(store, game)
-    err = dsp_error(view)
+    err = dsp_error(view) or aot_error(view)
     if err:
         return launch_failed(1, "\n".join(err))
     PADS.clear()
