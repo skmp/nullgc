@@ -1,0 +1,1782 @@
+//the program layer of nullGC --analyze (NGC_AOT , docs/dynarec/AOT.md) : functions , blocks , jump tables , calls that never
+//return , the config's part in it , and the facts of aot_facts : by hand on small programs , and on random ones against
+//the interpreter , insn by insn . every guest program is made here
+#include "unit.h"
+#if NGC_AOT
+#include "jit_fuzz.h"
+#include "gc/gc_context.h"
+#include "gc/mem/gmem.h"
+#include "gc/gekko/cpu_ops.h"
+#include "gc/gekko/gisa.h"
+#include "gc/gekko/mtag.h"
+#include "gc/jit/irint.h"
+#include "gc/jit/passes.h"
+#include "gc/jit/jit.h"
+#include "gc/jit/rt.h"
+#include "gc/aot/aot.h"
+#include "gc/aot/aot_nat.h"
+#include <algorithm>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d : %s\n",__FILE__,__LINE__,#c); } } while(0)
+
+#define P_CODE 0x80004000u
+#define P_STOP 0x80003F00u//where the outermost function returns to
+#define P_DATA 0x80100000u
+#define P_SDA 0x80110000u//r13
+#define P_BUF 0x80120000u//what pointers point at
+#define P_SP 0x80400000u
+#define PA(a) ((a)&0x01FFFFFF)
+
+static u32 pc_, dp_;
+static void w(u32 x)
+{
+	g_w32(PA(pc_), x);
+	pc_ += 4;
+}
+static void dw(u32 x)
+{
+	g_w32(PA(dp_), x);
+	dp_ += 4;
+}
+#define DAB(po, d, a, b, xo) ((po) << 26 | (d) << 21 | (a) << 16 | (b) << 11 | (xo) << 1)
+#define DI(po, d, a, i) ((po) << 26 | (d) << 21 | (a) << 16 | ((i)&0xFFFF))
+#define LI(d, i) w(DI(14, d, 0, i))
+#define ADDI(d, a, i) w(DI(14, d, a, i))
+#define LIS(d, i) w(DI(15, d, 0, i))
+#define MR(a, s) w(DAB(31, s, a, s, 444))
+#define ADD(d, a, b) w(DAB(31, d, a, b, 266))
+#define LWZ(d, i, a) w(DI(32, d, a, i))
+#define STW(s, i, a) w(DI(36, s, a, i))
+#define STWU(s, i, a) w(DI(37, s, a, i))
+#define LMW(d, i, a) w(DI(46, d, a, i))
+#define STMW(s, i, a) w(DI(47, s, a, i))
+#define LFD(d, i, a) w(DI(50, d, a, i))
+#define STFD(s, i, a) w(DI(54, s, a, i))
+#define PSQ_L(d, i, a) w(56u << 26 | (d) << 21 | (a) << 16 | ((i)&0xFFF))
+#define PSQ_ST(s, i, a) w(60u << 26 | (s) << 21 | (a) << 16 | ((i)&0xFFF))
+#define SLWI(a, s, n) w(DAB(21, s, a, n, 0) | (31 - (n)) << 1)
+#define CMPLWI(a, i) w(DI(10, 0, a, i))
+#define CMPWI(a, i) w(DI(11, 0, a, i))
+#define LWZX(d, a, b) w(DAB(31, d, a, b, 23))
+#define MFLR(d) w(0x7C0802A6u | (d) << 21)
+#define MTLR(d) w(0x7C0803A6u | (d) << 21)
+#define MTCTR(d) w(0x7C0903A6u | (d) << 21)
+#define BLR w(0x4E800020)
+#define BCTR w(0x4E800420)
+#define BCTRL w(0x4E800421)
+#define BGT 0x41810000u
+#define BGE 0x40800000u
+#define BLT 0x41800000u
+#define BEQ 0x41820000u
+#define BNE 0x40820000u
+static void b(u32 to)
+{
+	w(0x48000000 | ((to - pc_) & 0x3FFFFFC));
+}
+static void bl(u32 to)
+{
+	w(0x48000001 | ((to - pc_) & 0x3FFFFFC));
+}
+static void bc(u32 op, u32 to)
+{
+	w(op | ((to - pc_) & 0xFFFC));
+}
+static u32 later()//a branch to be aimed
+{
+	pc_ += 4;
+	return pc_ - 4;
+}
+static void aim(u32 at, u32 op, u32 to)
+{
+	const u32 k = pc_;
+	pc_ = at;
+	if (op >> 26 == 18)
+		w(op | ((to - at) & 0x3FFFFFC));
+	else
+		bc(op, to);
+	pc_ = k;
+}
+static void la(u32 d, u32 a)
+{
+	LIS(d, (a + 0x8000) >> 16);
+	ADDI(d, d, a);
+}
+//a table's address and the way to its case , r3 in r0 scaled
+static void sw_tail(u32 table)
+{
+	la(4, table);
+	LWZX(0, 4, 0);
+	MTCTR(0);
+	BCTR;
+}
+
+struct tprog
+{
+	aot_config c;
+	aot_prog p;
+};
+static void start()
+{
+	g_fill(PA(P_CODE), 0, 0x40000);
+	g_fill(PA(P_DATA), 0, 0x30000);
+	pc_ = P_CODE;
+	dp_ = P_DATA;
+}
+static void prog(tprog& t, u32 entry, const char* cfg = "")
+{
+	char err[256];
+	aot_config_init(t.c);
+	bool ok = aot_config_parse(t.c, cfg, err, sizeof(err));
+	CHECK(ok);
+	aot_prog_init(t.p, &t.c);
+	for (u32 k = 0; k < 2; k++)
+	{
+		if (k && dp_ == P_DATA)
+			break;
+		aot_sect& s = av_add(t.p.sect);
+		s.addr = k ? P_DATA : P_CODE;
+		s.size = k ? dp_ - P_DATA : pc_ - P_CODE;
+		s.kind = k ? AX_DATA : AX_TEXT;
+	}
+	t.p.entry = entry;
+	t.p.mtag = gc_ctx()->mtag & ~MT_QID;
+	aot_find(t.p);
+	aot_graph(t.p);
+	aot_prove(t.p);
+}
+static void done(tprog& t)
+{
+	aot_prog_free(t.p);
+	aot_config_free(t.c);
+}
+static const aot_fn& fn(const tprog& t, u32 pc)
+{
+	static aot_fn none;
+	const u32 i = aot_fn_at(t.p, pc);
+	CHECK(i != AOT_NONE);
+	return i == AOT_NONE ? none : t.p.fn[i];
+}
+static bool has_blk(const tprog& t, u32 f, u32 pc)
+{
+	const aot_fn& x = fn(t, f);
+	for (u32 i = 0; i < x.nb; i++)
+		if (pc >= t.p.blk[x.b0 + i].pc && pc < t.p.blk[x.b0 + i].pc + 4 * t.p.blk[x.b0 + i].ng)
+			return true;
+	return false;
+}
+static sset words(const char* s)
+{
+	sset x = ss_none();
+	char b_[256];
+	snprintf(b_, sizeof(b_), "%s", s);
+	for (char* t = strtok(b_, " "); t; t = strtok(0, " "))
+		CHECK(ss_word(&x, t, (u32)strlen(t)));
+	return x;
+}
+
+//---- jump tables ----
+enum
+{
+	SW_PLAIN,//cmplwi , bgt , slwi
+	SW_BIAS,//addi -4 first
+	SW_REL,//entries relative to the table
+	SW_LR,//bgtlr
+	SW_SIGN,//cmpwi twice
+	SW_MASK,//rlwinm , no compare
+	SW_LOOP,//the table's address made before a loop , kept over a call in r31
+	SW_NONE,//no bound anywhere
+	SW_COUNT
+};
+static void t_tables()
+{
+	for (u32 k = 0; k < SW_COUNT; k++)
+	{
+		start();
+		const u32 tab = P_DATA + 0x40, n = k == SW_MASK ? 4 : 5;
+		u32 fix[2] = { 0, 0 }, nf = 0, leaf = 0, top = 0, idx = 3;
+		if (k == SW_LOOP)
+		{
+			leaf = pc_;
+			BLR;
+		}
+		const u32 en = pc_;
+		if (k == SW_LOOP)
+		{
+			MFLR(0);
+			STWU(1, -32, 1);
+			STW(0, 36, 1);
+			STW(31, 28, 1);
+			STW(30, 24, 1);
+			la(31, tab);
+			MR(30, 3);
+			top = pc_;
+			bl(leaf);
+			CMPLWI(30, n - 1);
+			fix[nf++] = later();
+			SLWI(0, 30, 2);
+			LWZX(0, 31, 0);
+			MTCTR(0);
+			BCTR;
+		}
+		else
+		{
+			if (k == SW_BIAS)
+			{
+				ADDI(5, 3, -4);
+				idx = 5;
+			}
+			if (k == SW_SIGN)
+			{
+				CMPWI(3, 0);
+				fix[nf++] = later();
+			}
+			if (k != SW_MASK && k != SW_NONE)
+			{
+				if (k == SW_SIGN)
+					CMPWI(idx, n - 1);
+				else
+					CMPLWI(idx, n - 1);
+				if (k == SW_LR)
+					w(0x4D810020);//bgtlr
+				else
+					fix[nf++] = later();
+			}
+			if (k == SW_MASK)
+				w(DAB(21, 3, 0, 2, 0) | 28 << 6 | 29 << 1);
+			else
+				SLWI(0, idx, 2);
+			if (k == SW_REL)
+			{
+				la(4, tab);
+				LWZX(0, 4, 0);
+				ADD(0, 0, 4);
+				MTCTR(0);
+				BCTR;
+			}
+			else
+				sw_tail(tab);
+		}
+		const u32 jp = pc_ - 4;
+		u32 cs[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+		dp_ = tab;
+		for (u32 i = 0; i < n; i++)
+		{
+			cs[i] = pc_;
+			LI(3, 100 + i);
+			if (k == SW_LOOP)
+			{
+				ADDI(30, 30, 1);
+				b(top);
+			}
+			else
+				BLR;
+			dw(cs[i] - (k == SW_REL ? tab : 0));
+		}
+		dw(0);
+		for (u32 i = 0; i < nf; i++)
+			aim(fix[i], k == SW_SIGN && !i ? BLT : BGT, pc_);
+		const u32 def = pc_;
+		LI(3, -1);
+		if (k == SW_LOOP)
+		{
+			LWZ(0, 36, 1);
+			LWZ(31, 28, 1);
+			LWZ(30, 24, 1);
+			ADDI(1, 1, 32);
+			MTLR(0);
+		}
+		BLR;
+		//(another function after it)
+		const u32 g = pc_;
+		MFLR(0);
+		BLR;
+		tprog t;
+		prog(t, en);
+		const aot_fn& f = fn(t, en);
+		CHECK(t.p.jt.n == 1 && !(f.fl & AFN_JTX));
+		bool ok = t.p.jt.n == 1;
+		if (ok)
+		{
+			const aot_jt& j = t.p.jt[0];
+			CHECK(j.pc == jp && j.table == tab && j.count == n && j.nt == n && j.all == (k != SW_NONE));
+			for (u32 i = 0; i < j.nt; i++)
+				CHECK(t.p.blk[f.b0 + t.p.tgt[j.t0 + i]].pc == cs[i]);
+		}
+		CHECK(has_blk(t, en, k == SW_LR || k == SW_MASK || k == SW_NONE ? cs[0] : def) && !has_blk(t, en, g));
+		//(w/o a way to it the default is one of its own)
+		CHECK(t.p.fn.n == (k == SW_LOOP || k == SW_LR || k == SW_MASK || k == SW_NONE ? 3u : 2u));
+		if (k == SW_LOOP)
+			CHECK(ss_eq(f.sum.saves, words("r30-r31 lr")));
+		done(t);
+	}
+}
+
+//---- functions ----
+
+//---- the config ----
+static void t_config()
+{
+	char cfg[1024];
+	start();
+	const u32 a = pc_;
+	LI(3, 1);
+	BLR;
+	const u32 h = pc_;//(comes back , the config says it doesn't)
+	LI(3, 1);
+	BLR;
+	const u32 e = pc_;
+	MFLR(31);
+	LWZ(12, 0, 3);
+	MTCTR(12);
+	const u32 s = pc_;
+	BCTRL;
+	LIS(4, P_DATA >> 16);
+	LWZ(4, 8, 4);
+	STW(3, 0, 4);
+	const u32 st = pc_ - 4;
+	MTLR(31);
+	bl(h);
+	BLR;
+	dw(0);
+	dw(0);
+	dw(P_BUF);
+	tprog t;
+	snprintf(cfg, sizeof(cfg), "site %08X targets %08X\nfn %08X noreturn\nconst %08X = 0x%X\n", s, a, h, P_DATA + 8, P_BUF);
+	prog(t, e, cfg);
+	const aot_fn& f = fn(t, e);
+	CHECK(!t.p.cfg_bad && f.ns == 2 && t.p.site[f.s0].all && t.p.site[f.s0].nt == 1 && t.p.site[f.s0].assumed == AA_CONFIG);
+	CHECK(t.p.fn[t.p.tgt[t.p.site[f.s0].t0]].pc == a && (fn(t, h).fl & AFN_NORET) && (f.fl & AFN_NORET));
+	CHECK(aot_mem_class(t.p, aot_fn_at(t.p, e), st) == AMC_GLOBAL && (f.fa.assumed & AA_CONFIG));
+	done(t);
+	prog(t, e);
+	CHECK(!t.p.site[fn(t, e).s0].all && aot_mem_class(t.p, aot_fn_at(t.p, e), st) == AMC_PTR && !(fn(t, e).fl & AFN_NORET));
+	CHECK(aot_mem_class(t.p, aot_fn_at(t.p, e), e) == AMC_COUNT);
+	done(t);
+	//errors name the line and the word ; lines that name nothing are said
+	{
+		aot_config c;
+		char err[256];
+		static const char* const bad[][2] = { { "\n\nassume os_transparent magic", "line 3: no such assumption : magic" }, { "fn 80004000 in r3 out r77", "line 1: not a register : r77" }, { "fn zz fastmem", "line 1: not a code address : zz" }, { "const 80301234 = 5\nconst 80301234 = 6", "line 2: it has another value already : 80301234" }, { "site 80004000 target 80004000", "line 1: site : targets .. or abi , not : target" }, { "fn 80004000 variant r3=1 r1=5", "line 1: not r3=value , gqr2=value or cr1.eq=0 / 1 : r1=5" }, { "fn 80004000 variant cr1.eq=2", "line 1: not r3=value , gqr2=value or cr1.eq=0 / 1 : cr1.eq=2" } };
+		for (u32 i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+		{
+			aot_config_init(c);
+			CHECK(!aot_config_parse(c, bad[i][0], err, sizeof(err)) && !strcmp(err, bad[i][1]));
+			aot_config_free(c);
+		}
+	}
+	snprintf(cfg, sizeof(cfg), "fn %08X fastmem\n", a + 4);
+	prog(t, e, cfg);
+	CHECK(t.p.cfg_bad);
+	done(t);
+	snprintf(cfg, sizeof(cfg), "site %08X abi\n", s + 4);
+	prog(t, e, cfg);
+	CHECK(t.p.cfg_bad);
+	done(t);
+	snprintf(cfg, sizeof(cfg), "site %08X abi\n", s);
+	prog(t, e, cfg);
+	CHECK(!t.p.cfg_bad && t.p.site[fn(t, e).s0].abi);
+	done(t);
+}
+
+//---- facts ----
+static void t_facts()
+{
+	start();
+	//the helpers : r29-r31 off r11 , several entries ; and back , w/ lr
+	const u32 sv29 = pc_;
+	STW(29, -12, 11);
+	const u32 sv30 = pc_;
+	STW(30, -8, 11);
+	STW(31, -4, 11);
+	BLR;
+	const u32 rs29 = pc_;
+	LWZ(29, -12, 11);
+	LWZ(30, -8, 11);
+	LWZ(31, -4, 11);
+	BLR;
+	//saves by helper , f31 whole , cr2-4 , uses them all
+	const u32 big = pc_;
+	MFLR(0);
+	STW(0, 4, 1);
+	w(0x7D800026);//mfcr r12
+	STWU(1, -64, 1);
+	STW(12, 8, 1);
+	STFD(31, 48, 1);
+	PSQ_ST(31, 56, 1);
+	ADDI(11, 1, 48);
+	bl(sv29);
+	LI(29, 1);
+	LI(30, 2);
+	LI(31, 3);
+	w(DAB(63, 31, 0, 1, 72));//fmr f31 , f1
+	w(DAB(4, 31, 1, 1, 528));//ps_merge00
+	w(DI(11, 3 << 2, 3, 0));//cmpwi cr3
+	STW(29, 0, 13);
+	LIS(9, 0xCC01);
+	STW(29, -0x8000, 9);
+	LIS(9, 0xCC00);
+	STW(29, 0x3000, 9);
+	STW(30, 0, 3);
+	ADDI(11, 1, 48);
+	bl(rs29);
+	PSQ_L(31, 56, 1);
+	LFD(31, 48, 1);
+	LWZ(12, 8, 1);
+	w(0x7D838120);//mtcrf 0x38 , r12
+	ADDI(1, 1, 64);
+	LWZ(0, 4, 1);
+	MTLR(0);
+	BLR;
+	//r30 isn't restored ; the address of a local goes to a call ; an array on the stack
+	const u32 leak = pc_;
+	MFLR(0);
+	STWU(1, -48, 1);
+	STW(0, 52, 1);
+	STMW(30, 40, 1);
+	LI(30, 0);
+	LI(31, 0);
+	ADDI(5, 1, 8);
+	w(DAB(31, 3, 5, 3, 151));//stwx r3 , r5 , r3
+	ADDI(3, 1, 16);
+	bl(big);
+	LWZ(31, 44, 1);
+	LWZ(0, 52, 1);
+	MTLR(0);
+	ADDI(1, 1, 48);
+	BLR;
+	//an aligned frame
+	const u32 al = pc_;
+	w(0x542B06FE);//clrlwi r11 , r1 , 27
+	MR(12, 1);
+	w(DI(8, 11, 11, -64));//subfic
+	w(DAB(31, 1, 1, 11, 183));//stwux r1 , r1 , r11
+	MFLR(0);
+	STW(0, 4, 12);
+	STW(31, -4, 12);
+	LI(31, 5);
+	STW(31, 16, 1);
+	bl(big);
+	LWZ(10, 0, 1);
+	LWZ(31, -4, 10);
+	LWZ(0, 4, 10);
+	MTLR(0);
+	MR(1, 10);
+	BLR;
+	//setjmp , longjmp
+	const u32 sj = pc_;
+	MFLR(5);
+	STW(5, 0, 3);
+	STW(1, 4, 3);
+	STMW(13, 8, 3);
+	LI(3, 0);
+	BLR;
+	const u32 lj = pc_;
+	LWZ(5, 0, 3);
+	LWZ(1, 4, 3);
+	LMW(13, 8, 3);
+	MTLR(5);
+	MR(3, 4);
+	BLR;
+	//two that call each other , r31 kept in both ; the ninth argument
+	const u32 ra = pc_, rb = pc_ + 14 * 4;
+	for (u32 i = 0; i < 2; i++)
+	{
+		MFLR(0);
+		STWU(1, -16, 1);
+		STW(0, 20, 1);
+		STW(31, 12, 1);
+		MR(31, 3);
+		w(DI(13, 3, 3, -1));//addic.
+		const u32 x = later();
+		bl(i ? ra : rb);
+		aim(x, BEQ, pc_);
+		LWZ(0, 20, 1);
+		LWZ(31, 12, 1);
+		ADDI(1, 1, 16);
+		MTLR(0);
+		BLR;
+		w(0x60000000);
+	}
+	const u32 nine = pc_;
+	LWZ(3, 8, 1);
+	BLR;
+	//f14-f31 out of memory : doubles are a context , singles a matrix
+	u32 fl[2];
+	for (u32 i = 0; i < 2; i++)
+	{
+		fl[i] = pc_;
+		for (u32 r = 14; r < 32; r++)
+			w(DI(i ? 48 : 50, r, 3, 8 * r));
+		BLR;
+	}
+	//r2 / r13 set at the start
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(13, P_SDA >> 16);
+	w(DI(24, 13, 13, 0));//ori
+	STWU(1, -8, 1);
+	const u32 to[] = { big, leak, al, sj, lj, ra, nine, sv30, fl[0], fl[1] };
+	for (u32 i = 0; i < 10; i++)
+		bl(to[i]);
+	b(pc_);
+	tprog t;
+	prog(t, e);
+	CHECK(t.p.sda_ok[1] && t.p.sda[1] == P_SDA && !t.p.sda_ok[0]);
+	CHECK((fn(t, sv29).fl & AFN_HELPER) && (fn(t, sv30).fl & AFN_HELPER) && (fn(t, rs29).fl & AFN_HELPER) && !(fn(t, sv29).fl & AFN_CTXSW));
+	{
+		const aot_fn& f = fn(t, big);
+		const u32 i = aot_fn_at(t.p, big);
+		CHECK(ss_eq(f.sum.saves, words("r29-r31 f31.0 lr cr2-cr4")) || (printf("  big\n"), false));
+		CHECK(ss_has(f.fa.pres, s_gpr(29)) && ss_has(f.fa.pres, S_PS0 + 31) && !ss_has(f.fa.pres, S_PS1 + 31) && (f.fa.ps1 >> 31 & 1));
+		CHECK(ss_has(f.fa.pres, S_CR + 3) && !ss_has(f.fa.pres, s_gpr(9)) && ss_has(f.fa.pres, s_gpr(8)) && f.fa.frame == 64);
+		CHECK((f.fl & (AFN_BAL | AFN_LR | AFN_ESC | AFN_CTXSW)) == (AFN_BAL | AFN_LR) && (f.fa.assumed & AA_STACK_PRIVATE));
+		CHECK(f.sum.mem[AMC_SDA] == 1 && f.sum.mem[AMC_GPIPE] == 1 && f.sum.mem[AMC_MMIO] == 1 && f.sum.mem[AMC_PTR] == 1 && f.sum.mem[AMC_UNK] == 0 && f.sum.mem[AMC_STACK] == 9);
+		CHECK(aot_mem_class(t.p, i, big + 4) == AMC_STACK && f.sum.nr == 2);
+	}
+	{
+		const aot_fn& f = fn(t, leak);
+		//(r31 is brought back , but its place may be written through the local's address : local_bounds)
+		CHECK(!ss_has(f.fa.pres, s_gpr(30)) && !ss_has(f.fa.pres, s_gpr(31)) && ss_has(f.fa.pres, s_gpr(29)) && (f.fl & AFN_ESC) && f.sum.mem[AMC_UNK] == 1);
+		CHECK(!ss_has(f.fa.pres, S_PS1 + 31) && ss_has(f.fa.pres, S_PS0 + 31) && ss_has(f.fa.pres, S_PS1 + 30));
+	}
+	{
+		const aot_fn& f = fn(t, al);
+		CHECK((f.fl & AFN_BAL) && (f.fl & AFN_LR) && !(f.fl & AFN_CTXSW) && ss_has(f.fa.pres, s_gpr(31)) && f.fa.frame == 64 && f.sum.mem[AMC_STACK] == 7);
+	}
+	CHECK((fn(t, sj).fl & AFN_CTXSW) && (fn(t, lj).fl & AFN_CTXSW) && !ss_any(fn(t, sj).fa.pres));
+	CHECK((fn(t, fl[0]).fl & AFN_CTXSW) && !(fn(t, fl[1]).fl & AFN_CTXSW));
+	CHECK(ss_eq(fn(t, sj).fa.chg, ss_all()) && ss_has(fn(t, big).fa.chg, s_gpr(29)) && !ss_has(fn(t, big).fa.chg, s_gpr(28)));
+	CHECK((fn(t, ra).fl & AFN_REC) && fn(t, ra).scc == fn(t, rb).scc && ss_has(fn(t, ra).fa.pres, s_gpr(31)) && ss_has(fn(t, rb).fa.pres, s_gpr(14)));
+	CHECK((fn(t, nine).fl & AFN_SARGS) && fn(t, nine).sum.mem[AMC_UNK] == 1);
+	CHECK(!(fn(t, big).fa.mwr & 1u << AMC_UNK) && (fn(t, leak).fa.mwr & 1u << AMC_GPIPE));
+	done(t);
+	//w/o stack_private nothing in the frame is safe over a call
+	prog(t, e, "noassume stack_private\n");
+	CHECK(!ss_has(fn(t, ra).fa.pres, s_gpr(31)) && !ss_has(fn(t, leak).fa.pres, s_gpr(31)));
+	done(t);
+}
+
+//what a tail call's target reads of a register that was brought back for it is read of the function's caller (its save is a use , the
+//restored value isn't the return's : nobody wants it there)
+static void t_tail_in()
+{
+	start();
+	//reads r30 and f30 , r31 it writes first
+	const u32 to = pc_;
+	ADDI(3, 30, 1);
+	LI(31, 0);
+	STFD(30, 0, 13);
+	BLR;
+	//saves all three , makes its own , gives them back , goes on there
+	const u32 f = pc_;
+	STWU(1, -48, 1);
+	STW(30, 8, 1);
+	STW(31, 12, 1);
+	STFD(30, 16, 1);
+	LI(30, 5);
+	LI(31, 6);
+	w(DAB(63, 30, 0, 1, 72));//fmr f30 , f1
+	STW(30, 24, 1);
+	STFD(30, 32, 1);
+	LFD(30, 16, 1);
+	LWZ(31, 12, 1);
+	LWZ(30, 8, 1);
+	ADDI(1, 1, 48);
+	b(to);
+	//the same , but it comes back itself : nothing of them is read
+	const u32 g = pc_;
+	STWU(1, -48, 1);
+	STW(30, 8, 1);
+	LI(30, 5);
+	STW(30, 24, 1);
+	LWZ(30, 8, 1);
+	ADDI(1, 1, 48);
+	BLR;
+	//its end is another function's too : that one brings r30 back
+	const u32 fin = pc_;
+	ADDI(3, 3, 1);//(no helper)
+	LWZ(30, 8, 1);
+	ADDI(1, 1, 48);
+	BLR;
+	const u32 h = pc_;
+	STWU(1, -48, 1);
+	STW(30, 8, 1);
+	LI(30, 5);
+	STW(30, 24, 1);
+	b(fin);
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(13, P_SDA >> 16);
+	STWU(1, -8, 1);
+	bl(f);
+	bl(g);
+	bl(fin);
+	bl(h);
+	bl(to);
+	b(pc_);
+	tprog t;
+	prog(t, e);
+	const sset in = fn(t, f).sum.in;
+	CHECK(fn(t, f).sum.ok && ss_has(in, s_gpr(30)) && ss_has(in, S_PS0 + 30) && ss_has(in, S_PS0 + 1) && !ss_has(in, s_gpr(31)));
+	CHECK(fn(t, g).sum.ok && !ss_has(fn(t, g).sum.in, s_gpr(30)));
+	//(those saves are needed , r31's isn't)
+	const aot_fact& a = fn(t, f).fa;
+	u32 n = 0;
+	for (u32 i = a.v0; i < a.v0 + a.nv; i++)
+	{
+		const aot_save& x = t.p.sv[i];
+		CHECK(((x.fl & ASV_NEED) != 0) == (x.r != 31) && ((x.fl & ASV_GONE) != 0) == (x.r == 31));
+		n++;
+	}
+	CHECK(n == 6);
+	const aot_fact& c = fn(t, h).fa;
+	CHECK(c.nv && !(fn(t, h).fl & AFN_BAL));
+	for (u32 i = c.v0; i < c.v0 + c.nv; i++)
+		CHECK(!(t.p.sv[i].fl & (ASV_PURE | ASV_GONE)));
+	done(t);
+}
+
+//---- constants , variants ----
+#define MTGQR(n, s) w(0x7C0003A6u | (s) << 21 | (16 + (n)) << 16 | 28 << 11)
+#define CRCLR6 w(0x4CC63182)
+#define CRSET6 w(0x4CC63242)
+#define PSTQ(s, i, a, q) w(60u << 26 | (s) << 21 | (a) << 16 | (q) << 12 | ((i)&0xFFF))
+
+//every assumption off (or on) : what it gave is gone , and those left are named
+static void t_assume()
+{
+	pc_ = P_CODE;
+	dp_ = P_DATA;
+	//r31 and f31 (both lanes) saved around a call through a pointer
+	const u32 ind = pc_;
+	MFLR(0);
+	STWU(1, -48, 1);
+	STW(0, 52, 1);
+	STW(31, 44, 1);
+	STFD(31, 32, 1);
+	PSQ_ST(31, 24, 1);
+	MR(31, 3);
+	w(DAB(63, 31, 0, 1, 72));//fmr f31 , f1
+	w(DAB(4, 31, 1, 1, 528));//ps_merge00
+	MTCTR(4);
+	BCTRL;
+	ADD(3, 3, 31);
+	PSQ_L(31, 24, 1);
+	LFD(31, 32, 1);
+	LWZ(31, 44, 1);
+	LWZ(0, 52, 1);
+	MTLR(0);
+	ADDI(1, 1, 48);
+	BLR;
+	//r31 saved in a frame whose address goes to a call
+	const u32 leaf = pc_;
+	STW(3, 0, 3);
+	LI(0, 0);
+	BLR;
+	const u32 esc = pc_;
+	MFLR(0);
+	STWU(1, -32, 1);
+	STW(0, 36, 1);
+	STW(31, 28, 1);
+	MR(31, 3);
+	ADDI(3, 1, 8);
+	bl(leaf);
+	MR(3, 31);
+	LWZ(31, 28, 1);
+	LWZ(0, 36, 1);
+	MTLR(0);
+	ADDI(1, 1, 32);
+	BLR;
+	//r31 saved , nobody up there needs it
+	const u32 priv = pc_;
+	STWU(1, -16, 1);
+	STW(31, 12, 1);
+	MR(31, 3);
+	LWZ(3, 0, 13);
+	ADD(3, 3, 31);
+	LWZ(31, 12, 1);
+	ADDI(1, 1, 16);
+	BLR;
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(13, P_SDA >> 16);
+	w(DI(24, 13, 13, 0));
+	LI(3, 1);
+	la(4, leaf);
+	bl(ind);
+	bl(esc);
+	bl(priv);
+	LI(31, 0);
+	STW(3, 4, 13);
+	b(pc_);
+	const u32 r31 = s_gpr(31), f0 = S_PS0 + 31, f1 = S_PS1 + 31;
+	struct row
+	{
+		const char* cfg;
+		u8 ind31, ps1, esc31;//preserved
+		u8 abi;//ind doesn't read r20
+		u8 lr;//esc has a summary
+		u8 gone;//priv's save is (the restore may go w/o it)
+		u8 sda;
+	};
+	static const row rows[] = {
+		{ "gqr 0 = 0\n", 1, 1, 0, 0, 1, 1, 1 },
+		{ "", 1, 0, 0, 0, 1, 1, 1 },//(gqr0 isn't known to be 0)
+		{ "gqr 0 = 0\nnoassume ps1_single\n", 1, 0, 0, 0, 1, 1, 1 },
+		{ "gqr 0 = 0\nassume local_bounds\n", 1, 1, 1, 0, 1, 1, 1 },
+		{ "gqr 0 = 0\nassume indirect_abi\n", 1, 1, 0, 1, 1, 1, 1 },
+		{ "gqr 0 = 0\nnoassume sp_paired\n", 0, 0, 0, 0, 1, 1, 1 },
+		{ "gqr 0 = 0\nnoassume lr_paired\n", 1, 1, 0, 0, 0, 1, 1 },
+		{ "gqr 0 = 0\nnoassume stack_private\n", 0, 0, 0, 0, 1, 0, 1 },
+		{ "gqr 0 = 0\nnoassume context_private\n", 1, 1, 0, 0, 1, 0, 1 },
+		{ "gqr 0 = 0\nnoassume code_constant\n", 1, 1, 0, 0, 0, 0, 1 },
+		{ "gqr 0 = 0\nnoassume code_complete\n", 1, 1, 0, 0, 1, 0, 0 },
+		{ "gqr 0 = 0\nnoassume os_transparent\n", 1, 1, 0, 0, 0, 0, 0 },
+	};
+	for (u32 i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+	{
+		const row& r = rows[i];
+		tprog t;
+		prog(t, e, r.cfg);
+		const aot_fn &a = fn(t, ind), &c = fn(t, esc), &d = fn(t, priv);
+		row g = { r.cfg, ss_has(a.fa.pres, r31), ss_has(a.fa.pres, f1), ss_has(c.fa.pres, r31), !ss_has(a.sum.in, s_gpr(20)), c.sum.ok, 0, t.p.sda_ok[1] };
+		for (u32 k = 0; k < t.p.sv.n; k++)
+			g.gone |= t.p.sv[k].pc > priv && t.p.sv[k].pc < e && t.p.sv[k].r == 31 && (t.p.sv[k].fl & (ASV_GONE | ASV_LD)) == ASV_GONE;
+		const bool ok = !memcmp((const u8*)&g + sizeof(char*), (const u8*)&r + sizeof(char*), 7);
+		CHECK(ok);
+		if (!ok)
+			printf("  %s  : ind r31 %u ps1 %u , esc r31 %u , abi %u , lr %u , gone %u , sda %u\n", r.cfg, g.ind31, g.ps1, g.esc31, g.abi, g.lr, g.gone, g.sda);
+		CHECK(ss_has(a.fa.pres, f0) == (r.ind31 != 0));
+		//what was used is said , what is off never
+		for (u32 k = 0; k < t.p.fn.n; k++)
+			CHECK(!(t.p.fn[k].sum.assumed & ~t.c.assume));
+		CHECK(!r.ps1 || (a.fa.assumed & AA_PS1_SINGLE));
+		CHECK(!r.esc31 || (c.fa.assumed & AA_LOCAL_BOUNDS));
+		CHECK(!r.ind31 || (a.fa.assumed & (AA_SP_PAIRED | AA_STACK_PRIVATE)) == (AA_SP_PAIRED | AA_STACK_PRIVATE) || (r.abi && (a.fa.assumed & AA_INDIRECT_ABI)));
+		CHECK(!r.gone || (d.sum.assumed & (AA_CONTEXT_PRIVATE | AA_CODE_COMPLETE | AA_STACK_PRIVATE)) == (AA_CONTEXT_PRIVATE | AA_CODE_COMPLETE | AA_STACK_PRIVATE));
+		CHECK(!r.gone || ss_has(d.sum.out, r31));//(not brought back : a call to it leaves anything there)
+		done(t);
+	}
+}
+
+//---- callers and callees nobody knows ----
+//f(..) with a frame , what (n insns of it) in the middle
+static u32 framed(void (*what)())
+{
+	const u32 a = pc_;
+	MFLR(0);
+	STWU(1, -16, 1);
+	STW(0, 20, 1);
+	what();
+	LWZ(0, 20, 1);
+	MTLR(0);
+	ADDI(1, 1, 16);
+	BLR;
+	return a;
+}
+static u32 ed_[8], ed2_[8];
+static bool in(const tprog& t, u32 pc, u32 r)
+{
+	return ss_has(fn(t, pc).sum.in, s_gpr(r));
+}
+static bool want(const tprog& t, u32 pc, u32 r, u32 var = 0)
+{
+	const aot_fn& f = fn(t, pc);
+	CHECK(var < f.nv);
+	return var < f.nv && ss_has(t.p.fn[t.p.var[f.v0 + var].at].sum.live_out, s_gpr(r));
+}
+static void t_edges()
+{
+	char cfg[512];
+	//- registers that are only kept : a context saved (r14-r31) , by its shape or the config's word . who called reads r9 r20 after it or
+	//  goes away for good
+	start();
+	const u32 sv = pc_;
+	STMW(14, 56, 3);
+	for (u32 i = 5; i < 13; i++)
+		STW(i, 4 * i, 3);
+	BLR;
+	const u32 bb = pc_;
+	BLR;
+	const u32 ba = pc_;
+	BLR;
+	ed_[0] = sv;
+	ed_[1] = bb;
+	const u32 back = framed([]() {
+		bl(ed_[1]);
+		bl(ed_[0]);
+	});
+	const u32 away = pc_;
+	bl(ba);
+	bl(sv);
+	b(pc_);
+	u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(3, P_BUF >> 16);
+	CMPLWI(4, 0);
+	const u32 x_ = later();
+	bl(away);
+	aim(x_, BNE, pc_);
+	bl(back);
+	LI(20, 0);
+	BLR;
+	for (u32 i = 0; i < 4; i++)
+	{
+		//(by its shape the volatile ones are read)
+		const bool cf = i == 1, own = i < 2;
+		tprog t;
+		snprintf(cfg, sizeof(cfg), i == 1 ? "fn %08X carries\n" : i == 2   ? "fn %08X context_switch\n"
+		                                                          : i == 3 ? "noassume context_private\n"
+		                                                                   : "",
+		         sv);
+		prog(t, e, cfg);
+		CHECK(!t.p.cfg_bad);
+		const aot_fact& a = fn(t, sv).fa;
+		CHECK(a.keeps == (cf ? AKE_CFG : own ? AKE_OWN
+		                                     : 0));
+		CHECK(ss_has(a.in, s_gpr(3)) && ss_has(a.in, s_gpr(20)) == !own && ss_has(a.in, s_gpr(9)) == !cf);
+		CHECK(ss_has(a.carry, s_gpr(20)) == own && ss_has(a.carry, s_gpr(9)) == cf && !ss_has(a.carry, s_gpr(3)));
+		//(what it changes is anything still : the context has to have it)
+		CHECK(ss_eq(a.chg, ss_all()));
+		CHECK(in(t, back, 20) == !own && ss_has(fn(t, back).fa.carry, s_gpr(20)) == own);
+		//(nobody comes back from there : it's read for whoever is kept)
+		CHECK(in(t, away, 20) == !own && ss_has(fn(t, away).fa.carry, s_gpr(20)) == own);
+		//(so is it for who was called before)
+		CHECK(want(t, bb, 20) == !own && want(t, ba, 20));
+		if (own)
+		{
+			const aot_fn &f = fn(t, back), &g = fn(t, away);
+			CHECK(!ss_has(aot_site_carry(t.p, t.p.site[f.s0 + 1]), s_gpr(20)) && ss_has(aot_site_carry(t.p, t.p.site[g.s0 + 1]), s_gpr(20)));
+			CHECK((fn(t, sv).fa.assumed & (cf ? AA_CONFIG : AA_CONTEXT_PRIVATE)) != 0);
+		}
+		done(t);
+	}
+
+	//- one function for a pointer and two callers , it calls another : who reads r9 r10 after it , who doesn't
+	start();
+	const u32 low = pc_;
+	for (u32 i = 5; i < 13; i++)
+		LI(i, i);
+	LI(3, 1);
+	BLR;
+	ed_[0] = low;
+	const u32 mid = framed([]() { bl(ed_[0]); });
+	ed_[1] = mid;
+	const u32 few = framed([]() {
+		for (u32 i = 0; i < 6; i++)
+			bl(ed_[1]);
+		LI(5, 0);
+		for (u32 i = 6; i < 13; i++)
+			LI(i, 0);
+	});
+	const u32 rd = framed([]() {
+		LIS(5, P_DATA >> 16);
+		LWZ(12, 0, 5);
+		MTCTR(12);
+		BCTRL;
+		STW(9, 8, 1);
+		LI(5, 0);
+	});
+	e = pc_;
+	LIS(1, P_SP >> 16);
+	bl(few);
+	bl(rd);
+	b(pc_);
+	dw(mid);
+	for (u32 i = 0; i < 6; i++)
+	{
+		tprog t;
+		static const char* const c[] = { "", "nopass lean\n", "assume as_observed\n", "assume as_observed\nnopass lean\n", "fn %08X abi\nnopass lean\n", "nopass lean\nassume unknown_abi\n" };
+		snprintf(cfg, sizeof(cfg), c[i], mid);
+		prog(t, e, cfg);
+		CHECK(!t.p.cfg_bad && !(fn(t, mid).fl & AFN_CALLERS) && (fn(t, mid).fl & AFN_TAKEN));
+		const bool lean = !i, obs = i == 2 || i == 3, abi = i > 3;
+		//(as_observed : r9 is read after the one call there is , r10 nowhere)
+		CHECK(want(t, mid, 9) == !abi && want(t, mid, 10) == !(obs || abi) && want(t, mid, 3) && want(t, mid, 20));
+		CHECK(want(t, low, 9) == !abi && want(t, low, 10) == !(obs || abi));
+		CHECK((fn(t, mid).sum.assumed & AA_OBSERVED) == (obs ? (u32)AA_OBSERVED : 0u));
+		CHECK((fn(t, mid).nv == 2) == lean && (fn(t, low).nv == 2) == lean);
+		if (lean)
+		{
+			//the copies : what the direct calls read , down to who is called . the full one calls the full one
+			const aot_fn &f = fn(t, mid), &g = fn(t, low);
+			const aot_variant &x = t.p.var[f.v0 + 1], &y = t.p.var[g.v0 + 1];
+			CHECK(x.lean && y.lean && !x.chk && x.uses == 6 && y.uses == 1);
+			CHECK(!want(t, mid, 9, 1) && !want(t, mid, 10, 1) && !want(t, low, 9, 1) && want(t, mid, 20, 1));
+			CHECK(t.p.tgt[t.p.site[f.s0].t0] == aot_fn_at(t.p, low) && t.p.tgt[t.p.site[t.p.fn[x.at].s0].t0] == y.at);
+			for (u32 k = 0; k < fn(t, few).ns; k++)
+				CHECK(t.p.tgt[t.p.site[fn(t, few).s0 + k].t0] == x.at);
+			CHECK(!(t.p.fn[x.at].sum.assumed & ~t.c.assume));
+		}
+		done(t);
+	}
+
+	//- a call through a pointer : what the functions somebody may point at read , by the config the abi's arguments
+	start();
+	const u32 a1 = pc_;
+	ADD(3, 7, 3);
+	ADD(3, 10, 3);
+	LI(9, 1);
+	BLR;
+	const u32 cl = framed([]() {
+		LIS(5, P_DATA >> 16);
+		LWZ(12, 0, 5);
+		MTCTR(12);
+		LI(7, 1);
+		LI(8, 1);
+		LI(11, 1);
+		BCTRL;
+		ADD(3, 3, 9);
+		ADD(3, 3, 12);
+	});
+	e = pc_;
+	LIS(1, P_SP >> 16);
+	bl(cl);
+	b(pc_);
+	dw(a1);
+	for (u32 i = 0; i < 4; i++)
+	{
+		tprog t;
+		static const char* const c[] = { "", "assume as_observed\n", "site %08X abi\n", "assume as_observed\njunk\n" };
+		snprintf(cfg, sizeof(cfg), c[i], cl + 4 * 9);
+		prog(t, e, cfg);
+		CHECK(!t.p.cfg_bad);
+		aot_seff x;
+		aot_site_eff(t.p, t.p.site[fn(t, cl).s0], &x);
+		CHECK(ss_has(x.in, s_gpr(7)) && ss_has(x.in, s_gpr(3)) && ss_has(x.in, s_gpr(1)) && ss_has(x.in, s_gpr(8)) == !(i & 1) && ss_has(x.in, s_gpr(11)) == !i);
+		//(who calls reads what they read)
+		CHECK(in(t, cl, 10) && !in(t, cl, 7) && !in(t, cl, 8) && in(t, cl, 6) == !(i & 1));
+		CHECK((x.assumed & AA_OBSERVED) == ((i & 1) ? (u32)AA_OBSERVED : 0u));
+		//what the standard entry puts junk in
+		sset ji, jo;
+		aot_junk(t.p, aot_fn_at(t.p, a1), &ji, &jo);
+		CHECK(t.c.junk == (i == 3) && ss_any(ji) == (i == 3) && ss_any(jo) == (i == 3));
+		//(r9 is read after it , not by it ; r12 it lets through)
+		CHECK(!ss_has(ji, s_gpr(12)) && !ss_has(jo, s_gpr(12)));
+		CHECK(i != 3 || (ss_has(ji, s_gpr(9)) && !ss_has(jo, s_gpr(9)) && ss_has(ji, s_gpr(8)) && !ss_has(ji, s_gpr(7)) && !ss_has(ji, s_gpr(3)) && !ss_has(ji, s_gpr(2)) && ss_has(jo, s_gpr(8)) && !ss_has(jo, s_gpr(3)) && !ss_has(jo, s_gpr(20))));
+		aot_junk(t.p, aot_fn_at(t.p, cl), &ji, &jo);
+		CHECK(!ss_any(ji) && !ss_any(jo));
+		done(t);
+	}
+}
+
+//---- sibling_private ---- a call's scratch registers , who reads them : a later call , or the one it comes back to
+static void t_sibling()
+{
+	const auto leaf = []() {
+		const u32 a = pc_;
+		LFD(5, 0, 4);
+		LFD(1, 0, 4);
+		LI(3, 3);
+		LI(5, 5);
+		LI(7, 7);
+		BLR;
+		return a;
+	};
+	start();
+	const u32 a0 = leaf(), a1 = leaf(), a2 = leaf(), a3 = leaf();
+	const u32 none = pc_;
+	BLR;
+	//(r5 on one way only)
+	const u32 some = pc_;
+	CMPLWI(3, 0);
+	const u32 x_ = later();
+	LI(5, 1);
+	aim(x_, BEQ, pc_);
+	BLR;
+	const u32 rd = pc_;
+	STW(6, 16, 4);
+	STFD(1, 0, 4);
+	CMPLWI(3, 0);
+	const u32 y_ = later();
+	STW(5, 0, 4);
+	STFD(5, 8, 4);
+	aim(y_, BEQ, pc_);
+	BLR;
+	const u32 fns[] = { a0, a1, a2, a3, none, some, rd };
+	for (u32 i = 0; i < 7; i++)
+		ed_[i] = fns[i];
+	//r7 : its own
+	const u32 p0 = framed([]() {
+		LI(6, 1);
+		bl(ed_[0]);
+		STW(7, 8, 1);
+		bl(ed_[6]);
+	});
+	//its own over a call that leaves r5 alone
+	const u32 p1 = framed([]() {
+		bl(ed_[1]);
+		bl(ed_[4]);
+		STW(5, 8, 1);
+	});
+	//by a function in between : a call reads r5 , who called reads r7
+	const u32 p2 = framed([]() { bl(ed_[2]); });
+	//entered w/ r5 , it may be gone
+	const u32 p3 = framed([]() {
+		bl(ed_[5]);
+		bl(ed_[6]);
+	});
+	//a jump to the function that reads it
+	const u32 p4 = pc_;
+	MFLR(11);
+	bl(a3);
+	MTLR(11);
+	b(rd);
+	const u32 more[] = { p0, p1, p2, p3, p4 };
+	for (u32 i = 0; i < 5; i++)
+		ed2_[i] = more[i];
+	const u32 top = framed([]() {
+		bl(ed2_[0]);
+		bl(ed2_[1]);
+		bl(ed2_[2]);
+		STW(7, 8, 1);
+		bl(ed_[6]);
+		LI(5, 1);
+		bl(ed2_[3]);
+		bl(ed2_[4]);
+	});
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(4, P_BUF >> 16);
+	bl(top);
+	b(pc_);
+	for (u32 i = 0; i < 2; i++)
+	{
+		tprog t;
+		prog(t, e, i ? "assume sibling_private\n" : "");
+		CHECK(!t.p.cfg_bad);
+		const auto wf = [&](u32 pc, u32 r) { return ss_has(fn(t, pc).sum.live_out, S_PS0 + r); };
+		CHECK(want(t, a0, 5) == !i && wf(a0, 5) == !i && want(t, a0, 3) && wf(a0, 1) && want(t, a0, 7) && want(t, a0, 6));
+		CHECK(want(t, a1, 5) && !want(t, a1, 7));
+		CHECK(want(t, a2, 5) == !i && want(t, p2, 5) == !i && want(t, a2, 7) && want(t, p2, 7) && want(t, a2, 3));
+		CHECK(in(t, p3, 5) == !i && in(t, p3, 6) && in(t, rd, 5));
+		CHECK(want(t, a3, 5) && wf(a3, 5));
+		for (u32 f : { a0, a2, p0, p2, p3 })
+			CHECK(!(fn(t, f).sum.assumed & AA_SIBLING_PRIVATE) == !i);
+		done(t);
+	}
+}
+
+//---- the assumptions that are off , names , passes left out ----
+static void t_tool()
+{
+	start();
+	//writes through a pointer from the data : the pipe's address , one that is stored to , one that is something else
+	const u32 pw = pc_;
+	u32 st[3];
+	LIS(5, P_DATA >> 16);
+	for (u32 i = 0; i < 3; i++)
+	{
+		LWZ(4, 4 * i, 5);
+		st[i] = pc_;
+		STW(3, 0, 4);
+	}
+	BLR;
+	//a call through a pointer , r20 and r5 written before it ; found by a pointer itself
+	const u32 un = pc_;
+	MFLR(0);
+	STWU(1, -16, 1);
+	STW(0, 20, 1);
+	LI(5, 7);
+	LI(11, 9);
+	MTCTR(4);
+	BCTRL;
+	LI(3, 1);
+	LI(6, 2);
+	LWZ(0, 20, 1);
+	MTLR(0);
+	ADDI(1, 1, 16);
+	BLR;
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	bl(pw);
+	LIS(6, P_DATA >> 16);
+	LI(7, 0);
+	STW(7, 4, 6);
+	b(pc_);
+	dw(0xCC008000);
+	dw(0xCC008000);
+	dw(P_BUF);
+	dw(un);
+	struct
+	{
+		const char* cfg;
+		u8 cls0;
+		bool unk;
+	} rows[] = { { "", AMC_PTR, false }, { "assume pipe_words\n", AMC_GPIPE, false }, { "assume unknown_abi\n", AMC_PTR, true } };
+	for (u32 i = 0; i < 3; i++)
+	{
+		tprog t;
+		prog(t, e, rows[i].cfg);
+		const u32 f = aot_fn_at(t.p, pw);
+		CHECK(t.p.pw.n == 2 && !t.p.pw[0].wr && t.p.pw[1].wr);
+		CHECK(aot_mem_class(t.p, f, st[0]) == rows[i].cls0 && aot_mem_class(t.p, f, st[1]) == AMC_PTR && aot_mem_class(t.p, f, st[2]) == AMC_PTR);
+		CHECK(!(fn(t, pw).fa.assumed & AA_PIPE_WORDS) == (rows[i].cls0 != AMC_GPIPE));
+		//what an unknown caller looks at after it , what an unknown callee reads
+		const aot_fn& u = fn(t, un);
+		CHECK(!(u.fl & AFN_CALLERS));
+		CHECK(ss_has(u.sum.live_out, s_gpr(3)) && ss_has(u.sum.live_out, s_gpr(20)) && ss_has(u.sum.live_out, s_gpr(6)) != rows[i].unk);
+		aot_seff x;
+		CHECK(aot_site_eff(t.p, t.p.site[u.s0], &x) == rows[i].unk);
+		CHECK(ss_has(x.in, s_gpr(5)) && ss_has(x.in, s_gpr(20)) && ss_has(x.in, s_gpr(11)) != rows[i].unk && !ss_has(x.pres, s_gpr(20)));
+		CHECK(!(u.sum.assumed & AA_UNKNOWN_ABI) == !rows[i].unk);
+		for (u32 k = 0; k < t.p.fn.n; k++)
+			CHECK(!(t.p.fn[k].sum.assumed & ~t.c.assume));
+		done(t);
+	}
+	//passes left out
+	{
+		tprog t;
+		prog(t, e, "nopass consts cse\nnopass hptr\n");
+		CHECK(t.c.nopass == (ANP_CONSTS | ANP_CSE | ANP_HPTR) && !aot_on(t.c, ANP_CSE) && aot_on(t.c, ANP_DSE));
+		u32 bit = 0, had = 0;
+		for (u32 n = 0; aot_pass_name(n, &bit); n++)
+		{
+			CHECK(bit && !(bit & (bit - 1)) && !(had & bit));
+			had |= bit;
+		}
+		CHECK(had == aot_pass_all() && (had & ANP_PEEP));
+		CHECK(aot_nopass(ANP_ALLOC) == (ANP_ALLOC | ANP_FRAME | ANP_CHARGE | ANP_CONV | ANP_HSAVES | ANP_FCONV) && aot_nopass(ANP_CSE) == ANP_CSE);
+		done(t);
+		aot_config c;
+		char m[256];
+		aot_config_init(c);
+		CHECK(!aot_config_parse(c, "nopass cse magic", m, sizeof(m)) && !strcmp(m, "line 1: no such pass : magic"));
+		aot_config_free(c);
+	}
+	//an elf of the same code : names . one byte else : none
+	for (u32 k = 0; k < 4; k++)
+	{
+		static u8 f[0x2000];
+		memset(f, 0, sizeof(f));
+		const auto p32 = [&](u32 o, u32 v) {
+			f[o] = v >> 24, f[o + 1] = v >> 16, f[o + 2] = v >> 8, f[o + 3] = v;
+		};
+		const u32 n = pc_ - P_CODE, sy = 0x1400, str = 0x1500;
+		p32(0, 0x7F454C46);
+		p32(4, 0x01020100);
+		p32(16, 0x00020014);
+		p32(32, 0x1000);
+		p32(46, k == 3 ? 0x00280003 : 0x00280004);//e_shentsize , e_shnum
+		const u32 sh[4][6] = { { 0, 0, 0, 0, 0, 0 }, { 1, 6, P_CODE, 0x100, n, 0 }, { 2, 0, 0, sy, 64, 3 }, { 3, 0, 0, str, 32, 0 } };
+		for (u32 i = 0; i < 4; i++)
+			for (u32 j = 0; j < 6; j++)
+				p32(0x1000 + 40 * i + 4 + 4 * j, sh[i][j]);
+		for (u32 i = 0; i < n; i++)
+			f[0x100 + i] = g_r8(PA(P_CODE) + i);
+		memcpy(f + str, "\0pipe it\0other\0third\0", 22);
+		static const u32 at[4] = { 0, 1, 9, 15 };
+		const u32 pc[4] = { 0, pw, un, un };
+		for (u32 i = 1; i < 4; i++)
+		{
+			p32(sy + 16 * i, at[i]);
+			p32(sy + 16 * i + 4, pc[i]);
+			p32(sy + 16 * i + 12, (i == 3 ? 0u : 0x12000000u) | 1);
+		}
+		f[0x100 + n - 1] ^= k == 1;
+		const char* path = "aot_find_test.elf";
+		FILE* o = fopen(path, "wb");
+		CHECK(o && fwrite(f, 1, k == 2 ? 0x900 : sizeof(f), o) == (k == 2 ? 0x900 : sizeof(f)));
+		if (o)
+			fclose(o);
+		tprog t;
+		char cfg[64], m[256];
+		snprintf(cfg, sizeof(cfg), "fn %08X name mine\n", e);
+		prog(t, e, cfg);
+		CHECK(aot_elf(t.p, path, m, sizeof(m)) == (k == 0));
+		CHECK(!strcmp(aot_name(t.p, pw), k ? "-" : "pipe_it") && !strcmp(aot_name(t.p, un), k ? "-" : "other") && !strcmp(aot_name(t.p, e), "mine"));
+		done(t);
+		remove(path);
+	}
+}
+
+//---- random programs against the interpreter ----
+static u32 rs(u32 n)
+{
+	return fz_rnd() % n;
+}
+//some of r14-r31 used , each saved and brought back but for a few ; locals , an array , pointers , r13 ; calls down (to[])
+//and to itself while r3 counts
+static bool some_bad;//(r30 may not come back)
+static u32 gen(const u32* to, u32 n)
+{
+	const u32 pc0 = pc_, low = 18 + rs(14), frame = 96 + 8 * rs(4) + 4 * (32 - low + 7);
+	const bool multi = rs(2) == 0, alig = rs(6) == 0, bad = rs(5) == 0, fp = rs(2) == 0;
+	const u32 fr = frame & ~7u;
+	some_bad |= bad;
+	MFLR(0);
+	if (alig)
+	{
+		w(0x542B06FE);
+		MR(12, 1);
+		w(DI(8, 11, 11, 0u - ((fr + 63) & ~31u)));
+		w(DAB(31, 1, 1, 11, 183));
+		STW(0, 4, 12);
+	}
+	else
+	{
+		STW(0, 4, 1);
+		MR(12, 1);
+		STWU(1, 0u - fr, 1);
+	}
+	if (multi)
+		STMW(low, 0u - 4 * (32 - low), 12);
+	else
+		for (u32 r = low; r < 32; r++)
+			STW(r, 0u - 4 * (32 - r), 12);
+	if (fp)
+		STFD(20 + low % 12, 72, 1);
+	w(DAB(21, 3, 31, 0, 0) | 30 << 6 | 31 << 1);//r31 = r3 & 3 , how deep
+	const u32 pr = low < 31 ? 30 : 10;
+	la(pr, P_BUF + 4 * rs(64));
+	const u32 len = 4 + rs(20);
+	u32 skip = 0, left = 0;
+	bool lost = false;//(pr is r10 : gone after a call)
+	for (u32 i = 0; i < len; i++)
+	{
+		const u32 d = rs(3) ? 3 + rs(6) : low + rs(30 - low > 0 && low < 30 ? 30 - low : 1), x = 3 + rs(6);
+		const u32 dd = d >= 30 ? 7 : d;
+		if (skip && !--left)
+		{
+			aim(skip, BNE, pc_);
+			skip = 0;
+		}
+		switch (rs(14))
+		{
+		case 0:
+			STW(dd, 8 + 4 * rs(12), 1);
+			break;
+		case 1:
+			LWZ(dd, 8 + 4 * rs(12), 1);
+			break;
+		case 2:
+			ADDI(dd, 1, 8 + 4 * rs(8));
+			w(DAB(21, x, 0, 2, 0) | 27 << 6 | 29 << 1);
+			w(DAB(31, x, dd, 0, 151));//into the array
+			break;
+		case 3:
+			STW(x, 4 * rs(32), 13);
+			break;
+		case 4:
+			if (!lost)
+				LWZ(dd, 4 * rs(32), pr);
+			break;
+		case 5:
+			if (!lost)
+				STW(x, 4 * rs(32), pr);
+			break;
+		case 6:
+			if (n)
+			{
+				w(DI(13, 3, 31, -1));
+				const u32 s = later();
+				if (rs(3) == 0)
+					ADDI(4, 1, 8 + 4 * rs(8));
+				if (rs(3))
+					bl(to[rs(n)]);
+				else
+				{
+					la(12, to[rs(n)]);
+					MTCTR(12);
+					BCTRL;
+				}
+				aim(s, BEQ, pc_);
+				lost = pr == 10 || some_bad;
+			}
+			break;
+		case 7: {
+			//itself , w/ less
+			w(DI(13, 3, 31, -1));
+			const u32 s = later();
+			CMPWI(3, 0);
+			const u32 s2 = later();
+			bl(pc0);
+			aim(s, BEQ, pc_);
+			aim(s2, BLT, pc_);
+			lost = pr == 10 || some_bad;
+			break;
+		}
+		case 8:
+			w(DI(11, rs(8) << 2, x, 0));
+			break;
+		case 9:
+			if (!skip)
+			{
+				CMPWI(x, 0);
+				skip = later();
+				left = 1 + rs(4);
+			}
+			break;
+		case 10:
+			w(DAB(63, 20 + low % 12, 1, 2, 21));//fadd
+			break;
+		default:
+			ADD(dd, x, 3 + rs(6));
+		}
+	}
+	if (skip)
+		aim(skip, BNE, pc_);
+	if (fp)
+		LFD(20 + low % 12, 72, 1);
+	LWZ(12, 0, 1);
+	if (multi && !bad)
+		LMW(low, 0u - 4 * (32 - low), 12);
+	else
+		for (u32 r = low; r < 32; r++)
+			if (!bad || rs(4))
+				LWZ(r, 0u - 4 * (32 - (bad && !rs(6) ? low : r)), 12);
+	LWZ(0, 4, 12);
+	MTLR(0);
+	MR(1, 12);
+	if (n && !rs(4))
+		b(to[rs(n)]);
+	else
+		BLR;
+	return pc0;
+}
+
+struct actf
+{
+	u32 f, lr, sp;//the function , where it returns to
+	u64 s[S_GUEST_END];
+};
+static void t_random()
+{
+	static actf st[512];
+	u32 calls = 0, kept = 0, acc = 0, bad = 0, sure = 0, ran = 0;
+	for (u32 k = 0; k < 400 && bad < 5; k++)
+	{
+		start();
+		u32 f[6], n = 2 + rs(5);
+		some_bad = false;
+		for (u32 i = 0; i < n; i++)
+			f[i] = gen(f, i);
+		const u32 e = pc_;
+		MFLR(0);
+		STW(0, 4, 1);
+		STWU(1, -16, 1);
+		LIS(13, P_SDA >> 16);
+		w(DI(24, 13, 13, 0));
+		LI(3, 2);
+		bl(f[n - 1]);
+		LWZ(0, 20, 1);
+		ADDI(1, 1, 16);
+		MTLR(0);
+		BLR;
+		tprog t;
+		prog(t, e);
+		fz_state();
+		gc_ctx()->msr |= 0x2000;
+		mtag_update();
+		for (u32 r = 0; r < 32; r++)
+			slot_st(s_gpr(r), fz_rnd());
+		slot_st(s_gpr(1), P_SP);
+		slot_st(s_gpr(13), P_SDA);
+		slot_st(S_LR, P_STOP);
+		gc_context* c = gc_ctx();
+		c->pc = c->npc = e;
+		u32 ns = 0, steps = 0;
+		bool enter = true;
+		while (c->pc != P_STOP && ++steps < 40000)
+		{
+			if (enter && ns < 512)
+			{
+				//(a tail call : the function's own caller is where it comes back)
+				actf& a = st[ns++];
+				a.f = aot_fn_at(t.p, c->pc);
+				a.lr = (u32)slot_ld(S_LR);
+				a.sp = (u32)slot_ld(s_gpr(1));
+				for (u32 i = 0; i < S_GUEST_END; i++)
+					a.s[i] = slot_ld(i);
+				CHECK(a.f != AOT_NONE);
+				if (a.f == AOT_NONE)
+					break;
+				calls++;
+			}
+			if (!ns)
+				break;
+			const u32 op = g_fetch32(c->pc), g = gisa::decode(op), pc = c->pc, m = gisa::desc(g).mem;
+			const actf& a = st[ns - 1];
+			if (m)
+			{
+				//where it goes , what was said of it
+				const u32 ra_ = op >> 16 & 31;
+				u32 ea = ra_ || (m & gisa::MF_UPD) ? (u32)slot_ld(s_gpr(ra_)) : 0;
+				ea += m & gisa::MF_X ? (u32)slot_ld(s_gpr(op >> 11 & 31)) : (u32)(s32)(s16)op;
+				const aot_fact& fa = t.p.fn[a.f].fa;
+				const aot_acc* x = 0;
+				for (u32 i = 0; i < fa.na; i++)
+					if (t.p.acc[fa.a0 + i].pc == pc)
+						x = &t.p.acc[fa.a0 + i];
+				const u32 sp = m & gisa::MF_UPD ? ea : (u32)slot_ld(s_gpr(1));
+				const bool own = ea >= sp - 256 && ea < a.sp + 8;
+				bool ok = x != 0;
+				if (ok && x->cls == AMC_STACK)
+					ok = own && (!(x->fl & AAC_AT) || ea == a.sp + x->addr);
+				else if (ok && (x->cls == AMC_GLOBAL || x->cls == AMC_SDA))
+					ok = ea == x->addr && !own;
+				else if (ok && x->cls == AMC_PTR)
+					ok = !own || (t.p.fn[a.f].fl & AFN_ESC);
+				acc++;
+				sure += x && x->cls != AMC_UNK;
+				if (!ok && bad++ < 3)
+					printf("  program %u : access at %08X (function %08X) ea %08X , r1 at entry %08X , class %s\n", k, pc, t.p.fn[a.f].pc, ea, a.sp, x ? amc_name(x->cls) : "none");
+			}
+			u64 was[S_GUEST_END];
+			for (u32 i = 0; i < S_GUEST_END; i++)
+				was[i] = slot_ld(i);
+			c->npc = pc + 4;
+			cpu_op_table[g](op);
+			c->pc = c->npc;
+			enter = false;
+			//what it writes is said of all that wait for it to return , though they bring it back
+			for (u32 i = 0; i < S_GUEST_END; i++)
+				for (u32 j = 0; j < ns && slot_ld(i) != was[i]; j++)
+					if (!ss_has(t.p.fn[st[j].f].fa.chg, i) && bad++ < 3)
+					{
+						char nm[32];
+						printf("  program %u : %08X writes %s , function %08X doesn't say so\n", k, pc, slot_name(i, nm), t.p.fn[st[j].f].pc);
+					}
+			if (g == gisa::GOP_bx || g == gisa::GOP_bcctrx)
+				enter = (op & 1) != 0 || aot_fn_at(t.p, c->pc) != AOT_NONE;
+			//a return ends every activation that has this way back (tail calls)
+			while (g == gisa::GOP_bclrx && ns && c->pc == st[ns - 1].lr && (u32)slot_ld(s_gpr(1)) == st[ns - 1].sp)
+			{
+				const actf& z = st[--ns];
+				const sset& p_ = t.p.fn[z.f].fa.pres;
+				for (u32 i = 0; i < S_GUEST_END; i++)
+				{
+					if (!ss_has(p_, i))
+						continue;
+					kept++;
+					if (slot_ld(i) != z.s[i] && bad++ < 3)
+					{
+						char nm[32];
+						printf("  program %u : function %08X changes %s\n", k, t.p.fn[z.f].pc, slot_name(i, nm));
+					}
+				}
+				//(only one unless it was reached by a tail call)
+				if (!ns || st[ns - 1].lr != c->pc || st[ns - 1].sp != z.sp)
+					break;
+			}
+		}
+		ran += c->pc == P_STOP;
+		done(t);
+	}
+	printf("  400 programs (%u to their end) : %u calls , %u kept registers , %u accesses (%u w/ a class) , %u wrong\n", ran, calls, kept, acc, sure, bad);
+	CHECK(ran > 350);
+	fails += bad;
+}
+
+//---- one program run , everything the facts say held against it ----
+static void pro(u32 fr)
+{
+	MFLR(0);
+	STW(0, 4, 1);
+	STWU(1, 0u - fr, 1);
+}
+static void epi(u32 fr)
+{
+	LWZ(0, fr + 4, 1);
+	ADDI(1, 1, fr);
+	MTLR(0);
+	BLR;
+}
+//functions nobody is known to call yet : one goes on in a third one's start (not known to be one) , so does the next , which lies
+//between the two . it is a function all the same : left out , a piece of it behind its last branch was taken for one and the rest
+//came to pieces with it
+static void t_gap_tail()
+{
+	start();
+	BLR;
+	STWU(1, -16, 1);
+	ADDI(3, 3, 7);
+	ADDI(1, 1, 16);
+	const u32 g = later();
+	const u32 f = pc_;
+	STWU(1, -16, 1);
+	const u32 l0 = pc_;
+	ADDI(3, 3, -1);
+	CMPWI(3, 5);
+	const u32 away = later();
+	CMPWI(3, 0);
+	bc(BNE, l0);
+	ADDI(1, 1, 16);
+	const u32 z = later();
+	const u32 l1 = pc_;
+	ADDI(4, 4, 1);
+	CMPWI(4, 3);
+	bc(BNE, l0);
+	b(l0);
+	aim(away, BEQ, l1);
+	const u32 h = pc_;
+	ADDI(3, 3, 1);
+	BLR;
+	aim(g, 0x48000000, h);
+	aim(z, 0x48000000, h);
+	pro(16);
+	bl(f);
+	bl(h);
+	epi(16);
+	tprog t;
+	prog(t, P_CODE);
+	CHECK(fn(t, f).nb == 6 && has_blk(t, f, l1) && has_blk(t, f, l0));
+	CHECK(aot_fn_at(t.p, l0) == AOT_NONE && aot_fn_at(t.p, l1) == AOT_NONE && fn(t, h).ni == 2);
+	done(t);
+}
+//---- what is one function ----
+static bool is_fn(const tprog& t, u32 pc)
+{
+	return aot_fn_at(t.p, pc) != AOT_NONE;
+}
+static void t_parts()
+{
+	tprog t;
+	//a loop whose cold piece is behind another function , no frame : one , though the piece looks like a tail call and the way back too .
+	//what is behind a call that doesn't return , and goes on in the loop , is nobody
+	{
+		start();
+		const u32 dies = pc_;
+		b(pc_);
+		const u32 f = pc_;
+		CMPWI(3, 0);
+		const u32 l = pc_;
+		ADDI(4, 4, 1);
+		const u32 x = later();
+		const u32 back = pc_;
+		ADDI(3, 3, -1);
+		CMPWI(3, 0);
+		bc(BNE, l);
+		BLR;
+		const u32 g = pc_;
+		STWU(1, -16, 1);
+		const u32 gl = pc_;
+		CMPWI(3, 0);
+		const u32 y = later();
+		bl(dies);
+		const u32 dead = pc_;
+		b(gl);
+		const u32 end = pc_;
+		aim(y, BNE, end);
+		ADDI(1, 1, 16);
+		BLR;
+		const u32 far = pc_;
+		ADDI(4, 4, 5);
+		b(back);
+		aim(x, BEQ, far);
+		const u32 e = pc_;
+		MFLR(31);
+		bl(f);
+		bl(g);
+		b(pc_);
+		prog(t, e);
+		CHECK(t.p.fn.n == 4 && !is_fn(t, far) && !is_fn(t, back) && !is_fn(t, l) && !is_fn(t, dead) && !is_fn(t, gl) && !is_fn(t, end));
+		CHECK(has_blk(t, f, far) && has_blk(t, f, back) && fn(t, f).ns == 0 && fn(t, f).ni == 9 && !(fn(t, f).fl & AFN_DUP));
+		CHECK((fn(t, f).fl & AFN_LR) && ss_has(fn(t, f).fa.pres, s_gpr(5)));
+		done(t);
+		//the config names the piece , and one w/ the frame up : functions
+		char cfg[96];
+		snprintf(cfg, sizeof(cfg), "fn %08X in r4 out r4\nfn %08X in r1 out r1\n", far, end);
+		prog(t, e, cfg);
+		CHECK(is_fn(t, far) && is_fn(t, end) && !t.p.cfg_bad);
+		done(t);
+	}
+	//one jumps there , later somebody is found who calls it : no part , and what both go to isn't one either
+	{
+		start();
+		const u32 e = pc_;
+		const u32 x = later();
+		const u32 h = later();
+		b(pc_);
+		const u32 f = pc_;
+		CMPWI(3, 0);
+		const u32 y = later();
+		STWU(1, -16, 1);
+		const u32 z = later();
+		ADDI(1, 1, 16);
+		const u32 v = later();
+		const u32 other = pc_;
+		BLR;
+		const u32 g = pc_;
+		const u32 q = later();
+		BLR;
+		const u32 to = pc_;
+		LI(3, 1);
+		const u32 o = later();
+		const u32 u = pc_;
+		LI(4, 1);
+		BLR;
+		aim(h, 0x48000001, other);
+		aim(v, 0x48000000, u);
+		aim(o, 0x48000000, u);
+		aim(x, 0x48000001, f);
+		aim(y, BEQ, to);
+		aim(z, 0x48000001, g);
+		aim(q, 0x48000001, to);
+		prog(t, e);
+		CHECK(t.p.fn.n == 6 && is_fn(t, to) && is_fn(t, u) && fn(t, f).ns == 3);
+		done(t);
+	}
+	//a piece two get to : w/o a frame a function , and what only it goes to is its ; w/ a frame in one of them : a part of both ; in a
+	//loop of one of them : the same , the loop stays whole . but not if that is much code
+	for (u32 k = 0; k < 4; k++)
+	{
+		start();
+		const u32 f1 = pc_;
+		if (k == 1)
+			STWU(1, -16, 1);
+		const u32 l = pc_;
+		CMPWI(3, 7);
+		const u32 x = later();
+		BLR;
+		const u32 mid = pc_;
+		LI(9, 9);
+		BLR;
+		const u32 f2 = pc_;
+		ADDI(3, 3, 2);
+		const u32 y = later();
+		const u32 other = pc_;
+		LI(9, 8);
+		BLR;
+		const u32 pc = pc_;
+		if (k == 1)
+			ADDI(1, 1, 16);
+		for (u32 i = 0; i < (k == 3 ? 600u : 2u); i++)
+			ADDI(3, 3, 1);
+		CMPWI(3, 9);
+		if (k >= 2)
+			bc(BNE, l);
+		const u32 z = later();
+		const u32 e = pc_;
+		bl(f1);
+		bl(mid);
+		bl(f2);
+		bl(other);
+		b(pc_);
+		const u32 last = pc_;
+		ADDI(3, 3, 3);
+		BLR;
+		aim(x, BEQ, pc);
+		aim(y, 0x48000000, pc);
+		aim(z, 0x48000000, last);
+		prog(t, e);
+		const bool one = k == 0 || k == 3;
+		CHECK(is_fn(t, pc) == one && !is_fn(t, last) && has_blk(t, one ? pc : f1, last));
+		CHECK(has_blk(t, f1, pc) == !one && has_blk(t, f2, pc) == !one && fn(t, f1).ns == (one ? 1u : 0u));
+		CHECK((((fn(t, f1).fl | fn(t, f2).fl) & AFN_DUP) != 0) == !one);
+		done(t);
+	}
+	//two pieces of 5000 , no frame : over the most a function may have , so it is cut where it goes on
+	{
+		start();
+		const u32 f = pc_;
+		for (u32 i = 0; i < 5000; i++)
+			ADDI(3, 3, 1);
+		const u32 x = later();
+		const u32 g = pc_;
+		LI(4, 1);
+		BLR;
+		const u32 p2 = pc_;
+		for (u32 i = 0; i < 5000; i++)
+			ADDI(3, 3, 1);
+		BLR;
+		const u32 e = pc_;
+		aim(x, 0x48000000, p2);
+		bl(f);
+		bl(g);
+		b(pc_);
+		prog(t, e);
+		CHECK(t.p.fn.n == 4 && t.p.skipped == 0 && is_fn(t, p2) && fn(t, f).ni == 5001 && fn(t, p2).ni == 5001);
+		done(t);
+	}
+	//a jump table whose address is kept in the frame over a call that has a pointer into it , in a loop : its cases aren't functions
+	{
+		start();
+		const u32 tab = P_DATA + 0x40;
+		const u32 g = pc_;
+		STW(3, 0, 3);
+		BLR;
+		const u32 f = pc_;
+		pro(48);
+		la(4, tab);
+		STW(4, 40, 1);
+		LI(30, 0);
+		const u32 l = pc_;
+		ADDI(3, 1, 16);
+		bl(g);
+		CMPLWI(30, 3);
+		const u32 x = later();
+		LWZ(9, 40, 1);
+		SLWI(0, 30, 2);
+		LWZX(0, 9, 0);
+		MTCTR(0);
+		BCTR;
+		u32 c[4];
+		for (u32 i = 0; i < 4; i++)
+		{
+			c[i] = pc_;
+			ADDI(30, 30, 1);
+			b(l);
+		}
+		aim(x, BGT, pc_);
+		epi(48);
+		const u32 e = pc_;
+		bl(f);
+		b(pc_);
+		dp_ = tab;
+		for (u32 i = 0; i < 4; i++)
+			dw(c[i]);
+		prog(t, e);
+		CHECK(t.p.fn.n == 3 && t.p.jt.n == 1 && t.p.jt[0].count == 4 && has_blk(t, f, c[3]) && !(fn(t, f).fl & AFN_JTX));
+		done(t);
+	}
+}
+
+#define ORI(a, s, i) w(DI(24, s, a, i))
+#define LFS(d, i, a) w(DI(48, d, a, i))
+#define STFS(s, i, a) w(DI(52, s, a, i))
+#define LBZ(d, i, a) w(DI(34, d, a, i))
+#define STB(s, i, a) w(DI(38, s, a, i))
+#define LSWI(d, a, n) w(DAB(31, d, a, n, 597))
+#define STSWI(s, a, n) w(DAB(31, s, a, n, 725))
+
+static int t_aot_find()
+{
+	fails = 0;
+	fz_cfg fc;
+	fz_default(fc);
+	fc.iters = 1;
+	fc.verbose = 0;
+	fz_op(gisa::GOP_addi, fc);
+	fz_state();
+	gc_ctx()->msr |= 0x2000;
+	mtag_update();
+	gc_context keep = *gc_ctx();
+	const bool fast0 = jit_fp_fast, val0 = jit_debug.validate, board0 = jit_board;
+	const u8 fm0 = rt_fm_on;
+	jit_fp_fast = true;
+	jit_debug.validate = true;
+	jit_board = true;
+	rt_fm_on = 1;
+	t_tables();
+	t_config();
+	t_facts();
+	t_gap_tail();
+	t_parts();
+	t_tail_in();
+	t_assume();
+	t_edges();
+	t_sibling();
+	t_tool();
+	t_random();
+	jit_fp_fast = fast0;
+	jit_debug.validate = val0;
+	jit_board = board0;
+	rt_fm_on = fm0;
+	*gc_ctx() = keep;
+	mtag_update();
+	return fails;
+}
+UNIT_TEST(aot_find, t_aot_find);
+#endif
