@@ -8,6 +8,9 @@
 
 //---- M -> M , after P_dce , before the select ---- (aot_opt.cpp : in this order , w/o those of aot_cur.nopass)
 extern const jit_pass P_idiom;//aot_idiom.cpp
+extern const jit_pass P_lanes;//aot_lanes.cpp
+extern u32 ln_n;//packs for one half only
+extern u32 ln_plant;//tests : 1 what goes across reads its own half , 2 the other one is taken
 extern const jit_pass P_pipe;//aot_pipe.cpp
 extern const jit_pass P_pipe_off;//behind P_ossa : the allocator couldn't have it over event heads
 extern const jit_pass P_unswitch;//aot_unswitch.cpp
@@ -50,7 +53,12 @@ extern const jit_pass P_fp;//ANP_FCTIW , ANP_ROOT are its parts
 extern const jit_pass P_root;//.. behind it and P_dce : x times such a root
 extern const jit_pass P_fuse;
 extern u32 fp_n[4];//fctiws , roots of steps , of products and doubles , singles fused
+extern const jit_pass P_ftemp;//aot_ftemp.cpp
+extern u32 ft_n;
+bool aot_ftemp_valid(const nfn& f, char* err, u32 errcap);//the stores it has left out , by the rows that are there now
 extern const jit_pass P_early;
+extern const jit_pass P_unit;//aot_unit.cpp
+extern u32 un_n[4];//.. loads into both halves , w/ 1.0 in one , sums and products as pairs , halves put in
 //---- H , registers chosen and peep done ---- (aot_ir_final , w/o those of its nopass)
 extern const jit_pass P_frame;//aot_frame.cpp
 extern const jit_pass P_charge;//aot_charge.cpp , needs P_frame

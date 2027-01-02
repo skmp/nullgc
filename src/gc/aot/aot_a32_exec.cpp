@@ -34,7 +34,7 @@ u32 x_narrow(u32 a, u32 b, u32 n, bool from_s, bool to_s)
 //a load or a store it does now : its record
 static void seen(xmach& m, const ad_insn& i)
 {
-	static const u8 mem[] = { AI_LDR, AI_STR, AI_LDM, AI_STM, AI_VLDR, AI_VSTR, AI_VLDM, AI_VSTM, AI_NLD, AI_NST, AI_NST1 };
+	static const u8 mem[] = { AI_LDR, AI_STR, AI_LDM, AI_STM, AI_VLDR, AI_VSTR, AI_VLDM, AI_VSTM, AI_NLD, AI_NST, AI_NST1, AI_NLD1, AI_NLDD };
 	const u32 k = m.flt ? m.flt[(m.pc - m.c->at) / 4] : 0;
 	if (k && !memchr(mem, i.op, sizeof(mem)))
 		x_bad("+%X: a record of an access that isn't one", m.pc - m.c->at);
@@ -172,7 +172,7 @@ static bool step(xmach& m, const ad_insn& i, bool* on)
 	const auto setS = [&](u32 r, u32 x) { xs_set(s, XL_S + r, x); };
 	*on = true;
 	//(those that have one there)
-	static const u8 n_of[] = { AI_MUL, AI_MLA, AI_UMULL, AI_SMULL, AI_BFX, AI_SAT, AI_LDM, AI_STM, AI_VSTR, AI_VLDM, AI_VSTM, AI_VCORE1, AI_VCORE2, AI_VDUPC, AI_NLD, AI_NST, AI_NST1 };
+	static const u8 n_of[] = { AI_MUL, AI_MLA, AI_UMULL, AI_SMULL, AI_BFX, AI_SAT, AI_LDM, AI_STM, AI_VSTR, AI_VLDM, AI_VSTM, AI_VCORE1, AI_VCORE2, AI_VDUPC, AI_NLD, AI_NST, AI_NST1, AI_NLD1, AI_NLDD };
 	if (i.n == 15 && memchr(n_of, i.op, sizeof(n_of)))
 		return x_bad("the pc as a register");
 	if (i.op == AI_DP && ((i.n == 15 && i.x != 13 && i.x != 15 && !(m.adr && i.sh == AH_IMM)) || (i.sh != AH_IMM && i.m == 15)))
@@ -343,6 +343,15 @@ static bool step(xmach& m, const ad_insn& i, bool* on)
 	case AI_NST1:
 		xs_store(s, g(m, i.n), S(i.d), 4);
 		return true;
+	case AI_NLD1:
+		setS(i.d, xs_load(s, g(m, i.n), 4));
+		return true;
+	case AI_NLDD: {
+		const u32 x = xs_load(s, g(m, i.n), 4);
+		setS(2 * i.d, x);
+		setS(2 * i.d + 1, x);
+		return true;
+	}
 	case AI_VMOVI:
 		setS(i.d, xk(i.imm));
 		return true;

@@ -48,6 +48,7 @@ struct hclass
 	const char* name;
 	u8 bank, units, nregs;
 	const char* const* rname;//nregs names
+	u8 few = 0;//ra (the jit's) hands out the first ones only , 0 : all
 };
 struct hdesc
 {

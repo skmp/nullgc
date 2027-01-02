@@ -8,7 +8,7 @@ bool aot_opt_m(nfn& f, char* err, u32 errcap)
 	{
 		const jit_pass* p;
 		u64 no;//out w/ all of these
-	} all[] = { { &P_idiom, ANP_IDIOM }, { &P_pipe, ANP_PIPE }, { &P_share, ANP_SHARE | ANP_HPTRS | ANP_PAIRS }, { &P_unswitch, ANP_UNSWITCH } };
+	} all[] = { { &P_idiom, ANP_IDIOM }, { &P_lanes, ANP_LANES }, { &P_dce, ANP_LANES }, { &P_pipe, ANP_PIPE }, { &P_share, ANP_SHARE | ANP_HPTRS | ANP_PAIRS }, { &P_unswitch, ANP_UNSWITCH } };
 	const jit_pass* ps[sizeof(all) / sizeof(all[0]) + 1];
 	u32 n = 0;
 	for (u32 i = 0; i < sizeof(all) / sizeof(all[0]); i++)

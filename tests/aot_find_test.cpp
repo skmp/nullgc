@@ -51,6 +51,7 @@ static void dw(u32 x)
 #define STWU(s, i, a) w(DI(37, s, a, i))
 #define LMW(d, i, a) w(DI(46, d, a, i))
 #define STMW(s, i, a) w(DI(47, s, a, i))
+#define LFS(d, i, a) w(DI(48, d, a, i))
 #define LFD(d, i, a) w(DI(50, d, a, i))
 #define STFD(s, i, a) w(DI(54, s, a, i))
 #define PSQ_L(d, i, a) w(56u << 26 | (d) << 21 | (a) << 16 | ((i)&0xFFF))
@@ -1296,7 +1297,7 @@ static u32 framed(void (*what)())
 	BLR;
 	return a;
 }
-static u32 ed_[8], ed2_[8];
+static u32 ed_[16], ed2_[8];
 static bool in(const tprog& t, u32 pc, u32 r)
 {
 	return ss_has(fn(t, pc).sum.in, s_gpr(r));
@@ -1724,6 +1725,202 @@ static void t_sibling()
 		CHECK(want(t, a3, 5) && wf(a3, 5));
 		for (u32 f : { a0, a2, p0, p2, p3 })
 			CHECK(!(fn(t, f).sum.assumed & AA_SIBLING_PRIVATE) == !i);
+		done(t);
+	}
+}
+
+//---- abi_fprs , result_last ---- f14-f31 of one that writes them and doesn't bring them back , r3 r4 f1 with another call behind them
+static void t_own()
+{
+	const auto hand = []() {
+		const u32 a = pc_;
+		LFS(14, 0, 4);
+		LFD(1, 0, 4);
+		LI(3, 3);
+		BLR;
+		return a;
+	};
+	start();
+	u32 h[8];
+	for (u32 i = 0; i < 8; i++)
+		h[i] = hand();
+	const u32 none = pc_;
+	LI(5, 1);
+	BLR;
+	//(as one that saves it where nobody can tell)
+	const u32 rd = pc_;
+	STFD(14, 8, 4);
+	BLR;
+	const u32 rd1 = pc_;
+	STFD(1, 8, 4);
+	STW(3, 16, 4);
+	BLR;
+	for (u32 i = 0; i < 8; i++)
+		ed_[i] = h[i];
+	ed_[8] = none;
+	ed_[9] = rd;
+	ed_[10] = rd1;
+	//saves f14 , brings it back
+	const u32 sv = framed([]() {
+		STFD(14, 8, 1);
+		bl(ed_[3]);
+		LFD(14, 8, 1);
+	});
+	ed_[11] = sv;
+	//one or the other
+	const u32 x = framed([]() {
+		CMPLWI(3, 0);
+		const u32 a = later();
+		bl(ed_[2]);
+		const u32 o = later();
+		aim(a, BEQ, pc_);
+		bl(ed_[11]);
+		aim(o, 0x48000000, pc_);
+	});
+	ed_[12] = x;
+	const u32 p[] = {
+		framed([]() { bl(ed_[0]); bl(ed_[9]); }),//a later call reads it
+		framed([]() { bl(ed_[1]); STFD(14, 8, 4); }),//an insn
+		framed([]() {
+		    //his own f14
+		    STFD(14, 8, 1);
+		    LFD(14, 0, 4);
+		    LWZ(3, 0, 4);
+		    bl(ed_[12]);
+		    STFD(14, 8, 4);
+		    LFD(14, 8, 1);
+		}),
+		framed([]() { bl(ed_[4]); bl(ed_[8]); }),//f1 , r3 : then another
+		framed([]() { bl(ed_[5]); bl(ed_[10]); }),//.. that reads them
+		framed([]() { bl(ed_[6]); bl(ed_[8]); STFD(1, 8, 4); STW(3, 16, 4); }),//an insn
+		framed([]() { bl(ed_[7]); })//who calls
+	};
+	for (u32 i = 0; i < 7; i++)
+		ed2_[i] = p[i];
+	const u32 top = framed([]() {
+		for (u32 i = 0; i < 6; i++)
+		{
+			bl(ed2_[i]);
+			bl(ed_[8]);
+			if (i == 3)
+				bl(ed_[10]);
+		}
+		bl(ed_[10]);
+		bl(ed2_[6]);
+		STFD(1, 8, 4);
+		STW(3, 16, 4);
+	});
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(4, P_BUF >> 16);
+	bl(top);
+	b(pc_);
+	static const char* const as[] = { "", "assume abi_fprs\n", "assume result_last\n", "assume abi_fprs\nassume result_last\nassume sibling_private\n" };
+	for (u32 i = 0; i < 4; i++)
+	{
+		tprog t;
+		prog(t, e, as[i]);
+		CHECK(!t.p.cfg_bad);
+		const bool a = i & 1, r = i & 2;
+		const auto f = [&](u32 pc, u32 n) { return ss_has(fn(t, pc).sum.live_out, S_PS0 + n); };
+		CHECK(f(h[0], 14) == !a && f(h[1], 14) && f(h[2], 14) == !a);
+		//(what sv brings back is still wanted : x may have called nobody else)
+		CHECK(f(sv, 14) && f(x, 14) && !f(h[3], 14));
+		CHECK(f(h[4], 1) == !r && want(t, h[4], 3) == !r);
+		CHECK(f(h[5], 1) && want(t, h[5], 3) && f(h[6], 1) && want(t, h[6], 3) && f(h[7], 1) && want(t, h[7], 3) && f(p[6], 1));
+		CHECK(!(fn(t, h[0]).sum.assumed & AA_ABI_FPRS) == !a && !(fn(t, h[4]).sum.assumed & AA_RESULT_LAST) == !r);
+		done(t);
+	}
+}
+
+//f14-f31 by two functions , one puts them away and one gets them back : nobody's are lost . who reads what such a function left , not
+//right behind it : a line for each
+static void t_own_far()
+{
+	start();
+	const u32 h = pc_;
+	LFS(14, 0, 4);
+	BLR;
+	ed_[0] = h;
+	ed_[1] = framed([]() { bl(ed_[0]); });
+	//reads f14
+	const u32 rd = pc_;
+	STFD(14, 8, 4);
+	LFD(14, 0, 4);
+	BLR;
+	ed_[2] = rd;
+	const u32 put = pc_;
+	STFD(14, 16, 4);
+	BLR;
+	const u32 get = pc_;
+	LFD(14, 16, 4);
+	BLR;
+	ed_[3] = put;
+	ed_[4] = get;
+	const u32 own = pc_;
+	LFD(14, 0, 4);
+	LFD(15, 0, 4);
+	w(DAB(63, 1, 14, 15, 21));
+	BLR;
+	ed_[6] = own;
+	const u32 a = framed([]() {
+		bl(ed_[3]);
+		bl(ed_[6]);
+		bl(ed_[4]);
+	});
+	ed_[7] = a;
+	const auto saves = [](void (*f)()) {
+		static void (*g)();
+		g = f;
+		return framed([]() {
+			STFD(14, 8, 1);
+			LFD(14, 0, 4);
+			g();
+			LFD(14, 8, 1);
+		});
+	};
+	ed2_[0] = saves([]() { bl(ed_[1]); STFD(14, 8, 4); });//behind one in between
+	ed2_[1] = saves([]() { bl(ed_[6]); bl(ed_[2]); });//the next one reads it
+	ed2_[2] = saves([]() { bl(ed_[7]); STFD(14, 8, 4); });//his own , they were put away
+	ed2_[3] = saves([]() { bl(ed_[6]); LFD(14, 0, 4); STFD(14, 8, 4); });//written again
+	const u32 top = framed([]() {
+		for (u32 i = 0; i < 4; i++)
+			bl(ed2_[i]);
+	});
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(4, P_BUF >> 16);
+	bl(top);
+	b(pc_);
+	for (u32 i = 0; i < 2; i++)
+	{
+		tprog t;
+		prog(t, e, i ? "assume abi_fprs\n" : "");
+		const auto f = [&](u32 pc, u32 n) { return ss_has(fn(t, pc).sum.live_out, S_PS0 + n); };
+		CHECK(f(get, 14));
+		struct
+		{
+			u32 n, at[8], from[8];
+		} q = { 0, {}, {} };
+		const u32 n = aot_fprs_read(
+		t.p, [](void* u, u32, u32 pc, u32 regs, u32 from) {
+			auto& x = *(decltype(q)*)u;
+			if (x.n < 8)
+				x.at[x.n] = pc, x.from[x.n] = from;
+			x.n += regs == 1u << 14;
+		},
+		&q);
+		const auto in = [&](u32 pc) {
+			u32 k = 0;
+			for (u32 j = 0; j < q.n && j < 8; j++)
+				k += aot_fn_at(t.p, pc) != AOT_NONE && q.at[j] - pc < 4 * fn(t, pc).ni;
+			return k;
+		};
+		CHECK(n == (i ? 2u : 0u) && q.n == n);
+		CHECK(!i || (in(ed2_[0]) == 1 && in(ed2_[1]) == 1 && q.from[0] == h && q.from[1] == own));
+		if (n != (i ? 2u : 0u))
+			for (u32 j = 0; j < q.n && j < 8; j++)
+				printf("  read at %08X , from %08X\n", q.at[j], q.from[j]);
 		done(t);
 	}
 }
@@ -2496,7 +2693,6 @@ static void t_parts()
 }
 
 #define ORI(a, s, i) w(DI(24, s, a, i))
-#define LFS(d, i, a) w(DI(48, d, a, i))
 #define STFS(s, i, a) w(DI(52, s, a, i))
 #define LBZ(d, i, a) w(DI(34, d, a, i))
 #define STB(s, i, a) w(DI(38, s, a, i))
@@ -3159,6 +3355,8 @@ static int t_aot_find()
 	t_unread();
 	t_stray();
 	t_sibling();
+	t_own();
+	t_own_far();
 	t_tool();
 	t_odd();
 	t_inline();

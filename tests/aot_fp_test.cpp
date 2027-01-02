@@ -33,6 +33,7 @@ static int fails;
 #define P_NUM 0x80200000u//the program's numbers
 #define P_IN 0x80300000u
 #define P_OUT 0x80310000u
+#define P_STACK 0x80340000u
 //numbers
 #define N_HALF 0
 #define N_THREE 8
@@ -113,6 +114,8 @@ static void ret_out(nfn& f)
 	nb_end(f);
 	cfg_build(f);
 }
+//(passes whose rows only the aot's own code has , an_add)
+static u64 nat_;
 static bool native(nfn& f)
 {
 	static rt_bld b;
@@ -150,6 +153,7 @@ static bool make(const u32* code, u32 n, const char* lines)
 	aot_config_init(G.c);
 	CHECK(aot_config_parse(G.c, lines, err, sizeof(err)));
 	aot_prog_init(G.p, &G.c);
+	G.p.gqr_boot = 1;
 	for (u32 i = 0; i < 2; i++)
 	{
 		aot_sect& s = av_add(G.p.sect);
@@ -187,10 +191,11 @@ static bool make(const u32* code, u32 n, const char* lines)
 #if NGC_JIT_HOST && NGC_JIT_A32
 	if (ok)
 		ret_out(G.f);
-	ok = ok && aot_ir_final(G.f, err, sizeof(err), aot_cur.nopass | ANP_FRAME | ANP_CONV | ANP_FCONV | ANP_HSAVES | ANP_CHARGE) && native(G.f);
+	ok = ok && aot_ir_final(G.f, err, sizeof(err), aot_cur.nopass | ANP_FRAME | ANP_CONV | ANP_FCONV | ANP_HSAVES | ANP_CHARGE | nat_) && native(G.f);
 #else
-	static const jit_pass* const po[] = { &P_conv, &P_promote, &P_dce, &P_fp, &P_dce, &P_root, &P_dce, &P_sink, &P_dce, &P_fuse, &P_dce };
-	const jit_profile pr = { "aot_fp", AOT_MAXI, NIR_MAXB, true, true, false, false, 2, po, (u8)((aot_cur.nopass & ANP_FUSE) ? 9 : 11), true, true };
+	const bool ft = !(aot_cur.nopass & ANP_FTEMP);
+	const jit_pass* const po[] = { &P_conv, &P_promote, &P_dce, &P_fp, &P_dce, ft ? &P_ftemp : &P_dce, &P_dce, &P_root, &P_dce, &P_sink, &P_dce, &P_fuse, &P_dce };
+	const jit_profile pr = { "aot_fp", AOT_MAXI, NIR_MAXB, true, true, false, false, 2, po, (u8)((aot_cur.nopass & ANP_FUSE) ? 11 : 13), true, true };
 	ok = ok && pm_run(G.f, pr, err, sizeof(err));
 #endif
 	CHECK(ok);
@@ -205,6 +210,7 @@ static void start()
 	gc_context* c = gc_ctx();
 	c->gpr[3] = P_IN;
 	c->gpr[4] = P_OUT;
+	c->gpr[1] = P_STACK;
 	slot_st(S_LR, P_STOP);
 	c->pc = c->npc = P_CODE;
 	c->scyc = 1000;
@@ -509,6 +515,170 @@ static void t_fuse()
 	jit_fp_set(FP_FAST);
 }
 
+//---- a half of a pair nobody reads ---- (aot_lanes.cpp)
+static void t_lanes()
+{
+#define PSQ(po, d, a, w, i) ((u32)(po) << 26 | (d) << 21 | (a) << 16 | (w) << 15 | (i))
+	//a row times a vector , one lane of it kept : rows as a matrix' , a second one through the other half
+	static const u32 code[] = {
+		PSQ(56, 1, 3, 0, 0), PSQ(56, 2, 3, 0, 8), PSQ(56, 3, 3, 1, 16), PSQ(56, 4, 3, 1, 20),
+		DAB(4, 13, 1, 2, 560),//ps_merge01
+		AC(4, 7, 13, 2, 0, 25),//ps_mul
+		AC(4, 7, 4, 3, 7, 14),//ps_madds0
+		AC(4, 8, 7, 2, 7, 10),//ps_sum0
+		AC(4, 9, 8, 3, 0, 12),//ps_muls0
+		PSQ(60, 9, 4, 1, 0),
+		AC(4, 10, 7, 2, 1, 11),//ps_sum1
+		DAB(4, 11, 10, 4, 528),//ps_merge00
+		DAB(4, 12, 10, 10, 624),//ps_merge11
+		PSQ(60, 12, 4, 1, 4), PSQ(60, 11, 4, 1, 8), BLR
+	};
+#if NGC_JIT_HOST && NGC_JIT_A32
+	nat_ = ANP_UNIT | ANP_HIGH;
+#endif
+	const u32 h2 = gc_ctx()->spr_hid2;
+	gc_ctx()->spr_hid2 |= 0xA0000000;//pse , lsqe
+	gc_ctx()->spr_gqr[0] = 0;
+	mtag_gqr_changed();
+	mtag_update();
+	for (u32 v = 0; v < 4; v++)
+	{
+		ln_n = 0;
+		ln_plant = v >= 2 ? v - 1 : 0;
+		const bool ok = MAKE(code, v == 1 ? "gqr 0 = 0\nnopass lanes\n" : "gqr 0 = 0\n");
+		ln_plant = 0;
+		if (!ok)
+		{
+			shut();
+			break;
+		}
+		CHECK(v == 1 ? !ln_n : ln_n != 0);
+		u32 bad = 0;
+		for (u32 k = 0; k < 2000; k++)
+		{
+			for (u32 i = 0; i < 6; i++)
+				g_w32((P_IN + 4 * i) & 0x01FFFFFF, ubits((f32)((s32)(fz_rnd() & 0xFFF) - 0x800) / 8));
+			u32 x[3];
+			run(true);
+			for (u32 i = 0; i < 3; i++)
+				x[i] = r32(P_OUT + 4 * i);
+			run(false);
+			for (u32 i = 0; i < 3; i++)
+				bad += r32(P_OUT + 4 * i) != x[i];
+		}
+		if (v >= 2)
+			printf("  aot_fp : lanes , planted %u : %u of 6000 words wrong\n", v - 1, bad);
+		CHECK(v < 2 ? !bad : bad != 0);
+		shut();
+	}
+	gc_ctx()->spr_hid2 = h2;
+	mtag_update();
+#if NGC_JIT_HOST && NGC_JIT_A32
+	nat_ = 0;
+#endif
+}
+
+//---- a float that becomes an integer in the own frame ----
+#define STWU(d, a, i) DI(37, d, a, i)
+#define LWZ(d, a, i) DI(32, d, a, i)
+#define STW(d, a, i) DI(36, d, a, i)
+#define ADDI(d, a, i) DI(14, d, a, i)
+#define FCTIWZ(d, b) DAB(63, d, 0, b, 15)
+#define CMPWI(a, i) DI(11, 0, a, i)
+#define BEQ(n) (0x41820000u | 4 * (n))
+//gone : the store isn't there . else nobody but the check says so if it is left out anyway
+static void temp(const u32* code, u32 n, const char* lines, bool gone, const char* what)
+{
+	ft_n = 0;
+	if (make(code, n, lines))
+	{
+		CHECK((ft_n != 0) == gone && has("a32_hst64") == !gone);
+		CHECK(!gone || (has("a32_fsci") && !has("a32_fword") && (used_ & AA_STACK_PRIVATE) && (used_ & AA_FCTIW_LOW)));
+		if ((ft_n != 0) != gone || has("a32_hst64") == gone)
+			printf("  %s : %u gone\n%s\n", what, ft_n, fin);
+		for (u32 k = 0; k < 400; k++)
+		{
+			const f32 x = k < NEDGE ? (f32)kEdge[k] : (f32)ldexp((f64)(s32)fz_rnd(), -(s32)(k % 40));
+			g_w32(P_IN & 0x01FFFFFF, ubits(x));
+			g_w32((P_IN + 4) & 0x01FFFFFF, ubits(x / 3));
+			u32 a[2];
+			run(true);
+			for (u32 i = 0; i < 2; i++)
+				a[i] = r32(P_OUT + 4 * i);
+			run(false);
+			CHECK(r32(P_OUT) == a[0] && r32(P_OUT + 4) == a[1]);
+		}
+		char e[256];
+		aot_ir(G.f, G.p, aot_fn_at(G.p, P_CODE), 0, AIR_AFTER, err, sizeof(err));
+		CHECK(aot_ftemp_valid(G.f, e, sizeof(e)));
+		for (u32 g = 0; g < G.f.ng; g++)
+			if (G.f.g[g].gop == gisa::GOP_stfd)
+				G.f.g[g].gfl |= GF_GONE;
+		//(w/o the pass it may go all the same)
+		CHECK(aot_ftemp_valid(G.f, e, sizeof(e)) == (gone || strstr(lines, "nopass")));
+		//.. nor by the finished rows , where the loads have other names
+		const bool fin = aot_ir_final(G.f, e, sizeof(e), G.p.cfg->nopass);
+		CHECK(fin == (gone || strstr(lines, "nopass")) && (fin || strstr(e, "ftemp: ")));
+	}
+	shut();
+}
+#define TEMP(code, lines, gone) temp(code, sizeof(code) / 4, lines, gone, #code)
+static void t_ftemp()
+{
+	static const u32 one[] = { STWU(1, 1, -32), LFS(1, 3, 0), FCTIWZ(0, 1), STFD(0, 1, 8), LWZ(6, 1, 12), STW(6, 4, 0), ADDI(1, 1, 32), BLR };
+	static const u32 two[] = { STWU(1, 1, -32), LFS(1, 3, 0), LFS(2, 3, 4), FCTIWZ(0, 1), FCTIWZ(3, 2), STFD(0, 1, 8), LWZ(6, 1, 12), STFD(3, 1, 8), LWZ(7, 1, 12), STW(6, 4, 0), STW(7, 4, 4), ADDI(1, 1, 32), BLR };
+	//(somebody else's in the same place , both words read)
+	static const u32 over[] = { STWU(1, 1, -32), LFS(1, 3, 0), FCTIWZ(0, 1), STFD(0, 1, 8), LWZ(6, 1, 12), STW(6, 4, 0), STW(6, 1, 8), STW(6, 1, 12), LWZ(7, 1, 8), LWZ(8, 1, 12), STW(7, 4, 0), STW(8, 4, 4), ADDI(1, 1, 32), BLR };
+	static const u32 high[] = { STWU(1, 1, -32), LFS(1, 3, 0), FCTIWZ(0, 1), STFD(0, 1, 8), LWZ(6, 1, 12), LWZ(7, 1, 8), STW(6, 4, 0), DAB(31, 7, 7, 7, 316), STW(7, 4, 4), ADDI(1, 1, 32), BLR };
+	static const u32 later[] = { STWU(1, 1, -32), LFS(1, 3, 0), FCTIWZ(0, 1), STFD(0, 1, 8), LWZ(6, 1, 12), STW(6, 4, 0), CMPWI(6, 0), BEQ(2), ADDI(6, 6, 1), LWZ(7, 1, 12), STW(7, 4, 4), ADDI(1, 1, 32), BLR };
+	static const u32 out[] = { STWU(1, 1, -32), LFS(1, 3, 0), FCTIWZ(0, 1), STFD(0, 1, 8), LWZ(6, 1, 12), STW(6, 4, 0), ADDI(7, 1, 8), STW(7, 4, 4), ADDI(1, 1, 32), BLR };
+	//(a store that may be to anywhere in between : the load stays , as a row of the finished code)
+	static const u32 store[] = { STWU(1, 1, -32), LFS(1, 3, 0), FCTIWZ(0, 1), STFD(0, 1, 8), STW(4, 4, 4), LWZ(6, 1, 12), STW(6, 4, 0), ADDI(1, 1, 32), BLR };
+	TEMP(store, "", false);
+	TEMP(one, "", true);
+	TEMP(two, "", true);
+	TEMP(over, "", true);
+	TEMP(high, "", false);
+	TEMP(later, "", false);
+	TEMP(out, "", false);
+	TEMP(one, "nopass ftemp\n", false);
+	TEMP(one, "noassume stack_private\n", false);
+}
+
+//---- what pairs are made of ----
+#define PS(d, a, c, b, xo) AC(4, d, a, c, b, xo)
+#define MERGE(d, a, b, k) DAB(4, d, a, b, 528 + 32 * (k))
+#define PSQ_ST(s, a, i) DI(60, s, a, i)
+//singles by loads , a constant and a sum go into pairs : all by neon , no value is moved , on whichever side it goes in
+static void t_unit()
+{
+	static const u32 code[] = { NUMS, LFS(1, 3, 0), LFS(2, 3, 4), LFS(3, 3, 8), LFS(9, 5, N_SHALF), DAB(59, 4, 1, 2, 21), MERGE(5, 1, 2, 0), MERGE(6, 3, 9, 0), MERGE(7, 5, 6, 3), MERGE(8, 6, 5, 1), PS(5, 5, 4, 6, 14), PS(7, 7, 4, 8, 14), DAB(4, 10, 5, 7, 21), PSQ_ST(5, 4, 0), PSQ_ST(7, 4, 8), PSQ_ST(10, 4, 16), BLR };
+	gc_ctx()->spr_gqr[0] = 0;
+	gc_ctx()->spr_hid2 |= 0xA0000000;//(psq , ps)
+	mtag_gqr_changed();
+	mtag_update();
+	for (u32 off = 0; off < 2; off++)
+	{
+		if (MAKE(code, off ? "nopass unit high\n" : ""))
+		{
+			CHECK(off || (!has("a32_fppk") && !has("a32_fs2") && !has("h_copy") && !has("=p0 ")));
+			for (u32 k = 0; k < 400; k++)
+			{
+				for (u32 i = 0; i < 3; i++)
+					g_w32((P_IN + 4 * i) & 0x01FFFFFF, ubits((f32)(s32)(fz_rnd() % 2001) - 1000));
+				u32 a[6];
+				run(true);
+				for (u32 i = 0; i < 6; i++)
+					a[i] = r32(P_OUT + 4 * i);
+				run(false);
+				for (u32 i = 0; i < 6; i++)
+					CHECK(sbits(r32(P_OUT + 4 * i)) == sbits(a[i]));
+			}
+		}
+		shut();
+	}
+}
+
 static int t_aot_fp()
 {
 	fails = 0;
@@ -535,10 +705,13 @@ static int t_aot_fp()
 	{
 		jit_fp_set(t);
 		t_fctiw();
+		t_ftemp();
 	}
 	jit_fp_set(FP_FAST);
 	t_root();
 	t_fuse();
+	t_lanes();
+	t_unit();
 #if NGC_JIT_HOST && NGC_JIT_A32
 	rt_flush();
 	if (mine)

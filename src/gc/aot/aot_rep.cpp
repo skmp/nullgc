@@ -173,6 +173,25 @@ static void edges(const aot_prog& p)
 	ss_print(p.obs_out, b, sizeof(b));
 	aot_say("observed    read after the calls through pointers       %s\n", b);
 }
+void aot_fprs_say(const aot_prog& p)
+{
+	//(a line for a function , by its first read)
+	struct
+	{
+		u32 fn, n;
+	} k = { AOT_NONE, 0 };
+	const auto say = [](void* u, u32 fn, u32 pc, u32 regs, u32 from) {
+		auto& q = *(decltype(k)*)u;
+		if (fn == q.fn)
+			return;
+		q.fn = fn;
+		if (++q.n <= 32)
+			aot_say("abi_fprs    %08X reads f%u%s at %08X , behind a call that may leave %08X's there : taken for somebody else's\n", fn, (u32)__builtin_ctz(regs), regs & (regs - 1) ? " .." : "", pc, from);
+	};
+	const u32 n = aot_fprs_read(p, say, &k);
+	if (n)
+		aot_say("abi_fprs    %u such reads in %u functions : if one is meant for it the assumption is wrong for this program\n", n, k.n);
+}
 static void assumed(const aot_prog& p)
 {
 	char b[256];
@@ -412,6 +431,7 @@ bool aot_report(const aot_prog& p, const char* path, const aot_tot& t, const cha
 	aot_inl_say(p);
 	edges(p);
 	assumed(p);
+	aot_fprs_say(p);
 	access(p);
 	code(p, t);
 	bool ok = say_to != 0;

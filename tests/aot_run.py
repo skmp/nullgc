@@ -5,7 +5,7 @@ gives the same function alone , a config file is read , tools/aot_diff.py says w
 import sys, os, re, struct, subprocess, tempfile
 
 HEAD = ['callers', 'calls', 'in', 'out', 'live_out', 'saves', 'def', 'keeps', 'frame', 'mem', 'known', 'assumed', 'resume', 'conv', 'regs', 'calls', 'code', 'stats', 'rows']
-PASSES = ['consts', 'variants', 'lean', 'branches', 'sums', 'saves', 'join', 'cse', 'dse', 'gp_runs', 'hptr', 'idiom', 'pipe', 'share', 'pairs', 'hptrs', 'hle', 'inline', 'alloc', 'sink', 'bits', 'copies', 'known', 'fold', 'carry', 'near', 'early', 'peep', 'frame', 'charge', 'unswitch', 'order', 'conv', 'hsaves', 'fconv', 'fctiw', 'root', 'fuse', 'kept', 'varargs', 'halves']
+PASSES = ['consts', 'variants', 'lean', 'branches', 'sums', 'saves', 'join', 'cse', 'dse', 'gp_runs', 'hptr', 'idiom', 'pipe', 'share', 'pairs', 'again', 'hptrs', 'hle', 'inline', 'alloc', 'sink', 'bits', 'copies', 'known', 'fold', 'carry', 'near', 'early', 'unit', 'high', 'peep', 'frame', 'charge', 'unswitch', 'order', 'conv', 'hsaves', 'fconv', 'fctiw', 'ftemp', 'root', 'fuse', 'kept', 'varargs', 'halves', 'lanes']
 SOME = ['inlined', 'table', 'variant', 'check', 'a32', 'native', 'entries']  # not in every one
 
 

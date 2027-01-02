@@ -5,15 +5,15 @@
 #gc/aot , gc/jit and gc/gx/xf : each source is in one of these lists , a new one that isn't stops the build . in doubt it goes in : too much costs
 #a new file for each game , too little a wrong one
 set(AOT_IN
-	aot.h aot_a32.cpp aot_access.cpp aot_alloc.cpp aot_alloc.h aot_alloc_valid.cpp aot_bits.cpp aot_build.cpp aot_ccall.cpp aot_cfg.cpp aot_cfn.def
+	aot.h aot_a32.cpp aot_a32_dec.cpp aot_a32_dec.h aot_access.cpp aot_alloc.cpp aot_alloc.h aot_alloc_valid.cpp aot_bits.cpp aot_build.cpp aot_ccall.cpp aot_cfg.cpp aot_cfn.def
 	aot_charge.cpp aot_comb.cpp aot_conv.cpp aot_conv.h aot_cost.cpp aot_early.cpp aot_enter.cpp aot_enter_valid.cpp aot_find.cpp
-	aot_flow.cpp aot_flow.h aot_fp.cpp aot_frame.cpp aot_gqr.cpp aot_hle.cpp aot_hle.h aot_hp.cpp aot_hsave.cpp aot_hsave.h aot_idiom.cpp aot_inl.cpp aot_inline.cpp
-	aot_ir.cpp aot_jit.cpp aot_known.cpp aot_late.cpp aot_late.h aot_lean.cpp aot_link.cpp aot_load.cpp aot_main.cpp aot_nat.cpp aot_nat.h aot_opt.cpp aot_opt.h
+	aot_flow.cpp aot_flow.h aot_fp.cpp aot_ftemp.cpp aot_frame.cpp aot_gqr.cpp aot_hle.cpp aot_hle.h aot_hp.cpp aot_hsave.cpp aot_hsave.h aot_idiom.cpp aot_inl.cpp aot_inline.cpp
+	aot_ir.cpp aot_jit.cpp aot_known.cpp aot_lanes.cpp aot_late.cpp aot_late.h aot_lean.cpp aot_link.cpp aot_load.cpp aot_main.cpp aot_nat.cpp aot_nat.h aot_opt.cpp aot_opt.h
 	aot_order.cpp aot_out.cpp aot_pairs.cpp aot_pipe.cpp aot_promote.cpp aot_rcp.cpp aot_regs.cpp aot_regs.h aot_run.h aot_share.cpp aot_share.h aot_side.cpp aot_sink.cpp
-	aot_sum.cpp aot_unswitch.cpp aot_var.cpp aot_way.cpp)
+	aot_sum.cpp aot_unit.cpp aot_unswitch.cpp aot_var.cpp aot_way.cpp)
 #(the running side , what only prints or names , who only looks at finished code)
 set(AOT_OUT
-	aot_a32_chk.h aot_a32_dec.cpp aot_a32_dec.h aot_a32_exec.cpp aot_a32_expr.cpp aot_a32_image.cpp aot_a32_rows.cpp
+	aot_a32_chk.h aot_a32_exec.cpp aot_a32_expr.cpp aot_a32_image.cpp aot_a32_rows.cpp
 	aot_a32_same.cpp aot_a32_valid.cpp aot_a32_valid.h aot_a32_way.cpp aot_elf.cpp aot_file.cpp aot_file.h aot_patch.cpp aot_patch.h aot_rep.cpp aot_run.cpp aot_sha.cpp aot_sha.h aot_watch.cpp)
 set(JIT_IN
 	a32.h a32_emit.cpp a32_emit.h a32_emit_fp.cpp a32_emit_map.cpp a32_emit_mem.cpp a32_enc.cpp a32_enc.def a32_enc.h a32_opt_mem.cpp

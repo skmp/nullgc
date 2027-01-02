@@ -2,14 +2,16 @@
 //the Cortex-A9's cycles . the rows' notes in the final ir , lines per block for tools/aot_weigh.py (docs/dynarec/AOT.md)
 //the estimate : issue cycles + half of what the result takes longer than that (some of it is hidden by the insns
 //between) . one insn at a time (the A9 can do two) , every load hits the first level cache , branches are predicted . the
-//numbers are the A9's and its fpu's reference manuals' as remembered : nothing in here was measured on the board
+//numbers are the A9's and its fpu's reference manuals' as remembered : nothing in here was measured on the board but how long neon waits for the vfp
 #include "aot_opt.h"
 #include "aot_nat.h"
+#include "aot_a32_dec.h"
 #include "gc/jit/passes.h"
 #include "gc/jit/jit.h"
 #include "gc/jit/a32_enc.h"
 #include "gc/jit/cbuf.h"
 #include "gc/gekko/gisa.h"
+#include <algorithm>
 
 static const char* const kKind[AK_COUNT] = { "ctxld", "ctxst", "name", "pipe", "hptr", "const", "spill", "fill", "conv", "call", "ret", "time", "check", "cr", "ramld", "ramst", "alu", "fp", "move", "branch", "ccall", "exit", "disp", "frame" };
 const char* aot_kind_name(u32 k)
@@ -50,6 +52,9 @@ u32 aot_a9_cyc(u32 w)
 	const bool ld = w >> 20 & 1;
 	if (w >> 28 == 15)
 	{
+		//neon by a lane : as by a register
+		if (g == 1 && (w & 0x00800350) == 0x00800140 && (w >> 20 & 3) == 2)
+			return w & 0x800 ? CY(1, 5) : CY(1, 8);
 		if (g == 1)//neon
 			return (w >> 8 & 15) != 13 || !(w & 0x10) ? CY(1, 4) : w >> 24 & 1 ? CY(1, 5)
 			                                                                   : CY(1, 8);
@@ -103,6 +108,97 @@ u32 aot_a9_cyc(u32 w)
 	}
 	//vmov to / from a core register , vmrs , vdup ; the rest is arithmetic
 	return w & 0x10 ? CY(1, 3) : c_fp(w);
+}
+
+//---- the vfp's results ---- neon gets one , whole or a half , 8 cycles later than neon's own (measured : one in a chain 12.1
+//against 4.1) , what stands between the two counts . not so what vldr loads . from one branch to the next
+#define VN_WAIT 16//halves
+static struct
+{
+	u32 now, at[64];//halves gone , when each single was made + 1 (0 : not by the vfp)
+} vn;
+static void vn_clear()
+{
+	memset(&vn, 0, sizeof(vn));
+}
+static u32 vn_add(u32 w, u32 cy)
+{
+	ad_insn i;
+	u32 rd[3][2] = {}, wr[2] = {}, wait = 0;//first single , how many
+	bool neon = true, vfp = false;
+	const auto D = [](u32(&x)[2], u32 d, u32 n) { x[0] = 2 * d, x[1] = 2 * n; };
+	if (ad_decode(w, &i))
+		switch (i.op)
+		{
+		case AI_N3:
+			D(rd[0], i.n, 1), D(rd[1], i.m, 1), D(wr, i.d, 1);
+			if (i.x == AN_MLA || i.x == AN_MLS || i.x == AN_BSL)
+				D(rd[2], i.d, 1);
+			break;
+		case AI_NX:
+			D(rd[0], i.n, 1), D(wr, i.d, 1);
+			rd[1][0] = i.m, rd[1][1] = 1;
+			if (i.x != AN_MUL)
+				D(rd[2], i.d, 1);
+			break;
+		case AI_NDUP:
+			rd[0][0] = i.m, rd[0][1] = 1;
+			D(wr, i.d, 1);
+			break;
+		case AI_NSLI:
+		case AI_NSRI:
+			D(rd[1], i.d, 1);
+			//fall through
+		case AI_N2:
+		case AI_NCVT:
+			D(rd[0], i.m, 1), D(wr, i.d, 1);
+			break;
+		case AI_NEXT:
+			D(rd[0], i.n, 1), D(rd[1], i.m, 1), D(wr, i.d, 1);
+			break;
+		case AI_NMOVL:
+			D(rd[0], i.m, 1), D(wr, i.d, 2);
+			break;
+		case AI_NQMOVN:
+			D(rd[0], i.m, 2), D(wr, i.d, 1);
+			break;
+		case AI_NIMM:
+		case AI_NLDD:
+			D(wr, i.d, 1);
+			break;
+		case AI_NLD:
+			D(wr, i.d, i.x);
+			break;
+		case AI_NLD1:
+			wr[0] = i.d, wr[1] = 1;
+			break;
+		case AI_VLDR:
+			neon = false;
+			wr[0] = i.f64 ? 2 * i.d : i.d, wr[1] = 1 + i.f64;
+			break;
+		case AI_V3:
+		case AI_V2:
+		case AI_VMOVI:
+		case AI_VCVTF:
+		case AI_VCVTI:
+		case AI_VCVTR:
+		case AI_VCVTX: {
+			//(a double : .. into a single by vcvt , f64 is what it's of)
+			const bool d = i.op == AI_VCVTF ? !i.f64 : i.op == AI_VCVTR ? false
+			                                                            : i.f64 != 0;
+			neon = false, vfp = true;
+			wr[0] = d ? 2 * i.d : i.d, wr[1] = 1 + d;
+			break;
+		}
+		}
+	for (u32 k = 0; k < 3 && neon; k++)
+		for (u32 s = rd[k][0]; s < rd[k][0] + rd[k][1] && s < 64; s++)
+			if (vn.at[s] && vn.now - (vn.at[s] - 1) < VN_WAIT)
+				wait = std::max(wait, VN_WAIT - (vn.now - (vn.at[s] - 1)));
+	vn.now += wait + cy;
+	for (u32 s = wr[0]; s < wr[0] + wr[1] && s < 64; s++)
+		vn.at[s] = vfp ? vn.now + 1 : 0;
+	return wait;
 }
 
 //---- the runtime's sites ---- a word each in the dry run (a32_emit.cpp e_site) : what the jit's have (rt_a32.cpp) , but for the
@@ -306,6 +402,10 @@ static u8 k_of(const nfn& f, const irn& n)
 	case OP_a32_fpstq:
 	case OP_a32_fppk:
 	case OP_a32_fppkd:
+	case OP_a32_fppn:
+	case OP_a32_fpin:
+	case OP_a32_fsci:
+	case OP_a32_ffci:
 		return AK_CONV;
 	}
 	return op > OP_a32_al4g ? (u8)AK_FP : (u8)AK_ALU;
@@ -338,6 +438,7 @@ static u16 pipe_bytes(const nfn& f, u32 id)
 
 void aot_rows_clear(const nfn& f)
 {
+	vn_clear();
 	memset(rows, 0, f.nn * sizeof(rows[0]));
 }
 void aot_row_add(const nfn& f, u32 id, const cbuf& c, u32 l0, u32 l1, bool cold)
@@ -379,7 +480,11 @@ void aot_row_add(const nfn& f, u32 id, const cbuf& c, u32 l0, u32 l1, bool cold)
 		if ((w & 0xFFF000F0) != 0xE7F000F0)//(udf)
 		{
 			(cold || by ? r.cold : r.n)++;
-			r.c += cold || by ? 0 : (u16)aot_a9_cyc(w);
+			if (!cold && !by)
+			{
+				const u32 cy = aot_a9_cyc(w);
+				r.c += (u16)(cy + vn_add(w, cy));
+			}
 			//(an access in C whose ram way is inline , mtmsr : a branch over it)
 			by |= f.fr.on && (n.op == OP_h_interp || n.op == OP_a32_evcall || n.op == OP_a32_evcallv) && w >> 24 == 0xEA;
 			continue;
@@ -400,6 +505,8 @@ void aot_row_add(const nfn& f, u32 id, const cbuf& c, u32 l0, u32 l1, bool cold)
 		r.sc += s.sc;
 		r.incc |= !msr && (k == 1 || k == 5 || &s == &kEvall);
 	}
+	if (!cold && (kOps[n.op].fl & (OF_TERM | OF_CALL)))
+		vn_clear();
 }
 //(blocks nothing leads to : a branch to itself , no code)
 void aot_rows_end(const nfn& f)

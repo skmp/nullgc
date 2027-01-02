@@ -382,7 +382,8 @@ enum : u8
 	GF_RAN = 1 << 0,//its block has run on its own : what hit mmio there is hinted (jit_hint.h) , regions only
 	GF_SAID = 1 << 1,//(ahead of time) the config says that it is ram
 	GF_KNOWN = 1 << 2,//(ahead of time) its address turned out to be a constant , in ram
-	GF_MOVED = 1 << 3//(ahead of time) w/ GF_SAID : not the config , it's made at another place or once for two , by an assumption
+	GF_MOVED = 1 << 3,//(ahead of time) w/ GF_SAID : not the config , it's made at another place or once for two , by an assumption
+	GF_GONE = 1 << 4//(ahead of time) a store into the own frame that nobody reads , not done (P_ftemp)
 };
 //block flags
 #if NGC_AOT

@@ -734,6 +734,7 @@ int aot_build(aot_prog& p, const aot_args& a, const aot_id& id, const aot_text& 
 			}
 		}
 	}
+	aot_fprs_say(p);
 	m.entry = p.entry;
 	const u32 nf = m.fn.n;
 	for (u32 i = 0; i < nf; i++)

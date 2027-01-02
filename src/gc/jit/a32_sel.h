@@ -92,9 +92,18 @@ static INLINE u32 hma_lane(u64 w)
 {
 	return (u32)(w >> 57) & 1;
 }
+//hld32 into a pair : 1.0 in ps1 , else the word too . fmld's : FMA_ONE
+static INLINE bool hma_one(u64 w)
+{
+	return (w >> 58) & 1;
+}
+#define HMA_ONE (1ull << 58)
+//operand k of row id , a pair , is read by halves as s registers : it has to be in p0-p15 . k 3 : the result is written so
+bool a32_p_low(const nfn& f, u32 id, u32 k);
 //fld* / fst* aux : the M node's (24 bits , the ops take none) | go << 24
 #define FMA_GO_SHIFT 24
 //.. of a pair two singles' insns load (gc/aot/aot_pairs.cpp) , fmldp's too : | how far behind the row's insn the other one is . that one's
 //word is the lower
 #define FMA_TWO (1u << 23)
 #define FMA_LOW (1u << 22)
+#define FMA_ONE (1u << 21)

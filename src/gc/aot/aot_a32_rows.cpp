@@ -520,7 +520,7 @@ static bool mem(u32 op)
 		if (a.ld)
 		{
 			const u32 v = x_load(p, a.n | (a.sx ? 16u : 0u));
-			x_res(0, hr_cls(hr[0]) == A32C_P ? xpr(v, v) : v);
+			x_res(0, hr_cls(hr[0]) == A32C_P ? xpr(hma_one(w) ? xk(0x3F800000) : v, v) : v);
 		}
 		else
 		{
@@ -559,7 +559,7 @@ static bool mem(u32 op)
 		if (op == OP_a32_fmld)
 		{
 			const u32 v = x_load(p, 4);
-			x_res(0, hr_cls(hr[0]) == A32C_P ? xpr(v, v) : v);
+			x_res(0, hr_cls(hr[0]) == A32C_P ? xpr(aux & FMA_ONE ? xk(0x3F800000) : v, v) : v);
 		}
 		else if (op == OP_a32_fmst)
 			x_store(p, S(1), 4);
@@ -937,6 +937,19 @@ static bool fast(u32 op)
 		x_res(0, xpr(iff(xfp(XF_N3 + AN_GE0, xlo(a)), xlo(b), xlo(c)), iff(xfp(XF_N3 + AN_GE0, xhi(a)), xhi(b), xhi(c))));
 		return true;
 	}
+	//(one half of each)
+	case OP_a32_fpin: {
+		const u32 a = A(0), b = A(1);
+		x_res(0, x & 1 ? xpr(xlo(a), xlo(b)) : xpr(xhi(b), xhi(a)));
+		return true;
+	}
+	case OP_a32_fsci:
+		x_res(0, xfp(XF_IS, S(0), xk(0), xk(!(x & 1))));
+		return true;
+	case OP_a32_ffci:
+		x_res(0, xfp(XF_ID, A(0), xk(0), xk(!(x & 1))));
+		return true;
+	case OP_a32_fppn:
 	case OP_a32_fppk:
 		x_res(0, pr(S(0), isk(1) ? xk(0x3F800000) : S(1)));
 		return true;

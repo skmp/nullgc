@@ -392,6 +392,30 @@ static s32 plan(const nfn& f, bool tests)
 			return full ? 0 : (s32)(was - left(f, true));
 	return 0;
 }
+//nothing goes by twos here : a float there is already isn't loaded again (lfs and psq_l of one word) . one that is moved is a word
+static void again(nfn& f)
+{
+	plan(f, false);
+	static u8 word[NIR_MAXN];
+	for (u32 i = s0; i < s1; i++)
+		word[f.seq[i]] = uses[f.seq[i]] != 0;
+	for (u32 i = s0; i < s1; i++)
+	{
+		const irn& n = f.n[f.seq[i]];
+		for (u32 k = 0; k < kOps[n.op].na && (n.op == OP_fsbits || n.op == OP_fmst); k++)
+			if (in_part(n.a[k]))
+				word[val_id(n.a[k])] = 1;
+	}
+	for (u32 i = s0; i < s1; i++)
+		if (const u32 id = f.seq[i]; dup[id] && !word[id] && !word[dup[id] - 1])
+		{
+			ram(f, M[mem[id] - 1]);
+			ram(f, M[mem[dup[id] - 1] - 1]);
+			sh.rep[id] = mk_val(dup[id] - 1u, 0);
+			sh.chg = true;
+			pr_n.again++;
+		}
+}
 static void part(nfn& f, bool head)
 {
 	nm = 0;
@@ -418,7 +442,11 @@ static void part(nfn& f, bool head)
 				uses[val_id(o)]--;
 	const s32 a = plan(f, false), t = head ? plan(f, true) : 0, b = sh_room(nneed) ? t : 0;
 	if (a <= 0 && b <= 0)
+	{
+		if (!(aot_cur.nopass & ANP_AGAIN))
+			again(f);
 		return;
+	}
 	if (a >= b)
 		plan(f, false);
 	for (u32 i = s0; i < s1; i++)

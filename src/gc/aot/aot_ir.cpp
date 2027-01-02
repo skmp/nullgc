@@ -434,7 +434,7 @@ bool aot_ir(nfn& f, const aot_prog& p, u32 i, u32 v, u32 what, char* err, u32 er
 	aot_env env = { &p, i, v, what, 0 };
 	for (u32 k = 1; k < aot_cur.nin; k++)
 		aot_cur.assumed |= p.fn[aot_cur.in[k].fn].sum.assumed;
-	const lift_env le = { &env, aot_eff, what != AIR_BEFORE && (p.cfg->assume & AA_LR_PAIRED), aot_known_at, aot_gqr_at, aot_skip_at, what != AIR_BEFORE ? aot_head_at : 0, what != AIR_BEFORE ? aot_crb_at : 0, what != AIR_BEFORE ? aot_ea_at : 0, what != AIR_BEFORE ? aot_hle_lift : 0, hs ? aot_hs_lift : 0, what != AIR_BEFORE ? aot_reg_at : 0 };
+	const lift_env le = { &env, aot_eff, what != AIR_BEFORE && (p.cfg->assume & AA_LR_PAIRED), aot_known_at, aot_gqr_at, aot_skip_at, what != AIR_BEFORE ? aot_head_at : 0, what != AIR_BEFORE ? aot_crb_at : 0, what != AIR_BEFORE ? aot_ea_at : 0, what != AIR_BEFORE ? aot_hle_lift : 0, hs ? aot_hs_lift : 0, what != AIR_BEFORE ? aot_reg_at : 0, what != AIR_BEFORE && aot_on(*p.cfg, ANP_HALVES) && aot_on(*p.cfg, ANP_SUMS) ? aot_half_at : 0 };
 	if (what != AIR_BEFORE)
 		drop_saves(f, p, i);
 	what != AIR_BEFORE ? aot_consts(f, env) : aot_gqrs(f, env);

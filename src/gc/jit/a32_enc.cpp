@@ -837,7 +837,7 @@ void a_vn2(cbuf& c, u32 op, u32 dd, u32 dm)
 }
 void a_vdup(cbuf& c, u32 dd, u32 sm)
 {
-	a_enc(c, E(vn_dup), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'h', sm & 1 }, { 'M', 0 }, { 'm', sm >> 1 } });
+	a_enc(c, E(vn_dup), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'h', sm & 1 }, { 'M', sm >> 5 }, { 'm', (sm >> 1) & 15 } });
 }
 void a_vdup_r(cbuf& c, u32 dd, u32 rt)
 {
@@ -862,6 +862,10 @@ void a_vones(cbuf& c, u32 dd)
 void a_vone(cbuf& c, u32 dd)
 {
 	a_enc(c, E(vn_one), { { 'D', dd >> 4 }, { 'd', dd & 15 } });
+}
+void a_vn_fimm(cbuf& c, u32 dd, u32 imm8)
+{
+	a_enc(c, E(vn_fimm), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'i', imm8 } });
 }
 bool a_vncvt(cbuf& c, u32 dd, u32 dm, bool to_int, u32 fbits)
 {
@@ -904,7 +908,15 @@ void a_vst1n(cbuf& c, u32 dd, u32 n, u32 rn)
 }
 void a_vst1x(cbuf& c, u32 sd, u32 rn)
 {
-	a_enc(c, E(vst1x), { { 'D', 0 }, { 'd', sd >> 1 }, { 'n', rn }, { 'h', sd & 1 } });
+	a_enc(c, E(vst1x), { { 'D', sd >> 5 }, { 'd', (sd >> 1) & 15 }, { 'n', rn }, { 'h', sd & 1 } });
+}
+void a_vld1x(cbuf& c, u32 sd, u32 rn)
+{
+	a_enc(c, E(vld1x), { { 'D', sd >> 5 }, { 'd', (sd >> 1) & 15 }, { 'n', rn }, { 'h', sd & 1 } });
+}
+void a_vld1d(cbuf& c, u32 dd, u32 rn)
+{
+	a_enc(c, E(vld1d), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'n', rn } });
 }
 bool ap_vldr_s(cbuf& c, apool& p, u32 sd, u32 v)
 {

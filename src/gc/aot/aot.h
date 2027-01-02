@@ -87,6 +87,8 @@ enum : u32
 	AA_SIBLING_PRIVATE = 1 << 20,//not default : what a call leaves in a scratch register (not r3 r4 f1) is read by no later call , only by the insns of the functions it came back to
 	AA_FCTIW_LOW = 1 << 21,//default w/ --fp fast , safe (aot_config_init) : nobody reads the upper word of what fctiw(z) leaves , which has no defined value
 	AA_ROOT_CONSTS = 1 << 22,//default w/ --fp fast (aot_config_init) : a number of initialised data that no store with a known address writes keeps its value , for the steps of a root
+	AA_ABI_FPRS = 1 << 23,//not default : f14-f31 as a function leaves them that writes them itself and doesn't bring them back is read by no later call , nor by who saves them itself and expects its own , only by the insns of the functions it comes back to
+	AA_RESULT_LAST = 1 << 24,//not default : what a call leaves in r3 r4 f1 is taken by the insns it comes back to or by the next call , or returned w/o another call in between
 	AA_DEFAULT = AA_PTR_DOWN | AA_FLOAT_RAM | AA_OS_TRANSPARENT | AA_CONTEXT_PRIVATE | AA_STACK_PRIVATE | AA_CODE_CONSTANT | AA_LR_PAIRED | AA_CONFIG | AA_CODE_COMPLETE | AA_SP_PAIRED | AA_HLE_ABI
 };
 //"os_transparent stack_private" , "-" for none
@@ -136,9 +138,14 @@ enum : u64
 	ANP_KNOWN = 1ull << 40,//masks and extensions that change nothing by what is known over blocks
 	ANP_CARRY = 1ull << 41,//ca stays in the host's flags between who makes and who uses it
 	ANP_NEAR = 1ull << 42,//a host pointer where it takes as many insns as going without
+	ANP_UNIT = 1ull << 45,//singles and constants that only pairs read are made by neon , whole registers
+	ANP_HIGH = 1ull << 46,//pairs in d16-d30 first
+	ANP_FTEMP = 1ull << 47,//the double a fctiw(z)'s integer went through isn't stored into the own frame
 	ANP_KEPT = 1ull << 50,//what is only kept for somebody isn't read where it can't be given back
 	ANP_VARARGS = 1ull << 51,//f1-f8 of a call that says there are none
-	ANP_HALVES = 1ull << 52//what a result nobody reads was made of , a half of a pair too
+	ANP_HALVES = 1ull << 52,//what a result nobody reads was made of , a half of a pair too
+	ANP_LANES = 1ull << 53,//a half of a pair nobody reads is anything
+	ANP_AGAIN = 1ull << 54//a float loaded twice , where nothing goes by twos
 };
 
 //---- config file ----
@@ -331,7 +338,8 @@ struct aot_sum
 	sset chg;//written under it at all : out , and what is brought back
 	sset saves, kept;//callee saves (preserved , stored in the frame) ; the ones still needed
 	sset live_out;//what the callers may read after it returns , everything if one is unknown
-	sset own_out;//of live_out : by insns , not by later calls only (AA_SIBLING_PRIVATE)
+	sset own_out;//of live_out : by insns , not by later calls only (AA_SIBLING_PRIVATE AA_ABI_FPRS AA_RESULT_LAST)
+	sset made;//of r3 r4 f1 : written on a way to a return w/o a call behind it , or by who is called last (AA_RESULT_LAST)
 	u32 mem[AMC_COUNT];//accesses by class , its own
 	u8 mrd, mwr;//classes read / written , w/ all it calls (AMC_* bits)
 	u32 assumed;//AA_*
@@ -504,6 +512,7 @@ struct aot_prog
 	avec<aot_acc> acc;
 	avec<aot_save> sv;
 	sset obs_in, obs_carry, obs_out;//AA_OBSERVED : what the functions w/ unknown callers read , what is read after the calls through pointers
+	sset obs_own;//of obs_out : aot_sum.own_out
 	u32 obs_crb;//.. of the cr fields in obs_in the bits
 	sset want;//what whoever started the program reads when the entry returns : all of it (tests : less)
 	//gqr n is gqr[n] all through the program : nobody writes another value but what restores a context
@@ -581,7 +590,11 @@ enum : u32
 	ARP_CR1 = 2,//whatever is in cr1 : no floats
 	ARP_LANE = 4,//the second half is made of what the first is
 	ARP_PTR = 8,//one in two of those a pointer may lead to is forgotten
-	ARP_MAIN = 16//whoever ends in a loop is taken for the program's start , a handler too
+	ARP_MAIN = 16,//whoever ends in a loop is taken for the program's start , a handler too
+	ARP_TAKEN = 32,//what the insns it comes back to read isn't asked (abi_fprs , result_last)
+	ARP_MADE = 64,//one result in two is forgotten (result_last)
+	ARP_SAVED = 128,//f14-f31 of one that saves them are nobody's either (abi_fprs)
+	ARP_THRU = 256//a result doesn't get past a call that gives registers back (result_last)
 };
 extern u32 aot_reads_plant;
 //.. k , w/o a block behind it : no insn is there , or it calls and another function's code follows
@@ -595,6 +608,9 @@ void aot_sums(aot_prog& p);
 //what is read after each site of fn[i] , w/ its live_out as it is
 void aot_after(aot_prog& p, u32 i, void (*f)(void* u, u32 b, const sset& s), void* u);//b : the block it ends
 void aot_live_down(aot_prog& p);//aot_sums : the live_outs only
+//abi_fprs : reads of f14-f31 that may be meant for what a function left there that nobody is told of . how many , after aot_sums
+u32 aot_fprs_read(const aot_prog& p, void (*say)(void* u, u32 fn, u32 pc, u32 regs, u32 from), void* u);
+void aot_fprs_say(const aot_prog& p);//.. as lines of the log
 //the config's junk line , to see in a run that an assumption about code nobody knows is wrong : the scratch registers fn[i] doesn't read
 //by it (nor lets through to a caller that does) , those its callers don't . none : nothing is assumed of it
 void aot_junk(const aot_prog& p, u32 i, sset* in, sset* out);
@@ -839,6 +855,7 @@ u32 aot_crb_at(void* u, u32 gi);
 bool aot_ea_at(void* u, u32 gi, u32* v);
 bool aot_gqr_at(void* u, u32 gi, u32 n, u32* v);
 u32 aot_skip_at(void* u, u32 pc);
+void aot_half_at(void* u, u32 g, u32 w, const u32* live, u32* use);//(aot_sum.cpp)
 //the assumptions the ir itself takes , besides the summary's : lr_paired (its rets) , config or what gqr_ok takes (gqrs)
 u32 aot_ir_assumed(const aot_prog& p, u32 i);
 

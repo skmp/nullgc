@@ -476,9 +476,14 @@ static bool nldst(u32 w, ad_insn* o)
 		                               : 0;
 		return o->x && fld(w, 4, 4) == 8 && o->d + o->x <= 32;
 	}
-	o->op = AI_NST1;
+	if (t == 12)
+	{
+		o->op = AI_NLDD;
+		return l && fld(w, 4, 4) == 8;
+	}
+	o->op = l ? AI_NLD1 : AI_NST1;
 	o->d = (u8)(2 * o->d + fld(w, 7, 1));
-	return !l && t == 8 && !fld(w, 4, 3);
+	return t == 8 && !fld(w, 4, 3);
 }
 bool ad_decode(u32 w, ad_insn* o)
 {
@@ -835,7 +840,11 @@ u32 ad_text(const ad_insn& i, u32 pc, char* out, u32 cap)
 		put(t, "}, [%s]", rn[i.n]);
 		break;
 	case AI_NST1:
-		put(t, "vst1.32\t{d%u[%u]}, [%s]", i.d / 2u, i.d & 1u, rn[i.n]);
+	case AI_NLD1:
+		put(t, "v%s1.32\t{d%u[%u]}, [%s]", i.op == AI_NLD1 ? "ld" : "st", i.d / 2u, i.d & 1u, rn[i.n]);
+		break;
+	case AI_NLDD:
+		put(t, "vld1.32\t{d%u[]}, [%s]", i.d, rn[i.n]);
 		break;
 	default:
 		put(t, "?");
