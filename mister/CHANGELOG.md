@@ -4,8 +4,7 @@ What is new in each test build since the one before it, newest first.
 
 ## r4-aot-pre12
 
-A local build: r4-aot-pre11 and the DSP's looser clock. No game has run with it, and its new kernel module has not been loaded on a board before. AOT files made
-before it don't fit any more.
+A local build: r4-aot-pre11 and the DSP's looser clock. AOT files made before it don't fit any more.
 
 - **DSP Sync** (new option, Loose): with Audio DSP on FPGA the game no longer waits for the DSP each time it gets ahead of it, only when it is 2.5 ms
   ahead, half a sound frame (less with games that talk to the DSP several times a frame), and at a few places where it could break: when a sound buffer starts, while a DSP program is loaded, at a reset,
