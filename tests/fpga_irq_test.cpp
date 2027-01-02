@@ -1,5 +1,5 @@
-//the fpga's interrupts as signals (gc/host/fpga_irq.h) on a fake core whose lines are levels as the rtl's : the module's part
-//is clipper_irq_sw's (clipper_drv.h , mem_wc.c's order) , the signals are real ones
+//the fpga's interrupts as signals and as flags w/o one (gc/host/fpga_irq.h) on a fake core whose lines are levels as the rtl's : the module's part
+//is clipper_irq_sw's (clipper_drv.h , mem_wc.c's order) , the signals are real ones , the flags are another thread's stores
 #include "unit.h"
 #include "gx_util.h"
 #ifdef __linux__
@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 static int fails;
+static bool flags;//the io has irq_on_mem
 #define CHECK GXT_CHECK
 
 struct fi_io : clipper_io
@@ -106,6 +107,15 @@ struct fi_io : clipper_io
 	{
 		std::lock_guard<std::recursive_mutex> g(mx);
 		bool ok = iq.on(n, sig);
+		iq.run(this);
+		return ok;
+	}
+	bool irq_on_mem(u32 n, u32* f, u32 b, u32* z, char* why, u32 nwhy) override
+	{
+		std::lock_guard<std::recursive_mutex> g(mx);
+		if (!flags)
+			return clipper_io::irq_on_mem(n, f, b, z, why, nwhy);
+		bool ok = iq.on_mem(n, f, b, z);
 		iq.run(this);
 		return ok;
 	}
@@ -247,7 +257,8 @@ static u32 t_cpu(void* p)
 	fi_io* io = c->p->io;
 	c->blk = blocked(SIGUSR1) && blocked(SIGUSR2);
 	fpga_irq_thread();
-	c->unblk = !blocked(SIGUSR1) && !blocked(SIGUSR2) && io->iq.l[0].tid == (int)syscall(SYS_gettid);
+	//(w/o signals nobody touches them)
+	c->unblk = flags ? blocked(SIGUSR1) && blocked(SIGUSR2) && is_dfl(SIGUSR1) && is_dfl(SIGUSR2) : !blocked(SIGUSR1) && !blocked(SIGUSR2) && io->iq.l[0].tid == (int)syscall(SYS_gettid);
 	plat_thread* f = plat_thread_create(t_fpga, c->p);
 	u32 last = 0;
 	c->ok = true;
@@ -284,6 +295,15 @@ static void t_threads()
 	CHECK(fpga_irq_open(FPGA_IRQ_GX, &io) && fpga_irq_open(FPGA_IRQ_DSP, &io));
 	plat_thread_join(plat_thread_create(t_cpu, &c));
 	CHECK(c.blk && c.unblk && c.ok && c.mail == io.mail && io.mail);
+	if (flags)
+	{
+		//whoever looks , the thread doesn't matter
+		io.fpga(1, 0);
+		CHECK(fpga_irq_take(FPGA_IRQ_GX));
+		fpga_irq_close(FPGA_IRQ_GX);
+		fpga_irq_close(FPGA_IRQ_DSP);
+		return;
+	}
 	//its thread is gone (the kernel's done w/ it a little after the join) : masked at the next one
 	mem_wc_irq_stat s;
 	for (u32 i = 0; i < 2000; i++)
@@ -326,9 +346,75 @@ static void t_close()
 	fpga_irq_close(FPGA_IRQ_GX);
 }
 
+//.. w/o signals : what comes after the close isn't written , an open starts clean
+static void t_close_flags()
+{
+	fi_io io;
+	CHECK(fpga_irq_open(FPGA_IRQ_GX, &io) && is_dfl(SIGUSR1) && fpga_irq_on(FPGA_IRQ_GX) && !fpga_irq_on(FPGA_IRQ_DSP));
+	io.fpga(1, 0);
+	CHECK(fpga_irq_pending(FPGA_IRQ_GX));
+	fpga_irq_close(FPGA_IRQ_GX);
+	CHECK(!fpga_irq_on(FPGA_IRQ_GX) && !fpga_irq_flags);
+	io.fpga(1, 0);
+	CHECK(!fpga_irq_flags && !fpga_irq_wait(3, 1000) && io.ist);
+	CHECK(fpga_irq_open(FPGA_IRQ_GX, &io) && fpga_irq_take(FPGA_IRQ_GX) && !io.ist);
+	fpga_irq_close(FPGA_IRQ_GX);
+}
+
+//---- the other word (AN_QUIET's way) : who stores 1 there , then looks at the flag and finds none , has the 0 later
+struct quiet
+{
+	u32 flag = 0, q = 1;
+	clipper_irq_sw iq;
+	fi_io io;
+	u32 n;
+	std::atomic<u32> seen{ 0 };
+};
+static u32 t_writer(void* p)
+{
+	quiet* w = (quiet*)p;
+	for (u32 i = 0; i < w->n; i++)
+	{
+		w->io.dint = 1;
+		w->iq.run(&w->io);
+		while (w->seen.load(std::memory_order_acquire) <= i)
+			plat_cpu_relax();
+	}
+	return 0;
+}
+static void t_quiet()
+{
+	quiet* w = new quiet;
+	w->n = 20000;
+	CHECK(w->iq.on_mem(CLIPPER_IRQ_DSP, &w->flag, 2, &w->q));
+	plat_thread* f = plat_thread_create(t_writer, w);
+	u32 n = 0, k = 0;
+	for (u64 t = w->io.ns(); n < w->n && w->io.ns() - t < 60000000000ull; k++)
+	{
+		//the cpu's turn (gx_poll_irq) , then it only looks at q
+		__atomic_store_n(&w->q, 1, __ATOMIC_RELAXED);
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+		if (!(__atomic_load_n(&w->flag, __ATOMIC_RELAXED) & 2))
+			for (u32 i = 1; __atomic_load_n(&w->q, __ATOMIC_RELAXED); i++)
+				if (!(i & 0xFFFFF) && w->io.ns() - t > 60000000000ull)
+					break;
+		if (__atomic_fetch_and(&w->flag, ~2u, __ATOMIC_ACQ_REL) & 2)
+			w->seen.store(++n, std::memory_order_release);
+	}
+	CHECK(n == w->n);
+	w->seen = ~0u;
+	plat_thread_join(f);
+	delete w;
+}
+
 //an io w/o interrupts (the module missing or old) , the option off
 struct no_io : fi_io
 {
+	bool irq_on_mem(u32, u32*, u32, u32*, char* why, u32 n) override
+	{
+		snprintf(why, n, "a test's");
+		return false;
+	}
 	bool irq_on(u32, int, char* why, u32 n) override
 	{
 		snprintf(why, n, "a test's");
@@ -380,9 +466,16 @@ static int fpga_irq_tests()
 	gc_cfg.fpga_irq = true;
 	t_mode();
 	t_none();
-	t_order();
-	t_storm();
-	t_threads();
+	for (u32 i = 0; i < 2; i++)
+	{
+		flags = i != 0;
+		t_order();
+		t_storm();
+		t_threads();
+	}
+	t_close_flags();
+	t_quiet();
+	flags = false;
 	t_close();
 	gc_cfg.fpga_irq = was;
 	return fails;

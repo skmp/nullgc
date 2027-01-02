@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR GPL-2.0
 /*
  * mem_wc - "/dev/mem" for fpga-shared ddr , write combining and cached , w/ cache maintenance from user space ; the
- * fpga's interrupts as signals
+ * fpga's interrupts as signals or flags
  *
  * Copyright 2026 skmp . MIT (LICENSE in nullGC's root) ; the module says "Dual MIT/GPL" so the kernel lets it use
  * its gpl-only exports , the source stays MIT . from the owner's mister-utils mem_wc (MIT) , extended for nullGC's
@@ -25,6 +25,8 @@
  *   MEM_WC_IOC_IRQ_*  (abi 2) f2h_irq lines to signals of a thread : the cause is taken back here , in the interrupt , so
  *                     a frame's interrupts cost no ioctl . from the owner's polly2 driver (MIT here) , a level instead of
  *                     its edge , asked for by line and only while someone does
+ *   MEM_WC_IOC_IRQ_MEM  (abi 3) the same w/o the signal : a flag in a word of the process , or'ed in here , and a word
+ *                     that is cleared . the thread that looks at them isn't interrupted
  *
  * like /dev/mem it maps any phys : root only (the node's mode) . phys_base / phys_size limit both nodes , wb_base /
  * wb_size /dev/mem_wb (the clipper window by default ; 0 : no cached mappings) :
@@ -36,6 +38,7 @@
 #include <linux/miscdevice.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
+#include <linux/highmem.h>
 #include <linux/io.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -296,6 +299,15 @@ static long maint(struct mem_wc_batch __user *ub)
 }
 
 /* ---- the interrupts */
+/* a word of the process : its page pinned , mapped here (write-back as there , the a9's d cache is pipt : no aliases ,
+ * ldrex / strex on both sides see each other) */
+struct irq_word
+{
+	struct page *page;
+	void *map;
+	u32 *p; /* 0 : none */
+};
+
 struct irq_line
 {
 	struct file *owner;
@@ -304,8 +316,10 @@ struct irq_line
 	u32 st_mask, ack_val;
 	char name[16];
 	spinlock_t lock; /* the rest : the interrupt's and the ioctls' */
-	struct pid *pid;
+	struct pid *pid; /* 0 : the words */
 	int sig;
+	struct irq_word flag, zero;
+	u32 bits;
 	bool armed;
 	u32 run; /* for nothing , in a row */
 	u64 n_irq, n_sig, n_none, n_mask;
@@ -351,13 +365,27 @@ static irqreturn_t irq_take(int irq, void *p)
 	else
 		l->run = 0;
 	/* the thread may be at it (the other cpu) before it's masked below : its IRQ_ARM waits for the lock */
-	rcu_read_lock();
-	t = pid_task(l->pid, PIDTYPE_PID);
-	if (t && !send_sig_info(l->sig, SEND_SIG_PRIV, t))
+	if (l->flag.p)
+	{
+		/* what the fpga did first (the read above) , the flag , then the other word : an_busy in nullGC's aot_run.cpp .
+		 * its thread does it the other way around : 1 there , a barrier , the flag */
+		smp_mb__before_atomic();
+		atomic_or(l->bits, (atomic_t *)l->flag.p);
+		smp_mb__after_atomic();
+		if (l->zero.p)
+			WRITE_ONCE(*l->zero.p, 0);
 		l->n_sig++;
+	}
 	else
-		hold = true;
-	rcu_read_unlock();
+	{
+		rcu_read_lock();
+		t = pid_task(l->pid, PIDTYPE_PID);
+		if (t && !send_sig_info(l->sig, SEND_SIG_PRIV, t))
+			l->n_sig++;
+		else
+			hold = true;
+		rcu_read_unlock();
+	}
 	if (hold)
 		irq_hold(l);
 	spin_unlock(&l->lock);
@@ -384,6 +412,31 @@ static int irq_map(u32 n)
 	return v > 0 ? v : -EBUSY;
 }
 
+static int word_pin(u64 va, struct irq_word *w)
+{
+	int n;
+
+	if (!va || va > ULONG_MAX || (va & 3))
+		return -EINVAL;
+	/* (its own page from here on , not one a fork or a file shares) */
+	n = pin_user_pages_fast((unsigned long)va & PAGE_MASK, 1, FOLL_WRITE | FOLL_LONGTERM, &w->page);
+	if (n != 1)
+		return n < 0 ? n : -EFAULT;
+	w->map = kmap(w->page);
+	w->p = (u32 *)((u8 *)w->map + offset_in_page((unsigned long)va));
+	return 0;
+}
+
+/* no interrupt looks at it any more */
+static void word_unpin(struct irq_word *w)
+{
+	if (!w->p)
+		return;
+	kunmap(w->page);
+	unpin_user_pages_dirty_lock(&w->page, 1, true);
+	w->p = NULL;
+}
+
 /* irq_mx held */
 static void irq_free_line(struct irq_line *l)
 {
@@ -392,6 +445,8 @@ static void irq_free_line(struct irq_line *l)
 	if (l->ack)
 		iounmap(l->ack);
 	put_pid(l->pid);
+	word_unpin(&l->flag);
+	word_unpin(&l->zero);
 	kfree(l);
 }
 
@@ -441,20 +496,40 @@ static bool irq_reg_ok(u32 off)
 	return off < MEM_WC_IRQ_LW_SPAN && !(off & 3);
 }
 
-static int irq_new(struct file *file, const struct mem_wc_irq *a, struct pid *pid)
+/* who is told : a thread , or the words */
+struct irq_to
+{
+	struct pid *pid;
+	int sig;
+	struct irq_word flag, zero;
+	u32 bits;
+};
+
+static void irq_to_free(struct irq_to *t)
+{
+	put_pid(t->pid);
+	word_unpin(&t->flag);
+	word_unpin(&t->zero);
+}
+
+/* t is the line's , or freed */
+static int irq_new(struct file *file, const struct mem_wc_irq *a, struct irq_to *t)
 {
 	struct irq_line *l = kzalloc(sizeof(*l), GFP_KERNEL);
 	int err = -ENOMEM;
 
 	if (!l)
 	{
-		put_pid(pid);
+		irq_to_free(t);
 		return err;
 	}
 	spin_lock_init(&l->lock);
 	l->owner = file;
-	l->pid = pid;
-	l->sig = a->sig;
+	l->pid = t->pid;
+	l->sig = t->sig;
+	l->flag = t->flag;
+	l->zero = t->zero;
+	l->bits = t->bits;
 	l->st_mask = a->st_mask;
 	l->ack_val = a->ack_val;
 	l->armed = true;
@@ -491,39 +566,65 @@ bad:
 	return err;
 }
 
-static int irq_on(struct file *file, const struct mem_wc_irq __user *u)
+/* mem : a mem_wc_irq_mem , else its first part alone */
+static int irq_on(struct file *file, const void __user *u, bool mem)
 {
+	struct mem_wc_irq_mem m = {};
 	struct mem_wc_irq a;
 	struct irq_line *l;
-	struct pid *pid;
+	struct irq_to t = {};
 	unsigned long f;
 	int err = 0;
 
-	if (copy_from_user(&a, u, sizeof(a)))
+	if (copy_from_user(&m, u, mem ? sizeof(m) : sizeof(m.irq)))
 		return -EFAULT;
-	if (a.line >= MEM_WC_IRQ_LINES || !a.sig || !valid_signal(a.sig) || sig_kernel_only(a.sig) || (a.flags & ~(MEM_WC_IRQ_ST | MEM_WC_IRQ_ACK)) || a.flags == MEM_WC_IRQ_ACK)
+	a = m.irq;
+	if (a.line >= MEM_WC_IRQ_LINES || (a.flags & ~(MEM_WC_IRQ_ST | MEM_WC_IRQ_ACK)) || a.flags == MEM_WC_IRQ_ACK)
 		return -EINVAL;
 	if (((a.flags & MEM_WC_IRQ_ST) && (!irq_reg_ok(a.st) || !a.st_mask)) || ((a.flags & MEM_WC_IRQ_ACK) && !irq_reg_ok(a.ack)))
 		return -EINVAL;
-	pid = irq_target(a.tid);
-	if (!pid)
-		return -ESRCH;
+	if (mem)
+	{
+		if (a.sig || a.tid || !m.bits || m.pad)
+			return -EINVAL;
+		t.bits = m.bits;
+		err = word_pin(m.flag, &t.flag);
+		if (!err && m.zero)
+			err = word_pin(m.zero, &t.zero);
+		if (err)
+		{
+			irq_to_free(&t);
+			return err;
+		}
+	}
+	else
+	{
+		if (!a.sig || !valid_signal(a.sig) || sig_kernel_only(a.sig))
+			return -EINVAL;
+		t.sig = a.sig;
+		t.pid = irq_target(a.tid);
+		if (!t.pid)
+			return -ESRCH;
+	}
 	mutex_lock(&irq_mx);
 	l = irqs[a.line];
 	if (!l)
-		err = irq_new(file, &a, pid);
+		err = irq_new(file, &a, &t);
 	else if (l->owner != file)
 	{
-		put_pid(pid);
+		irq_to_free(&t);
 		err = -EBUSY;
 	}
 	else
 	{
 		spin_lock_irqsave(&l->lock, f);
-		swap(l->pid, pid);
-		l->sig = a.sig;
+		swap(l->pid, t.pid);
+		swap(l->sig, t.sig);
+		swap(l->flag, t.flag);
+		swap(l->zero, t.zero);
+		swap(l->bits, t.bits);
 		spin_unlock_irqrestore(&l->lock, f);
-		put_pid(pid);
+		irq_to_free(&t);
 		irq_arm(l);
 	}
 	mutex_unlock(&irq_mx);
@@ -591,7 +692,9 @@ static long mem_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case MEM_WC_IOC_MAINT:
 		return maint((struct mem_wc_batch __user *)arg);
 	case MEM_WC_IOC_IRQ_ON:
-		return irq_on(file, (const struct mem_wc_irq __user *)arg);
+		return irq_on(file, (const void __user *)arg, false);
+	case MEM_WC_IOC_IRQ_MEM:
+		return irq_on(file, (const void __user *)arg, true);
 	case MEM_WC_IOC_IRQ_OFF:
 	case MEM_WC_IOC_IRQ_ARM:
 	case MEM_WC_IOC_IRQ_STAT:
@@ -668,4 +771,4 @@ module_exit(mem_wc_exit);
 
 MODULE_LICENSE("Dual MIT/GPL");
 MODULE_AUTHOR("skmp");
-MODULE_DESCRIPTION("/dev/mem for fpga-shared ddr: write combining, cached, cache maintenance; fpga interrupts to signals");
+MODULE_DESCRIPTION("/dev/mem for fpga-shared ddr: write combining, cached, cache maintenance; fpga interrupts to signals or flags");

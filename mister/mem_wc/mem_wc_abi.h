@@ -3,7 +3,7 @@
 //this file
 //  /dev/mem_wc  mmap : phys (the offset) write combining (normal non-cacheable) , as mister-utils' mem_wc
 //  /dev/mem_wb  mmap : phys (the offset) cached (normal write-back) , the same bytes as a mem_wc mapping of them
-//  ioctls (either node) : MEM_WC_IOC_ABI , MEM_WC_IOC_MAINT , abi 2 : MEM_WC_IOC_IRQ_*
+//  ioctls (either node) : MEM_WC_IOC_ABI , MEM_WC_IOC_MAINT , abi 2 : MEM_WC_IOC_IRQ_* , abi 3 : MEM_WC_IOC_IRQ_MEM
 //a range is a user va inside a /dev/mem_wb mapping of the caller (any protection) , 32 byte lines (the a9's l1 and the pl310's) . ops
 //run in order , each on l1 (by va) and the pl310 (by phys) : clean writes dirty lines back , inv drops lines (dirty
 //ones too) , flush both
@@ -12,8 +12,8 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-//2 : 1 and the interrupts (1's ioctls are what they were)
-#define MEM_WC_ABI 2
+//2 : 1 and the interrupts (1's ioctls are what they were) , 3 : 2 and the interrupts w/o a signal (IRQ_MEM)
+#define MEM_WC_ABI 3
 
 #define MEM_WC_CLEAN 1
 #define MEM_WC_INV 2
@@ -52,6 +52,11 @@ struct mem_wc_batch
 //            w/o it : the line is masked , then the signal . the caller takes the cause back , then IRQ_ARM
 //            the line is masked too when the thread is gone , or after MEM_WC_IRQ_RUN times in a row for nothing
 //            signals of one number don't queue (sigaction(2)) : a line a number
+//  IRQ_MEM   as IRQ_ON (on the line's own file again too : either replaces the other) , no signal : in the interrupt , where
+//            the signal would go out , bits are or'ed into the word at flag , atomically , then 0 is stored to the word at zero
+//            (0 : none) . a full barrier before each : who stores 1 there , has a barrier and then finds no flag sees the 0
+//            later . words of the caller , aligned , ordinary memory (not one of these nodes' mappings) : their pages are
+//            pinned till the line is off or gets others . irq.sig and irq.tid are 0 , no thread is looked for
 //  IRQ_ARM   unmasked again (it was : nothing happens) . a level that is up comes at once
 //  IRQ_OFF   as the last close , this line
 //st and ack are offsets into the lightweight bridge (0xFF200000 , 2 MB) , words . the module touches it in an interrupt only ,
@@ -74,7 +79,14 @@ struct mem_wc_irq
 	__u32 ack, ack_val;
 };
 
-//since IRQ_ON (the file's first) : interrupts taken , signals sent , interrupts for nothing , times it was masked
+struct mem_wc_irq_mem
+{
+	struct mem_wc_irq irq;
+	__u64 flag, zero;
+	__u32 bits, pad;
+};
+
+//since IRQ_ON (the file's first) : interrupts taken , signals sent (or words written) , interrupts for nothing , times it was masked
 struct mem_wc_irq_stat
 {
 	__u32 line;
@@ -86,5 +98,6 @@ struct mem_wc_irq_stat
 #define MEM_WC_IOC_IRQ_OFF _IOW('W', 0x43, __u32)
 #define MEM_WC_IOC_IRQ_ARM _IOW('W', 0x44, __u32)
 #define MEM_WC_IOC_IRQ_STAT _IOWR('W', 0x45, struct mem_wc_irq_stat)
+#define MEM_WC_IOC_IRQ_MEM _IOW('W', 0x46, struct mem_wc_irq_mem)
 
 #endif

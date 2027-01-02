@@ -235,6 +235,14 @@ struct ffio : clipper_io
 		snprintf(why, nwhy, "no such interrupt");
 		return false;
 	}
+	bool irq_on_mem(u32 n, u32* flag, u32 bits, u32* zero, char* why, u32 nwhy) override
+	{
+		call c(this);
+		if (!C.sig && iq.on_mem(n, flag, bits, zero))
+			return true;
+		snprintf(why, nwhy, C.sig ? "signals asked for" : "no such interrupt");
+		return false;
+	}
 	void irq_off(u32 n) override
 	{
 		call c(this);
