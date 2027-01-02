@@ -11,6 +11,8 @@ before it don't fit any more.
   ahead, half a sound frame (less with games that talk to the DSP several times a frame), and at a few places where it could break: when a sound buffer starts, while a DSP program is loaded, at a reset,
   and when the game itself asks for the answer. If sound breaks or a game hangs with the DSP on, try Strict, which is how it was, and please tell us.
 - The log's end says how far ahead the game was on average and at most, and how often and how long it waited, by reason (`dsp: fpga : sync`).
+- **Speed log:** `copies/s`, the pictures the game finished in a second (its copies to the display's buffer). `frames/s` next to it is how often the
+  display was given another buffer, which reads low in a game that draws into the same one again.
 - **Kernel module (abi 4):** the FPGA's interrupts set nullGC's flag directly, no signal interrupts the CPU's thread any more. With an
   older module it is a signal as before, and the log says so. The launcher loads the new one.
 - **AOT Code, threads that wait:** a function that saves where its caller goes on and then only waits for another thread was taken for one that

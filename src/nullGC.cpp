@@ -108,7 +108,7 @@ static void usage()
 	printf("                      the hw's results and flags to the bit (default elsewhere , w/ --test and lockstep)\n");
 	printf("                      --aot-build , --analyze : what the code is for (default fast)\n");
 	printf("  --disc-speed N      the disc drive N times faster than the real one (1 , default , .. 1000)\n");
-	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames a second , idle skipped ; the threads' waits\n");
+	printf("  --speed-log S       a speed line every S seconds : guest speed , fields / frames / copies to the xfb a second , idle skipped ; the threads' waits\n");
 	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted) ,\n");
 	printf("                      jit (x86-64 and armv7 (A32) hosts)\n");
 	printf("  --jit-lockstep      --cpu jit , every block checked against the interpreter (stops at a divergence , exit 3)\n");

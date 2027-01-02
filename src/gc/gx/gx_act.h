@@ -34,3 +34,6 @@ void gx_act_stop();
 extern bool gx_act_rt;//the sampler has its priority (root) , else the waits read high
 //what came since *last , *last is moved on
 gx_act_cnt gx_act_since(gx_act_cnt* last);
+
+//copies to the xfb (a finished picture each) since the start , any backend . the gx thread counts , who shows them looks
+extern u32 gx_n_xfb;
