@@ -1,6 +1,7 @@
 //random programs of functions , see aot_fuzz.h
 #include "aot_fuzz.h"
 #if NGC_AOT
+#include "aot_jstep.h"
 #include "jit_fuzz.h"
 #include "aot_hle_test.h"
 #include "gc/aot/aot_hle.h"
@@ -1863,6 +1864,7 @@ void af_sums(af_prog& a)
 		s.ok = true;
 		s.in = s.out = s.chg = s.live_out = s.saves = ss_none();
 		s.mrd = s.mwr = 0;
+		p.fn[i].fa.ins = false;//(nothing of it is the analyser's)
 		p.fn[i].fl |= sp_out(p, p.fn[i]) ? (u32)AFN_ESC : 0u;
 	}
 	for (bool chg = true; chg;)
@@ -2946,6 +2948,52 @@ u32 af_run(af_prog& a, u32 way, bool say)
 		diff(a, (way & AW_SUMS) ? a.want : ss_all(), !(way & AW_SUMS), true);
 	}
 	return d ? 1 : 0;
+}
+
+u32 af_junk(af_prog& a, bool say)
+{
+	gc_context* c = gc_ctx();
+	static jstep j;
+	cur = &a;
+	jit_fp_set(a.fp);
+	start_state(a);
+	st_keep(true, winS);
+	if (a.pipe)
+		pipe_start();
+	const u64 lost = af_st.lost;
+	if (!ref_run(false))
+		return af_st.lost == lost;
+	st_take(m0, win0, stk0);
+	st_keep(false, winS);
+	if (a.pipe)
+		pipe_start();
+	j.start(a.p, 0);
+	j.on = true;
+	j.calls = j.fills = j.kept = j.va = j.bits = 0;
+	//(who calls the entry reads want)
+	sset keep = a.want;
+	ss_andn(keep, a.p.fn[0].fa.def);
+	const u32 cr = a.p.fn[0].fa.crb | jstep::cr_of(keep);
+	ss_or(keep, a.p.fn[0].sum.in);
+	j.fill(keep, cr);
+	isref_ = true;
+	while (c->pc != P_STOP && c->scyc < 2 * m0.cyc + 1000)
+	{
+		exc();
+		if (c->pc == P_STOP)
+			break;
+		j.step();
+		c->scyc++;
+	}
+	isref_ = false;
+	af_st.jcalls += j.calls;
+	af_st.jfills += j.fills;
+	af_st.jva += j.va;
+	af_st.jbits += j.bits;
+	st_take(m1, win1, stk1);
+	m1.cyc = m0.cyc;//(nobody counts the same here)
+	const u32 d = diff(a, a.want, false, say);
+	return d || c->pc != P_STOP;
 }
 
 u32 af_turns(af_prog& a, u32 way, u32 most, bool say, u32* n)

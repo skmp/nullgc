@@ -96,7 +96,7 @@ static void prog(u32 br)
 	w(DI(13, 31, 31, -1));//addic.
 	back(l);
 	w(DI(14, 3, 30, 0));
-	w(0xFC20F890);//fmr f1 , f31
+	w(0x1020F890);//ps_mr f1 , f31
 	w(DI(32, 0, 1, 68));
 	w(DI(56, 31, 1, 48));
 	w(DI(50, 31, 1, 40));
@@ -238,6 +238,7 @@ static void facts(one& o, const char* lines)//of what is at P_CODE
 	//(who calls : by the abi)
 	o.p.want = ss_none();
 	ss_word(&o.p.want, "r1-r3", 5);
+	ss_word(&o.p.want, "f1", 2);
 	ss_word(&o.p.want, "r13-r31", 7);
 	ss_word(&o.p.want, "f14-f31", 7);
 	aot_find(o.p);
@@ -345,6 +346,78 @@ static void t_helper()
 	with(h + 8, DI(32, 31, 11, -8), "goes back w/ r31 changed");
 	with(h, DI(32, 30, 11, -12), "goes back w/ r30 changed");
 	CHECK(made(0));
+	shut(o);
+}
+//one that calls a helper to save and another to restore (addi r11 , r1 , n ; bl) : what is only saved isn't read , who checks the
+//reads knows it too
+static void t_savers()
+{
+	pc_ = P_CODE;
+	const u32 sv = P_CODE + 0x40, rs = P_CODE + 0x50, f0 = P_CODE + 0x60, lf = P_CODE + 0xC0;
+	const auto to = [](u32 a) {
+		while (pc_ < a)
+			w(0);
+	};
+	w(0x7C0802A6);
+	w(DI(36, 0, 1, 4));
+	w(DI(37, 1, 1, -16));
+	bl(f0);
+	w(DI(32, 0, 1, 20));
+	w(DI(14, 1, 1, 16));
+	w(0x7C0803A6);
+	w(0x4E800020);
+	to(sv);
+	w(DI(36, 30, 11, -8));
+	w(DI(36, 31, 11, -4));
+	w(0x4E800020);
+	to(rs);
+	w(DI(32, 30, 11, -8));
+	w(DI(32, 31, 11, -4));
+	w(0x4E800020);
+	to(f0);
+	w(DI(37, 1, 1, -32));
+	w(0x7C0802A6);
+	w(DI(36, 0, 1, 36));
+	w(DI(14, 11, 1, 32));
+	bl(sv);
+	w(DI(14, 31, 3, 7));
+	w(DI(14, 30, 3, 9));
+	bl(lf);
+	w(DAB(31, 3, 31, 30, 266));
+	w(DI(14, 11, 1, 32));
+	bl(rs);
+	w(DI(32, 0, 1, 36));
+	w(0x7C0803A6);
+	w(DI(14, 1, 1, 32));
+	w(0x4E800020);
+	to(lf);
+	w(DI(14, 3, 3, 1));
+	w(0x4E800020);
+	one o;
+	facts(o, GQ "nopass inline variants\n");
+	const u32 fi = aot_fn_at(o.p, f0), hi = aot_fn_at(o.p, sv);
+	CHECK(fi != AOT_NONE && hi != AOT_NONE && (o.p.fn[hi].fl & AFN_HELPER) && !ss_has(o.p.fn[fi].sum.in, S_GPR + 30) && !ss_has(o.p.fn[fi].sum.in, S_GPR + 31));
+	jit_debug.validate = true;
+	static u8 code[1 << 16];
+	const auto made = [&](const char* why) {
+		an_mod m;
+		an_init(m, code, sizeof(code), (u64)(uintptr_t)code);
+		nfn f;
+		f.ar = ar;
+		const bool ok = aot_ir(f, o.p, fi, 0, AIR_AFTER, err, sizeof(err)) && aot_ir_final(f, err, sizeof(err), aot_cur.nopass) && an_add(m, f, 0);
+		const char* const is = nir_fail_msg(f);
+		if (why ? ok || !strstr(is, why) : !ok)
+			printf("  %s : %s | %s\n", why ? why : "right", is, err);
+		an_free(m);
+		return why ? !ok && strstr(is, why) : ok;
+	};
+	CHECK(made(0));
+	//(somebody looks at where it is saved)
+	u32 n = 0;
+	for (u32 i = 0; i < o.p.fn[fi].fa.nv; i++)
+		if (aot_save& x = o.p.sv[o.p.fn[fi].fa.v0 + i]; x.r == 30 && !(x.fl & ASV_LD) && (x.fl & ASV_PURE))
+			x.fl &= (u8)~ASV_PURE, n++;
+	CHECK(n == 1 && made("r30 is read , the callers aren't told"));
 	shut(o);
 }
 static void t_which()
@@ -733,6 +806,7 @@ static int t_aot_hsave()
 	irint_cache_drop();
 	t_which();
 	t_helper();
+	t_savers();
 	t_rules();
 #if NGC_JIT_A32
 	t_looks("all of it", 0, GQ "nopass saves", true);

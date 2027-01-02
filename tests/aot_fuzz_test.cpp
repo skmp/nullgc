@@ -77,6 +77,9 @@ static int t_aot_fuzz()
 				if (a.wild && (as[q] & AA_LOCAL_BOUNDS))
 					continue;
 				af_own(a, as[q]);
+				runs++;
+				if (af_junk(a, bad < 6) && bad++ < 6)
+					printf("  aot_fuzz : program %u (%s) , junk , own summaries , assumed %X , nopass %llX\n", i, kn[k], as[q], (unsigned long long)a.c.nopass);
 				for (u32 s = 0; s < a.p.sv.n; s++)
 				{
 					saves[q] += !(a.p.sv[s].fl & ASV_LD) && a.p.sv[s].r < 32;
@@ -101,6 +104,7 @@ static int t_aot_fuzz()
 		printf("  aot_fuzz %s : %llu functions w/ constants at entry , %llu variants , %llu calls of one ; %llu arguments and %llu results w/ a place\n", kn[k], (unsigned long long)af_st.consts, (unsigned long long)af_st.vars, (unsigned long long)af_st.vcalls, (unsigned long long)af_st.cin, (unsigned long long)af_st.cout);
 		printf("  aot_fuzz %s : calls that may go anywhere %llu , lean copies %llu , calls inlined %llu\n", kn[k], (unsigned long long)af_st.open, (unsigned long long)af_st.lean, (unsigned long long)af_st.inl);
 		printf("  aot_fuzz %s : guest saves the host's : %llu in %llu functions of %llu programs , %llu w/o an lr but for that\n", kn[k], (unsigned long long)af_st.hss, (unsigned long long)af_st.hsf, (unsigned long long)af_st.hsp, (unsigned long long)af_st.hsl);
+		printf("  aot_fuzz %s : junk in %llu slots nobody reads at %llu calls , %llu of varargs functions , %llu fields of some bits\n", kn[k], (unsigned long long)af_st.jfills, (unsigned long long)af_st.jcalls, (unsigned long long)af_st.jva, (unsigned long long)af_st.jbits);
 		if (k & AF_HLE)
 			printf("  aot_fuzz %s : %llu calls done here , %llu left to the function's own code\n", kn[k], (unsigned long long)af_st.hle, (unsigned long long)af_st.hleno);
 		const bool pipe = (k & 3) == AF_PIPE;
@@ -111,7 +115,7 @@ static int t_aot_fuzz()
 		if ((k & 3) == AF_FAST)
 			printf("  aot_fuzz %s : of two singles %u loads , %u ops , %u stores , %u loads of the same ; %llu runs not compared , a nan's sign\n", kn[k], pr_n.load, pr_n.op, pr_n.store, pr_n.again, (unsigned long long)af_st.fpd);
 		//(there was something to test : asked of a whole run , a few programs may have none)
-		const bool some = (!(k & AF_HLE) || (af_st.hle && af_st.hleno)) && (!pipe || (af_st.piped && af_st.held)) && uw_n.loops && uw_n.copies > uw_n.loops && shp[0] && shp[1] && shp[2] && shp[3] && shp[4] && (k == AF_FPX || (shp[5] && shp[6] && sh_n.hdown)) && af_st.vars && af_st.vcalls && af_st.consts && af_st.cin && af_st.cout && gone[0] && gone[1] && af_st.hss && af_st.hsl && af_st.inl && ((k & 3) != AF_FAST || (pr_n.load && pr_n.op && pr_n.store));
+		const bool some = (!(k & AF_HLE) || (af_st.hle && af_st.hleno)) && (!pipe || (af_st.piped && af_st.held)) && uw_n.loops && uw_n.copies > uw_n.loops && shp[0] && shp[1] && shp[2] && shp[3] && shp[4] && (k == AF_FPX || (shp[5] && shp[6] && sh_n.hdown)) && af_st.vars && af_st.vcalls && af_st.consts && af_st.cin && af_st.cout && gone[0] && gone[1] && af_st.hss && af_st.hsl && af_st.inl && af_st.jfills && af_st.jbits && ((k & 3) != AF_FAST || (pr_n.load && pr_n.op && pr_n.store));
 		fails += (!es && n >= 60 && !some) || bad || gone[2] || gone[3] || rmk_bad || gp_far;
 	}
 	af_term();
