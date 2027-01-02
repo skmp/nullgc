@@ -895,8 +895,6 @@ static plat_mutex* mx;
 static u8* sh;
 static u8* sent;
 //the state's maps (st->seq) : the use flags , the ram ranges , the epoch they were sent in
-static tev_ctx* tv;
-static tex_ctx* tx;
 static bool st_ok;
 static u32 st_seq, st_tu, st_nr, st_ep;
 static u32 st_lo[8], st_hi[8];
@@ -1367,9 +1365,7 @@ static bool cb_init()
 	mx = plat_mutex_create();
 	sh = (u8*)calloc(RAM_SIZE, 1);
 	sent = (u8*)calloc(RAM_SIZE / 256, 1);
-	tv = tev_create();
-	tx = tex_create();
-	if (!mx || !sh || !sent || !tv || !tx)
+	if (!mx || !sh || !sent)
 		return false;
 	if (!s)
 		io = 0;
@@ -1539,18 +1535,12 @@ static void cb_term()
 		crl_enc_term();
 		plat_mutex_unlock(mx);
 	}
-	if (tv)
-		tev_destroy(tv);
-	if (tx)
-		tex_destroy(tx);
 	if (mx)
 		plat_mutex_destroy(mx);
 	free(sh);
 	free(sent);
 	free(ep_r);
 	free(ow);
-	tv = 0;
-	tx = 0;
 	mx = 0;
 	sh = sent = 0;
 	ep_r = 0;
@@ -1563,12 +1553,15 @@ static void draw_tex(const gx_snap* st)
 {
 	if (!st_ok || st->seq != st_seq)
 	{
-		tex_setup(tx, st);
-		tev_setup(tv, st);
-		st_tu = crl_tex_use(tv, tx, st_lo, st_hi, 8, &st_nr);
+		//(gx_bp_chg : what was written since the last state header , one is made behind each of these)
+		const u32* c = gx_bp_chg;
+		if (!st_ok || st != &gx_bp || (c[0] & 1) | (c[1] & 0xFF80) | c[4] | c[5])
+		{
+			st_tu = crl_tex_use_of(st, st_lo, st_hi, 8, &st_nr);
+			st_ep = ep - 1;
+		}
 		st_seq = st->seq;
 		st_ok = true;
-		st_ep = ep - 1;
 	}
 	if (st_ep == ep)
 		return;

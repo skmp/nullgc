@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <errno.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,10 +192,42 @@ static u32 ahead = 32768;
 static u64 t_clk;//ns the clock itself takes
 static std::vector<u32> w_run;
 
+//--feed other : a thread on another core writes the ring , as the cpu thread does (its lines are in that core's l1 or in the l2 then ,
+//never in this one's)
+static std::atomic<const op*> fd_op{ nullptr };
+static std::atomic<bool> fd_end{ false };
+static bool fd_on;
+static void pin(u32 c)
+{
+	cpu_set_t m;
+	CPU_ZERO(&m);
+	CPU_SET(c, &m);
+	sched_setaffinity(0, sizeof(m), &m);
+}
+static void fd_run()
+{
+	pin(1);
+	while (!fd_end.load(std::memory_order_relaxed))
+	{
+		const op* o = fd_op.load(std::memory_order_acquire);
+		if (!o)
+			continue;
+		memcpy(gptr(o->a, o->n), o->p, o->n);
+		fd_op.store(nullptr, std::memory_order_release);
+	}
+}
+
 //w/ names of their own in a profile
 static __attribute__((noinline)) void rp_feed(const op* o)
 {
-	memcpy(gptr(o->a, o->n), o->p, o->n);
+	if (!fd_on)
+	{
+		memcpy(gptr(o->a, o->n), o->p, o->n);
+		return;
+	}
+	fd_op.store(o, std::memory_order_release);
+	while (fd_op.load(std::memory_order_acquire))
+		;
 }
 static __attribute__((noinline)) void rp_runs()
 {
@@ -345,6 +378,7 @@ static void usage()
 	       "  --io tape:file   the tape , one pass : two versions' are the same or not . where the frames are in it is printed\n"
 	       "  --passes n       the recording n times (default 5) , the first frame of each isn't counted\n"
 	       "  --ahead kb       ring bytes written before they're run (default 32)\n"
+	       "  --feed own|other who writes them : this thread (default) or one on another core , as the cpu thread\n"
 	       "  --arena small    --io core : the prims always into the same 16 KB (default ram : cached memory)\n"
 	       "  --noise kb       another thread reads that much memory , over and over\n"
 	       "  --wall           the clock's time , not this thread's\n"
@@ -386,6 +420,8 @@ int main(int argc, char** argv)
 			passes = (u32)atoi(argv[++i]);
 		else if (a == "--ahead" && atoi(v) > 0)
 			ahead = (u32)atoi(argv[++i]) * 1024;
+		else if (a == "--feed" && (!strcmp(v, "own") || !strcmp(v, "other")))
+			fd_on = !strcmp(argv[++i], "other");
 		else if (a == "--noise" && atoi(v) > 0)
 			noise = (u32)atoi(argv[++i]) * 1024;
 		else if (a == "--arena" && (!strcmp(v, "small") || !strcmp(v, "ram")))
@@ -456,6 +492,12 @@ int main(int argc, char** argv)
 		const u64 t = ns(), d = ns() - t;
 		t_clk = !i || d < t_clk ? d : t_clk;
 	}
+	std::thread fd;
+	if (fd_on)
+	{
+		pin(0);
+		fd = std::thread(fd_run);
+	}
 	std::atomic<bool> stop{ false };
 	std::thread nt;
 	if (noise)
@@ -484,6 +526,9 @@ int main(int argc, char** argv)
 	gxc_close();
 #endif
 	stop = true;
+	fd_end = true;
+	if (fd.joinable())
+		fd.join();
 	if (nt.joinable())
 		nt.join();
 	if (tape)

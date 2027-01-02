@@ -42,7 +42,8 @@ static struct
 	alignas(16) u32 xy[XC_SLOTS];
 	const u8* s[XC_SLOTS];//the end of its bytes in the stream (le : they go down from here) , or in ks
 	u32 at[XC_SLOTS];//its place in the arena , 8 bytes units , XC_NONE : not there
-	alignas(16) u32 tr[XC_WIN + 4];//strips in a row (XT_JOIN) : the triangle that starts here , 1 , an odd one of its strip XC_ODD , 0 : none
+	alignas(8) u8 te[XC_WIN + 16];//.. all ones : one does (x1_tb)
+	alignas(16) u32 tr[XC_WIN + 12];//strips in a row (XT_JOIN) : the triangle that starts here , 1 , an odd one of its strip XC_ODD , 0 : none
 } xw;
 //the kept vertices' bytes at the end of a piece (their stream goes away) , two sets in turn
 #define XC_SZ 144//9 indices , nbt , 2 colors , 8 texcoords : 141

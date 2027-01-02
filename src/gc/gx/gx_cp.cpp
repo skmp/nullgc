@@ -52,6 +52,16 @@ static gx_tri tbuf[GX_TRI_BATCH];
 static u8 tntex[GX_TRI_BATCH];//texcoords written in each , the rest are 0
 static u32 tcount;
 
+//what changed since the last draw : its regs a bit each , what they were then . a game loads the same object's state again and again ,
+//w/ other values in between (a channel set twice , a texture's tmem regions from the sdk's ring of them) : a draw looks at what is left
+//of it (gx_draw_state) , not at the writes
+static struct
+{
+	u32 seq, top;//gx_bp's at the last draw , the last one given out (never one twice)
+	u32 bp[8], xf[XF_REG_SIZE / 32];
+	u32 bp_was[256], tev_was[2][8], xf_was[XF_REG_SIZE];
+} dw;
+
 static bool warn_op, warn_cp, warn_xf, warn_dl, warn_nest, warn_ram;
 
 //texcoord fields , tex0 in vat a , 1-3 + tex4 fmt/cnt in b , tex4 shift + 5-7 in c
@@ -208,6 +218,22 @@ static void cp_reg(u32 reg, u32 v)
 	vtx_cp_changed(reg);
 }
 
+//n words from a on changed (the regs : a draw says it , gx_draw_state)
+static INLINE void xf_new(u32 a, u32 n)
+{
+	if (a < XF_REG_BASE)
+		xf_changed(a, n);
+}
+//reg i was o
+static INLINE void xf_reg_new(u32 i, u32 o)
+{
+	const u32 b = 1u << (i & 31);
+	if (dw.xf[i >> 5] & b)
+		return;
+	dw.xf[i >> 5] |= b;
+	dw.xf_was[i] = o;
+}
+
 //nz if it changed
 static INLINE u32 xf_store(u32 a, u32 w)
 {
@@ -225,6 +251,8 @@ static INLINE u32 xf_store(u32 a, u32 w)
 		return 0;
 	}
 	u32 o = *p ^ w;
+	if (o && a >= XF_REG_BASE)
+		xf_reg_new(a - XF_REG_BASE, *p);
 	*p = w;
 	return o;
 }
@@ -245,7 +273,7 @@ static void xf_indexed(u32 op, u32 v)
 	gx_stats.xf_words += n;
 	GXC(gxc_xf(addr, n));
 	if (ch)
-		xf_changed(addr, n);
+		xf_new(addr, n);
 }
 
 static void bp_write(u32 v)
@@ -269,8 +297,15 @@ static void bp_write(u32 v)
 	gx_bp.bp[reg] = nv;
 	if (nv != old)
 	{
-		gx_bp.seq++;
-		gx_bp_chg[reg >> 5] |= 1u << (reg & 31);
+		gx_bp.seq = ++dw.top;
+		const u32 b = 1u << (reg & 31);
+		if (!(dw.bp[reg >> 5] & b))
+		{
+			if ((reg & 0xF8) == BP_TEV_REG_LO && !(dw.bp[7] & 0xFF))
+				memcpy(dw.tev_was, gx_bp.tevreg, sizeof(dw.tev_was));
+			dw.bp[reg >> 5] |= b;
+			dw.bp_was[reg] = old;
+		}
 	}
 	//color/konst regs share these addresses , the snapshot keeps both
 	if ((reg & 0xF8) == BP_TEV_REG_LO)
@@ -320,6 +355,114 @@ static void bp_write(u32 v)
 		gx_be->op(&gx_bp, reg);
 		break;
 	}
+}
+
+//where n words from xf address a on go , all of them one after the other (xf_load_addr) , 0 : not so
+static INLINE u32* xf_plain(u32 a, u32 n)
+{
+	const u32 l = a + n;
+	if (l <= XF_MEM_SIZE && (l > 0x100 || !((a & 3) | (n & 1))))
+		return &gx_xf.mem[a];
+	if (a >= XF_REG_BASE && l <= XF_REG_BASE + XF_REG_SIZE)
+		return &gx_xf.reg[a - XF_REG_BASE];
+	return 0;
+}
+//register writes in a row : xf loads that go where they say (xf_load_addr) , bp ones that start nothing , cp ones , whole and in one piece
+//in what there is . most of a game's write what is there already , so that's what is looked for first . the bytes done , 0 : it isn't one
+//of these (gx_cp_exec has the rest)
+#define REGS_BYTES 1024//at once , the consumer publishes after it
+//ops , the bounding box
+static const u32 bp_act[8] = { 0, 0, 1u << (BP_DRAW_DONE & 31) | 1u << (BP_TOKEN & 31) | 1u << (BP_TOKEN_INT & 31) | 1u << (BP_COPY & 31) | 1u << (BP_BBOX0 & 31) | 1u << (BP_BBOX1 & 31),
+                               1u << (BP_PRELOAD & 31) | 1u << (BP_TLUT_LOAD & 31) | 1u << (BP_TEX_INVAL & 31), 0, 0, 0, 1u << (BP_MASK & 31) };
+static u32 cp_regs(const gx_src* s)
+{
+	u32 e = s->top - s->pos;
+	e = s->lim < e ? s->lim : e;
+	e = e < REGS_BYTES ? e : REGS_BYTES;
+	gx_stream st;
+	st.init_ram(s->pos, 0);
+	u32 o = 0, k = 0, nb = 0, nx = 0;
+	bool vset = false;
+	while (o + 6 <= e)
+	{
+		gx_stream t = st;
+		const u32 op = t.r8();
+		if (op == GXC_LOAD_BP)
+		{
+			const u32 v = t.r32(), reg = v >> 24;
+			if (bp_act[reg >> 5] >> (reg & 31) & 1)
+				break;
+			//(the snapshot of a color / konst reg has it too)
+			if (bp_mask == 0xFFFFFF && gx_bp.bp[reg] == (v & 0xFFFFFF))
+			{
+				nb++;
+				GXC(gxc_bp(reg));
+			}
+			else
+				bp_write(v);
+			o += 5;
+			vset = false;
+		}
+		else if (op == GXC_LOAD_XF)
+		{
+			const u32 h = t.r32(), n = (h >> 16 & 15) + 1, a = h & 0xFFFF;
+			if (o + 5 + n * 4 > e)
+				break;
+			u32* p = xf_plain(a, n);
+			if (!p)
+				break;
+			nx += n;
+			GXC(gxc_xf(a, n));
+			if (a >= XF_REG_BASE)
+			{
+				for (u32 i = 0; i < n; i++)
+				{
+					const u32 w = t.r32();
+					if (p[i] == w)
+						continue;
+					xf_reg_new(a - XF_REG_BASE + i, p[i]);
+					p[i] = w;
+				}
+			}
+			else
+			{
+				u32 ch = 0;
+				for (u32 i = 0; i < n; i++)
+				{
+					const u32 w = t.r32();
+					ch |= p[i] ^ w;
+					p[i] = w;
+				}
+				if (ch)
+					xf_changed(a, n);
+			}
+			o += 5 + n * 4;
+			vset = false;
+		}
+		else if (op == GXC_LOAD_CP)
+		{
+			const u32 reg = t.r8(), v = t.r32();
+			vset = (reg & 0xF0) == CPR_VAT_A;
+			if (vset)
+			{
+				vl.vat = reg & 7;
+				vl.old = gx_cpr.vat[reg & 7][0];
+			}
+			cp_reg(reg, v);
+			o += 6;
+		}
+		else
+			break;
+		st = t;
+		k++;
+	}
+	if (!k)
+		return 0;
+	gx_stats.cmds += k;
+	gx_stats.bp_writes += nb;
+	gx_stats.xf_words += nx;
+	vl.on = vset;
+	return o;
 }
 
 //the vat a write a draw decoded around goes in
@@ -430,6 +573,51 @@ static u32 draw_more(gx_src* s)
 	return k * vsz;
 }
 
+//bp reg r isn't what it was at the last draw , as far as a draw can tell
+static INLINE bool bp_differs(u32 r)
+{
+	if ((r & 0xF8) == BP_TEV_REG_LO)
+		return gx_bp.tevreg[0][r & 7] != dw.tev_was[0][r & 7] || gx_bp.tevreg[1][r & 7] != dw.tev_was[1][r & 7];
+	u32 x = gx_bp.bp[r] ^ dw.bp_was[r];
+	//where a map that isn't preloaded (bit 21 of IMAGE1) has its cache in tmem : nobody has such a cache (docs/fpga/COMMANDS.md 10.1)
+	const u32 k = r & 0xDC;
+	if ((k == BP_TX_IMAGE1 && !(gx_bp.bp[r] & 1u << 21)) || (k == BP_TX_IMAGE2 && !(gx_bp.bp[r - 4] & 1u << 21)))
+		x &= ~0x7FFFu;
+	return x != 0;
+}
+//a draw : who keeps something made from the regs hears of the ones that differ from the last draw's
+void gx_draw_state()
+{
+	if (gx_bp.seq != dw.seq)
+	{
+		u32 any = 0;
+		for (u32 i = 0; i < 8; i++)
+		{
+			u32 c = 0;
+			for (u32 m = dw.bp[i]; m; m &= m - 1)
+				c |= bp_differs(i * 32 + (u32)__builtin_ctz(m)) ? m & (0 - m) : 0;
+			gx_bp_chg[i] |= c;
+			any |= c;
+			dw.bp[i] = 0;
+		}
+		if (any)
+			dw.seq = gx_bp.seq;
+		else
+			gx_bp.seq = dw.seq;
+	}
+	for (u32 i = 0; i < XF_REG_SIZE / 32; i++)
+		if (dw.xf[i])
+		{
+			for (u32 m = dw.xf[i]; m; m &= m - 1)
+			{
+				const u32 r = i * 32 + (u32)__builtin_ctz(m);
+				if (gx_xf.reg[r] != dw.xf_was[r])
+					xf_changed(XF_REG_BASE + r, 1);
+			}
+			dw.xf[i] = 0;
+		}
+}
+
 //count : not 0
 static void draw_begin(u32 op, u32 count, bool lag)
 {
@@ -438,6 +626,7 @@ static void draw_begin(u32 op, u32 count, bool lag)
 	dr.count = count;
 	dr.done = 0;
 	dr.skips = vtx_stats.skipped;
+	gx_draw_state();
 	//right after a vat a write to this vat : its old value for the whole draw (the size too)
 	if (lag && vl.vat == dr.vat)
 	{
@@ -530,6 +719,8 @@ u32 gx_cp_exec(gx_src* s)
 		return draw_more(s);
 	if (!s->lim)
 		return 0;
+	if (u32 r = cp_regs(s))
+		return r;
 	gx_stream st;
 	if (!src_get(s, 0, 1, &st))
 		return 0;
@@ -574,7 +765,7 @@ u32 gx_cp_exec(gx_src* s)
 		gx_stats.xf_words += cnt;
 		GXC(gxc_xf(h & 0xFFFF, cnt));
 		if (ch)
-			xf_changed(h & 0xFFFF, cnt);
+			xf_new(h & 0xFFFF, cnt);
 		break;
 	}
 	case GXC_LOAD_INDX_A:
@@ -714,6 +905,7 @@ void gx_cp_reset()
 	memset(&gx_stats, 0, sizeof(gx_stats));
 	memset(&dr, 0, sizeof(dr));
 	memset(&vl, 0, sizeof(vl));
+	memset(&dw, 0, sizeof(dw));
 	bp_mask = 0xFFFFFF;
 	tcount = 0;
 	warn_op = warn_cp = warn_xf = warn_dl = warn_nest = warn_ram = false;
@@ -739,12 +931,13 @@ void gx_cp_load(const gxr_state* s)
 {
 	gx_tri_flush();
 	dr.on = dr.lag = false;
-	const u32 q = gx_bp.seq > s->bp.seq ? gx_bp.seq : s->bp.seq, g = gx_cpr.arr_gen > s->cpr.arr_gen ? gx_cpr.arr_gen : s->cpr.arr_gen;
+	const u32 q = dw.top > s->bp.seq ? dw.top : s->bp.seq, g = gx_cpr.arr_gen > s->cpr.arr_gen ? gx_cpr.arr_gen : s->cpr.arr_gen;
 	gx_cpr = s->cpr;
 	gx_cpr.arr_gen = g + 1;
 	gx_xf = s->xf;
 	gx_bp = s->bp;
-	gx_bp.seq = q + 1;
+	memset(&dw, 0, sizeof(dw));
+	gx_bp.seq = dw.seq = dw.top = q + 1;
 	memset(gx_bp_chg, 0xFF, sizeof(gx_bp_chg));
 	bp_mask = s->bp_mask;
 	vl.on = s->vl_on != 0;

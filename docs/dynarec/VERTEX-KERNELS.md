@@ -85,6 +85,12 @@ The draw's side (`x1_win` for a window of a draw or of strips in a row, `xc_list
 takes strips, fans, triangles and quads, with any size of packed vertex. A window's vertices go first, then its prims, or for a core
 that takes them records of 8 triangles (`xc_rec.h`, docs/fpga/COMMANDS.md 5.4.2: one tile box for 4 or 8 of them).
 
+**The triangles of records**: one loop right behind the kernel (`x1_tb`, `xc_rec.h`) tests 8 places at a time (view, facing, size, scissor) and makes the tile boxes of their
+groups while it has them; `x1_refs` writes the references. Strips and strips in a row are read where the kernel left `xy`, the next vertices by unaligned loads; lists and quads are put in
+three rows by their indices first (`x1_gather`). It looks at codes only when a vertex of the window has one (`x1_out`). A triangle for the clipper is only noticed: then `xc_test` does the
+window again, as `x1_rest` wants it. Fans, a scissor that can drop triangles (`xg.lim`), prims and all that has no kernel go through `xc_test` as before, `x1_boxes` makes the boxes from its results.
+Why it isn't in the kernels: 8.3.
+
 **Kept vertices without a place** (the window before drew nothing, went today's way, or the segment has ended since): the kernel does them again, 4 more
 vertices in front of the new ones.
 
@@ -244,6 +250,8 @@ ram (`arr_ok`); the clipper's new vertices.
   One place isn't today's: of two texcoords, one as it is and one through a matrix, `xc_fuse` takes both through theirs, so an inf or nan in
   one of s, t makes the other 0 there; the generated kernel leaves the other alone, as today's other kernels do.
 - `xk_all`: the same types down to code: the interpreter before and after the back end, the code (arm, qemu) and today's kernels, the same bits.
+- `gx_vtri`: random windows of triangles, quads, strips and strips in a row, all facings, codes, scissors and offsets: `x1_tb` against `xc_test` and its boxes, `x1_refs` against every triangle's own
+  tiles. On a PC too. 1.2 million windows with `NGC_VGEN_N=20`.
 - `gx_vback`: the encoder against llvm-mc over random forms of every row; random regions through the back end, on an arm against each row on
   its own with all values in memory; faults planted in the plan.
 - `xk_enc`: the trial's kernels and more lights, nir's text to code, on an arm against c++.
@@ -378,6 +386,55 @@ by a worker thread, no position kernels). Run: made while it runs, all there. Fi
 - **Until a type is there** (3D_Light1, the CPU too, wall clock from its first draw): 34.9 ms for 33.3 ms of making (one light type), 14.8 for 14.2 (its position type), so with two threads somebody waits nearly all the time there. With no waits
   (`--gx-spin 0`, the share a field alone) 2.8 to 2.9 s and 0.7 to 0.8 s. A program that keeps both threads busy hasn't been measured; it's between the two.
 - **A file** on the board (`--aot-build`, 3D_Light1 with 2 types): 734 s, 202 MB at most, 21 s of it the kernels; the same bytes as the PC's.
+
+### 8.3 The triangles' tests
+
+On the DE10, 2027-01-01, as 8.2, a file's kernels, records; before: a pass of tests, 4 triangles at a time, lists gathered in front of it, then a pass of boxes and references.
+
+Cycles a window, alone, all in the L1 (58 places of strips in a row, 30 of them triangles; 48 triangles of lists):
+
+| | gather | tests | boxes, references | all |
+| --- | --- | --- | --- | --- |
+| strips, before | | 2010 | 1848 | 3883 |
+| strips | | 1478 (with the boxes) | 909 | 2389 |
+| lists, before | 755 | 1594 | 983 | 3358 |
+| lists | 529 | 1031 (with the boxes) | 333 | 1931 |
+
+ms a field, medians of 4 rounds in turns. Under 1 % is noise; the scenes were between -1.8 and -3.9 % in five such runs, the last of 8 rounds:
+
+| | before | now | |
+| --- | --- | --- | --- |
+| all (a game's shape) | 16.52 | 16.02 | -3.1 % |
+| its lists alone | 10.40 | 10.19 | -2.1 % |
+| its strips alone | 7.81 | 7.79 | -0.3 % |
+| lists, more at the screen's edge | 11.61 | 11.35 | -2.2 % |
+| lists, 5 of 6 out of view | 9.82 | 9.79 | -0.3 % |
+| lists, none out of view | 11.81 | 11.44 | -3.2 % |
+| .. 2 of 8 out | 11.29 | 11.18 | -1.0 % |
+| .. 4 of 8 | 10.91 | 10.93 | +0.2 % |
+| .. 6 of 8 | 10.27 | 10.25 | -0.1 % |
+| .. all | 9.57 | 9.50 | -0.7 % |
+| strips of 700 vertices | 15.11 | 14.30 | -5.3 % |
+| a quad a state change | 14.93 | 14.99 | +0.4 % |
+| a strip of 4 a state change | 15.36 | 15.34 | -0.1 % |
+| 24 vertices a state change | 21.12 | 21.33 | +1.0 % |
+| a recorded scene, 8 rounds | 14.13 | 13.57 | -3.9 % |
+| another one, 8 rounds | 31.14 | 30.00 | -3.7 % |
+
+**In the kernels it would be slower.** By the scheduler's model (`xk_sched`), the loop's rows put into a kernel's round of 4 vertices, x and y taken from its registers, the vertices before by `vext`:
+
+| cycles a round of 4 | kernel | with the tests in it | more |
+| --- | --- | --- | --- |
+| unlit, 1 texcoord | 251 | 377 | 126 |
+| the same, halfwords in | 251 | 377 | 126 |
+| unlit, 2 texcoords | 322 | no registers for it | |
+| one light | 432 | 564 | 132 |
+
+Behind the kernel the same work is 158 for 8 places by the model in gcc's order (185 measured, calls and ends included), so 79 to 92 for 4. What a kernel saves is one look at `xy`: 3 `vld2` of 3 cycles for 8 places, and not
+even the store, the next window and the clipper's way want it. What it loses is half of the width: `xy` are halfwords, 8 to a register, a kernel has 4 vertices. The table is kind to it: tied registers
+aren't counted, nor that each of the types would be there for each facing and kind of primitive, 2 KB each in an L1I of 32.
+
+Left: the best order the model finds for the loop is 130 cycles, 28 under gcc's. gcc's own first scheduling pass (`schedule-insns`) for this function alone isn't it: lists 7 % faster, strips 12 % slower.
 
 ## 9. Position kernels
 

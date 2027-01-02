@@ -117,6 +117,7 @@ static void draw(u32 prim, const std::vector<gx_vtx>& v)
 	cap.clear();
 	gx_backend* old = gx_be;
 	gx_be = &be_cap;
+	gx_draw_state();
 	xf_draw(prim, v.data(), (u32)v.size());
 	gx_tri_flush();
 	gx_be = old;

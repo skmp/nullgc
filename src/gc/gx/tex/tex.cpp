@@ -440,7 +440,8 @@ void tex_destroy(tex_ctx* t)
 
 //map regs : BP_TX_MODE0 wrap/filter/lod bias , MODE1 min/max lod , IMAGE0 size/format , IMAGE1 tmem even +
 //preloaded (bit 21) , IMAGE2 tmem odd , IMAGE3 ram >> 5 , TLUT palette tmem/format
-static void map_setup(tex_map* m, const gx_snap* st, u32 n)
+//map n's key
+static void map_key(const gx_snap* st, u32 n, u32 k[K_N])
 {
 	u32 m0 = st->bp[BP_TX(BP_TX_MODE0, n)];
 	u32 m1 = st->bp[BP_TX(BP_TX_MODE1, n)];
@@ -449,19 +450,8 @@ static void map_setup(tex_map* m, const gx_snap* st, u32 n)
 	u32 i2 = st->bp[BP_TX(BP_TX_IMAGE2, n)];
 	u32 i3 = st->bp[BP_TX(BP_TX_IMAGE3, n)];
 	u32 tl = st->bp[BP_TX(BP_TX_TLUT, n)];
-	m->wrap_s = m0 & 3;
-	m->wrap_t = (m0 >> 2) & 3;
-	m->mag = (m0 >> 4) & 1;
-	m->min = (m0 >> 5) & 7;
-	m->diag = (m0 >> 8) & 1;
-	m->field = st->bp[BP_FIELD_MODE] & 1;
-	m->bias = (s32)(s8)((m0 >> 9) & 0xFF);
-	m->minlod = m1 & 0xFF;
-	m->maxlod = (m1 >> 8) & 0xFF;
 	u32 fmt = (i0 >> 20) & 15;
 	u32 w = (i0 & 0x3FF) + 1, h = ((i0 >> 10) & 0x3FF) + 1;
-	u32 nlev = tex_nlev(m->min, (u32)m->maxlod, w, h, (i1 >> 21) & 1);
-	u32 k[K_N];
 	if ((i1 >> 21) & 1)
 	{
 		k[K_SRC] = 1;
@@ -477,9 +467,26 @@ static void map_setup(tex_map* m, const gx_snap* st, u32 n)
 	k[K_CACHE] = k[K_SRC] ? 0 : tex_cache_bytes(i1, i2);
 	k[K_FMT] = fmt;
 	k[K_WH] = w | h << 16;
-	k[K_NLEV] = nlev;
+	k[K_NLEV] = tex_nlev((m0 >> 5) & 7, (m1 >> 8) & 0xFF, w, h, (i1 >> 21) & 1);
 	k[K_TLUT] = tex_fmt_ci(fmt) ? (TEX_TLUT_BASE + ((tl & 0x3FF) << 9)) | ((tl >> 10) & 3) << 20 : 0;
-	m->ok = tex_fmt_ok(fmt);
+}
+
+static void map_setup(tex_map* m, const gx_snap* st, u32 n)
+{
+	u32 m0 = st->bp[BP_TX(BP_TX_MODE0, n)];
+	u32 m1 = st->bp[BP_TX(BP_TX_MODE1, n)];
+	m->wrap_s = m0 & 3;
+	m->wrap_t = (m0 >> 2) & 3;
+	m->mag = (m0 >> 4) & 1;
+	m->min = (m0 >> 5) & 7;
+	m->diag = (m0 >> 8) & 1;
+	m->field = st->bp[BP_FIELD_MODE] & 1;
+	m->bias = (s32)(s8)((m0 >> 9) & 0xFF);
+	m->minlod = m1 & 0xFF;
+	m->maxlod = (m1 >> 8) & 0xFF;
+	u32 k[K_N];
+	map_key(st, n, k);
+	m->ok = tex_fmt_ok(k[K_FMT]);
 	if (memcmp(m->key, k, sizeof(k)))
 	{
 		memcpy(m->key, k, sizeof(k));
@@ -828,18 +835,29 @@ void tex_taps_get(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, tex_t
 	}
 }
 
+static void key_src(const u32 k[K_N], tex_map_src* out)
+{
+	out->fmt = k[K_FMT];
+	out->w = k[K_WH] & 0xFFFF;
+	out->h = k[K_WH] >> 16;
+	out->nlev = k[K_NLEV];
+	out->tmem = k[K_SRC] != 0;
+	out->a = k[K_A];
+	out->b = k[K_B];
+	out->tlut = k[K_TLUT];
+}
 bool tex_map_get(const tex_ctx* t, u32 map, tex_map_src* out)
 {
 	const tex_map* m = &t->map[map & 7];
-	out->fmt = m->key[K_FMT];
-	out->w = m->key[K_WH] & 0xFFFF;
-	out->h = m->key[K_WH] >> 16;
-	out->nlev = m->key[K_NLEV];
-	out->tmem = m->key[K_SRC] != 0;
-	out->a = m->key[K_A];
-	out->b = m->key[K_B];
-	out->tlut = m->key[K_TLUT];
+	key_src(m->key, out);
 	return m->ok;
+}
+bool tex_map_of(const gx_snap* st, u32 map, tex_map_src* out)
+{
+	u32 k[K_N];
+	map_key(st, map & 7, k);
+	key_src(k, out);
+	return tex_fmt_ok(k[K_FMT]);
 }
 
 void tex_map_ram_span(const tex_map_src* s, u32* lo, u32* hi)

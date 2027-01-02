@@ -5,12 +5,14 @@
 //(NGC_VGEN_N : times as many , NGC_VGEN_SWEEP : every node of some kernels changed , what isn't seen is listed)
 //xk_all : the same types down to their code : the interpreter (before and after the back end) , the code (arm) and today's kernels ,
 //all three the same bits
+//gx_vtri : a window's triangles , tested and put in the tiles (xc_rec.h)
 #include "unit.h"
 #include "gc/gx/xf/xk.h"
 #include "gc/jit/nir_vec.h"
 #include <fenv.h>
 #include <math.h>
 #include <stdlib.h>
+#include <vector>
 #ifdef __linux__
 #include <sys/mman.h>
 #endif
@@ -330,6 +332,222 @@ static u32 fn(u32 n)
 	rs_ = rs_ * 1664525 + 1013904223;
 	return (u32)((u64)(rs_ ^ rs_ >> 15) * n >> 32);
 }
+//---- a window's triangles : the tests and the groups' boxes in one loop (xc_rec.h : x1_tb) against xc_test and boxes made from what it left , then the
+//references in the tiles' lists against each triangle's own tiles
+namespace vg
+{
+static std::vector<u32> vt_l[GX_TILES];
+static gx_tlist vt_t[GX_TILES];
+static u32 vt_w[GX_TILES][5];
+static void vt_chunk(gx_csink*, gx_tlist* t)
+{
+	const u32 i = (u32)(t - vt_t);
+	vt_l[i].insert(vt_l[i].end(), t->w, t->p);
+	t->p = t->w = vt_w[i];
+	t->e = t->w + 5;
+}
+static u32 vt_n[8];//windows , drawn , culled , rejected , w/ one for the clipper , references , far groups , wrong
+template<u32 T, u32 C>
+static void vt_one(u32 cod)
+{
+	const u32 G = T == XT_JOIN ? 4 : 8, nt = 1 + fn(T == XT_TRIS || T == XT_QUADS ? 62 : XC_WIN - 6), at = T == XT_JOIN || T == XT_STRIP ? XC_FIRST - (T == XT_STRIP ? fn(3) : 0) : 0;
+	const bool lst = T == XT_TRIS || T == XT_QUADS;
+	static u8 ix[XC_TRI * 3 + 8];
+	u32 x = fn(0x4000), y = fn(0x4000), nr = nt, odd = T == XT_STRIP ? fn(2) : 0;
+	const u32 sz = fn(4) ? 20u << fn(7) : 0x3FFF, in = fn(4);
+	for (u32 i = 0; i < XC_WIN + 8; i++)
+	{
+		if (!fn(6))
+			x = in ? (342 + fn(640)) * 12 : fn(0x4000), y = in ? (342 + fn(528)) * 12 : fn(0x4000);
+		else if (fn(12))
+			x += fn(sz) - sz / 2, y += fn(sz) - sz / 2;
+		x = (s32)x < 0 ? 0 : x > 0x3FFF ? 0x3FFF
+		                                : x;
+		y = (s32)y < 0 ? 0 : y > 0x3FFF ? 0x3FFF
+		                                : y;
+		//(the scissor's edge , a pixel's)
+		if (!fn(8))
+			x = (u32)((xg.lo_b[0] - 22 + (fn(2) ? xg.lo[0] : xg.hi[0])) * 12 + (s32)fn(25) - 12) & 0x3FFF;
+		xw.xy[i] = x | y << 16;
+		xw.code[i] = cod && !fn(cod == 1 ? 40 : 3) ? 1u << fn(12) : 0;
+		if (cod == 2 && xg.oc == 0)
+			xw.code[i] = (i / 8 & 1) << XC_RJ_SH;
+	}
+	if (T == XT_JOIN)
+	{
+		nr = 0;
+		memset(xw.tr, 0, sizeof(xw.tr));
+		memset(xw.te, 0, sizeof(xw.te));
+		for (u32 i = 0, o = 0; i < nt; i++)
+		{
+			o = fn(5) ? o ^ 1 : 0;
+			//(the last place is one always)
+			const bool on = fn(3) || i == nt - 1;
+			xw.tr[XC_FIRST + i] = on ? o ? XC_ODD : 1 : 0;
+			xw.te[XC_FIRST + i] = on ? 255 : 0;
+			nr += on;
+		}
+	}
+	if (lst)
+		for (u32 i = 0; i < nt * 3 + 4; i++)
+			ix[i] = (u8)fn(XC_WIN);
+	//as it was
+	static u32 c3[XC_TRI * 3 + 8], x3[XC_TRI * 3 + 8];
+	const u32 *cp = xw.code + at, *xp = xw.xy + at;
+	if (lst)
+	{
+		for (u32 i = 0; i < nt * 3 + 4; i++)
+			c3[i] = xw.code[ix[i]], x3[i] = xw.xy[ix[i]];
+		cp = c3;
+		xp = x3;
+	}
+	xc_test<T, C>(cp, xp, nt, odd);
+	const u32 n0[4] = { xk.rej, xk.cull, xk.nd, xk.nc };
+	static u8 k0[XC_TRI + 8], t0[XC_TRI / 8 + 2][4][8];
+	static x1_gb g0[XC_TRI / 4 + 4];
+	memcpy(k0, xk.k, sizeof(k0));
+	x1_boxes<G>();
+	memcpy(g0, x1_g, sizeof(g0));
+	memcpy(t0, x1_tl, sizeof(t0));
+	//in one
+	const u32 *a = xw.xy + at, *c = xw.code + at;
+	u32 st = 1;
+	if (lst)
+	{
+		x1_gather<T>(xw.xy, x1_gx[0], ix, nt);
+		x1_gather<T>(xw.code, x1_gc[0], ix, nt);
+		a = x1_gx[0];
+		c = x1_gc[0];
+		st = X1_GST;
+	}
+	memset(x1_g, 0x5A, sizeof(x1_g));
+	memset(x1_tl, 0x5A, sizeof(x1_tl));
+	xt_tb[T == XT_JOIN][C][cod != 0](a, c, st, nt, nr, lst ? X1_LIST : odd);
+	vt_n[0]++;
+	u32 bad = xk.n != nt || (xk.nc != 0) != (n0[3] != 0);
+	if (n0[3])
+	{
+		vt_n[4]++;
+		vt_n[7] += bad;
+		return;
+	}
+	bad |= xk.rej != n0[0] || xk.cull != n0[1] || xk.nd != n0[2];
+	for (u32 i = 0; i < nt; i++)
+		for (u32 k = 0; k < (k0[i] & 1 ? 4u : 1u); k++)
+			bad |= x1_tl[i / 8][k][i & 7] != t0[i / 8][k][i & 7];
+	u32 far = 0;
+	for (u32 i = 0; i < (nt + G - 1) / G; i++)
+	{
+		u32 m = 0;
+		memcpy(&m, g0[i].c, 4);
+		bad |= memcmp(x1_g[i].c, g0[i].c, 8) != 0;
+		if (m)
+			bad |= memcmp(&x1_g[i], &g0[i], 4) != 0, far += g0[i].w > 3 || g0[i].h > 3;
+	}
+	vt_n[1] += n0[2];
+	vt_n[2] += n0[1];
+	vt_n[3] += n0[0];
+	vt_n[6] += far;
+	if (!bad)
+	{
+		static gx_csink cs;
+		std::vector<u32> want[GX_TILES];
+		cs.tl = vt_t;
+		cs.chunk = vt_chunk;
+		xs = &cs;
+		for (u32 i = 0; i < GX_TILES; i++)
+			vt_l[i].clear(), vt_t[i].p = vt_t[i].w = vt_t[i].e = vt_w[i];//(an empty one is at its end)
+		const u32 o = fn(1000) * 4, n = T == XT_JOIN ? x1_refs<4, false>(o) : T == XT_STRIP ? x1_refs<8, false>(o)
+		                                                                                    : x1_refs<8, true>(o);
+		u32 all = 0;
+		for (u32 i = 0; i < nt; i++)
+		{
+			if (!(k0[i] & 1))
+				continue;
+			const u8* q = &t0[i / 8][0][i & 7];
+			const u32 r = (o / 4 + i / 8 * (lst ? 2 : 1)) << GV_REF_AT_SH | (lst ? GV_REF_LIST : 0), b = 1u << (i & 7);
+			for (u32 ty = q[8]; ty <= q[24]; ty++)
+				for (u32 tx = q[0]; tx <= q[16]; tx++)
+				{
+					std::vector<u32>& w = want[tx + ty * GX_TILES_X];
+					//(a strips' record : its two halves are references of their own)
+					if (!w.empty() && !((w.back() ^ r) >> GV_REF_AT_SH) && (G == 8 || i % 8 < 4 || (w.back() & 0xF0)))
+						w.back() |= b;
+					else
+						w.push_back(r | b), all++;
+				}
+		}
+		//(far ones may have gone to the half before)
+		u32 got = 0;
+		for (u32 i = 0; i < GX_TILES; i++)
+		{
+			vt_chunk(&cs, &vt_t[i]);
+			got += (u32)vt_l[i].size();
+			for (std::vector<u32>* v : { &vt_l[i], &want[i] })
+			{
+				u32 e = 0;
+				for (u32 w : *v)
+					if (e && !(((*v)[e - 1] ^ w) >> GV_REF_AT_SH))
+						bad |= ((*v)[e - 1] & w & 255) != 0, (*v)[e - 1] |= w;
+					else
+						(*v)[e++] = w;
+				v->resize(e);
+			}
+			bad |= vt_l[i] != want[i];
+		}
+		bad |= n != got || (!far && n != all);
+		vt_n[5] += n;
+		xs = 0;
+	}
+	vt_n[7] += bad;
+}
+template<u32 T>
+static void vt_cull(u32 cod)
+{
+	const u32 c = fn(3);
+	c == 0 ? vt_one<T, 0>(cod) : c == 1 ? vt_one<T, 1>(cod)
+	                                    : vt_one<T, 2>(cod);
+}
+static void vt_all(u32 n)
+{
+	const auto bp = gx_bp;
+	memset(vt_n, 0, sizeof(vt_n));
+	for (u32 i = 0; i < n; i++)
+	{
+		if (!(i & 15))
+		{
+			//(no multisampling : no records there)
+			const u32 l = fn(4) ? 342 : fn(900), t = fn(4) ? 342 : fn(900);
+			gx_bp.bp[BP_PE_CTRL] = 0;
+			gx_bp.bp[BP_GENMODE] = 0;
+			gx_bp.bp[BP_SCISSOR_TL] = t | l << 12;
+			gx_bp.bp[BP_SCISSOR_BR] = (t + fn(528)) | (l + fn(640)) << 12;
+			gx_bp.bp[BP_SCISSOR_OFS] = fn(4) ? 171 | 171 << 10 : (l + fn(20)) / 2 | (t + fn(20)) / 2 << 10;
+			xc_tests();
+			x1_tbk();
+			xg.oc = fn(4) ? XC_OC : 0;
+			xg.rj = fn(4) ? ~0u : 0;
+		}
+		const u32 cod = fn(3);
+		switch (fn(4))
+		{
+		case 0:
+			vt_cull<XT_TRIS>(cod);
+			break;
+		case 1:
+			vt_cull<XT_QUADS>(cod);
+			break;
+		case 2:
+			vt_cull<XT_STRIP>(cod);
+			break;
+		default:
+			vt_cull<XT_JOIN>(cod);
+			break;
+		}
+	}
+	gx_bp = bp;
+}
+}// namespace vg
 static f32 fr(f32 lo, f32 hi)
 {
 	return lo + (hi - lo) * ((f32)fn(1 << 20) / (1 << 20));
@@ -1462,6 +1680,23 @@ static int t_vgen()
 	return fails;
 }
 UNIT_TEST(gx_vgen, t_vgen);
+
+static int t_vtri()
+{
+	fails = 0;
+#if defined(__ARM_NEON) || defined(__x86_64__)
+	const char* e = getenv("NGC_VGEN_N");
+	const u32 *n = vg::vt_n, rs = rs_;
+	rs_ = 1;
+	vg::vt_all(60000 * (e ? (u32)atoi(e) : 1));
+	//(gx_vgen's keys behind it are what they are w/o it : they have to use every kernel)
+	rs_ = rs;
+	printf("gx_vtri : %u windows , %u wrong : %u triangles drawn , %u culled , %u rejected , %u windows for the clipper , %u references , %u far groups\n", n[0], n[7], n[1], n[2], n[3], n[4], n[5], n[6]);
+	CHECK(!n[7] && n[1] > 10000 && n[2] > 10000 && n[3] > 1000 && n[4] > 1000 && n[6] > 1000);
+#endif
+	return fails;
+}
+UNIT_TEST(gx_vtri, t_vtri);
 
 static int t_xk_all()
 {
