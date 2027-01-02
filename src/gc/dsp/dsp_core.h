@@ -24,13 +24,16 @@ struct dsp_core
 	//csr PIINT , the cpu interrupts the dsp
 	void (*cpu_int)();
 	//0 where a core has no use for them (it runs from events , in this process' memory) :
-	//the cpu is about to read a mailbox or the csr , or to write the csr
-	void (*sync)();
+	//the cpu is about to read a mailbox's hi half or the csr (off , w -1) , or to write w to the csr
+	void (*sync)(u32 off, s32 w);
 	//the cpu's side wrote aram [a , a + n)
 	void (*aram_wr)(u32 a, u32 n);
 	//an ai dma buffer starts , how long it plays (gekko cycles)
 	void (*aid)(u64 cyc);
 };
+
+//the mails that tell the rom's loader where a ucode is : this in the hi half
+#define DSP_BOOT_MAIL 0x80F30000
 
 //the cores , --dsp hle|lle|fpga picks one (gc_cfg.dsp_lle , dsp_fpga)
 extern const dsp_core dsp_core_hle;//answers for the ucodes , none runs (dsp_hle.cpp)
@@ -64,6 +67,29 @@ u8* dspif_aram_rw();
 //the fpga's (dsp_fpga.cpp) : finds it , loads the user's roms ; its aram , 0 : not there , a line said why
 u8* dsp_fpga_open();
 void dsp_fpga_close();
+//what the guest waited for it for
+enum
+{
+	DSPW_EVENT,//at the bound (strict : all of them)
+	DSPW_FIRST,//loose : its work's first 50 us
+	DSPW_POLL,
+	DSPW_BOOT,
+	DSPW_BUF,
+	DSPW_CTL,
+	DSPW_MAIL,
+	DSPW_COUNT
+};
+struct dsp_fpga_stat
+{
+	struct
+	{
+		u64 n, ns;
+	} w[DSPW_COUNT];
+	//the guest ahead of it , ns : where an answer (mail , mail taken , interrupt) got to it , the most seen anywhere
+	u64 lag_n, lag_sum, lag_max;
+};
+//since the open
+extern dsp_fpga_stat dsp_fst;
 //a user's rom image of n words , big endian ; false : a line said why
 bool dsp_rom_load(const char* name, u16* d, u32 n);
 //a simulated one w/o a renderer (fpga/sim/ff) , set before gc_init . returns a clipper_io
