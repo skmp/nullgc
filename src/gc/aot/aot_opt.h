@@ -14,6 +14,7 @@ extern u32 ln_plant;//tests : 1 what goes across reads its own half , 2 the othe
 extern const jit_pass P_pipe;//aot_pipe.cpp
 extern const jit_pass P_pipe_off;//behind P_ossa : the allocator couldn't have it over event heads
 extern const jit_pass P_unswitch;//aot_unswitch.cpp
+extern const jit_pass P_note;//aot_note.cpp
 extern const jit_pass P_share;//aot_share.cpp , ANP_SHARE , ANP_PAIRS and ANP_HPTRS are its parts
 //---- H , ssa , behind P_a32_mem ---- (aot_comb.cpp)
 //gpcp's aux and third operand : pairs of words , the first one's distance , the word somebody wants , a second one (gpcps) and how many
@@ -88,6 +89,8 @@ bool a32_emit_hle(ectx& E, u32 id);
 bool a32_emit_late(ectx& E, u32 id);
 bool a32_emit_inline(ectx& E, u32 id);
 bool a32_emit_access(ectx& E, u32 id);
+void a32_sel_note_reg(sel_reg_fn* reg);//aot_note.cpp , no tails
+bool a32_emit_note(ectx& E, u32 id);
 void a32_emit_frame_tail(ectx& E, u32 i);
 void a32_emit_pipe_tail(ectx& E, u32 i);
 void a32_emit_share_tail(ectx& E, u32 i);
@@ -157,4 +160,34 @@ static INLINE bool ah_line(const ah_par& p, u32 i, s32* at)//the i-th word a pld
 	return !i || (i <= AH_PTS && p.pt[i - 1]);
 }
 extern u32 ah_n[2];//elements , steps
+//---- notes ---- (aot_note.cpp) what P_note found of each loop
+enum
+{
+	NTW_NOT,//(no write of the pipe in it , or a loop)
+	NTW_OK,
+	NTW_NONUM,//no number the bytes come by
+	NTW_CALL,
+	NTW_WAYS,//in or out
+	NTW_STORE,
+	NTW_OP,//something that isn't known to change nothing
+	NTW_POS,//the position isn't held over its head
+	NTW_COUNT_,//how often isn't known in front of it
+	NTW_BYTES,//not as many on each way , more than NT_PASS
+	NTW_SHORT,//.. or too often for a note
+	NTW_OFF,//it would , the config has a nonote line for the function
+	NTW_COUNT
+};
+extern u32 nt_n[NTW_COUNT];
+extern void (*nt_say)(const nfn& f, u32 h, u32 why, u32 pass, u32 rest);
+//its part of aot_pipe_valid : a row that writes w bytes more , a block's end , where ways meet . 0 : fine
+struct nv_at
+{
+	u8 on;//0 none , 1 one , 2 on some of the ways here : an nt_end comes first
+	u8 put;
+	u32 w, pass;
+};
+bool nv_row(u32 op);
+const char* nv_step(const nfn& f, u32 id, nv_at& a, u32 w);
+const char* nv_out(nv_at& a);
+const char* nv_meet(nv_at& x, const nv_at& c, bool first, bool* chg);
 extern u32 rmk_bad;//rmk rows irint ran whose two sides weren't the same

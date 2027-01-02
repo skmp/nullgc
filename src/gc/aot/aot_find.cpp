@@ -1272,7 +1272,16 @@ static void cfg_check(aot_prog& p)
 	for (u32 i = 0; i < p.cfg->fn.n; i++)
 		if (aot_fn_at(p, p.cfg->fn[i].pc) == AOT_NONE)
 		{
-			printf("aot: config : no function starts at %08X\n", p.cfg->fn[i].pc);
+			//(a profile has the loop's address : whose it is)
+			u32 in = 0;
+			for (u32 f = 0; f < p.fn.n && !in; f++)
+				for (u32 k = p.fn[f].b0; k < p.fn[f].b0 + p.fn[f].nb; k++)
+					if (p.cfg->fn[i].pc - p.blk[k].pc < 4u * p.blk[k].ng)
+						in = p.fn[f].pc;
+			printf("aot: config : no function starts at %08X", p.cfg->fn[i].pc);
+			if (in)
+				printf(" , it is in the one at %08X", in);
+			printf("\n");
 			p.cfg_bad = true;
 		}
 	for (u32 i = 0; i < p.cfg->site.n; i++)
@@ -1298,7 +1307,7 @@ void aot_find(aot_prog& p)
 	memset(mk, 0, RAM_SIZE / 4 * sizeof(mk[0]));
 	p.sda_ok[0] = p.sda_ok[1] = false;
 	for (u32 i = 0; i < p.cfg->fn.n; i++)
-		if (aot_text(p, p.cfg->fn[i].pc))
+		if (p.cfg->fn[i].start && aot_text(p, p.cfg->fn[i].pc))
 			mark(p.cfg->fn[i].pc) |= p.cfg->fn[i].fl & ACF_NORET ? MK_CFG | MK_NR : MK_CFG;
 	for (u32 round = 0; round < 32; round++)
 	{

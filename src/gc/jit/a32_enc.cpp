@@ -296,12 +296,12 @@ static bool ls12(cbuf& c, const aenc& e, u32 rt, u32 rn, s32 ofs, u32 pw, u32 cc
 	return a_enc(c, e, { { 'c', cc }, { 'p', pw >> 1 }, { 'u', ofs >= 0 }, { 'w', pw & 1 }, { 'n', rn }, { 't', rt }, { 'i', a } });
 }
 //imm8 (misc) forms
-static bool ls8(cbuf& c, const aenc& e, u32 rt, u32 rn, s32 ofs, u32 cc)
+static bool ls8(cbuf& c, const aenc& e, u32 rt, u32 rn, s32 ofs, u32 cc, u32 p = 1)
 {
 	u32 a = ofs < 0 ? 0u - (u32)ofs : (u32)ofs;
 	if (a > 255)
 		return fail(c);
-	return a_enc(c, e, { { 'c', cc }, { 'p', 1 }, { 'u', ofs >= 0 }, { 'n', rn }, { 't', rt }, { 'i', a } });
+	return a_enc(c, e, { { 'c', cc }, { 'p', p }, { 'u', ofs >= 0 }, { 'n', rn }, { 't', rt }, { 'i', a } });
 }
 static bool lsr(cbuf& c, const aenc& e, u32 rt, u32 rn, const a_idx& x, u32 cc)
 {
@@ -355,6 +355,10 @@ bool a_pld(cbuf& c, u32 rn, s32 ofs)
 bool a_strh(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc)
 {
 	return ls8(c, E(strh), rt, rn, ofs, cc);
+}
+bool a_strh_post(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc)
+{
+	return ls8(c, E(strh), rt, rn, ofs, cc, 0);
 }
 bool a_ldrsh(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc)
 {

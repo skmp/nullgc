@@ -1,6 +1,8 @@
 #include "cpu_ops_ls.h"
 #include "gc/mem/l2cache.h"
 #include "gc/mem/gpipe.h"
+#include "gc/gx/gx.h"
+#include "gc/gx/gx_note.h"
 
 //--fp fast : icfi only looks at what was written back (jit/rt.h) , here too
 bool rt_icfi_lazy();
@@ -783,8 +785,16 @@ void l2_dma_trigger()
 void wpar_write(u32 v)
 {
 	gp_settle();
-	if (gp_gather_on())
+	if (gp_gather_on() && gc_ctx()->gp_fill)
+	{
+		if (gx_note_unsent())
+		{
+			gx_park();
+			gx_note_reset();
+			gx_unpark();
+		}
 		gc_ctx()->gp_fill = 0;
+	}
 	WPAR = v & WPAR_GB_ADDR;
 }
 

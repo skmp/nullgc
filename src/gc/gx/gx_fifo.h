@@ -15,10 +15,14 @@ struct gx_src
 	u32 avail;
 	u32 lim;
 	bool dl;//display list : no nested calls
+	bool nt;//there are notes (gx_note_any)
+	u32 lap;//+ an address of the ring : its key (gx_note.h)
 };
 
 //biggest command/vertex read through the bounce buffer (load xf 16 words : 69 , vertex : 129)
 #define GX_BOUNCE 256
+//rings smaller than this never block the producer (a command could be bigger than the room left)
+#define RING_MIN_BLOCK 256
 
 //stream over bytes [off , off+n) , false if they aren't all there
 bool gx_src_get(gx_src* s, u32 off, u32 n, gx_stream* out);

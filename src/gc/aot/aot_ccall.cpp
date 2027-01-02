@@ -504,6 +504,24 @@ void an_c_fp(ectx& E, u32 id, u32 op, u32 aux, const u8* ha, const u8* hr)
 	kept(E);
 	a_ldr_post(c, A_LR, A_SP, 8);
 }
+void an_c_note(ectx& E, u32 id, u32 pos, u32 passes, u32 pass, u32 rest)
+{
+	cbuf& c = *E.c;
+	keep(E);
+	for (u32 k = 0; k < 2; k++)
+	{
+		const u32 r = k ? passes : pos;
+		if (const s32 q = kp_at(mk_hr(A32C_G, r)); q >= 0)
+			a_ldr(c, k, A_SP, q);
+		else
+			a_mov(c, k, a_reg(r));
+	}
+	a_movk(c, A_R2, pass);
+	a_movk(c, A_R3, rest);
+	an_call_c(c, an_cur->relo, ACF_an_note);
+	kept(E);
+	a_ldr_post(c, A_LR, A_SP, 8);
+}
 //T function cf(gpr a , gpr b or constant k)
 static void kp_t(ectx& E, u32 id, u32 cf, u32 a, u32 b, u32 k)
 {

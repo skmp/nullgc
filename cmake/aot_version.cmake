@@ -8,7 +8,7 @@ set(AOT_IN
 	aot.h aot_a32.cpp aot_a32_dec.cpp aot_a32_dec.h aot_access.cpp aot_ahead.cpp aot_alloc.cpp aot_alloc.h aot_alloc_valid.cpp aot_bits.cpp aot_build.cpp aot_ccall.cpp aot_cfg.cpp aot_cfn.def
 	aot_charge.cpp aot_comb.cpp aot_conv.cpp aot_conv.h aot_cost.cpp aot_early.cpp aot_enter.cpp aot_enter_valid.cpp aot_find.cpp
 	aot_flow.cpp aot_flow.h aot_fp.cpp aot_ftemp.cpp aot_frame.cpp aot_gqr.cpp aot_hle.cpp aot_hle.h aot_hp.cpp aot_hsave.cpp aot_hsave.h aot_idiom.cpp aot_inl.cpp aot_inline.cpp
-	aot_ir.cpp aot_jit.cpp aot_known.cpp aot_lanes.cpp aot_late.cpp aot_late.h aot_lean.cpp aot_link.cpp aot_load.cpp aot_main.cpp aot_nat.cpp aot_nat.h aot_opt.cpp aot_opt.h
+	aot_ir.cpp aot_jit.cpp aot_known.cpp aot_lanes.cpp aot_late.cpp aot_late.h aot_lean.cpp aot_link.cpp aot_load.cpp aot_main.cpp aot_nat.cpp aot_nat.h aot_note.cpp aot_opt.cpp aot_opt.h
 	aot_order.cpp aot_out.cpp aot_pairs.cpp aot_pipe.cpp aot_promote.cpp aot_rcp.cpp aot_regs.cpp aot_regs.h aot_run.h aot_share.cpp aot_share.h aot_side.cpp aot_sink.cpp
 	aot_sum.cpp aot_unit.cpp aot_unswitch.cpp aot_var.cpp aot_way.cpp)
 #(the running side , what only prints or names , who only looks at finished code)

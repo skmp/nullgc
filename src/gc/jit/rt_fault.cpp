@@ -15,6 +15,7 @@
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
 #include "gc/mem/gpipe.h"
+#include "gc/gx/gx_note.h"
 
 u8 rt_fm_on;
 
@@ -132,6 +133,7 @@ void gp_mid_end(gc_context* c)
 void gp_hold_in(bool pipe)
 {
 	gc_context* c = gc_ctx();
+	gx_note_end(c->gp_fill);
 	if (!c->gp_lim)
 	{
 		c->gp_lim = GP_BURST;

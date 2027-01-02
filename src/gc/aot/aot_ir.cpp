@@ -425,7 +425,7 @@ bool aot_ir(nfn& f, const aot_prog& p, u32 i, u32 v, u32 what, char* err, u32 er
 	//(before is the jit's cleanup , all of it)
 	const u64 np = what != AIR_BEFORE ? aot_nopass(p.cfg->nopass) : 0;
 	const bool hs = what != AIR_BEFORE && p.fn[i].nh;
-	aot_cur = { &p, i, np, 0, hs, what != AIR_BEFORE, 0, 0 };
+	aot_cur = { &p, i, np, 0, hs, what != AIR_BEFORE, 0, 0, 0 };
 	if (!aot_form(f, p, i, what != AIR_BEFORE))
 	{
 		snprintf(err, errcap, "form: over the ir's capacities");

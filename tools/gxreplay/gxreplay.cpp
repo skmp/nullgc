@@ -8,8 +8,10 @@
 //registers are plain memory , no bridge ; its arenas are cached memory , the board's are write combining : counted , not timed
 #include "gc/gc.h"
 #include "gc/gc_config.h"
+#include "gc/gc_context.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/gx_fifo.h"
+#include "gc/gx/gx_note.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/xf/xf.h"
 #include "gc/gx/xf/xk.h"
@@ -20,10 +22,12 @@
 #include "gc/gx/meas/gx_count.h"
 #include "gc/aot/aot_file.h"
 #include "gc/mem/gmem.h"
+#include "platform/plat.h"
+#include "platform/plat_pin.h"
 #include <algorithm>
 #include <atomic>
 #include <errno.h>
-#include <sched.h>
+#include <map>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -192,42 +196,10 @@ static u32 ahead = 32768;
 static u64 t_clk;//ns the clock itself takes
 static std::vector<u32> w_run;
 
-//--feed other : a thread on another core writes the ring , as the cpu thread does (its lines are in that core's l1 or in the l2 then ,
-//never in this one's)
-static std::atomic<const op*> fd_op{ nullptr };
-static std::atomic<bool> fd_end{ false };
-static bool fd_on;
-static void pin(u32 c)
-{
-	cpu_set_t m;
-	CPU_ZERO(&m);
-	CPU_SET(c, &m);
-	sched_setaffinity(0, sizeof(m), &m);
-}
-static void fd_run()
-{
-	pin(1);
-	while (!fd_end.load(std::memory_order_relaxed))
-	{
-		const op* o = fd_op.load(std::memory_order_acquire);
-		if (!o)
-			continue;
-		memcpy(gptr(o->a, o->n), o->p, o->n);
-		fd_op.store(nullptr, std::memory_order_release);
-	}
-}
-
 //w/ names of their own in a profile
 static __attribute__((noinline)) void rp_feed(const op* o)
 {
-	if (!fd_on)
-	{
-		memcpy(gptr(o->a, o->n), o->p, o->n);
-		return;
-	}
-	fd_op.store(o, std::memory_order_release);
-	while (fd_op.load(std::memory_order_acquire))
-		;
+	memcpy(gptr(o->a, o->n), o->p, o->n);
 }
 static __attribute__((noinline)) void rp_runs()
 {
@@ -235,8 +207,96 @@ static __attribute__((noinline)) void rp_runs()
 		gx_rp_run(w);
 }
 
+//---- the other core's part : the ring's bytes , and the notes of copy loops (gx_note.h) as if each list draw's vertices came from one
+struct note
+{
+	u32 key, n, sz;
+	std::vector<u16> ix;
+};
+static std::vector<std::vector<note>> notes;//by batch
+static std::map<std::vector<u8>, u16> n_seen;//the last one's vertices so far
+static u32 n_batch, n_mode;//1 : they're looked for , 2 : they're there
+static void n_spy(u32 key, u32 n, u32 sz)
+{
+	static u32 end, b0, i0;
+	const u32 pa = key & ((1u << NT_LAP) - 1), top = gc_ctx()->gx.base + gc_ctx()->gx.size;
+	if (pa + n * sz > top)
+	{
+		end = 0;
+		return;
+	}
+	if (notes.size() <= n_batch)
+		notes.resize(n_batch + 1);
+	if (key != end || notes[b0][i0].sz != sz)
+	{
+		b0 = n_batch;
+		i0 = (u32)notes[b0].size();
+		notes[b0].push_back({ key, 0, sz, {} });
+		n_seen.clear();
+	}
+	note& o = notes[b0][i0];
+	for (u32 i = 0; i < n; i++)
+	{
+		const u8* p = gptr(pa + i * sz, sz);
+		o.ix.push_back(n_seen.emplace(std::vector<u8>(p, p + sz), (u16)n_seen.size()).first->second);
+	}
+	o.n += n;
+	end = key + n * sz;
+}
+static u64 n_made;
+static std::vector<const op*> w_feed;
+static void feed_all()
+{
+	for (const op* o : w_feed)
+		rp_feed(o);
+	if (n_mode != 2 || n_batch >= notes.size())
+		return;
+	for (const note& o : notes[n_batch])
+	{
+		gx_nt.on = 1;
+		gx_nt.k = 0;
+		u16* x = gx_note_open(o.key, o.n, o.sz, 0);
+		if (x)
+			memcpy(x, o.ix.data(), o.n * 2);
+		n_made += x != 0;
+	}
+}
+static bool other;
+static std::atomic<u32> f_ask{ 0 }, f_done{ 0 };
+static std::atomic<bool> f_stop{ false };
+static void feeder()
+{
+	plat_thread_pin(PIN_CPU);
+	for (u32 n = 0;;)
+	{
+		while (f_ask.load(std::memory_order_acquire) == n)
+		{
+			if (f_stop)
+				return;
+			plat_cpu_relax();
+		}
+		n++;
+		feed_all();
+		f_done.store(n, std::memory_order_release);
+	}
+}
+static void feed()
+{
+	if (other)
+	{
+		const u32 n = f_ask.load(std::memory_order_relaxed) + 1;
+		f_ask.store(n, std::memory_order_release);
+		while (f_done.load(std::memory_order_acquire) != n)
+			plat_cpu_relax();
+	}
+	else
+		feed_all();
+	w_feed.clear();
+}
+
 static void pass(std::vector<frame>& out)
 {
+	n_batch = 0;
 	for (const line& l : undo)
 		memcpy(gptr(l.a, 32), l.p, 32);
 	gx_cp_load(st0);
@@ -247,6 +307,8 @@ static void pass(std::vector<frame>& out)
 	io_cnt i0 = qio.n;
 	gx_stats_t s0 = gx_stats;
 	const auto go = [&] {
+		if (!w_run.empty() || !w_feed.empty())
+			feed();
 		if (!w_run.empty())
 		{
 			const u64 t = ns();
@@ -256,6 +318,7 @@ static void pass(std::vector<frame>& out)
 			f.runs += (u32)w_run.size();
 			f.looks++;
 			w_run.clear();
+			n_batch++;
 			gx_rp_fences();
 		}
 		fed = 0;
@@ -275,7 +338,7 @@ static void pass(std::vector<frame>& out)
 			//(never over bytes that haven't run)
 			if (fed && fed + o.n > std::min(ahead, size / 2))
 				go();
-			rp_feed(&o);
+			w_feed.push_back(&o);
 			fed += o.n;
 			f.bytes += o.n;
 			break;
@@ -378,9 +441,10 @@ static void usage()
 	       "  --io tape:file   the tape , one pass : two versions' are the same or not . where the frames are in it is printed\n"
 	       "  --passes n       the recording n times (default 5) , the first frame of each isn't counted\n"
 	       "  --ahead kb       ring bytes written before they're run (default 32)\n"
-	       "  --feed own|other who writes them : this thread (default) or one on another core , as the cpu thread\n"
 	       "  --arena small    --io core : the prims always into the same 16 KB (default ram : cached memory)\n"
 	       "  --noise kb       another thread reads that much memory , over and over\n"
+	       "  --feed own|other who writes the ring's bytes : this thread (default) or one on the other core\n"
+	       "  --notes          each list draw's vertices have numbers , as if they came from a copy loop's index list (gx_note.h)\n"
 	       "  --wall           the clock's time , not this thread's\n"
 	       "  --xf fast|exact  another transform than it was recorded w/\n"
 	       "  --prims compact|strips  other prims than it was recorded w/\n"
@@ -408,6 +472,8 @@ int main(int argc, char** argv)
 		const char* v = i + 1 < argc ? argv[i + 1] : 0;
 		if (a == "--each")
 			each = true;
+		else if (a == "--notes")
+			n_mode = 1;
 		else if (a == "--wall")
 			clk_id = CLOCK_MONOTONIC;
 		else if (a[0] != '-' && !fn)
@@ -421,7 +487,7 @@ int main(int argc, char** argv)
 		else if (a == "--ahead" && atoi(v) > 0)
 			ahead = (u32)atoi(argv[++i]) * 1024;
 		else if (a == "--feed" && (!strcmp(v, "own") || !strcmp(v, "other")))
-			fd_on = !strcmp(argv[++i], "other");
+			other = !strcmp(argv[++i], "other");
 		else if (a == "--noise" && atoi(v) > 0)
 			noise = (u32)atoi(argv[++i]) * 1024;
 		else if (a == "--arena" && (!strcmp(v, "small") || !strcmp(v, "ram")))
@@ -492,12 +558,6 @@ int main(int argc, char** argv)
 		const u64 t = ns(), d = ns() - t;
 		t_clk = !i || d < t_clk ? d : t_clk;
 	}
-	std::thread fd;
-	if (fd_on)
-	{
-		pin(0);
-		fd = std::thread(fd_run);
-	}
 	std::atomic<bool> stop{ false };
 	std::thread nt;
 	if (noise)
@@ -513,6 +573,22 @@ int main(int argc, char** argv)
 	if (gxc_file)
 		gxc_open();
 #endif
+	std::thread ft;
+	if (other)
+	{
+		plat_pins_on();
+		plat_thread_pin(PIN_GX);
+		ft = std::thread(feeder);
+	}
+	if (n_mode)
+	{
+		std::vector<frame> p;
+		gx_note_spy = n_spy;
+		pass(p);
+		gx_note_spy = 0;
+		n_mode = 2;
+		gx_nt.used = 0;
+	}
 	std::vector<std::vector<frame>> ps(passes);
 	for (std::vector<frame>& p : ps)
 	{
@@ -525,10 +601,12 @@ int main(int argc, char** argv)
 #if NGC_GX_COUNT
 	gxc_close();
 #endif
+	if (n_mode)
+		printf("gxreplay: notes : %.1f a frame , %.1f vertices w/ a number\n", (f64)n_made / passes / n_frames, (f64)gx_nt.used / passes / n_frames);
+	f_stop = true;
+	if (ft.joinable())
+		ft.join();
 	stop = true;
-	fd_end = true;
-	if (fd.joinable())
-		fd.join();
 	if (nt.joinable())
 		nt.join();
 	if (tape)

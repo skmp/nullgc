@@ -8,7 +8,7 @@ bool aot_opt_m(nfn& f, char* err, u32 errcap)
 	{
 		const jit_pass* p;
 		u64 no;//out w/ all of these
-	} all[] = { { &P_idiom, ANP_IDIOM }, { &P_lanes, ANP_LANES }, { &P_dce, ANP_LANES }, { &P_pipe, ANP_PIPE }, { &P_share, ANP_SHARE | ANP_HPTRS | ANP_PAIRS }, { &P_unswitch, ANP_UNSWITCH } };
+	} all[] = { { &P_idiom, ANP_IDIOM }, { &P_lanes, ANP_LANES }, { &P_dce, ANP_LANES }, { &P_pipe, ANP_PIPE }, { &P_share, ANP_SHARE | ANP_HPTRS | ANP_PAIRS }, { &P_unswitch, ANP_UNSWITCH }, { &P_note, ANP_NOTE } };
 	const jit_pass* ps[sizeof(all) / sizeof(all[0]) + 1];
 	u32 n = 0;
 	for (u32 i = 0; i < sizeof(all) / sizeof(all[0]); i++)
@@ -28,10 +28,11 @@ void a32_sel_aot_reg(sel_reg_fn* reg)
 	a32_sel_late_reg(reg);
 	a32_sel_inline_reg(reg);
 	a32_sel_access_reg(reg);
+	a32_sel_note_reg(reg);
 }
 bool a32_emit_aot(ectx& E, u32 id)
 {
-	return a32_emit_frame(E, id) || a32_emit_pipe(E, id) || a32_emit_share(E, id) || a32_emit_hle(E, id) || a32_emit_late(E, id) || a32_emit_inline(E, id) || a32_emit_access(E, id);
+	return a32_emit_frame(E, id) || a32_emit_pipe(E, id) || a32_emit_share(E, id) || a32_emit_hle(E, id) || a32_emit_late(E, id) || a32_emit_inline(E, id) || a32_emit_access(E, id) || a32_emit_note(E, id);
 }
 void a32_emit_aot_tail(ectx& E, u32 i)
 {

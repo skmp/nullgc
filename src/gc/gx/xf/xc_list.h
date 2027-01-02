@@ -9,10 +9,12 @@
 static struct
 {
 	const u8* s[XQ_N + 4];//the stream's vertices : the kept ones , then the new ones
-	alignas(16) u8 ix[XQ_N + 16];//each one's place in the window (xq_ix)
+	alignas(256) u8 ix[XQ_N + 16];//each one's place in the window (xq_ix) , xc_find9 counts w/ the pointer's low byte
 	alignas(16) u32 code[XQ_N + 16], xy[XQ_N + 16];//in the triangles' order , for the tests
 	bool cz;//code is all 0
-	bool few;//the last window had nearly none twice (xc_find9 isn't worth it)
+	bool kid;//the kept ones have a number
+	u32 rest;//of the window's notes
+	alignas(16) u32 id[XQ_N + 16];//the guest's numbers (gx_note.h) , if all of the window's have one
 	alignas(16) u8 t[XQ_TAB];//the last place w/ these bits
 } xq;
 
@@ -98,77 +100,147 @@ static __attribute__((noinline)) u32 xc_find(u32 n, u32 sz, u32 psz)
 	return m;
 }
 #ifdef __arm__
-//xc_find<XQ_F3 , 9> w/o a branch on what's found , half of them went the wrong way : the last vertex w/ the same bits of each
-//one , then the 36 bytes of both , two vertices at once , then the places . it does all of the compares , where nearly nothing is
-//there twice the other one is faster (xc_list_win)
-static __attribute__((noinline)) u32 xc_find9(u32 nn, u32, u32)
+//xc_find<XQ_F3 , 9> w/o a branch on what's found , half of them went the wrong way : a key of all 9 words , two vertices at once ,
+//the places by it , then the 36 bytes of the ones that have another's key . when one of these isn't the same after all , all of it
+//by the other one
+static __attribute__((noinline)) u32 xc_find9(u32 nn, u32 sz, u32 psz)
 {
-	static u8 cd[XQ_N + 4];
-	alignas(16) static u32 nw[XQ_N + 4];//all ones : not the same
+	alignas(16) static u32 key[XQ_N + 4];
+	static u32 ko[XQ_N + 4];//each place's
+	static u8 l[XQ_N + 4];//the ones found
 	const u8** s = xq.s;
 	const u8** o = xw.s;
 	u8 *t = xq.t, *ix = xq.ix;
 	for (u32 i = 0; i < XQ_TAB; i += 16)
 		vst1q_u8(t + i, vdupq_n_u8(0));
 	{
-		//(one place more than n is loaded , not used)
-		const u8* const* p = s;
-		u8* c = cd;
-		u32 i = 0;
-		asm volatile("ldr r4, [%[p]], #4\n add r4, r4, %[po]\n"
-		             "1:\n"
-		             "pld [r4, #-204]\n ldr r7, [r4, #8]\n ldr r6, [r4, #4]\n ldr r5, [r4]\n ldr r4, [%[p]], #4\n"
-		             "eor r7, r7, r6, ror #2\n eor r7, r7, r5, ror #23\n add r4, r4, %[po]\n eor r7, r7, r7, lsr #14\n"
-		             "ubfx r7, r7, #15, #8\n ldrb r5, [%[t], r7]\n strb %[i], [%[t], r7]\n add %[i], %[i], #1\n"
-		             "cmp %[i], %[n]\n strb r5, [%[c]], #1\n"
-		             "bne 1b\n"
-		             : [p] "+&r"(p), [c] "+&r"(c), [i] "+&r"(i)
-		             : [po] "r"(-(s32)xc_pofs - 12), [t] "r"(t), [n] "r"(nn)
-		             : "r4", "r5", "r6", "r7", "cc", "memory");
-	}
-	{
-		//(an odd one's other half : vertex 0 . &r : p starts as s , each in a register of its own)
+		//(an odd one's other half : vertex 0)
 		const u8* const k = s[nn];
 		s[nn] = s[0];
-		cd[nn] = 0;
 		const u8* const* p = s;
-		const u8* c = cd;
-		u32* w = nw;
+		u32* w = key;
 		s32 n = (s32)nn;
-		asm volatile("1:\n"
-		             "ldrb r6, [%[c]], #1\n ldr r4, [%[p]], #4\n ldrb r7, [%[c]], #1\n ldr r5, [%[p]], #4\n"
-		             "ldr r6, [%[s], r6, lsl #2]\n sub r4, r4, #36\n ldr r7, [%[s], r7, lsl #2]\n sub r5, r5, #36\n"
-		             "vld1.32 {d0-d3}, [r4]!\n sub r6, r6, #36\n vld1.32 {d4-d7}, [r5]!\n sub r7, r7, #36\n"
-		             "vld1.32 {d16-d19}, [r6]!\n vld1.32 {d20-d23}, [r7]!\n"
-		             "veor q0, q0, q8\n vld1.32 {d24[0]}, [r4]\n veor q1, q1, q9\n vld1.32 {d25[0]}, [r6]\n"
-		             "veor q2, q2, q10\n vld1.32 {d24[1]}, [r5]\n veor q3, q3, q11\n vld1.32 {d25[1]}, [r7]\n"
-		             "vorr q0, q0, q1\n vorr q2, q2, q3\n veor d24, d24, d25\n vorr d0, d0, d1\n vorr d4, d4, d5\n"
-		             "vpmax.u32 d0, d0, d4\n vorr d0, d0, d24\n vtst.32 d0, d0, d0\n"
-		             "subs %[n], %[n], #2\n vst1.32 {d0}, [%[w] :64]!\n"
+		asm volatile("vdup.32 d30, %[c]\n"
+		             "1:\n"
+		             "ldr r4, [%[p]], #4\n ldr r5, [%[p]], #4\n pld [r4, #-252]\n pld [r5, #-252]\n"
+		             "sub r4, r4, #36\n sub r5, r5, #36\n vld1.32 {d0-d3}, [r4]!\n subs %[n], %[n], #2\n vld1.32 {d4-d7}, [r5]!\n"
+		             "vshr.u32 q8, q0, #9\n vld1.32 {d24[0]}, [r4]\n vshr.u32 q9, q2, #9\n vld1.32 {d24[1]}, [r5]\n"
+		             "vsli.32 q8, q0, #23\n vsli.32 q9, q2, #23\n veor q8, q8, q1\n veor q9, q9, q3\n vswp d17, d18\n"
+		             "vshr.u32 q10, q9, #13\n vsli.32 q10, q9, #19\n veor q8, q8, q10\n vtrn.32 d16, d17\n"
+		             "vshr.u32 d18, d17, #20\n vsli.32 d18, d17, #12\n veor d16, d16, d24\n veor d16, d16, d18\n"
+		             "vmul.i32 d16, d16, d30\n vst1.32 {d16}, [%[w] :64]!\n"
 		             "bgt 1b\n"
-		             : [p] "+&r"(p), [c] "+&r"(c), [w] "+&r"(w), [n] "+&r"(n)
-		             : [s] "r"(s)
-		             : "r4", "r5", "r6", "r7", "cc", "memory", "q0", "q1", "q2", "q3", "q8", "q9", "q10", "q11", "q12");
+		             : [p] "+&r"(p), [w] "+&r"(w), [n] "+&r"(n)
+		             : [c] "r"(0x9E3779B1u)
+		             : "r4", "r5", "cc", "memory", "q0", "q1", "q2", "q3", "q8", "q9", "q10", "q12", "q15");
 		s[nn] = k;
 	}
-	nw[0] = ~0u;
+	u8* e = l;
 	u32 m = 0;
-	for (u32 i = 0; i < nn; i++)
+	ko[0] = ~key[0];
 	{
-		const u32 w = nw[i], c = ix[cd[i]];
-		o[m] = s[i];
-		ix[i] = (u8)(c ^ ((c ^ m) & w));
-		m -= w;
+		const u32* d = key;
+		const u8* const* p = s;
+		u8* x = ix;
+		asm volatile("1:\n"
+		             "ldr r4, [%[d]], #4\n ldr r5, [%[s]], #4\n lsr r6, r4, #24\n ldrb r7, [%[t], r6]\n"
+		             "str r5, [%[o], %[m], lsl #2]\n ldr r8, [%[k], r7, lsl #2]\n str r4, [%[k], %[m], lsl #2]\n"
+		             "cmp r8, r4\n strb %[x], [%[l]]\n addeq %[l], %[l], #1\n movne r7, %[m]\n addne %[m], %[m], #1\n"
+		             "strb r7, [%[x]], #1\n strb r7, [%[t], r6]\n cmp %[x], %[n]\n"
+		             "bne 1b\n"
+		             : [d] "+&r"(d), [s] "+&r"(p), [x] "+&r"(x), [l] "+&r"(e), [m] "+&r"(m)
+		             : [o] "r"(o), [k] "r"(ko), [t] "r"(t), [n] "r"(ix + nn)
+		             : "r4", "r5", "r6", "r7", "r8", "cc", "memory");
 	}
-	return m;
+	if (e == l)
+		return m;
+	*e = e[-1];
+	const u8* q = l;
+	u32 bad;
+	asm volatile("vmov.i32 q15, #0\n"
+	             "1:\n"
+	             "ldrb r4, [%[q]], #1\n ldrb r5, [%[q]], #1\n ldrb r6, [%[x], r4]\n ldrb r7, [%[x], r5]\n"
+	             "ldr r4, [%[s], r4, lsl #2]\n ldr r5, [%[s], r5, lsl #2]\n ldr r6, [%[o], r6, lsl #2]\n ldr r7, [%[o], r7, lsl #2]\n"
+	             "sub r4, r4, #36\n sub r5, r5, #36\n vld1.32 {d0-d3}, [r4]!\n sub r6, r6, #36\n vld1.32 {d4-d7}, [r5]!\n"
+	             "sub r7, r7, #36\n vld1.32 {d16-d19}, [r6]!\n vld1.32 {d20-d23}, [r7]!\n"
+	             "veor q0, q0, q8\n vld1.32 {d24[0]}, [r4]\n veor q1, q1, q9\n vld1.32 {d25[0]}, [r6]\n"
+	             "veor q2, q2, q10\n vld1.32 {d24[1]}, [r5]\n veor q3, q3, q11\n vld1.32 {d25[1]}, [r7]\n"
+	             "vorr q0, q0, q1\n vorr q2, q2, q3\n veor d24, d24, d25\n vorr q0, q0, q2\n vorr d30, d30, d24\n"
+	             "vorr q15, q15, q0\n cmp %[q], %[e]\n"
+	             "bcc 1b\n"
+	             "vorr d30, d30, d31\n vpmax.u32 d30, d30, d30\n vmov.32 %[b], d30[0]\n"
+	             : [q] "+&r"(q), [b] "=&r"(bad)
+	             : [x] "r"(ix), [s] "r"(s), [o] "r"(o), [e] "r"(e)
+	             : "r4", "r5", "r6", "r7", "cc", "memory", "q0", "q1", "q2", "q3", "q8", "q9", "q10", "q11", "q12", "q15");
+	return __builtin_expect(!bad, 1) ? m : xc_find<XQ_F3, 9>(nn, sz, psz);
 }
 #endif
 typedef u32 xc_find_fn(u32 n, u32 sz, u32 psz);
 static xc_find_fn* const xt_find[] = { xc_find<0, 0>, xc_find<1, 0>, xc_find<2, 0>, xc_find<3, 0>, xc_find<4, 0>,
 #ifdef __arm__
-                                       xc_find9,
-#endif
+                                       xc_find9 };
+#else
                                        xc_find<0, 9> };
+#endif
+
+//the same w/ the guest's numbers (xq.id , gx_note.h) : the bytes aren't looked at , but for what the numbers don't say (xq.rest)
+static __attribute__((noinline)) u32 xc_findn(u32 n, u32 sz)
+{
+	static u32 no[XC_SLOTS];//each place's number
+	u8 *t = xq.t, *ix = xq.ix;
+	const u8* const* s = xq.s;
+	const u8** o = xw.s;
+	const u32* d = xq.id;
+	for (u32 i = 0; i < XQ_TAB; i += 16)
+		vst1q_u8(t + i, vdupq_n_u8(0));
+	no[0] = d[0];
+	o[0] = s[0];
+	u32 m = 1;
+	ix[0] = 0;
+	t[d[0] % XQ_TAB] = 0;
+	const u32 rest = xq.rest;
+#ifdef __arm__
+	if (!rest && n > 1)
+	{
+		//(the new ones' bytes are wanted soon , they come from the other core)
+		const u32* dp = d + 1;
+		const u8* const* sp = s + 1;
+		u8* x = ix + 1;
+		asm volatile("1:\n"
+		             "ldr r4, [%[d]], #4\n ldr r5, [%[s]], #4\n uxtb r6, r4\n ldrb r7, [%[t], r6]\n"
+		             "str r5, [%[o], %[m], lsl #2]\n ldr r8, [%[no], r7, lsl #2]\n str r4, [%[no], %[m], lsl #2]\n"
+		             "cmp r8, r4\n movne r7, %[m]\n addne %[m], %[m], #1\n"
+		             "strb r7, [%[x]], #1\n strb r7, [%[t], r6]\n pld [r5, #-36]\n"
+		             "cmp %[x], %[e]\n"
+		             "bne 1b\n"
+		             : [d] "+&r"(dp), [s] "+&r"(sp), [x] "+&r"(x), [m] "+&r"(m)
+		             : [o] "r"(o), [no] "r"(no), [t] "r"(t), [e] "r"(ix + n)
+		             : "r4", "r5", "r6", "r7", "r8", "cc", "memory");
+		return m;
+	}
+#endif
+	for (u32 i = 1; i < n; i++)
+	{
+		const u32 v = d[i];
+		const u8* p = s[i];
+		u32 c = t[v % XQ_TAB];
+		bool eq = no[c] == v;
+		if (rest && eq)
+			for (u32 r = rest; r && eq; r &= r - 1)
+			{
+				//(the last of them may be a part of a word : what is before it in the stream is the same then)
+				const u32 b = (u32)__builtin_ctz(r) * 4 + 4, e = b < sz ? b : sz;
+				eq = xc_u32(p - e) == xc_u32(o[c] - e);
+			}
+		c = eq ? c : m;
+		o[m] = p;
+		no[m] = v;
+		t[v % XQ_TAB] = (u8)c;
+		ix[i] = (u8)c;
+		m += !eq;
+	}
+	return m;
+}
 
 //codes and x y of n vertices in the triangles' order
 static __attribute__((noinline)) void xc_gather(u32 n)

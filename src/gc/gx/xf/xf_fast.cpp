@@ -6,6 +6,7 @@ bool xf_no_raw, xf_no_join, xf_no_reuse;
 #include "xf_prim.cpp"
 #ifdef __ARM_NEON
 #include "gc/gx/gx_stream.h"
+#include "gc/gx/gx_note.h"
 #include "gc/gx/meas/gx_count.h"
 #include "gc/gx/vtx/vtx.h"
 #include "xf_dir.h"

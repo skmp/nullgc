@@ -353,6 +353,9 @@ static u8 k_of(const nfn& f, const irn& n)
 	case OP_a32_gpcp:
 	case OP_a32_gpcpw:
 	case OP_a32_gpcps:
+	case OP_a32_ntopen:
+	case OP_a32_ntput:
+	case OP_a32_ntend:
 		return AK_PIPE;
 	case OP_a32_hptr:
 	case OP_a32_hpea:

@@ -299,8 +299,40 @@ static void put_words(const gfn& g)
 		w(DI(36, rn(8) ? d : r_rd(g), 12, 0x8000));
 	}
 }
+//vertices by a list of their numbers (P_note) : one word maybe the number's own or a register's
+static void put_list(const gfn& g)
+{
+	u32 r[4];
+	for (u32 i = 0; i < 4;)
+	{
+		r[i] = r_wr(g);
+		bool no = r[i] == 0 || r[i] == 11 || r[i] == 12 || r[i] >= 28;
+		for (u32 k = 0; k < i; k++)
+			no |= r[i] == r[k];
+		i += !no;
+	}
+	const u32 l = r[0], x = r[1], n = r[2], v = r[3], nw = 2 + rn(6), odd = rn(3) ? ~0u : rn(nw), b = 28 + rn(4);
+	w(DI(15, 12, 0, 0xCC01));
+	w(DI(14, n, 0, 12 + rn(8)));
+	w(DI(14, l, 28 + rn(4), 8 * rn(8)));
+	const u32 top = pc_;
+	w(DI(40, x, l, 0));
+	w(21u << 26 | x << 21 | x << 16 | 29 << 6 | 31 << 1);//rlwinm x , x , 0 , 29 , 31
+	w(DI(7, 11, x, 4 * nw));
+	w(DAB(31, 11, 11, b, 266));
+	for (u32 i = 0; i < nw; i++)
+		if (i == odd)
+			w(DI(36, rn(2) ? x : b, 12, 0x8000));
+		else
+			w(DI(32, v, 11, 4 * i)), w(DI(36, v, 12, 0x8000));
+	w(DI(14, l, l, 2));
+	w(DI(13, n, n, 0xFFFF));
+	w(0x40820000 | ((top - pc_) & 0xFFFC));
+}
 static void puts(const gfn& g)
 {
+	if (!rn(12))
+		return put_list(g);
 	if (!rn(3))
 		return put_words(g);
 	if (!rn(4))

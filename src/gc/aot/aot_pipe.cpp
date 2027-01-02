@@ -776,6 +776,10 @@ static const char* pv_step(const nfn& f, u32 id, pv_at& a)
 	}
 	const bool cp = n.op >= OP_a32_gpcp && n.op <= OP_a32_gpcps;
 	const u32 w = cp ? 8 * gpcp_n(f.aux[id]) : put_n(n.op);
+	if (n.op == OP_nt_open || n.op == OP_a32_ntopen)
+		return !a.open ? "none is open" : !pv_is(f, n.a[0], a) ? "it isn't the position"
+		                                  : a.pend             ? "a gap in the bytes"
+		                                                       : 0;
 	const bool own = cp || (n.op >= OP_gp_open && n.op <= OP_gp_close) || (n.op >= OP_a32_gpos && n.op <= OP_a32_gpend);
 	if (!own)
 		return a.open && (acc || pv_fl(f, id)) ? "may look at gp_fill" : 0;
@@ -826,6 +830,7 @@ static const char* pv_step(const nfn& f, u32 id, pv_at& a)
 bool aot_pipe_valid(const nfn& f, char* err, u32 errcap)
 {
 	static pv_at in[NIR_MAXB];
+	static nv_at nt[NIR_MAXB];
 	static u16 wl[NIR_MAXB];
 	static bool on[NIR_MAXB];
 	bool any = false;
@@ -834,11 +839,12 @@ bool aot_pipe_valid(const nfn& f, char* err, u32 errcap)
 		const u32 op = f.n[f.seq[i]].op;
 		opnd p = 0;
 		u32 o;
-		any = (op >= OP_gp_open && op <= OP_gp_close) || (op >= OP_a32_gpos && op <= OP_a32_gpend) || (h_acc(f, f.seq[i], &p, &o) && p);
+		any = nv_row(op) || (op >= OP_gp_open && op <= OP_gp_close) || (op >= OP_a32_gpos && op <= OP_a32_gpend) || (h_acc(f, f.seq[i], &p, &o) && p);
 	}
 	if (!any)
 		return true;
 	memset(in, 0, f.nb * sizeof(in[0]));
+	memset(nt, 0, f.nb * sizeof(nt[0]));
 	memset(on, 0, f.nb);
 	u32 n = 0;
 	in[0].seen = true;
@@ -848,12 +854,22 @@ bool aot_pipe_valid(const nfn& f, char* err, u32 errcap)
 		const u32 b = wl[--n];
 		on[b] = false;
 		pv_at a = in[b];
+		nv_at q = nt[b];
 		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
-			if (const char* e = pv_step(f, f.seq[i], a))
+		{
+			const u32 was = a.since;
+			const char *e = pv_step(f, f.seq[i], a), *t = e ? 0 : nv_step(f, f.seq[i], q, a.since > was ? a.since - was : 0);
+			if (e || t)
 			{
-				snprintf(err, errcap, "%%%u %s: the pipe's position : %s", f.seq[i], op_name(f.n[f.seq[i]].op), e);
+				snprintf(err, errcap, "%%%u %s: %s : %s", f.seq[i], op_name(f.n[f.seq[i]].op), e ? "the pipe's position" : "a note", e ? e : t);
 				return false;
 			}
+		}
+		if (const char* e = nv_out(q))
+		{
+			snprintf(err, errcap, "b%u: a note : %s", b, e);
+			return false;
+		}
 		for (u32 k = 0; k < 2; k++)
 		{
 			const u32 t = f.b[b].succ[k];
@@ -882,7 +898,13 @@ bool aot_pipe_valid(const nfn& f, char* err, u32 errcap)
 				snprintf(err, errcap, "b%u to b%u: the pipe's position : not as on the other ways", b, t);
 				return false;
 			}
-			if (x.seen && x.since >= c.since && (x.acc || !c.acc))
+			bool chg = false;
+			if (const char* e = nv_meet(nt[t], q, !x.seen, &chg))
+			{
+				snprintf(err, errcap, "b%u to b%u: a note : %s", b, t, e);
+				return false;
+			}
+			if (x.seen && x.since >= c.since && (x.acc || !c.acc) && !chg)
 				continue;
 			c.since = x.seen && x.since > c.since ? x.since : c.since;
 			c.acc |= x.acc;

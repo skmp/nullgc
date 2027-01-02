@@ -268,6 +268,7 @@ The code puts the operands in registers, passes the guest pc and the remaining c
 | `spr[62]` | `AN_WANT`: 1, another thread wants the cpu loop for something that is no interrupt: `gc_stop`, code written to (`gmem_dirty_pages`). By `an_want`; `an_c` puts it back to 0 before it looks for both |
 | `spr[63..66]` | the clock for `mftb` and `mfdec` without C, by `aot_clk_out`: how far `aot_dcref` is from a whole tick, the decrementer and the time base at that tick. Who sets `aot_dcref` in another way has to write them too; `ANT_TIME` does, only the first changes |
 | `spr[67..68]`, `spr[69..70]` | `sched_free` and `sched_slice` (`gc/sched.h`), u64s, in every build. `sched_break` puts 0 in `sched_free`: at the last cycle of a slice `snext` alone looks like the slice's end |
+| `spr[71]` | `NT_CTX`: where a copy loop's next number goes (`gx_note.h`), 0 nowhere. By `gx_note_loop`, the loop's own code and `gx_note_end` |
 | `spr[40..55]` | side blocks' spill area, 8 doubles (5.4). Past `vldr`'s reach (1160 and up, it has 1020): `add ip, r11, #1152`, then `[ip, #8 + 8 k]` |
 
 **divw / divwu**: `vcvt.f64 ; vcvt.f64 ; vdiv.f64 ; vcvt`, exact for every pair of 32 bit numbers. x / 0 and 0x80000000 / -1 give what the instructions give; `assume div_defined` leaves that out (first on by default [owner]; off since a game was found that divides by 0). A signed quotient may be made in ip, and the rows have `HF_ECLOB`: an operand may be in ip otherwise.

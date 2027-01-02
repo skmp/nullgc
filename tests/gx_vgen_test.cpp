@@ -50,6 +50,7 @@ static void t_name()
 #include "gc/gx/backend.h"
 #include "gc/gx/gx_stream.h"
 #include "gc/gx/gx_fifo.h"
+#include "gc/gx/gx_note.h"
 #include "gc/gx/prof/prf.h"
 #include "gc/gx/meas/gx_rec.h"
 #include "gc/gx/meas/gx_count.h"

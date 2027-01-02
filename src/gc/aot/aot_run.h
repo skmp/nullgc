@@ -257,4 +257,5 @@ struct an_out
 void an_store(const u32* e, const an_regs& R, const u8* sp, const af_fn& f, u32 ret, an_out* o, const af_hst* h, const af_hs* hs);
 #define AN_STK 4096//bytes off r1 a way in reads at most
 const u8* an_stk(u32 a);//ANT_STK's
+void an_note(u32 pos, u32 passes, u32 pass, u32 rest);//a32_ntopen's , the pipe's position in a register
 u32 an_c(an_regs* R);//the stub's : 0 on in the code , else the dispatcher's sp
