@@ -210,6 +210,9 @@ static void usage()
 	printf("  --dsp core          audio dsp : hle (default , answers for the ucodes , no sound) , lle (runs them , slow) ,\n");
 	printf("                      fpga (the one in clipper's bitstream runs them : --gx-backend clipper in its window\n");
 	printf("                      mode , both rom images ; hle when something is missing)\n");
+	printf("  --dsp-sync m        --dsp fpga : loose (default) , the game's time may be up to 2.5 ms ahead of the dsp , its answers come\n");
+	printf("                      when they come ; or strict , never ahead : the game waits (always w/ --test , --frame-crc ,\n");
+	printf("                      --jit-lockstep)\n");
 	printf("  --dsp-rom file      lle , fpga : an instruction rom image of yours (8192 bytes) , lle : else our own boot loader ,\n");
 	printf("                      the rom's routines do nothing then (some games are silent)\n");
 	printf("  --dsp-coef file     lle , fpga : a coefficient rom image of yours (4096 bytes) , lle : else its reads give 0 (some\n");
@@ -403,7 +406,7 @@ int main(int argc, char* argv[])
 	s32 fpf = -1;
 	s32 gxs = -1;
 	bool pin = true;
-	s32 fiq = -1;
+	s32 fiq = -1, dsy = -1;
 	bool tr_audio = false, exact_ev = false, a_str = true, av_lock = true;
 #if NGC_AOT_RUN
 	bool aot_ver = false;
@@ -679,6 +682,8 @@ int main(int argc, char* argv[])
 			cfg->hdmi_csync = !strcmp(argv[++i], "composite");
 		else if (strcmp(a, "--fpga-irq") == 0 && more && (!strcmp(argv[i + 1], "async") || !strcmp(argv[i + 1], "sync")))
 			fiq = !strcmp(argv[++i], "async");
+		else if (strcmp(a, "--dsp-sync") == 0 && more && (!strcmp(argv[i + 1], "loose") || !strcmp(argv[i + 1], "strict")))
+			dsy = !strcmp(argv[++i], "loose");
 		else if (strcmp(a, "--scanlines") == 0 && more && (!strcmp(argv[i + 1], "off") || !strcmp(argv[i + 1], "fields")))
 			cfg->scan_fields = !strcmp(argv[++i], "fields");
 		else if (strcmp(a, "--deinterlace") == 0 && more && (!strcmp(argv[i + 1], "auto") || !strcmp(argv[i + 1], "off")))
@@ -842,6 +847,11 @@ int main(int argc, char* argv[])
 		cfg->fpga_irq = fpga_irq_mode(cfg, fiq, board, test || jit_lockstep || cfg->frame_crc, &why);
 		if (why)
 			printf("--fpga-irq async : %s ; sync\n", why);
+		cfg->dsp_loose = dsy != 0 && !(test || jit_lockstep || cfg->frame_crc);
+		if (dsy > 0 && !cfg->dsp_loose)
+			printf("--dsp-sync loose : --test , --jit-lockstep and --frame-crc are deterministic ; strict\n");
+		if (dsy >= 0 && !cfg->dsp_fpga)
+			printf("--dsp-sync does nothing w/o --dsp fpga\n");
 		bool tape = cfg->clipper_io && !strncmp(cfg->clipper_io, "tape:", 5);
 		bool det = test || jit_lockstep || cfg->frame_crc || exact_ev || tape || cfg->gx_trace || cfg->gx_golden || cfg->gx_profile;
 		cfg->audio_stretch = a_str && !det;

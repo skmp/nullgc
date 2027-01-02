@@ -15,6 +15,7 @@ struct ff_cfg
 	u32 d_min = 20, d_max = 40;//the dsp's port : clocks of 90 MHz from a read taken to its first beat , w/o what the budget adds
 	u32 d_wait = 10;//its waitrequest , %
 	bool video = true;//the hdmi and audio clocks run
+	bool sig = false;//its interrupts as signals only (an older mem_wc.ko)
 };
 
 extern const char* ff_who;

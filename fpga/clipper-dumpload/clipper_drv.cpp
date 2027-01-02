@@ -33,6 +33,20 @@ bool clipper_irq_sw::on(u32 n, int sig)
 		l[n].s = {};
 	l[n].sig = sig;
 	l[n].tid = (int)syscall(SYS_gettid);
+	l[n].flag = 0;
+	l[n].on = true;
+	return arm(n);
+}
+
+bool clipper_irq_sw::on_mem(u32 n, u32* flag, u32 bits, u32* zero)
+{
+	if (n >= CLIPPER_IRQ_N)
+		return false;
+	if (!l[n].on)
+		l[n].s = {};
+	l[n].flag = flag;
+	l[n].bits = bits;
+	l[n].zero = zero;
 	l[n].on = true;
 	return arm(n);
 }
@@ -89,7 +103,15 @@ void clipper_irq_sw::run(clipper_io* io)
 					k++;
 				l[n].run = k < 16 ? 0 : l[n].run + 1;
 				hold = l[n].run >= MEM_WC_IRQ_RUN;
-				if (!syscall(SYS_tgkill, getpid(), l[n].tid, l[n].sig))
+				if (l[n].flag)
+				{
+					__atomic_fetch_or(l[n].flag, l[n].bits, __ATOMIC_SEQ_CST);
+					__atomic_thread_fence(__ATOMIC_SEQ_CST);
+					if (l[n].zero)
+						__atomic_store_n(l[n].zero, 0, __ATOMIC_RELAXED);
+					l[n].s.n_sig++;
+				}
+				else if (!syscall(SYS_tgkill, getpid(), l[n].tid, l[n].sig))
 					l[n].s.n_sig++;
 				else
 					hold = true;
