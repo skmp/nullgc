@@ -11,31 +11,21 @@
 #include "aot_hsave.h"
 #include "aot_share.h"
 #include "aot_regs.h"
+#include "aot_a32_dec.h"
 #include "aot_a32_valid.h"
+#include "aot_a32_chk.h"
 #include "aot_run.h"
 #include "aot_file.h"
 #include "aot_sha.h"
 
-//---- aot_a32_image.cpp
-bool av_image(const an_mod& m, const u8* p, u64 at, char* err, u32 errcap)
-{
-	return true;
-}
-
-//---- aot_a32_same.cpp
-bool av_rows(const nfn& was, const nfn& f, char* err, u32 errcap)
-{
-	return true;
-}
-
-//---- aot_a32_valid.cpp
-bool av_check(const nfn& f, const av_code& c, char* err, u32 errcap)
-{
-	return true;
-}
-av_stat av_st;
-
 //---- aot_build.cpp
+bool an_pack(const an_mod& m, aot_mod* o, char* err, u32 cap)
+{
+	return false;
+}
+void an_unpack(aot_mod* o)
+{
+}
 int aot_build(aot_prog& p, const aot_args& a, const aot_id& id, const struct aot_text& cfg)
 {
 	return 0;
@@ -71,6 +61,10 @@ const u8* an_stk(u32 a)
 {
 	return 0;
 }
+bool aot_arm(bool look)
+{
+	return false;
+}
 uintptr_t aot_c_fault(u8* frame)
 {
 	return {};
@@ -79,20 +73,19 @@ s32 aot_clk_out(s32 rem)
 {
 	return 0;
 }
-
-//---- aot_watch.cpp
-void aot_types(u32 n)
-{
-}
-
-//---- aot_way.cpp
-const an_ent* an_entry(const an_mod& m, u32 pc)
+u32 aot_run(u32* why)
 {
 	return 0;
 }
-void an_gone(const an_mod& m)
+bool aot_start(const aot_mod* m, char* err, u32 cap)
+{
+	return false;
+}
+void aot_stop()
 {
 }
-void an_nofp(an_mod& m)
+
+//---- aot_watch.cpp
+void aot_types(u32 n)
 {
 }
