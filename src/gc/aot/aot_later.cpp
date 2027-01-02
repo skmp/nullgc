@@ -16,8 +16,10 @@
 #include "aot_file.h"
 #include "aot_sha.h"
 
-static void nothing(nfn& f, const jit_profile& p)
+//---- aot_a32_image.cpp
+bool av_image(const an_mod& m, const u8* p, u64 at, char* err, u32 errcap)
 {
+	return true;
 }
 
 //---- aot_a32_same.cpp
@@ -27,6 +29,10 @@ bool av_rows(const nfn& was, const nfn& f, char* err, u32 errcap)
 }
 
 //---- aot_a32_valid.cpp
+bool av_check(const nfn& f, const av_code& c, char* err, u32 errcap)
+{
+	return true;
+}
 av_stat av_st;
 
 //---- aot_build.cpp
@@ -35,61 +41,15 @@ int aot_build(aot_prog& p, const aot_args& a, const aot_id& id, const struct aot
 	return 0;
 }
 
-//---- aot_ccall.cpp
-void an_c_acc(ectx& E, u32 id, u32 op, u32 ea, u32 v, u32 aux, u32 r)
-{
-}
-void an_c_al4(ectx& E, u32 id, u32 ea, u32 aux, u32 go)
-{
-}
-void an_c_fp(ectx& E, u32 id, u32 op, u32 aux, const u8* ha, const u8* hr)
-{
-}
-void an_c_gp(ectx& E, u32 id, bool miss)
-{
-}
-void an_c_gst(ectx& E, u32 id, u32 op, u32 ea, u32 v)
-{
-}
-void an_c_site(ectx& E, u32 id, u32 kind, u32 r, u32 pc_k, u32 d0, u32 d1)
-{
-}
-u32 aot_hcpy(u32 d, u32 s, u32 n)
+//---- aot_enter_valid.cpp
+s32 an_enter_rem(u32 id, bool after)
 {
 	return 0;
 }
-u32 aot_hset(u32 d, u32 v, u32 n)
+bool an_enter_valid(const nfn& f, const an_lay& l, an_pt* pt, u32 npt, char* err, u32 errcap)
 {
-	return 0;
+	return true;
 }
-void ev_accis(u64* r, const u64* a, u32 aux)
-{
-}
-void ev_iord16(u64* r, const u64* a, u32 aux)
-{
-}
-void ev_iord16s(u64* r, const u64* a, u32 aux)
-{
-}
-void ev_iord32(u64* r, const u64* a, u32 aux)
-{
-}
-void ev_iord8(u64* r, const u64* a, u32 aux)
-{
-}
-void ev_iowr16(u64* r, const u64* a, u32 aux)
-{
-}
-void ev_iowr32(u64* r, const u64* a, u32 aux)
-{
-}
-void ev_iowr8(u64* r, const u64* a, u32 aux)
-{
-}
-
-//---- aot_charge.cpp
-extern const jit_pass P_charge;
-const jit_pass P_charge = { "charge", nothing, 0, 0, 0 };
 
 //---- aot_file.cpp
 bool aot_config_find(const aot_id& id, const char* prog, const char* cache, char* path, u32 cap)
@@ -111,88 +71,38 @@ void aot_text_make(struct aot_text& t, const char* s, u32 n)
 {
 }
 
-//---- aot_frame.cpp
-extern const jit_pass P_frame;
-const jit_pass P_frame = { "frame", nothing, 0, 0, 0 };
-bool a32_emit_frame(ectx& E, u32 id)
-{
-	return false;
-}
-void a32_emit_frame_tail(ectx& E, u32 i)
-{
-}
-bool aot_frame_valid(const nfn& f, char* err, u32 errcap)
-{
-	return true;
-}
-
-//---- aot_inline.cpp
-bool a32_emit_inline(ectx& E, u32 id)
-{
-	return false;
-}
-void a32_sel_inline_reg(sel_reg_fn* reg)
-{
-}
-bool a32_time_ctx;
-
-//---- aot_link.cpp
-u32 an_data(const an_mod& m)
+//---- aot_run.cpp
+u32 an_c(an_regs* R)
 {
 	return 0;
 }
-
-//---- aot_nat.cpp
-bool an_add(an_mod& m, nfn& f, u32 var)
-{
-	return false;
-}
-void an_begin(ectx& E)
-{
-}
-void an_cold(ectx& E)
-{
-}
-an_mod* an_cur;
-bool an_end(ectx& E)
-{
-	return false;
-}
-void an_free(an_mod& m)
-{
-}
-void an_init(an_mod& m, u8* p, u32 cap, u64 at)
-{
-}
-void an_node(ectx& E, u32 id, bool after)
-{
-}
-s32 an_rem(const ectx& E, u32 id)
+an_stat an_st;
+const u8* an_stk(u32 a)
 {
 	return 0;
 }
-bool an_sees(u32 op, u32 w)
+uintptr_t aot_c_fault(u8* frame)
 {
-	return false;
+	return {};
 }
-void an_stub(ectx& E, u32 k, u32 cost)
+s32 aot_clk_out(s32 rem)
 {
-}
-
-//---- aot_rcp.cpp
-bool an_noram;
-
-//---- aot_side.cpp
-bool an_sides(an_mod& m, const aot_prog& p, u32 what, u32 only, char* err, u32 errcap)
-{
-	return false;
+	return 0;
 }
 
 //---- aot_watch.cpp
 void aot_types(u32 n)
 {
 }
-int aot_watch(const aot_args& a)
+
+//---- aot_way.cpp
+const an_ent* an_entry(const an_mod& m, u32 pc)
 {
 	return 0;
+}
+void an_gone(const an_mod& m)
+{
+}
+void an_nofp(an_mod& m)
+{
 }
