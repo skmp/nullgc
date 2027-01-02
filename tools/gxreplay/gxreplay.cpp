@@ -18,6 +18,7 @@
 #include "gc/gx/meas/gx_rec.h"
 #include "gc/gx/meas/gx_ideal.h"
 #include "gc/gx/meas/gx_count.h"
+#include "gc/aot/aot_file.h"
 #include "gc/mem/gmem.h"
 #include <algorithm>
 #include <atomic>
@@ -306,6 +307,36 @@ static f64 at(const std::vector<f64>& v, f64 q)
 	return v[(size_t)(q * (f64)(v.size() - 1) + 0.5)];
 }
 
+//the vertex kernels of an aot file (its section VERT , docs/dynarec/AOT-FILE.md 1.5) : whatever it is for , xk_init checks them
+static void kernels_of(const char* n)
+{
+	static std::vector<u8> b;
+	FILE* f = fopen(n, "rb");
+	int c;
+	while (f && (c = fgetc(f)) != EOF)
+		b.push_back((u8)c);
+	if (f)
+		fclose(f);
+	static const char k[] = "\nbinary-offset: ";
+	const auto t = std::search(b.begin(), b.end(), k, k + sizeof(k) - 1);
+	const u64 o = b.end() - t > 32 ? (u64)atoi((const char*)&*t + sizeof(k) - 1) : b.size();
+	af_head h;
+	if (o + sizeof(h) <= b.size())
+	{
+		memcpy(&h, &b[o], sizeof(h));
+		for (u32 i = 0; i < h.nsect && o + sizeof(h) + (i + 1) * sizeof(af_sect) <= b.size(); i++)
+		{
+			af_sect s;
+			memcpy(&s, &b[o + sizeof(h) + i * sizeof(s)], sizeof(s));
+			if (memcmp(s.id, "VERT", 4) || o + s.ofs + s.bytes > b.size())
+				continue;
+			xk_file_use(&b[o + s.ofs], s.bytes);
+			return;
+		}
+	}
+	bad("no aot file w/ vertex kernels");
+}
+
 static void usage()
 {
 	printf("usage: gxreplay [options] recording\n"
@@ -321,6 +352,7 @@ static void usage()
 	       "  --prims compact|strips  other prims than it was recorded w/\n"
 	       "  --verts v        --gx-verts\n"
 	       "  --kernels v      --gx-kernels (default : off)\n"
+	       "  --kernels-of f   .. on , the first ones out of aot file f\n"
 	       "  --each           a line a frame\n");
 #if NGC_GX_COUNT
 	printf("  --gx-count file  the counters (one pass) , the report there (- : here)\n");
@@ -369,6 +401,11 @@ int main(int argc, char** argv)
 		}
 		else if (a == "--kernels" && v && xk_mode_by(v))
 			i++;
+		else if (a == "--kernels-of")
+		{
+			kernels_of(argv[++i]);
+			xk_mode = XKM_ON;
+		}
 #if NGC_GX_COUNT
 		else if (a == "--gx-count")
 			gxc_file = argv[++i];

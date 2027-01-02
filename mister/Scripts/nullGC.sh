@@ -3613,6 +3613,7 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
     if GX_OPT.current(view) == "inline":
         cmd.append("--gx-inline")
     cmd += cpu_options(view)
+    # (off: nullGC looks there too, for the vertex kernels alone)
     cmd += ["--aot", AOT_OPT.current(view),
             "--aot-cache", aot_cache_dir(view, game)]
     if AOT_OPT.current(view) == "on":

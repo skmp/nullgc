@@ -2,6 +2,55 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-aot-pre7
+
+A local build. AOT files made before it don't fit any more, the launcher offers to make them again. No game has run with all of it on a board yet.
+
+- **AOT Code, games that load more code from the disc** could hang early on, without a word: that code got what the game's main program passes
+  to a function, not what it passed itself. Such functions are run the old way once other code runs, and the log says so. `noassume code_complete` in the
+  game's config (`aotconfig/<game id>.cfg`) makes a bigger file that has them too.
+- **AOT Code, wrong tests:** a test of one of two bits (0x20000 and 0x40000) always said no. Any game could be hit.
+- **AOT Code, division by 0** gives what it gives with AOT Code off. It costs 2 to 6 instructions a division; `assume div_defined` in a config
+  leaves them out again.
+- Animal Crossing gets past the place where it hung, with AOT Code on and no config.
+- **Vertex kernels in the AOT file:** the code for each kind of vertex a game draws can be made ahead of time, together with the game's
+  code: faster than what is made while the game runs, and there from the first picture on. The kinds are lines in the game's config
+  (`aotconfig/<game id>.cfg`). The end of the log has the ones that were made while it ran, ready to be pasted there; then make the file again.
+- **With AOT Code Off** a file that fits is used for its vertex kernels, and for nothing else: the log says so, and none of the game's code
+  comes from it. No file is no error then. A damaged one, or two with different kernels, is: the game doesn't start and the log says why.
+- Making a file takes 3 to 18 seconds more for each kind. The question says how many the config has, and counts them.
+- **GX thread:** a kind's code is made while one of the two threads waits for the other, not by a thread of its own: it is there after 35 ms and
+  not after 0.3 s in 3D_Light1. What is mostly out of view is looked at with a small kernel first. In a field shaped like a game's (measured on the board,
+  no core running) the GX thread takes 1 % less than in r4-pre6, 3 % less with the kernels from a file; 3D_Light2 9 and 14 % less.
+
+## r4-pre6
+
+Faster code for games that wait for the CPU, a faster GX thread, and a trial bitstream. It has run Crash Bandicoot on one MiSTer in
+an earlier state, without anybody looking at the picture; this exact build has not run on a board yet. Should you see wrong triangles,
+wrong pixels or hangs that r4-pre5 doesn't have, please report them and go back to it. The kernel module is r3's.
+
+- **A trial bitstream, 110 MHz:** the core takes triangles in groups of 8, so its lists are shorter and the GX thread has less to
+  do. It misses its timing by 0.11 ns, about 1%, so it runs slightly overclocked. If something looks wrong, try r4-pre5's:
+  copy `nullGC/clipper-released.rbf` over `nullGC/clipper.rbf`. nullGC finds out by itself which of the two it is.
+- **GX thread:** each kind of vertex a game draws gets code of its own, made while the game runs. Until it is there, the old way draws
+  the same picture. `--gx-kernels off` turns it off. Draws with nothing written between them are done together, and equal
+  vertices are found faster.
+- **AOT Code** (new option, Off): the game's program is translated as a whole before it starts, not piece by piece while it runs. With
+  AOT Code on and no file that fits, starting a game asks whether to make one, shows how far it is, and then starts the game. That takes
+  about 8 minutes for a middle sized program, longer for bigger ones; Cancel leaves nothing behind. **This is experimental:** so
+  far only Crash Bandicoot is known to run with it. Animal Crossing hangs early on; set AOT Code to Off for it.
+- **AOT Cache** (new menu): the files that are there, Build For A Game, Build Again, and Last Build with its log. A game's own page says
+  which file it has. The code needs Cycle Checks Reduced and IRQ Registers Fast. There are no AOT files in this zip, but a config for
+  Crash Bandicoot (`games/GameCube/aotconfig/GCBE7D.cfg`), which makes its file faster. It is for one version of the disc.
+- **CPU Float** has three choices: Fast (default), Safe (what Fast was before) and Exact. Fast may differ in the last bits, in which
+  NaN comes out and in the sign of a zero. If a game misbehaves, try Safe. An AOT file fits only the choice it was made for.
+- **Threads:** the CPU's stays on core 1, the GX thread on core 0, where the interrupts are. `--pin off` turns that off.
+- **Audio DMA:** one event a buffer (or 256 samples) instead of one every 8 samples. A game that rewrites a buffer while it plays could
+  sound different; please tell us.
+- **A game's own settings** were lost at the next start of the launcher when its path has a "]" in it ("Game [!].iso"). Fixed; what
+  was lost has to be set again.
+- **A crash says where:** lines that begin with `crash :` at the end of the output. Please send them.
+
 ## r4-pre5
 
 A new bitstream: **the core clock is 110 MHz, 10% more than r4-pre4's 100 MHz.** It meets its timing in all four conditions

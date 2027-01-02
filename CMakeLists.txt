@@ -356,6 +356,18 @@ if(NGC_AOT AND Python3_Interpreter_FOUND AND CMAKE_SYSTEM_PROCESSOR MATCHES "^ar
 			set_tests_properties(hb_aot_${n} PROPERTIES LABELS "full;jit;aot" TIMEOUT 3000)
 		endif()
 	endforeach()
+	#(3D_Light1 : draws enough at once for a vertex kernel)
+	set(d ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/grrlib/3D_Light1/3D_Light1.dol)
+	if(EXISTS ${d})
+		add_test(NAME hb_aot_vert COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_vert.py ${bld} $<TARGET_FILE:nullGC_headless>
+			${CMAKE_CROSSCOMPILING_EMULATOR} -- ${d} 40)
+		set_tests_properties(hb_aot_vert PROPERTIES LABELS "full;jit;aot" TIMEOUT 3000)
+		if(NGC_AOT_BUILDER)
+			add_test(NAME hb_aot_same_vert COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_same.py ${NGC_AOT_BUILDER} $<TARGET_FILE:nullGC_headless>
+				${CMAKE_CROSSCOMPILING_EMULATOR} -- ${d})
+			set_tests_properties(hb_aot_same_vert PROPERTIES LABELS "full;jit;aot" TIMEOUT 3000)
+		endif()
+	endif()
 	set(d ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/grrlib/3D_sample5/3D_sample5.dol)
 	if(EXISTS ${d})
 		#(the launcher's other choice , its code is another one)
