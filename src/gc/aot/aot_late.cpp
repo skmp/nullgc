@@ -403,6 +403,10 @@ bool aot_quiet(const nfn& f, u32 id)
 	case OP_a32_gpcp:
 	case OP_a32_gpcpw:
 	case OP_a32_gpcps:
+	case OP_ahead:
+	case OP_pld:
+	case OP_a32_ahead:
+	case OP_a32_pld:
 		return true;
 	}
 	return (op >= OP_a32_hld8 && op <= OP_a32_hld32) || (op >= OP_a32_hst8 && op <= OP_a32_hst32);

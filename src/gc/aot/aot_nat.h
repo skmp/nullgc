@@ -381,6 +381,8 @@ void an_look(cbuf& c, u32 r);//ANT_LOOK
 //what its fault record says of ram (AFL_*)
 static INLINE u8 an_said(const nfn& f, u32 id)
 {
+	if (f.n[id].op == OP_a32_ahead)
+		return AFL_AHEAD;
 	const u32 fl = f.gidx[id] < f.ng ? f.g[f.gidx[id]].gfl : 0u;
 	return !(fl & GF_SAID) ? AFL_NONE : fl & GF_MOVED ? AFL_MOVED
 	                                                  : AFL_SAID;

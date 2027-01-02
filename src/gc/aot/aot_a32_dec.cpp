@@ -485,6 +485,15 @@ static bool nldst(u32 w, ad_insn* o)
 	o->d = (u8)(2 * o->d + fld(w, 7, 1));
 	return t == 8 && !fld(w, 4, 3);
 }
+static bool pld(u32 w, ad_insn* o)
+{
+	o->op = AI_PLD;
+	o->n = (u8)fld(w, 16, 4);
+	o->sh = AH_IMM;
+	o->imm = fld(w, 0, 12);
+	o->am = (u8)(AU_PRE | (fld(w, 23, 1) ? AU_UP : 0));
+	return (w & 0xFF70F000) == 0xF550F000 && o->n != 15;
+}
 bool ad_decode(u32 w, ad_insn* o)
 {
 	memset(o, 0, sizeof(*o));
@@ -493,7 +502,8 @@ bool ad_decode(u32 w, ad_insn* o)
 	if (o->cc == 15)
 	{
 		o->cc = 14;
-		ok = fld(w, 25, 3) == 1 ? neon(w, o) : fld(w, 24, 4) == 4 && nldst(w, o);
+		ok = fld(w, 25, 3) == 1 ? neon(w, o) : fld(w, 24, 4) == 4 ? nldst(w, o)
+		                                                          : pld(w, o);
 	}
 	else
 		switch (fld(w, 25, 3))
@@ -703,6 +713,10 @@ u32 ad_text(const ad_insn& i, u32 pc, char* out, u32 cap)
 	case AI_BX:
 	case AI_BLX:
 		put(t, "b%sx%s\t%s", i.op == AI_BLX ? "l" : "", c, rn[i.m]);
+		break;
+	case AI_PLD:
+		put(t, "pld\t");
+		addr(t, i);
 		break;
 	case AI_NOP:
 		put(t, "nop%s\t{0}", c);

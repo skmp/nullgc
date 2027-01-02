@@ -89,7 +89,7 @@ static void t_flt()
 		CHECK(!aot_flt_next(p, b + n, x));
 	}
 	//(no such one)
-	for (const u8 v : { (u8)0, (u8)(AFL_MOVED + 1) })
+	for (const u8 v : { (u8)0, (u8)(AFL_AHEAD + 1) })
 	{
 		u8 q[sizeof(b)];
 		memcpy(q, b, sizeof(b));

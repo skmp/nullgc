@@ -13,3 +13,7 @@ OP(hpea, L_M, "ptr > i32", OF_PURE, ev_hpea)
 //again out of it and the pointer , all 32 bits
 OP(hpkey, L_M, "i32 ptr > i32", OF_PURE, ev_hpkey)
 OP(hpval, L_M, "i32 ptr > i32", OF_PURE, ev_hpval)
+//what will be read soon is asked for (gc/aot/aot_ahead.cpp) , nobody sees anything of it . ahead p , base , aux : ah_word in the pool : the element
+//of a number further on in p's list . pld p , d : the byte at distance d
+OP(ahead, L_M, "ptr i32 >", OF_SIDE, ev_ahead)
+OP(pld, L_M, "ptr #i32 >", OF_SIDE, ev_ahead)

@@ -204,7 +204,7 @@ static bool vals(nfn& f, u64 nopass, char* err, u32 errcap)
 	{
 		const jit_pass* p;
 		u64 no;//out w/ all of these
-	} all[] = { { &P_conv, 0 }, { &P_promote, 0 }, { &P_dce, 0 }, { &P_fp, ANP_FCTIW | ANP_ROOT }, { &P_dce, ANP_ROOT }, { &P_ftemp, ANP_FTEMP }, { &P_dce, ANP_FTEMP }, { &P_root, ANP_ROOT }, { &P_dce, ANP_ROOT }, { &P_bits, ANP_BITS }, { &P_sink, ANP_SINK }, { &P_dce, ANP_SINK | ANP_BITS }, { &P_fuse, ANP_FUSE }, { &P_dce, ANP_FUSE }, { &P_late, ANP_FCONV }, { &P_dce, ANP_FCONV }, { &P_a32_legal, 0 }, { &P_a32_sel, 0 }, { &P_a32_mem, 0 }, { &P_copies, ANP_COPIES }, { &P_known, ANP_KNOWN }, { &P_fold, ANP_FOLD }, { &P_hback, 0 }, { &P_early, ANP_EARLY }, { &P_unit, ANP_UNIT }, { &P_mapk, 0 } };
+	} all[] = { { &P_conv, 0 }, { &P_promote, 0 }, { &P_dce, 0 }, { &P_fp, ANP_FCTIW | ANP_ROOT }, { &P_dce, ANP_ROOT }, { &P_ftemp, ANP_FTEMP }, { &P_dce, ANP_FTEMP }, { &P_root, ANP_ROOT }, { &P_dce, ANP_ROOT }, { &P_bits, ANP_BITS }, { &P_cmpk, ANP_CMPK }, { &P_sink, ANP_SINK }, { &P_dce, ANP_SINK | ANP_BITS }, { &P_fuse, ANP_FUSE }, { &P_dce, ANP_FUSE }, { &P_late, ANP_FCONV }, { &P_dce, ANP_FCONV }, { &P_a32_legal, 0 }, { &P_a32_sel, 0 }, { &P_a32_mem, 0 }, { &P_copies, ANP_COPIES }, { &P_known, ANP_KNOWN }, { &P_fold, ANP_FOLD }, { &P_hback, 0 }, { &P_early, ANP_EARLY }, { &P_unit, ANP_UNIT }, { &P_mapk, 0 } };
 	const jit_pass* ps[sizeof(all) / sizeof(all[0])];
 	u32 n = 0;
 	nopass |= aot_late_on(nopass) ? 0u : (u64)ANP_FCONV;

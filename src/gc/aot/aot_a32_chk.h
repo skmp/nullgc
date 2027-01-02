@@ -119,7 +119,8 @@ u32 x_text(u32 x, char* t, u32 cap, u32 deep = 5);
 #define XL_MEM 84
 #define XL_EPO 85//the call the context is as it was behind , 0 none
 #define XL_FCMP 86//the last compare of floats
-#define XL_STK 87
+#define XL_PLD 87//what was asked for so far
+#define XL_STK 88
 #define XL_STKN 5120
 #define XL_SP0 1024//.. of them are below
 #define XL_CTX (XL_STK + XL_STKN)
@@ -202,6 +203,7 @@ u32 x_get(u32 loc);//the function's : a register , ..
 void x_put(u32 loc, u32 v);
 u32 x_load(u32 at, u32 n);
 void x_store(u32 at, u32 v, u32 n);
+void x_pld(u32 at);
 u32 x_ctx(s32 ofs);//(an offset from mem_base) its address
 u32 x_opnd(const nfn& f, u32 id, u32 k);//operand k : a word or a double
 u32 x_reg(u32 h);//what hreg h has

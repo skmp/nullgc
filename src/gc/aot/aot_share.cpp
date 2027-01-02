@@ -236,7 +236,7 @@ opnd sh_sum(nfn& f, opnd o, u32 k, u32 at)
 }
 
 //---- what steps ----
-static opnd phi_way(const nfn& f, u32 id, u32 from)
+opnd phi_way(const nfn& f, u32 id, u32 from)
 {
 	const u32 b = sh.blk[id], l = pool_idx(f.n[id].a[0]);
 	for (u32 i = 0; i < f.b[b].npred; i++)
@@ -559,6 +559,19 @@ static opnd way_in(const nfn& f, opnd o, u32 h, u32 from, const u16* pred)
 					return sh_r(list_at(f, pool_idx(f.n[f.seq[i]].a[0]), j));
 	return o;
 }
+//.. a sum of one and what stays the same there (sh_ind's) : made where the nodes go now
+static opnd way_sum(nfn& f, opnd o, u32 h, u32 from, const u16* pred)
+{
+	u32 v;
+	if (sh_k(f, o, &v))
+		return sh_kop(f, v);
+	if (sh_out(f, o, h) || f.n[val_id(o)].op != OP_add)
+		return way_in(f, o, h, from, pred);
+	const irn n = f.n[val_id(o)];
+	const opnd a = way_sum(f, sh_r(n.a[0]), h, from, pred);
+	const opnd b = way_sum(f, sh_r(n.a[1]), h, from, pred);
+	return mk_val(nb_add(f, OP_add, T_I32, a, b, 0, 0, NIR_NOGI), 0);
+}
 //.. or in front of a loop around b (no store , call or event changes where a device is) : the outermost it is the same in , or
 //where it steps by 64 kb at most w/ an access each time : it gets to no device w/o one outside of ram , that is done by its address .
 //only one that every round loads by (else it may be 0) , and not of a loop w/ calls : an event in there leaves it , nobody comes back in
@@ -579,7 +592,7 @@ static u32 chk_loop(const nfn& f, opnd root, u32 k, u32 b)
 			to = ok ? h : to;
 			continue;
 		}
-		if (to != SH_NOL || !ok || f.n[val_id(root)].op != OP_phi || !sh_ind(f, root, h, &s) || s + 65536 > 131072)
+		if (to != SH_NOL || !ok || (f.n[val_id(root)].op != OP_phi && (aot_cur.nopass & ANP_INDEXED)) || !sh_ind(f, root, h, &s) || s + 65536 > 131072)
 			break;
 		if (sh_k(f, way_in(f, root, h, pre, &f.pred[f.b[h].pred_ofs]), &v) && v + k + 0x80000000 >= RAM_SIZE)
 			break;
@@ -790,7 +803,7 @@ static void tests(nfn& f)
 		{
 			if (!chk[c].on || chk[c].b != b || chk[c].h != h)
 				continue;
-			const opnd r = h == SH_NOL ? sh_r(chk[c].root) : way_in(f, sh_r(chk[c].root), h, b, &opred[oofs[h]]);
+			const opnd r = h == SH_NOL ? sh_r(chk[c].root) : way_sum(f, sh_r(chk[c].root), h, b, &opred[oofs[h]]);
 			//(chk_loop saw where it is)
 			if (!chk[c].far && sh_k(f, r, &v))
 				continue;
@@ -1014,6 +1027,12 @@ static void share_run(nfn& f, const jit_profile& p)
 		sh_look(f);
 		hp_values(f);
 		sh_apply(f);
+		if (~aot_cur.nopass & (ANP_AHEAD | ANP_STRIDES) && !f.oflow)
+		{
+			sh_look(f);
+			ah_values(f);
+			sh_apply(f);
+		}
 	}
 	if (!f.oflow && !f.fail)
 		P_dce.run(f, p);

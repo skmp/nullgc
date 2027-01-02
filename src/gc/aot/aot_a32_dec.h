@@ -30,6 +30,7 @@ enum : u8
 	AI_BX,//m
 	AI_BLX,
 	AI_NOP,
+	AI_PLD,//[n , +- imm]
 	AI_UDF,
 	AI_MRS,//d = the flags
 	AI_MSR,//.. = n

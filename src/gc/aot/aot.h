@@ -138,6 +138,10 @@ enum : u64
 	ANP_KNOWN = 1ull << 40,//masks and extensions that change nothing by what is known over blocks
 	ANP_CARRY = 1ull << 41,//ca stays in the host's flags between who makes and who uses it
 	ANP_NEAR = 1ull << 42,//a host pointer where it takes as many insns as going without
+	ANP_INDEXED = 1ull << 43,//tests for ram in front of a loop for base + what steps
+	ANP_AHEAD = 1ull << 44,//pld of elements by a list of their numbers
+	ANP_STRIDES = 1ull << 48,//.. of what a long step gets to
+	ANP_CMPK = 1ull << 49,//.. a single compared w/ a number for == , where the first is : by its bits
 	ANP_UNIT = 1ull << 45,//singles and constants that only pairs read are made by neon , whole registers
 	ANP_HIGH = 1ull << 46,//pairs in d16-d30 first
 	ANP_FTEMP = 1ull << 47,//the double a fctiw(z)'s integer went through isn't stored into the own frame

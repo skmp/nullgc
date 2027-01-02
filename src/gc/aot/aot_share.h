@@ -37,6 +37,7 @@ bool sh_acc(u32 op, u32* n, bool* st);//a ram access row (guest order , aligned)
 u32 sh_cls(const nfn& f, u32 id);//its memory class (AMC_*)
 //a value that steps by *step every time around loop h : a phi of its head , or one + something from outside
 bool sh_ind(const nfn& f, opnd o, u32 h, u32* step);
+opnd phi_way(const nfn& f, u32 id, u32 from);//what a phi takes from that block
 //what it is before the first time , made at the loop's way in
 opnd sh_first(nfn& f, opnd o, u32 h);
 //phi [first , itself + step] at h's head
@@ -52,3 +53,8 @@ void sh_apart(u32 b, opnd r, u32 k, u32 n, opnd by, u32 bk, u32 bn);
 void pr_values(nfn& f);//aot_pairs.cpp
 void hp_values(nfn& f);
 void a32_sel_hp_reg(sel_reg_fn* reg);
+u32 sh_times(nfn& f, u32 h);//times around that loop h says itself , 0 : it doesn't
+u32 sh_trips(nfn& f, u32 h);//.. up to 7 . 8 : more , or it doesn't
+void ah_values(nfn& f);//aot_ahead.cpp
+void a32_sel_ahead_reg(sel_reg_fn* reg);
+bool a32_emit_ahead(ectx& E, u32 id);

@@ -345,6 +345,13 @@ bool a_ldrh(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc)
 {
 	return ls8(c, E(ldrh), rt, rn, ofs, cc);
 }
+bool a_pld(cbuf& c, u32 rn, s32 ofs)
+{
+	const u32 a = ofs < 0 ? 0u - (u32)ofs : (u32)ofs;
+	if (a > 4095)
+		return fail(c);
+	return a_enc(c, E(pld_i), { { 'u', ofs >= 0 }, { 'n', rn }, { 'i', a } });
+}
 bool a_strh(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc)
 {
 	return ls8(c, E(strh), rt, rn, ofs, cc);

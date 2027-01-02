@@ -278,7 +278,7 @@ bool aot_flt_next(const u8*& p, const u8* e, aot_fltr& x)
 	}
 	if (b & AFX_SAID)
 		x.said = *p++;
-	return !(b & AFX_SAID) || x.said == AFL_SAID || x.said == AFL_MOVED;
+	return !(b & AFX_SAID) || (x.said >= AFL_SAID && x.said <= AFL_AHEAD);
 }
 
 struct rng
@@ -1147,6 +1147,8 @@ static bool rel_is(const aot_mod* m, const af_rel& r, const u8* p, u32 o, u32 at
 //.. a word that was changed since then : a branch to where w says
 static bool pw_is(const aot_pword& w, u32 b, u32 is, u32 at, char* err, u32 cap)
 {
+	if (!w.to)
+		return (is == w.was && b == aot_ahead_0(w.was)) || no(err, cap, "in memory : +%X is %08X , not 0 to the register of %08X", w.at, b, w.was);
 	const u32 to = at + w.at + 8 + ((b & 0xFFFFFF) ^ 0x800000) * 4 - 0x2000000;
 	return (is == w.was && b >> 24 == 0xEA && to == w.to) || no(err, cap, "in memory : +%X is %08X , no branch from %08X to %08X", w.at, b, w.was, w.to);
 }

@@ -161,6 +161,10 @@ static void muts(const nfn& f, const av_code& c, u32 at, std::vector<mut>* o)
 			is("up for down", w ^ 1u << 23);
 		return;
 	}
+	case AI_PLD:
+		is("another line asked for", w ^ 1u << 5);
+		is("a pld gone", nop);
+		return;
 	case AI_LDM:
 	case AI_STM:
 		if (i.n == 13)

@@ -6,6 +6,7 @@
 //          other than the guest's : x 0 and inf have their roots (the steps make nans of them) , the last bits
 //  P_fuse  a single's product that only a sum behind it in its block takes , in one insn (the same value : two roundings)
 #include "aot_opt.h"
+#include "aot_alloc.h"
 #include "gc/mem/gmem.h"
 #include "gc/jit/passes.h"
 #include "gc/jit/ssa.h"
@@ -338,6 +339,10 @@ static void begin(nfn& f)
 	memset(K.step, 0, f.nn);
 	memset(K.half, 0, f.nn);
 }
+static bool may_num()
+{
+	return jit_fp_fast && aot_cur.p;
+}
 static bool may_root()
 {
 	return jit_fp_fast && jit_fp_loose && aot_cur.p && !(aot_cur.nopass & ANP_ROOT);
@@ -404,6 +409,88 @@ static void fp_run(nfn& f, const jit_profile&)
 		place(f);
 }
 const jit_pass P_fp = { "fp", fp_run, P_MIR | P_SSA, 0, P_USES };
+
+//---- a single == a number ---- lfs , fcmp , beq in a loop that asks for its elements early (aot_ahead.cpp) : by the word , in the core .
+//the single has no other use , the number is no 0 (there are two) and no nan , it has one word then . where the load misses it is
+//worse (the core waits , the vfp's queue doesn't) : only behind those pld
+u32 cmpk_n;
+static bool eq_only(const nfn& f, u32 id)
+{
+	return !K.map[id] && all_users(id, [&](u32 u) { return f.n[u].op == OP_crbit && imm_val(f.n[u].a[1]) == 2; });
+}
+static bool one_use(u32 id, u32 by)
+{
+	return !K.map[id] && all_users(id, [&](u32 u) { return u == by; });
+}
+static u32 single(const nfn& f, opnd o)
+{
+	const u32 id = okind(o) == K_VAL ? val_id(o) : (u32)NIR_NOBLK;
+	return id != NIR_NOBLK && f.n[id].op == OP_fcvt_sd && okind(f.n[id].a[0]) == K_VAL ? val_id(f.n[id].a[0]) : id;
+}
+static void cmpk_run(nfn& f, const jit_profile&)
+{
+	static aot_loops lp;
+	static u8 on[NIR_MAXB];//a loop's head : asked early in it
+	memset(on, 0, sizeof(on));
+	bool any = false;
+	for (u32 i = 0; i < f.nseq && !any; i++)
+		any = f.n[f.seq[i]].op == OP_ahead;
+	if (!any || !may_num())
+		return;
+	begin(f);
+	if (f.oflow)
+		return;
+	aot_loops_of(f, lp);
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			if (f.n[f.seq[i]].op == OP_ahead && lp.in[b] != NIR_NOBLK)
+				on[lp.in[b]] = 1;
+	any = false;
+	nb_begin(f);
+	for (u32 b = 0; b < f.nb && !f.oflow; b++)
+	{
+		nb_at(f, (u16)b);
+		for (u32 i = blk_beg(f, b), e = blk_lim(f, b); i < e; i++)
+		{
+			const u32 id = f.seq[i];
+			const u16 op = f.n[id].op;
+			if ((op == OP_ffcmp || op == OP_fscmp) && lp.in[b] != NIR_NOBLK && on[lp.in[b]] && eq_only(f, id))
+				for (u32 k = 0; k < 2; k++)
+				{
+					const opnd o = f.n[id].a[k];
+					const u32 x = single(f, o), c = single(f, f.n[id].a[k ^ 1]);
+					double d;
+					if (x == NIR_NOBLK || c == NIR_NOBLK || f.n[x].op != OP_fmld || !num(f, c, &d) || !(d == d) || (double)(float)d != d || !d || num(f, x, &d))
+						continue;
+					if (!one_use(val_id(o), id) || (x != val_id(o) && !one_use(x, val_id(o))))
+						continue;
+					num(f, c, &d);
+					const float s = (float)d;
+					u32 w;
+					memcpy(&w, &s, 4);
+					f.n[x].op = OP_ld32;
+					f.n[x].ty = T_I32;
+					if (x != val_id(o))
+					{
+						f.n[val_id(o)].op = OP_const;
+						f.n[val_id(o)].a[0] = 0;
+						f.aux[val_id(o)] = 0;
+					}
+					const opnd n = mk_val(nb_add(f, OP_const, T_I32, 0, 0, 0, w, NIR_NOGI), 0);
+					f.n[id] = irn{ OP_cmp4u, T_CR4, f.n[id].fl, { mk_val(x, 0), n, mk_imm(0) } };
+					f.aux[id] = 0;
+					aot_cur.assumed |= AA_ROOT_CONSTS;
+					cmpk_n++;
+					any = true;
+					break;
+				}
+			nb_keep(f, (u16)id);
+		}
+	}
+	nb_end(f);
+	f.props &= ~(u32)P_USES;
+}
+const jit_pass P_cmpk = { "cmpk", cmpk_run, P_MIR | P_SSA, 0, P_USES };
 static void root_run(nfn& f, const jit_profile&)
 {
 	bool any = false;

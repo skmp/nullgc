@@ -4,8 +4,28 @@ What is new in each test build since the one before it, newest first.
 
 ## r4-aot-pre8
 
-A local build.
+A local build. AOT files made before it don't fit any more, the launcher offers to make them again. No game has run with it yet.
 
+- **AOT Code makes a little less code** for the same work. Six of the changes are on with every CPU Float setting: carries of long additions stay in
+  the CPU's flags, masks that change nothing are left out, addresses near each other are made once or not at all, and registers
+  nobody reads any more aren't stored (three rules). Each can be left out by its name (`nopass known`, `carry`, `near`, `kept`, `varargs`, `halves`).
+- **CPU Float Fast and Safe:** a float made an integer takes fewer instructions: the word above the integer, which has no defined value,
+  isn't made. `noassume fctiw_low` in a game's config brings it back.
+- **CPU Float Fast:** square roots and 1 / root that games work out in steps are done as such, and some products go into their sums. The last bits may
+  differ. `nopass root` and `nopass fuse` leave them out.
+- **AOT Code, loops over a game's vertices:** the next elements of a list are asked for from memory ahead of time, an address is worked out once a pass,
+  and pairs of floats stay in one of the CPU's two float units (most of this with CPU Float Fast). Saves and halves of pairs nobody reads aren't made.
+  `assume abi_fprs` and `assume result_last`, off unless a game's config has them, leave out more. None of this is tested
+  or measured in a game yet.
+- The other changes, measured on a board against the code before, the same program and the same results: nbench takes 4.7 % less time (bitfield 21, IDEA 12.5, numeric sort 6),
+  its singles build 2 %. For one game the estimate is 1.5 % of the CPU thread's time in its heavy scenes, which nobody will see.
+- **AOT Code, loops over memory:** what a loop will read next is asked for ahead of time, and addresses by an index are made once for a whole record
+  (`nopass ahead`, `strides`, `indexed`). **CPU Float Fast:** matrix and vector code stays in one half of the CPU's float unit, numbers
+  that are thrown away aren't stored, and a float isn't loaded twice (`nopass unit`, `high`, `lanes`, `ftemp`, `cmpk`, `again`). Measured on a board, loops by themselves, not a whole game: one game's skinning takes
+  162 to 183 cycles a vertex in place of 367 to 446 (with the two lines below in its config, 264 to 279 without), copying a vertex 74 to 100 in place of 114 to 141
+  and 87 to 119 in place of 106 to 154. nbench and 3D_Light1 are about as fast as before these.
+- Two new lines for a game's config, both off: `assume abi_fprs` and `assume result_last` (docs/dynarec/AOT.md). The log names the functions
+  where the first one may be wrong.
 - **AOT Code Off:** the game's AOT file isn't looked at any more, not for its vertex kernels either: they are made while the game runs. A damaged file, or
   two that fit, can't keep a game from starting then.
 

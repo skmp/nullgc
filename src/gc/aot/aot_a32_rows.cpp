@@ -539,6 +539,28 @@ static bool mem(u32 op)
 	case OP_a32_hpea:
 		x_res(0, xbf(xsub(X_base, A(0)), 0, 31, true));
 		return true;
+	case OP_a32_ahead: {
+		const ah_par w = ah_parts(f.pool[aux]);
+		u32 a, s;
+		bool neg;
+		s32 at;
+		x_flt(gpc(), HR_NONE, 0, 0);
+		u32 x = x_load(low(A(0), w.d, w.n), w.n | (w.sx ? 16u : 0u));
+		if (!ah_mul(w.k, &a, &neg, &s))
+			//(what is in there is the rows' : an element's size)
+			x = xmk(X_MUL, 0, x < A(2) ? x : A(2), x < A(2) ? A(2) : x);
+		else
+			x = xshk(AH_LSL, neg ? xsub(xshk(AH_LSL, x, a), x) : a ? xadd(x, xshk(AH_LSL, x, a))
+			                                                       : x,
+			         s);
+		const u32 p = host(xadd(A(1), x));
+		for (u32 i = 0; ah_line(w, i, &at); i++)
+			x_pld(xadd(p, xk((u32)(3 - at))));
+		return true;
+	}
+	case OP_a32_pld:
+		x_pld(xadd(A(0), xk((u32)(3 - imm(1)))));
+		return true;
 	case OP_a32_hld64:
 		faults(hma_go(f.pool[aux]));
 		x_res(0, ld2(xadd(A(0), xk((u32)-hma_d(f.pool[aux])))));
