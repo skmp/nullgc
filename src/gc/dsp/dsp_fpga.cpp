@@ -14,7 +14,8 @@
 //
 //how far ahead (--dsp-sync) . strict : that , not at all . loose (gc_cfg.dsp_loose) : the guest goes on till it is LAG_NS ahead ,
 //the mail or interrupt reaches it when it comes , in guest time up to that later than it would . a slow guest gets ahead only
-//where an idle skip moves its clock , and waited there for nothing it needs . what stays strict , the lag taken down to 0 first :
+//where an idle skip moves its clock , and waited there for nothing it needs . that is for a sound buffer , not for each answer in it :
+//what the guest gives it next comes that later too (room) . what stays strict , the lag taken down to 0 first :
 //  an ai dma buffer's start : what the dsp mixes is for one of the next , and the guest gives it the next frame there
 //  from a start , or a ucode's boot mails , to the next interrupt : uploads by dma , handshakes w/ time outs
 //  reset , halt and PIINT : they hit it in the middle of its work
@@ -55,10 +56,18 @@ dsp_fpga_stat dsp_fst;
 #define IRQ_LATE 20000
 #define IRQ_LOST (FPGA_IRQ_LOST_US * 1000 - IRQ_LATE)
 #define WAIT_NS 25000
-//loose : half a sound frame (5 ms) . the ucodes take 1 to 4.7 ms for one (DSP.md 3) : done by half of it there is no wait at all ,
-//the buffer's start has the others . a guest that sleeps till the interrupt loses this much at most
+//loose : half a sound frame (5 ms) , for all the answers of a buffer together . the ucodes take 1 to 4.7 ms for a frame (DSP.md 3) : a
+//guest that runs in the meantime doesn't wait for that , one that only sleeps is here at once and waits for what's left . more would
+//gain little , the buffer's start takes it back , and a guest that sleeps till the interrupt loses this much at most
 #define LAG_NS 2500000
-//but for the work's first ns : an answer that comes at once is there in time , an idle skip would be at the bound before it
+//w/o a buffer that plays : for this much guest time , ns (a time out of the guest's is an eighth longer at most)
+#define NOBUF_NS 20000000
+//what the busiest buffers needed is known for the last 1 to 2 times these many
+#define HIST_N 256
+//one needed more than that : strict for these many after it . it may have been late , the first has the rest of it then , the next all
+#define HIST_LEARN 2
+//but for the first ns after each thing the cpu did to it : an answer that comes at once is there in time , an idle skip would be at the
+//bound before it
 #define FIRST_NS 50000
 //csr looks in a row , each this soon after the one before : a loop (an interrupt's handler has a few)
 #define CSR_LOOP 16
@@ -74,7 +83,7 @@ static u32 dead_l;//the deadline as written
 static bool on;//started since the reset
 static u64 ev, ev_at;
 static u64 t_g, t_n;//when its work began : guest cycles , ns
-static u64 t_k;//the last thing the cpu did to it , ns
+static u64 t_k, g_k;//the last thing the cpu did to it , ns , guest cycles
 static bool idle;
 static bool err;
 
@@ -86,6 +95,17 @@ static bool loose, boot, polls;
 static bool ans;//look : an answer
 static u32 miss_n, csr_n;
 static u64 csr_at;
+//loose : a sound buffer (or NOBUF_NS) : when it began (guest cycles , ns) , its length (ns , 0 : none plays) ; the answers in it , one for
+//each thing the cpu did ; the dsp's time and the lag at the last answer , of the work before this one and of this one
+static u64 b_g, b_n, b_len, b_work, b_lag, p_work, p_lag;
+static u32 b_ans, b_learn;
+static bool asked;
+//the most of these in a buffer : in the HIST_N before , in those since , how many that are
+static struct
+{
+	u32 ans, n;
+	u64 work;
+} h_was, h_now;
 //looks since the last line : the event's , the guest's (its mailbox and csr reads) and the time in these , its interrupts'
 static u32 l_ev, l_gu, l_in;
 static u64 n_ev, n_gu, n_in;//all of them
@@ -161,24 +181,104 @@ static void sched_ev(u64 cyc)
 	ev = sched_add(ev_at, fpga_event, 0);
 }
 
-//guest time since its work began , ns (a gc_reset's clock starts again : 0)
-static u64 gns()
+//guest time since c , ns (a gc_reset's clock starts again : 0)
+static u64 gns(u64 c)
 {
 	u64 n = sched_now();
-	return n > t_g ? (n - t_g) * 1000 / (GEKKO_CLOCK / 1000000) : 0;
+	return n > c ? (n - c) * 1000 / (GEKKO_CLOCK / 1000000) : 0;
 }
 
-//.. that it may be ahead
+static void buf_new(u64 len)
+{
+	b_g = sched_now();
+	b_n = io->ns();
+	b_len = len;
+	b_work = b_lag = p_work = p_lag = 0;
+	b_ans = 0;
+}
+
+//the dsp's time for this work , in this buffer
+static void work_see()
+{
+	if (!loose)
+		return;
+	u64 t = io->ns();
+	p_work = t - (t_n > b_n ? t_n : b_n);
+}
+
+static void hist_clear()
+{
+	h_was = h_now = {};
+	b_learn = 0;
+	buf_new(0);
+}
+
+static u32 hist_ans()
+{
+	return h_was.ans > h_now.ans ? h_was.ans : h_now.ans;
+}
+
+static u64 hist_work()
+{
+	return h_was.work > h_now.work ? h_was.work : h_now.work;
+}
+
+//a buffer is over
+static void hist_add()
+{
+	u64 w = b_work + p_work;
+	b_learn -= b_learn != 0;
+	if (b_ans > hist_ans() || w > hist_work() + b_len / 8)
+		b_learn = HIST_LEARN;
+	h_now.ans = b_ans > h_now.ans ? b_ans : h_now.ans;
+	h_now.work = w > h_now.work ? w : h_now.work;
+	dsp_fst.buf_ans = b_ans > dsp_fst.buf_ans ? b_ans : dsp_fst.buf_ans;
+	if (++h_now.n == HIST_N)
+	{
+		h_was = h_now;
+		h_now = {};
+	}
+}
+
+//.. that it may be ahead . the lag at an answer is for good if the guest gives it something then : all after it is that later . so what a
+//buffer's answers had is gone for the rest of it , and there is no more of it than is left of a buffer after the dsp's time for all of
+//them , as the busiest one before this had it , and an eighth for the guest's own . only w/ one answer in a buffer it doesn't matter :
+//the next one's start waits for that . more answers than any before had : how many come isn't known , none
 static u64 room()
 {
-	return loose && !boot && !polls ? LAG_NS : 0;
+	if (!loose || boot || polls)
+		return 0;
+	u64 m = LAG_NS;
+	if (!dsp_aid_runs())
+	{
+		if (sched_now() < b_g || gns(b_g) >= NOBUF_NS)
+			buf_new(0);
+	}
+	else
+	{
+		u32 n = hist_ans();
+		u64 w = hist_work(), c = b_work + p_work;
+		//(this one's answer comes too)
+		if (!b_len || b_ans + asked > n || (n > 1 && b_learn))
+			return 0;
+		if (n > 1)
+		{
+			w = (w > c ? w : c) + b_len / 8;
+			u64 k = b_len > w ? b_len - w : 0;
+			m = k < m ? k : m;
+		}
+	}
+	return m > b_lag ? m - b_lag : 0;
 }
 
 static void lag_see(bool answer)
 {
 	if (idle)
 		return;
-	u64 g = gns(), t = io->ns() - t_n, l = g > t ? g - t : 0;
+	u64 g = gns(t_g), t = io->ns() - t_n, l = g > t ? g - t : 0;
+	work_see();
+	if (answer)
+		p_lag = l;
 	dsp_fst.lag_max = l > dsp_fst.lag_max ? l : dsp_fst.lag_max;
 	dsp_fst.lag_sum += answer ? l : 0;
 	dsp_fst.lag_n += answer;
@@ -191,7 +291,7 @@ static u32 look(bool guest)
 	u32 s = io->rd(CLIPPER_DSP_STAT);
 	if (!on)
 		return s;
-	bool got = false;
+	bool got = false, said = false;
 	if (!(s & CLIPPER_DS_CMB) && dspif_cpu_mail_valid())
 	{
 		dspif_cpu_mail_take();
@@ -200,7 +300,8 @@ static u32 look(bool guest)
 	//one the guest has seen half of stays as it was till it's taken
 	if ((s & CLIPPER_DS_DMB) && (guest || !dspif_mail_busy()))
 	{
-		got = got || !dspif_mail_busy();
+		said = !dspif_mail_busy();
+		got = got || said;
 		u32 h = io->rd(CLIPPER_DSP_PEEKH);
 		dspif_mail_set(h << 16 | (io->rd(CLIPPER_DSP_PEEKL) & 0xFFFF));
 	}
@@ -232,7 +333,12 @@ static u32 look(bool guest)
 		l_in++;
 		dspif_raise_int();
 		boot = false;
-		got = true;
+		got = said = true;
+	}
+	if (said && asked)
+	{
+		asked = false;
+		b_ans++;
 	}
 	if (got)
 	{
@@ -279,6 +385,8 @@ static void wait_dsp(u64 g, u64 t, u32 why, bool once)
 		else
 			io->wait(50);
 		idle = waits(look(false));
+		if (idle)
+			work_see();
 	}
 	dsp_fst.w[why].ns += io->ns() - t;
 	dsp_fst.w[why].n++;
@@ -287,18 +395,21 @@ static void wait_dsp(u64 g, u64 t, u32 why, bool once)
 static void fpga_event(u32 param, u32 late)
 {
 	ev = 0;
-	u64 g = gns(), t = io->ns();
+	u64 g = gns(t_g), t = io->ns();
 	ans = false;
 	u32 s = look(false);
 	l_ev++;
 	idle = waits(s);
 	lag_see(false);
-	u64 r = room(), f = g < FIRST_NS ? g : FIRST_NS, n = g > r ? g - r : 0;
+	//(f : since the cpu's last , that came t_k - t_n after the work began)
+	u64 r = room(), k = gns(g_k), f = (t_k > t_n ? t_k - t_n : 0) + (k < FIRST_NS ? k : FIRST_NS), n = g > r ? g - r : 0;
+	f = !loose ? 0 : f < g ? f
+	                       : g;
 	if (n < f)
 		wait_dsp(f, t, DSPW_FIRST, false);
 	else
-		wait_dsp(n, t, !loose || r ? DSPW_EVENT : boot ? DSPW_BOOT
-		                                               : DSPW_POLL,
+		wait_dsp(n, t, loose && boot ? DSPW_BOOT : loose && polls ? DSPW_POLL
+		                                                          : DSPW_EVENT,
 		         loose && !boot && polls);
 	polls = false;
 	if (idle)
@@ -319,7 +430,7 @@ static void fpga_event(u32 param, u32 late)
 		//loose : nor too far before the rest of that is gone . not there at once , an idle skip would pass an answer that is
 		//near : twice the time each
 		u64 m = t + room() > g ? t + room() - g : 0;
-		m = m < g ? m : g;
+		m = m < k ? m : k;
 		n += (d > m ? d : m) * (GEKKO_CLOCK / 1000000) / 1000;
 		n = n < EV_IDLE ? n : EV_IDLE;
 	}
@@ -331,7 +442,7 @@ static void settle(u32 why)
 {
 	if (!loose || !on || idle)
 		return;
-	u64 g = gns(), t = io->ns();
+	u64 g = gns(t_g), t = io->ns();
 	if (t - t_n >= g)
 		return;
 	idle = waits(look(false));
@@ -361,17 +472,22 @@ static void kick_begin()
 static void kick_end()
 {
 	t_k = io->ns();
+	g_k = sched_now();
+	asked = true;
 	polls = false;
 	miss_n = 0;
 	bool was = idle || !ev;
 	if (idle)
 	{
-		t_g = sched_now();
+		t_g = g_k;
 		t_n = t_k;
 		idle = false;
+		b_work += p_work;
+		b_lag += p_lag;
+		p_work = p_lag = 0;
 	}
-	//(while it works the event is near already)
-	if (was && dspif_running())
+	//while it works the event is near already (strict) , or at the bound : an answer to this may be there at once
+	if ((was || (loose && ev_at > g_k + EV_BUSY)) && dspif_running())
 		sched_ev(EV_BUSY);
 }
 
@@ -380,7 +496,8 @@ static void fpga_reset()
 {
 	sched_cancel(ev);
 	ev = 0;
-	on = boot = polls = false;
+	on = boot = polls = asked = false;
+	hist_clear();
 	csr = DSP_CSR_HALT | DSP_CSR_BOOTROM;
 	csr_wr(csr | DSP_CSR_RES);
 }
@@ -438,7 +555,7 @@ static void fpga_cpu_mail()
 	if (loose && on && !idle && (io->rd(CLIPPER_DSP_STAT) & CLIPPER_DS_CMB))
 	{
 		//(not by looks : the one the guest has written would count as taken)
-		u64 g = gns(), t = io->ns();
+		u64 g = gns(t_g), t = io->ns();
 		if (t - t_n < g)
 		{
 			while ((io->rd(CLIPPER_DSP_STAT) & CLIPPER_DS_CMB) && io->ns() - t_n < g)
@@ -522,6 +639,13 @@ static void fpga_aram_wr(u32 a, u32 n)
 static void fpga_aid(u64 cyc)
 {
 	settle(DSPW_BUF);
+	if (loose)
+	{
+		//(not one that was stopped long ago)
+		if (b_len && gns(b_g) < b_len + b_len / 8)
+			hist_add();
+		buf_new(cyc * 1000 / (GEKKO_CLOCK / 1000000));
+	}
 	u64 k = cyc * khz / (GEKKO_CLOCK / 1000) / 1024;
 	u32 d = k > 1023 ? 1023 : (u32)k;
 	if (d && d != dead_l)
@@ -614,6 +738,7 @@ u8* dsp_fpga_open()
 	for (u32 i = 0; i < DSP_COEF_N; i++)
 		io->wr(CLIPPER_DSP_ROM, 1u << 28 | i << 16 | coef[i]);
 	fpga_aid(5 * (GEKKO_CLOCK / 1000));
+	buf_new(0);
 	cnt_clear();
 	//(one that was up before this : not the guest's , it isn't on)
 	io->wr(CLIPPER_DSP_DMBL, 0);
@@ -646,7 +771,7 @@ void dsp_fpga_close()
 	printf("dsp: fpga : sync %s : the guest %.1f us ahead on average at %llu answers , %.1f us at most", loose ? "loose" : "strict",
 	       dsp_fst.lag_n ? dsp_fst.lag_sum / 1e3 / dsp_fst.lag_n : 0, (unsigned long long)dsp_fst.lag_n, dsp_fst.lag_max / 1e3);
 	if (loose)
-		printf(" (the bound : %u us) ; waits :", LAG_NS / 1000);
+		printf(" (the bound : %u us) , %u answers in a sound buffer at most ; waits :", LAG_NS / 1000, dsp_fst.buf_ans);
 	for (u32 i = 0; loose && i < DSPW_COUNT; i++)
 		printf("%s %llu %s , %.1f ms", i ? " ;" : "", (unsigned long long)dsp_fst.w[i].n, w_name[i], dsp_fst.w[i].ns * 1e-6);
 	printf("\n");

@@ -325,13 +325,20 @@ stays. The ROM images are the user's files, loaded at every start; no bitstream 
   Work given to a DSP that is found idle starts that count anew.
 - **Loose** (`--dsp-sync loose`, the default but for `--test`, `--jit-lockstep`, `--frame-crc`; `strict` is the above): the guest's time goes on while
   the DSP works, until it is 2.5 ms ahead; then the event waits. An answer reaches the guest when it comes, up to that later in guest time.
-  2.5 ms is half a sound frame: work that takes no longer is done at the frame's end without a wait. It doesn't fit for all (3's programs
-  take up to 4.7 ms of 5), so at the start of each AI DMA buffer the lag is taken down to 0. Where the guest waits, and why:
+  2.5 ms is half a sound frame. A guest that has something to run in the meantime doesn't wait for work that is done by then; one that only
+  sleeps is at the bound at once and still waits for the rest of the work, so what loose saves depends on the game. It isn't enough for all
+  (3's programs take up to 4.7 ms of 5), so at the start of each AI DMA buffer the lag is taken down to 0.
+
+  The 2.5 ms are for the whole buffer, not for each answer: what the guest gives the DSP at an answer comes as late as the answer did. So the
+  lag at each answer is taken off what is left for the rest of the buffer. When a program has more than one answer in a buffer, there is also
+  no more than the buffer's length less the DSP's time in the busiest buffer of the last 256 to 512, less an eighth. A buffer with more answers than
+  any of those is strict from there on, with the two after it, and so is the first after a reset. A program that begins to do more can so have one buffer late, once.
+  While no buffer plays it is 2.5 ms for each 20 ms of guest time. Where the guest waits, and why:
 
   | Place | |
   |---|---|
-  | 2.5 ms ahead | waits until it is no more |
-  | the first 50 us of a piece of work | strict: a short answer is in time. After it the event comes at twice the time each, so an idle skip doesn't jump to the bound at once |
+  | 2.5 ms ahead, or what is left of it | waits until it is no more |
+  | the first 50 us after a mail, a mail read, PIINT or a start | the lag doesn't grow, also while the DSP is at other work: a short answer is in time. After it the event comes at twice the time each, so an idle skip doesn't jump to the bound at once |
   | an AI DMA buffer's start | down to 0, before the guest's interrupt: the buffer's samples are mixed, and the next frame isn't given to a DSP still at the last one |
   | a start, a ucode's boot mails (0x80F3xxxx) | strict until its next interrupt: uploads by DMA from memory the guest reuses, handshakes with time outs |
   | RES, HALT, PIINT | down to 0 before it: they hit it in the middle of its work |
@@ -343,14 +350,14 @@ stays. The ROM images are the user's files, loaded at every start; no bitstream 
   renderer. The JIT doesn't see a DMA over code it has translated, only the guest's `icbi`.
 - **ARAM** is mapped write combined. After a write by the emulator the buffers are drained, then ARAM is told the lines.
 - **Log**: at exit, and every 4 seconds with `--dsp-stats`: interrupts taken, looks by the event and by the guest, waits.
-- **The lag** at exit: how far the guest was ahead where an answer reached it, on average and at most, and the waits by place (number, ms).
+- **The lag** at exit: how far the guest was ahead where an answer reached it, on average and at most, the most answers in a buffer, and the waits by place (number, ms).
 - **Counters** are printed at exit, with `--dsp-stats` every 4 seconds too: reads, average and largest latency, the histogram,
   command waits, busy time, and the stretches past the deadline (the length of the guest's AI DMA buffer).
 
 It is checked without a board: `ff_emu_sim` runs this file against the RTL behind the same registers and compares it with the
 LLE core, also with a guest that is slower and faster than real time and at times only waits for the interrupt, polled
 (`--pace`), with the interrupts (`--irq`, as signals `--sig`), with none ever coming (`--irq-lost`), and with `--loose`.
-`dsp_fpga` in `ngc_unit` has a fake DSP that answers late, never and in bursts, both ways. `nullGC_dspsim` and
+`dsp_fpga` in `ngc_unit` has a fake DSP that answers late, never, in bursts and several times a sound buffer, both ways. `nullGC_dspsim` and
 `nullGC_ffsim` are the emulator linked to the RTL.
 
 ## 11. Open

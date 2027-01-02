@@ -39,6 +39,7 @@ struct fd_io : clipper_io
 	u64 take = 0, work = 1000 * US, gap = 0, boot = 20 * US;
 	u32 burst = 1;
 	bool silent = false;//answers w/o an interrupt
+	u64 pi = NEVER, pi_at = NEVER;//an interrupt to it is answered this much later , whatever it's at
 	//its state
 	u32 cmb = 0, dmb = 0, csr = DSP_CSR_HALT, left = 0, seq = 0;
 	bool cv = false, dv = false, in = false;
@@ -51,6 +52,12 @@ struct fd_io : clipper_io
 	void step(u64 ns)
 	{
 		u64 e = t + ns;
+		if (pi_at <= e && !dv)
+		{
+			pi_at = NEVER;
+			dmb = 0x80000000 | ++seq;
+			dv = in = true;
+		}
 		if (csr & DSP_CSR_HALT)
 		{
 			//(what it does is that much later)
@@ -143,6 +150,8 @@ struct fd_io : clipper_io
 				fresh = true;
 			}
 			csr = v;
+			if ((v & DSP_CSR_PIINT) && pi != NEVER)
+				pi_at = t + pi;
 			if (was && !(v & DSP_CSR_HALT) && fresh)
 			{
 				fresh = false;
@@ -484,6 +493,106 @@ static void t_buffer(u32 m)
 	CHECK(!loose || dsp_fst.w[DSPW_BUF].n);
 }
 
+//---- n pieces of work in a 5 ms buffer , each given at the answer to the one before , by a guest that only sleeps : the lag is one
+//budget for all of them , none is late for the next buffer . returns the buffers that were
+static u32 many(fd_io& io, u32 bufs, u32 n, u32 us)
+{
+	u32 late = 0, done = n;
+	io.work = us * US;
+	//(what the last buffer of the load before gave it)
+	for (u32 i = 0, k = 0; i <= bufs && k < 1000000; k++)
+	{
+		hop();
+		if (up())
+		{
+			ack(), mail();
+			if (++done < n)
+				kick(0x10000 + done);
+		}
+		if (gc_ctx()->dsp.csr & DSP_CSR_AIDINT)
+		{
+			WriteMem16(DSPR(DSP_CSR), DSP_CSR_AIDINT);
+			if (done < n)
+			{
+				late++;
+				i++;
+				continue;
+			}
+			if (++i <= bufs)
+			{
+				done = 0;
+				kick(0x10000);
+			}
+		}
+	}
+	return late;
+}
+static void t_many(u32 m)
+{
+	static const struct
+	{
+		u32 n, us;
+	} w[] = { { 1, 1000 }, { 1, 4000 }, { 2, 1500 }, { 2, 2000 }, { 3, 500 }, { 4, 300 }, { 4, 1000 }, { 10, 100 } };
+	for (auto& x : w)
+	{
+		on o(m);
+		//30 blocks at 48 khz : 5 ms
+		WriteMem32(DSPR(DSP_AID_HI), 0x00100000);
+		WriteMem16(DSPR(DSP_AID_CTL), 0x8000 | 30);
+		WriteMem16(DSPR(DSP_CSR), DSP_CSR_AIDINT);
+		u32 l = many(o.io, 60, x.n, x.us);
+		if (l)
+			printf("%s : %u x %u us : %u late\n", now_in, x.n, x.us, l);
+		CHECK(!l && dsp_fst.lag_n >= 60 * x.n);
+		//loose is that , not strict by another name
+		CHECK(!loose || (dsp_fst.lag_max > 300 * US && dsp_fst.lag_max <= 2500 * US + SLOP));
+		CHECK(!loose || dsp_fst.buf_ans >= x.n);
+	}
+	//a program that does more from some buffer on : one may be late , once , and again only when the lot is forgotten
+	on o(m);
+	WriteMem32(DSPR(DSP_AID_HI), 0x00100000);
+	WriteMem16(DSPR(DSP_AID_CTL), 0x8000 | 30);
+	WriteMem16(DSPR(DSP_CSR), DSP_CSR_AIDINT);
+	CHECK(!many(o.io, 20, 1, 1000));
+	CHECK(many(o.io, 60, 4, 1000) <= (loose ? 1 : 0));
+	CHECK(!many(o.io, 20, 1, 1000));
+	CHECK(!many(o.io, 60, 4, 1000));
+	//w/o a buffer that plays : a time out around a row of them is hardly longer
+	on q(m);
+	q.io.work = 500 * US;
+	u64 g = sched_now();
+	for (u32 i = 0; i < 40; i++)
+	{
+		kick(0x10000 + i);
+		CHECK(doze(10000));
+		ack(), mail();
+	}
+	g = (sched_now() - g) * 1000 / 486;
+	CHECK(g < (loose ? 28000 : 22500) * US);
+}
+
+//---- something given to it while it works : its answer is in time , however far ahead the work's end let the guest be
+static void t_pi(u32 m)
+{
+	on o(m);
+	o.io.pi = 20 * US;
+	o.io.work = 8000 * US;
+	for (u32 i = 0; i < 2; i++)
+	{
+		kick(0x10000);
+		go(CYC(1500), false);
+		u64 g = sched_now();
+		WriteMem16(DSPR(DSP_CSR), DSP_CSR_PIINT);
+		CHECK(doze(20000));
+		CHECK((sched_now() - g) * 1000 / 486 <= SLOP);
+		ack(), mail();
+		//and the work's own
+		CHECK(doze(20000));
+		ack(), mail();
+		go(CYC(1000), false);
+	}
+}
+
 //---- reset , halt , an interrupt to it , in the middle of its work
 static void t_ctl(u32 m)
 {
@@ -590,6 +699,8 @@ static int dsp_fpga_tests()
 		t_burst(m);
 		t_poll(m);
 		t_buffer(m);
+		t_many(m);
+		t_pi(m);
 		t_ctl(m);
 		t_mails(m);
 	}

@@ -87,6 +87,7 @@ struct dsp_fpga_stat
 	} w[DSPW_COUNT];
 	//the guest ahead of it , ns : where an answer (mail , mail taken , interrupt) got to it , the most seen anywhere
 	u64 lag_n, lag_sum, lag_max;
+	u32 buf_ans;//loose : the most answers in an ai dma buffer
 };
 //since the open
 extern dsp_fpga_stat dsp_fst;
