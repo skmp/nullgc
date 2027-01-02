@@ -291,7 +291,15 @@ bool aot_eff(void* u, u32 kind, u32 site, u32 target, ir_eff* e)
 		const aot_fn& t = p.fn[p.tgt[s->t0 + i]];
 		nr &= (t.fl & AFN_NORET) != 0;
 		ok &= t.sum.ok;
-		ss_or(x.in, t.sum.in);
+		sset in = t.sum.in;
+		if (s->nofp)
+		{
+			//(what it gets in a register is what's in the slot now all the same : left in there it goes to the context)
+			sset va = t.fa.va;
+			ss_andn(va, aot_conv_in(p, p.tgt[s->t0 + i]));
+			ss_andn(in, va);
+		}
+		ss_or(x.in, in);
 		ss_or(x.in, away);
 		ss_or(x.out, t.sum.out);
 		ss_or(x.chg, t.sum.chg);

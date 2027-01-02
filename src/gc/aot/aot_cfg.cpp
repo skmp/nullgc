@@ -40,6 +40,9 @@ static const struct
 	{ "sink", ANP_SINK },//its values where they are wanted : behind loops , singles as singles
 	{ "bits", ANP_BITS },//singles that are only moved are words
 	{ "copies", ANP_COPIES },//words from ram to the pipe , more than one at once
+	{ "kept", ANP_KEPT },//registers stored for somebody who can't get them back
+	{ "varargs", ANP_VARARGS },//f1-f8 of a call that says it has none
+	{ "halves", ANP_HALVES },//what results nobody reads are made of
 	{ "known", ANP_KNOWN },//masks , extensions that change nothing by what is known over blocks
 	{ "carry", ANP_CARRY },//ca stays in the host's flags
 	{ "near", ANP_NEAR },//host pointers for few accesses near each other
@@ -80,6 +83,8 @@ u64 aot_nopass(u64 m)
 	m |= m & ANP_ALLOC ? (u64)ANP_FRAME : 0u;
 	m |= m & ANP_FRAME ? (u64)(ANP_CONV | ANP_HSAVES | ANP_CHARGE) : 0u;
 	m |= m & ANP_CONV ? (u64)ANP_FCONV : 0u;
+	//(nobody looks at what calls read then)
+	m |= m & ANP_SUMS ? (u64)(ANP_KEPT | ANP_VARARGS | ANP_HALVES) : 0u;
 	return m;
 }
 

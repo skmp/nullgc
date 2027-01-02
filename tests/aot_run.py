@@ -5,7 +5,7 @@ gives the same function alone , a config file is read , tools/aot_diff.py says w
 import sys, os, re, struct, subprocess, tempfile
 
 HEAD = ['callers', 'calls', 'in', 'out', 'live_out', 'saves', 'def', 'keeps', 'frame', 'mem', 'known', 'assumed', 'resume', 'conv', 'regs', 'calls', 'code', 'stats', 'rows']
-PASSES = ['consts', 'variants', 'lean', 'branches', 'sums', 'saves', 'join', 'cse', 'dse', 'gp_runs', 'hptr', 'idiom', 'pipe', 'share', 'pairs', 'hptrs', 'hle', 'inline', 'alloc', 'sink', 'bits', 'copies', 'known', 'fold', 'carry', 'near', 'early', 'peep', 'frame', 'charge', 'unswitch', 'order', 'conv', 'hsaves', 'fconv', 'fctiw', 'root', 'fuse']
+PASSES = ['consts', 'variants', 'lean', 'branches', 'sums', 'saves', 'join', 'cse', 'dse', 'gp_runs', 'hptr', 'idiom', 'pipe', 'share', 'pairs', 'hptrs', 'hle', 'inline', 'alloc', 'sink', 'bits', 'copies', 'known', 'fold', 'carry', 'near', 'early', 'peep', 'frame', 'charge', 'unswitch', 'order', 'conv', 'hsaves', 'fconv', 'fctiw', 'root', 'fuse', 'kept', 'varargs', 'halves']
 SOME = ['inlined', 'table', 'variant', 'check', 'a32', 'native', 'entries']  # not in every one
 
 
@@ -109,6 +109,10 @@ def main():
                 g.write('assume no_such\n')
             check(run(exe, d, b, '--aot-config', c)[0] == 2, n + ' : a bad config is taken')
             check(run(exe, d, b, '--aot-only', '4')[0] == 2, n + ' : --aot-only of nothing is taken')
+            for q in (['sibling_private'], ['as_observed', 'sibling_private']) if d == dols[0] else ():
+                with open(c, 'w') as g:
+                    g.write(''.join('assume %s\n' % x for x in q))
+                check(run(exe, d, b, '--aot-nojit', '--aot-config', c)[0] == 0, n + ' : assume ' + ' '.join(q))
             # each pass left out
             for q in PASSES if d == dols[0] else []:
                 with open(c, 'w') as g:

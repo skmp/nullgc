@@ -360,6 +360,14 @@ bool aot_conv_same(const cv_pl* a, u32 na, const cv_pl* b, u32 nb)
 {
 	return na == nb && !memcmp(a, b, na * sizeof(cv_pl));
 }
+sset aot_conv_in(const aot_prog& p, u32 i)
+{
+	sset s = ss_none();
+	if (const nir_conv* c = aot_conv_of(p, i))
+		for (u32 k = 0; k < c->ni; k++)
+			ss_add(s, c->in[k].slot);
+	return s;
+}
 sset aot_conv_keep(const aot_prog& p, u32 i)
 {
 	sset s = ss_none();

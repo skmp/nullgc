@@ -1332,6 +1332,18 @@ static void t_edges()
 	bl(ba);
 	bl(sv);
 	b(pc_);
+	//(one that goes on w/ somebody else)
+	const u32 ld = pc_;
+	LMW(14, 56, 3);
+	LWZ(0, 0, 3);
+	MTLR(0);
+	BLR;
+	const u32 bc_ = pc_;
+	BLR;
+	const u32 gone = pc_;
+	bl(bc_);
+	bl(sv);
+	bl(ld);
 	u32 e = pc_;
 	LIS(1, P_SP >> 16);
 	LIS(3, P_BUF >> 16);
@@ -1339,17 +1351,23 @@ static void t_edges()
 	const u32 x_ = later();
 	bl(away);
 	aim(x_, BNE, pc_);
+	CMPLWI(5, 0);
+	const u32 x2_ = later();
+	bl(gone);
+	aim(x2_, BNE, pc_);
 	bl(back);
 	LI(20, 0);
 	BLR;
-	for (u32 i = 0; i < 4; i++)
+	for (u32 i = 0; i < 5; i++)
 	{
 		//(by its shape the volatile ones are read)
-		const bool cf = i == 1, own = i < 2;
+		const bool cf = i == 1, own = i < 2 || i == 4, stop = own && i < 4;
 		tprog t;
-		snprintf(cfg, sizeof(cfg), i == 1 ? "fn %08X carries\n" : i == 2   ? "fn %08X context_switch\n"
-		                                                          : i == 3 ? "noassume context_private\n"
-		                                                                   : "",
+		const int n_ = snprintf(cfg, sizeof(cfg), "fn %08X in r3 out *\nfn %08X noreturn\n", ld, ld);
+		snprintf(cfg + n_, sizeof(cfg) - n_, i == 1 ? "fn %08X carries\n" : i == 2     ? "fn %08X context_switch\n"
+		                                                                    : i == 3   ? "noassume context_private\n"
+		                                                                      : i == 4 ? "nopass kept\n"
+		                                                                               : "",
 		         sv);
 		prog(t, e, cfg);
 		CHECK(!t.p.cfg_bad);
@@ -1361,14 +1379,17 @@ static void t_edges()
 		//(what it changes is anything still : the context has to have it)
 		CHECK(ss_eq(a.chg, ss_all()));
 		CHECK(in(t, back, 20) == !own && ss_has(fn(t, back).fa.carry, s_gpr(20)) == own);
-		//(nobody comes back from there : it's read for whoever is kept)
-		CHECK(in(t, away, 20) == !own && ss_has(fn(t, away).fa.carry, s_gpr(20)) == own);
-		//(so is it for who was called before)
-		CHECK(want(t, bb, 20) == !own && want(t, ba, 20));
+		//(nobody comes back from there , somebody else may go on : it's read for whoever is kept)
+		CHECK(in(t, gone, 20) == !own && ss_has(fn(t, gone).fa.carry, s_gpr(20)) == own);
+		CHECK(in(t, away, 20) == !own && ss_has(fn(t, away).fa.carry, s_gpr(20)) == (own && !stop));
+		//(so is it for who was called before . not if nobody goes on)
+		CHECK(want(t, bb, 20) == !own && want(t, bc_, 20) && want(t, ba, 20) == !stop);
+		CHECK(!(fn(t, gone).fl & AFN_HALT) && (fn(t, away).fl & AFN_HALT));
 		if (own)
 		{
-			const aot_fn &f = fn(t, back), &g = fn(t, away);
+			const aot_fn &f = fn(t, back), &g = fn(t, gone), &h = fn(t, away);
 			CHECK(!ss_has(aot_site_carry(t.p, t.p.site[f.s0 + 1]), s_gpr(20)) && ss_has(aot_site_carry(t.p, t.p.site[g.s0 + 1]), s_gpr(20)));
+			CHECK(ss_has(aot_site_carry(t.p, t.p.site[h.s0 + 1]), s_gpr(20)) == !stop);
 			CHECK((fn(t, sv).fa.assumed & (cf ? AA_CONFIG : AA_CONTEXT_PRIVATE)) != 0);
 		}
 		done(t);
@@ -1450,6 +1471,7 @@ static void t_edges()
 		BCTRL;
 		ADD(3, 3, 9);
 		ADD(3, 3, 12);
+		STW(3, 8, 1);
 	});
 	e = pc_;
 	LIS(1, P_SP >> 16);
@@ -1478,6 +1500,133 @@ static void t_edges()
 		CHECK(i != 3 || (ss_has(ji, s_gpr(9)) && !ss_has(jo, s_gpr(9)) && ss_has(ji, s_gpr(8)) && !ss_has(ji, s_gpr(7)) && !ss_has(ji, s_gpr(3)) && !ss_has(ji, s_gpr(2)) && ss_has(jo, s_gpr(8)) && !ss_has(jo, s_gpr(3)) && !ss_has(jo, s_gpr(20))));
 		aot_junk(t.p, aot_fn_at(t.p, cl), &ji, &jo);
 		CHECK(!ss_any(ji) && !ss_any(jo));
+		done(t);
+	}
+}
+
+//---- what isn't read ---- a function that saves f1-f8 if cr1.eq says so , calls that say it or not ; results nobody wants
+static void t_unread()
+{
+	start();
+	const u32 va = pc_;
+	STWU(1, -32, 1);
+	w(0x40860010);//bne cr1 , +16
+	STFD(5, 8, 1);
+	LFD(0, 8, 1);
+	STFD(0, 16, 13);
+	STW(4, 0, 13);
+	ADDI(1, 1, 32);
+	BLR;
+	//(the bit is another one by then)
+	const u32 vb = pc_;
+	STWU(1, -32, 1);
+	CMPWI(3, 0);
+	w(0x2C840000);//cmpwi cr1 , r4 , 0
+	w(0x40860010);
+	STFD(5, 8, 1);
+	LFD(0, 8, 1);
+	STFD(0, 16, 13);
+	ADDI(1, 1, 32);
+	BLR;
+	//(r9 : of the sum only r3 is wanted . cr6 : a bit that is made of nothing)
+	const u32 dead = pc_;
+	ADD(3, 3, 4);
+	ADD(5, 9, 10);
+	w(0x4F18C182);//crclr 24
+	BLR;
+	//(f2.0 goes into f1.1 , who calls wants f1.0)
+	const u32 sum = pc_;
+	w(0x10000000 | 1u << 21 | 1u << 16 | 3u << 11 | 2u << 6 | 10u << 1);//ps_sum0 f1 , f1 , f2 , f3
+	BLR;
+	ed_[0] = va;
+	ed_[1] = vb;
+	ed_[2] = dead;
+	ed_[3] = sum;
+	const u32 ca = framed([]() {
+		w(0x4CC63182);//crclr 6
+		bl(ed_[0]);
+	});
+	const u32 cb = framed([]() {
+		w(0x4CC63242);//creqv 6
+		bl(ed_[0]);
+	});
+	const u32 cc = framed([]() { bl(ed_[0]); });
+	const u32 cd = framed([]() {
+		w(0x4CC63182);
+		bl(ed_[1]);
+	});
+	//(through a pointer : anybody may be there)
+	const u32 ce = framed([]() {
+		LWZ(12, 4, 13);
+		MTCTR(12);
+		w(0x4CC63182);
+		BCTRL;
+	});
+	const u32 cf = framed([]() {
+		bl(ed_[2]);
+		STW(3, 4, 13);
+		bl(ed_[3]);
+		STFD(1, 8, 13);
+		LI(3, 0);
+	});
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(13, P_SDA >> 16);
+	for (u32 f : { ca, cb, cc, cd, ce, cf })
+		bl(f);
+	b(pc_);
+	const u32 f5 = S_PS0 + 5;
+	for (u32 i = 0; i < 4; i++)
+	{
+		static const char* const c[] = { "", "nopass varargs\n", "nopass halves\n", "nopass kept varargs halves\n" };
+		const bool v = !(i & 1), h = i < 2;
+		tprog t;
+		const bool fast = jit_fp_fast;
+		const u32 fpscr = gc_ctx()->fpscr;
+		jit_fp_fast = true;
+		gc_ctx()->fpscr = 0;
+		mtag_update();
+		prog(t, e, c[i]);
+		jit_fp_fast = fast;
+		gc_ctx()->fpscr = fpscr;
+		mtag_update();
+		const auto reads = [&](u32 pc, u32 s) { return ss_has(fn(t, pc).sum.in, s); };
+		CHECK(reads(va, f5) && ss_has(fn(t, va).fa.va, f5) == v && !ss_has(fn(t, va).fa.va, s_gpr(4)) && !ss_has(fn(t, vb).fa.va, f5));
+		CHECK(reads(ca, f5) == !v && reads(cb, f5) && reads(cc, f5) && reads(cd, f5) && reads(ce, f5));
+		CHECK(t.p.site[fn(t, ca).s0].nofp == v && !t.p.site[fn(t, cb).s0].nofp && !t.p.site[fn(t, cc).s0].nofp);
+		CHECK(reads(dead, s_gpr(4)) && reads(dead, s_gpr(9)) == !h && reads(dead, S_CR + 6) == !h);
+		CHECK(reads(sum, S_PS0 + 1) && reads(sum, S_PS1 + 3) && reads(sum, S_PS1 + 2) == !h);
+		done(t);
+	}
+}
+//one whose lr may have been written in its frame by a pointer : w/o lr_paired it goes back to anybody , who calls it has r9 read by them .
+//not r10 , it is written
+static void t_stray()
+{
+	start();
+	const u32 stray = framed([]() {
+		ADDI(3, 1, 8);
+		STW(3, 0, 13);
+		LWZ(12, 4, 13);
+		LI(10, 1);
+		STW(10, 0, 12);
+	});
+	ed_[0] = stray;
+	const u32 c = framed([]() {
+		bl(ed_[0]);
+		LI(3, 0);
+	});
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(13, P_SDA >> 16);
+	bl(c);
+	b(pc_);
+	for (u32 i = 0; i < 2; i++)
+	{
+		tprog t;
+		prog(t, e, i ? "noassume lr_paired\n" : "");
+		CHECK(!(fn(t, stray).fl & AFN_LR) && (fn(t, c).fl & AFN_LR) && fn(t, c).sum.ok);
+		CHECK(ss_has(fn(t, c).sum.in, s_gpr(9)) == (i == 1) && !ss_has(fn(t, c).sum.in, s_gpr(10)));
 		done(t);
 	}
 }
@@ -3007,6 +3156,8 @@ static int t_aot_find()
 	t_vars();
 	t_assume();
 	t_edges();
+	t_unread();
+	t_stray();
 	t_sibling();
 	t_tool();
 	t_odd();

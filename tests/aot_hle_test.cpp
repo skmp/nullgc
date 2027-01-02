@@ -486,7 +486,11 @@ static void prog(const hle_fns& h, u32 more)
 	w(bl(h.sqrt));
 	w(DI(54, 1, 31, 8));
 	if (more)
+	{
 		w(more);
+		if (more >> 26 == 31 && (more >> 21 & 31) == 5)
+			w(DI(36, 5, 31, 20));//(.. and somebody wants what it makes)
+	}
 	w(DI(32, 0, 1, 20));
 	w(DI(14, 1, 1, 16));
 	w(0x7C0803A6);

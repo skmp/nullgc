@@ -343,7 +343,7 @@ static void build(aot_prog& p, u32 fi)
 				f.fl |= t.like ? (u32)AFN_JTX : 0u;
 				continue;
 			}
-			b.fl &= (u8)~AB_LEAVE;
+			b.fl &= (u16)~AB_LEAVE;
 			b.jt = p.jt.n;
 			aot_jt& j = av_add(p.jt);
 			j.pc = a;
@@ -1055,7 +1055,7 @@ static void lr_gone(aot_prog& p, u32 i)
 		//(out of a saved register nobody set here : asm that shares its end , a branch comes here w/ the lr in it)
 		if ((v.k == AV_ENTRY && v.r >= 14 && v.r <= 32) || ((v.k == AV_ANY || v.k == AV_SPX) && (s.ry[32] == AY_STACK || s.ry[32] == AY_IND)))
 			continue;
-		k.fl = (u8)((k.fl & ~AB_RET) | AB_LEAVE);
+		k.fl = (u16)((k.fl & ~AB_RET) | AB_LEAVE);
 		f.fl |= AFN_LRX;
 	}
 }

@@ -19,6 +19,7 @@ const nir_conv* aot_conv_of(const aot_prog& p, u32 fn);
 const nir_conv* aot_conv_at(const aot_prog& p, u32 pc, u32 var);
 bool aot_conv_same(const cv_pl* a, u32 na, const cv_pl* b, u32 nb);
 //passed to fn i and never written in there : its returns don't bring them , the caller has them still
+sset aot_conv_in(const aot_prog& p, u32 i);//what it has in registers from who calls
 sset aot_conv_keep(const aot_prog& p, u32 i);
 
 //M -> M , before P_promote : cv_get , cv_put and the loads and stores of the context they stand for

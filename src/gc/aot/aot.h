@@ -135,7 +135,10 @@ enum : u64
 	ANP_FUSE = 1ull << 34,//--fp fast : a single's product and sum in one , where that isn't slower
 	ANP_KNOWN = 1ull << 40,//masks and extensions that change nothing by what is known over blocks
 	ANP_CARRY = 1ull << 41,//ca stays in the host's flags between who makes and who uses it
-	ANP_NEAR = 1ull << 42//a host pointer where it takes as many insns as going without
+	ANP_NEAR = 1ull << 42,//a host pointer where it takes as many insns as going without
+	ANP_KEPT = 1ull << 50,//what is only kept for somebody isn't read where it can't be given back
+	ANP_VARARGS = 1ull << 51,//f1-f8 of a call that says there are none
+	ANP_HALVES = 1ull << 52//what a result nobody reads was made of , a half of a pair too
 };
 
 //---- config file ----
@@ -257,7 +260,7 @@ const char* aot_found_name(u32 k);
 
 //a guest block : ng insns from pc . it ends at a branch or another block ending op (gisa::ends_block) , before another
 //block's head , or after GISA_BLK_CAP insns (so ng <= 64) . targets are block numbers in the function
-enum : u8
+enum : u16
 {
 	AB_RET = 1 << 0,//ends in blr / bclr , back to the caller (AFN_LRX : if not , AB_LEAVE)
 	AB_CALL = 1 << 1,//its last insn is a site (aot_blk.site)
@@ -267,13 +270,14 @@ enum : u8
 	AB_DEAD = 1 << 4,//nothing gets here
 	AB_YES = 1 << 5,//the conditional branch at its end is always taken , never
 	AB_NO = 1 << 6,
-	AB_BACK = 1 << 7//a return of the function can come behind it
+	AB_BACK = 1 << 7,//a return of the function can come behind it
+	AB_AWAY = 1 << 8//.. or the function goes on somewhere nobody knows : somebody else's registers may be given back there
 };
 struct aot_blk
 {
 	u32 pc;
 	u16 ng;
-	u8 fl;//AB_*
+	u16 fl;//AB_*
 	u32 taken, fall;//block index in the function (0 ..) , AOT_NONE : not in it
 	u32 site;//aot_prog.site , AOT_NONE
 	u32 jt;//aot_prog.jt , AOT_NONE
@@ -290,6 +294,7 @@ struct aot_site
 	u32 assumed;//AA_* for all
 	bool abi;//the config says it keeps to the abi
 	u8 hle;//AHS_* (aot_hle.h)
+	bool nofp;//cr1.eq is 0 there : it passes no floats (aot_live_up)
 	bool inl;//no call in the code : the function is part of this one (aot_inlines)
 };
 //one that isn't done by ourselves : what is read after it that the function only leaves there
@@ -372,6 +377,8 @@ enum : u32
 	AFN_BAL = 1 << 15,//r1 is back at every return
 	AFN_LR = 1 << 16,//every return is to the lr it was called w/ (given AA_STACK_PRIVATE : lr_paired holds for it)
 	AFN_HLR = 1 << 18,//(aot_hsaves) reads its lr to save it , calls and brings it back , nothing else
+	AFN_HALT = 1 << 21,//(aot_live_up) never returns and goes nowhere else : ends in a loop that does nothing for anybody
+	AFN_MAIN = 1 << 22,//only the program's start gets to it , by calls and jumps that are all known : nobody was interrupted to run it
 	AFN_HSP = 1 << 19,//.. : where r1 is isn't known all the way , it saves in the guest's stack
 	AFN_LRX = 1 << 17//(aot_find) a blr of it goes to an address it was given or loaded , not from the stack : it leaves there
 };
@@ -392,6 +399,8 @@ struct aot_fact
 	u32 frame;//bytes , the most
 	u32 ps1;//fprs whose ps1 comes back through psq_st / psq_l : in pres w/ AA_PS1_SINGLE and gqr0 known to be 0
 	sset in;//read before it is written , w/ all it calls ; a save that is one (ASV_PURE) reads nothing
+	u32 crb;//of the cr fields in in the bits that are
+	sset va;//of in : only if cr1.eq says at entry that floats were passed
 	sset own;//of in : by its own insns , or those of a function it jumps to (AA_SIBLING_PRIVATE)
 	sset def;//written on every way to a return , even if it is the old value again (pres)
 	sset chg;//written anywhere in it , w/ all it calls , brought back or not
@@ -495,6 +504,7 @@ struct aot_prog
 	avec<aot_acc> acc;
 	avec<aot_save> sv;
 	sset obs_in, obs_carry, obs_out;//AA_OBSERVED : what the functions w/ unknown callers read , what is read after the calls through pointers
+	u32 obs_crb;//.. of the cr fields in obs_in the bits
 	sset want;//what whoever started the program reads when the entry returns : all of it (tests : less)
 	//gqr n is gqr[n] all through the program : nobody writes another value but what restores a context
 	u8 gqr_ok;
@@ -546,21 +556,34 @@ void aot_facts(aot_prog& p);
 //summaries (aot_sum.cpp) . up : aot_live_up gives fa.in def of fn[i] from its callees' (aot_facts asks , callees first) ,
 //then aot_sums down : live_out from what the callers read after their calls , out , the saves nobody needs
 void aot_live_up(aot_prog& p, u32 i);
+void aot_live_ups(aot_prog& p);//of all , the facts stay (aot_sums : once more , by the live_outs)
 //what a site does , all its targets together . false : unknown . pres : what comes back as it was
 struct aot_seff
 {
 	sset in, def, pres;
 	sset carry;//aot_fact.carry
 	sset own;//aot_fact.own , all of in where it isn't known
+	u32 crb;//of the cr fields in in the bits that are read
 	u32 assumed;
 };
 bool aot_site_eff(const aot_prog& p, const aot_site& s, aot_seff* e);
-//.. of its carry what is read there : all where no return of the function that calls follows , else nothing
+//.. of its carry what is read there : all where no return of the function that calls follows but somebody else's registers may be given
+//back (AB_AWAY) , else nothing
 sset aot_site_carry(const aot_prog& p, const aot_site& s);
 //sibling_private : what s may leave that no later call reads . none : off , no call that comes back , one of a context switch
 sset aot_site_priv(const aot_prog& p, const aot_site& s, const aot_seff& e);
 //.. an insn that reads everything because somebody else goes on there : a handler , where rfi goes . not the function itself
 bool aot_no_reader(u32 g);
+//tests : one of the rules for what isn't read is wrong
+enum : u32
+{
+	ARP_KEPT = 1,//what is kept is never read
+	ARP_CR1 = 2,//whatever is in cr1 : no floats
+	ARP_LANE = 4,//the second half is made of what the first is
+	ARP_PTR = 8,//one in two of those a pointer may lead to is forgotten
+	ARP_MAIN = 16//whoever ends in a loop is taken for the program's start , a handler too
+};
+extern u32 aot_reads_plant;
 //.. k , w/o a block behind it : no insn is there , or it calls and another function's code follows
 bool aot_no_fall(const aot_blk& k);
 const sset& aot_abi_set();//what the abi has a function preserve

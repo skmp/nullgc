@@ -135,6 +135,7 @@ static bool same(const u32* code, u32 n, const reg_v* in, u32 nin, u32 assume, u
 	//(the leaf : what it does is known)
 	for (u32 i = 0; i < p.fn.n; i++)
 	{
+		p.fn[i].fa.ins = false;//(who reads what is by these numbers , not the analyser's)
 		if (i == aot_fn_at(p, T_CODE))
 			continue;
 		aot_sum& e = p.fn[i].sum;
@@ -187,7 +188,8 @@ static bool same(const u32* code, u32 n, const reg_v* in, u32 nin, u32 assume, u
 		an_init(m, buf, sizeof(buf), 0);
 		const bool sp = spoil_ && spoil_(f);
 		CHECK(!spoil_ || sp);
-		CHECK(an_add(m, f, 0) == !sp);
+		const bool made = an_add(m, f, 0);
+		CHECK(made == !sp || !printf("  %s\n", nir_fail_msg(f)));
 		head_ent = head_tst = 0;
 		for (u32 i = 0; i < m.res.n; i++)
 			if (m.res[i].gpc == T_CODE + 8)

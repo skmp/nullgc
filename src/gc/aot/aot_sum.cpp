@@ -7,8 +7,11 @@
 #include "gc/mem/gmem.h"
 #include "gc/gekko/gisa.h"
 #include "gc/gekko/mtag.h"
+#include "gc/jit/pass.h"
 
 using namespace gisa;
+
+u32 aot_reads_plant;
 
 //---- slots of an insn ----
 static void rs_slots(const regset& r, sset* s, bool whole)
@@ -95,12 +98,27 @@ static sset kept(u32 keeps, u32 g, u32 w)
 	return s;
 }
 
+//the bits of the cr fields in s
+static u32 cr_of(const sset& s)
+{
+	u32 r = 0;
+	for (u32 k = 0; k < 8; k++)
+		r |= ss_has(s, S_CR + k) ? 0xF0000000u >> (4 * k) : 0;
+	return r;
+}
+
+//what isn't a read (ANP_KEPT ANP_VARARGS ANP_HALVES)
+static bool rule(const aot_prog& p, u64 pass)
+{
+	return !(aot_nopass(p.cfg->nopass) & pass);
+}
 //---- calls ----
 bool aot_site_eff(const aot_prog& p, const aot_site& s, aot_seff* e)
 {
 	e->in = e->carry = e->own = ss_none();
 	e->def = e->pres = ss_all();
 	e->assumed = s.assumed;
+	e->crb = 0;
 	if (const aot_hle* h = aot_hle_all(p, s))
 	{
 		aot_hle_set(h->in, &e->in);
@@ -111,6 +129,7 @@ bool aot_site_eff(const aot_prog& p, const aot_site& s, aot_seff* e)
 		aot_hle_set(h->out, &e->def);
 		ss_andn(e->pres, e->def);
 		e->assumed |= AA_CONFIG;
+		e->crb = cr_of(e->in);
 		return true;
 	}
 	e->assumed |= s.hle == AHS_ON ? (u32)AA_CONFIG : 0u;
@@ -126,14 +145,22 @@ bool aot_site_eff(const aot_prog& p, const aot_site& s, aot_seff* e)
 		{
 			ss_or(e->in, k->in);
 			ss_or(e->own, k->in);
+			e->crb |= cr_of(k->in);
 			x = ss_all();
 			ss_andn(x, k->out);
 			e->assumed |= AA_CONFIG;
 		}
 		else if (c.fa.ok)
 		{
-			ss_or(e->in, c.fa.in);
-			ss_or(e->own, c.fa.own);
+			sset in = c.fa.in, own = c.fa.own;
+			if (s.nofp)
+			{
+				ss_andn(in, c.fa.va);
+				ss_andn(own, c.fa.va);
+			}
+			ss_or(e->in, in);
+			ss_or(e->own, own);
+			e->crb |= c.fa.crb;
 			ss_or(e->carry, c.fa.carry);
 			d = c.fa.def;
 			ss_andn(d, x);
@@ -175,15 +202,26 @@ bool aot_site_eff(const aot_prog& p, const aot_site& s, aot_seff* e)
 		e->carry = p.obs_carry;
 		e->assumed |= AA_OBSERVED;
 	}
+	e->crb = cr_of(e->in) & (obs ? p.obs_crb : ~0u);
 	e->own = e->in;
 	return abi || args || obs;
+}
+//is what it calls only keeps read at a call in k , of f ? who was called comes back behind it , or the registers he kept do , by whoever
+//goes on with them : there or behind a return of this function is who wants them . else they are somebody else's : who was interrupted
+//(he goes on where he was , by whoever gives them back : one f never calls , maybe after the next interrupt) , unless only the
+//program's start gets to f (AFN_MAIN) and nobody it calls goes away (AB_AWAY) : then there is nobody
+static bool carried(const aot_prog& p, const aot_fn& f, const aot_blk& k, bool all)
+{
+	const bool on = rule(p, ANP_KEPT);
+	const bool away = !on || (k.fl & AB_AWAY) || (!(f.fl & AFN_MAIN) && !(aot_reads_plant & ARP_MAIN));
+	return all ? away || (k.fl & AB_BACK) : away && !(k.fl & AB_BACK) && !(aot_reads_plant & ARP_KEPT);
 }
 sset aot_site_carry(const aot_prog& p, const aot_site& s)
 {
 	const aot_fn& f = p.fn[s.fn];
 	aot_seff e;
 	for (u32 b = 0; b < f.nb; b++)
-		if (const aot_blk& k = p.blk[f.b0 + b]; k.site != AOT_NONE && &p.site[k.site] == &s && !(k.fl & AB_BACK))
+		if (const aot_blk& k = p.blk[f.b0 + b]; k.site != AOT_NONE && &p.site[k.site] == &s && carried(p, f, k, false))
 		{
 			aot_site_eff(p, s, &e);
 			return e.carry;
@@ -231,11 +269,43 @@ sset aot_site_priv(const aot_prog& p, const aot_site& s, const aot_seff& e)
 }
 
 //---- one function ----
+//live : slots , of the cr fields among them the bits
+struct lset
+{
+	sset s;
+	u32 c;
+};
+static void l_or(lset& a, const lset& b)
+{
+	ss_or(a.s, b.s);
+	a.c |= b.c;
+}
+static void l_or(lset& a, const sset& b)
+{
+	ss_or(a.s, b);
+	a.c |= cr_of(b);
+}
+static void l_andn(lset& a, const sset& b)
+{
+	ss_andn(a.s, b);
+	a.c &= ~cr_of(b);
+}
+static bool l_eq(const lset& a, const lset& b)
+{
+	return ss_eq(a.s, b.s) && a.c == b.c;
+}
+static const lset l_none = { ss_none(), 0 };
+static void l_crs(lset& a)//the fields by the bits
+{
+	for (u32 k = 0; k < 8; k++)
+		a.c >> (28 - 4 * k) & 15 ? ss_add(a.s, S_CR + k) : ss_del(a.s, S_CR + k);
+}
 struct lblk
 {
-	sset use, def;//of its insns
-	sset own, ouse;//of in : what the function's own insns read , or who it goes back to (sibling_private) ; of use
-	sset in, m;//live at its head ; written from there to any return
+	sset def, ouse;//of its insns . ouse : used by them (aot_no_reader's not)
+	lset in, own;//live at its head . own : of in what the function's own insns read , or who it goes back to (sibling_private)
+	lset w, wo;//up (halves) : w/ what the callers may read after it live at a return , who is wanted at all . of it as own
+	sset m;//written from there to any return
 };
 static avec<lblk> B;
 
@@ -278,31 +348,255 @@ enum : u8
 	AKW_ALL
 };
 static u8 keepw = AKW_AWAY;
-static void insn(const aot_prog& p, const aot_fn& f, u32 pc, sset* u, sset* d)
+static bool callers_known(const aot_prog& p, const aot_fn& f);
+static u32 by_rule(const aot_prog& p, const aot_fn& f);
+//kp : of u , only to be kept
+static void insn(const aot_prog& p, const aot_fn& f, u32 pc, sset* u, sset* d, sset* kp = 0)
 {
 	const u32 w = g_fetch32(pc), g = decode(w);
 	aot_use_def(p, g, w, u, d);
-	if (f.fa.keeps && keepw == AKW_NONE)
-		ss_andn(*u, kept(f.fa.keeps, g, w));
+	const sset q = f.fa.keeps && keepw == AKW_NONE ? kept(f.fa.keeps, g, w) : ss_none();
+	if (kp)
+		*kp = q;
+	else
+		ss_andn(*u, q);
 	if (g < GOP_INVALID && (desc(g).flags & F_STORE))
 		ss_andn(*u, sv_free(p, f, pc, 4));
+}
+//an insn whose results nobody reads reads nothing , if that is all it does (halves) . one that does two lanes : each half what it is
+//made of . a bit of a cr field is one , crclr and crset are made of nothing
+enum : u8
+{
+	LI_ALL,//it reads what it reads
+	LI_ANY,//.. if somebody reads something of r or rc
+	LI_TWO//.. u for fD's first half , v for the second
+};
+struct lins
+{
+	sset u, v, d, r;//d : written whole
+	sset kp;//read only to be kept
+	u32 cu, cd, rc;
+	u8 k, fd;
+};
+static avec<lins> I;
+static avec<u32> I0;
+//the sources of fD's halves , s[lane]
+static bool lanes(u32 g, u32 w, sset* s)
+{
+	const u32 a = w >> 16 & 31, b = w >> 11 & 31, c = w >> 6 & 31;
+	s[0] = s[1] = ss_none();
+	const auto put = [&](u32 to, u32 r, u32 l) { ss_add(s[to], (l ? S_PS1 : S_PS0) + r); };
+	const auto each = [&](u32 r) { put(0, r, 0), put(1, r, 1); };
+	const auto both = [&](u32 r, u32 l) { put(0, r, l), put(1, r, l); };
+	switch (g)
+	{
+	case GOP_ps_div:
+	case GOP_ps_sub:
+	case GOP_ps_add:
+		each(a), each(b);
+		return true;
+	case GOP_ps_sel:
+	case GOP_ps_madd:
+	case GOP_ps_msub:
+	case GOP_ps_nmadd:
+	case GOP_ps_nmsub:
+		each(a), each(b), each(c);
+		return true;
+	case GOP_ps_mul:
+		each(a), each(c);
+		return true;
+	case GOP_ps_res:
+	case GOP_ps_rsqrte:
+	case GOP_ps_neg:
+	case GOP_ps_abs:
+	case GOP_ps_nabs:
+	case GOP_ps_mr:
+		each(b);
+		return true;
+	case GOP_ps_muls0:
+	case GOP_ps_muls1:
+		each(a), both(c, g == GOP_ps_muls1);
+		return true;
+	case GOP_ps_madds0:
+	case GOP_ps_madds1:
+		each(a), each(b), both(c, g == GOP_ps_madds1);
+		return true;
+	case GOP_ps_sum0:
+		put(0, a, 0), put(0, b, 1), put(1, c, 1);
+		return true;
+	case GOP_ps_sum1:
+		put(0, c, 0), put(1, a, 0), put(1, b, 1);
+		return true;
+	case GOP_ps_merge00:
+	case GOP_ps_merge01:
+	case GOP_ps_merge10:
+	case GOP_ps_merge11:
+		put(0, a, g == GOP_ps_merge10 || g == GOP_ps_merge11), put(1, b, g == GOP_ps_merge01 || g == GOP_ps_merge11);
+		return true;
+	}
+	return false;
+}
+static bool cr_const(u32 g, u32 w)
+{
+	return (g == GOP_crxor || g == GOP_creqv || g == GOP_crandc || g == GOP_crorc) && (w >> 16 & 31) == (w >> 11 & 31);
+}
+static void read_insns(const aot_prog& p, const aot_fn& f)
+{
+	const bool on = rule(p, ANP_HALVES);
+	I.n = I0.n = 0;
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		const aot_blk& k = p.blk[f.b0 + b];
+		av_add(I0) = I.n;
+		for (u32 j = 0; j < k.ng; j++)
+		{
+			const u32 w = g_fetch32(k.pc + 4 * j), g = decode(w);
+			lins& x = av_add(I);
+			insn(p, f, k.pc + 4 * j, &x.u, &x.d, &x.kp);
+			x.v = x.r = ss_none();
+			x.cu = cr_of(x.u);
+			x.cd = cr_of(x.d);
+			x.rc = 0;
+			x.k = LI_ALL;
+			x.fd = w >> 21 & 31;
+			if (!on || aot_no_reader(g) || w == 0x60000000)
+				continue;
+			const defuse d = ud(g, w);
+			if (x.cu)
+				x.cu &= cr_const(g, w) ? 0 : d.use.crbits;
+			x.cd = d.def.crbits;
+			if ((desc(g).flags & (F_LOAD | F_STORE | F_CACHE | F_PRIV | F_ENDBLK | F_BRANCH | F_SYNC | F_SPR | F_TIME)) || (d.fpx0 && !(p.mtag & MT_FPX0)))
+				continue;
+			rs_slots(d.def, &x.r, false);
+			//(--fp exact : the flags are a result)
+			if (jit_fp_fast && (d.def.fps0 | d.def.fps1))
+				ss_del(x.r, S_FPSCR);
+			x.rc = d.def.crbits;
+			x.k = LI_ANY;
+			sset q[2];
+			if (!jit_fp_fast || x.rc || !lanes(g, w, q))
+				continue;
+			x.k = LI_TWO;
+			x.v = x.u;
+			//(what isn't a float : for both)
+			for (u32 n = S_PS0; n < S_PS1 + 32; n++)
+			{
+				if (!ss_has(q[0], n))
+					ss_del(x.u, n);
+				if (!ss_has(q[aot_reads_plant & ARP_LANE ? 0 : 1], n))
+					ss_del(x.v, n);
+			}
+		}
+	}
+	av_add(I0) = I.n;
+}
+//l behind x -> before it , n : another one , not by who is wanted in it but in l , and w/o what is only kept
+static void before(lset& l, const lins& x, lset* n = 0)
+{
+	const auto meet = [&](const sset& s) {
+		sset q = s;
+		for (u32 k = 0; k < 8; k++)
+			ss_del(q, S_CR + k);
+		return ((q.m[0] & l.s.m[0]) | (q.m[1] & l.s.m[1])) != 0;
+	};
+	const bool a = x.k == LI_ALL || (x.k == LI_TWO ? ss_has(l.s, S_PS0 + x.fd) : (l.c & x.rc) || meet(x.r)), b = x.k == LI_TWO && ss_has(l.s, S_PS1 + x.fd);
+	const auto go = [&](lset& z, const sset& kp) {
+		ss_andn(z.s, x.d);
+		z.c &= ~x.cd;
+		sset u = a ? x.u : ss_none();
+		if (b)
+			ss_or(u, x.v);
+		ss_andn(u, kp);
+		ss_or(z.s, u);
+		z.c |= a || b ? x.cu & ~cr_of(kp) : 0;
+		l_crs(z);
+	};
+	go(l, n || !up_ ? ss_none() : x.kp);
+	if (n)
+		go(*n, x.kp);
 }
 static void local(const aot_prog& p, const aot_fn& f, u32 b)
 {
 	const aot_blk& k = p.blk[f.b0 + b];
 	lblk& x = B[b];
-	x.use = x.ouse = x.def = ss_none();
+	x.ouse = x.def = ss_none();
 	for (u32 j = k.ng; j-- > 0;)
 	{
 		sset u, d;
 		insn(p, f, k.pc + 4 * j, &u, &d);
-		ss_andn(x.use, d);
-		ss_or(x.use, u);
 		ss_andn(x.ouse, d);
 		if (!aot_no_reader(decode(g_fetch32(k.pc + 4 * j))))
 			ss_or(x.ouse, u);
 		ss_or(x.def, d);
 	}
+}
+//what is read if the caller says that there are no floats (cr1.eq is 0 , its bit 6) : the branches on that
+static bool nofp_;
+static avec<u8> Z;//1 : taken , 2 : not
+static bool eq_branches(const aot_prog& p, const aot_fn& f)
+{
+	Z.n = 0;
+	static avec<u8> same;//the caller's bit is still there at the head
+	same.n = 0;
+	for (u32 b = 0; b < f.nb; b++)
+		av_add(Z) = 0, av_add(same) = 1;
+	bool any = false;
+	const auto wr = [&](const aot_blk& k) {
+		bool r = k.site != AOT_NONE;
+		for (u32 j = 0; j < k.ng; j++)
+		{
+			const u32 w = g_fetch32(k.pc + 4 * j), g = decode(w);
+			r |= aot_no_reader(g) || (ud(g, w).def.crbits & 0x80000000u >> 6);
+		}
+		return r;
+	};
+	const auto br = [&](const aot_blk& k) {
+		const u32 w = g_fetch32(k.pc + 4 * k.ng - 4);
+		return decode(w) == GOP_bcx && !(w & 1) && (w >> 21 & 0x14) == 4 && (w >> 16 & 31) == 6 && k.taken != AOT_NONE && k.fall != AOT_NONE && !(k.fl & (AB_DEAD | AB_YES | AB_NO));
+	};
+	for (u32 b = 0; b < f.nb; b++)
+		any |= br(p.blk[f.b0 + b]);
+	if (!any)
+		return false;
+	for (bool ch = true; ch;)
+	{
+		ch = false;
+		for (u32 b = 0; b < f.nb; b++)
+		{
+			const aot_blk& k = p.blk[f.b0 + b];
+			if (same[b] && !wr(k))
+				continue;
+			const auto no = [&](u32 t) {
+				if (t != AOT_NONE && same[t])
+					same[t] = 0, ch = true;
+			};
+			no(k.taken);
+			no(k.fall);
+			for (u32 j = 0; k.jt != AOT_NONE && j < p.jt[k.jt].nt; j++)
+				no(p.tgt[p.jt[k.jt].t0 + j]);
+		}
+	}
+	any = false;
+	for (u32 b = 0; b < f.nb; b++)
+		if (const aot_blk& k = p.blk[f.b0 + b]; same[b] && br(k) && !wr(k))
+		{
+			Z[b] = (g_fetch32(k.pc + 4 * k.ng - 4) >> 21 & 8) ? 2 : 1;
+			any = true;
+		}
+	return any;
+}
+//does the caller say so at the call ending k ?
+static bool says_nofp(const aot_blk& k)
+{
+	for (u32 j = k.ng - 1; j-- > 0;)
+	{
+		const u32 w = g_fetch32(k.pc + 4 * j), g = decode(w);
+		if (aot_no_reader(g))
+			return false;
+		if (ud(g, w).def.crbits & 0x80000000u >> 6)
+			return ((g == GOP_crxor || g == GOP_crandc) && cr_const(g, w)) || (aot_reads_plant & ARP_CR1);
+	}
+	return false;
 }
 static bool helper(const aot_prog& p, const aot_site& s)
 {
@@ -327,45 +621,58 @@ static bool back_by_blr(const aot_fn& f, const aot_blk& k)
 //live after what block b calls (after : a normal return) and after its last insn
 //own : of that only what no call reads (lblk.own)
 static bool sib;//sibling_private made a difference
-static sset out_of(const aot_prog& p, const aot_fn& f, u32 b, const sset& ret, sset* after, bool own = false)
+enum
 {
-	const auto head = [&](u32 t) -> const sset& { return own ? B[t].own : B[t].in; };
-	const aot_blk& k = p.blk[f.b0 + b];
-	sset l = ss_none(), out = ss_all();
-	quiet(out);
-	if ((f.fa.keeps & AKE_CFG) && keepw == AKW_NONE)
-		ss_andn(out, keep_set(f.fa.keeps));
+	LQ_IN,
+	LQ_OWN,
+	LQ_W,//lblk.w wo
+	LQ_WO
+};
+static lset live_out_of(const aot_prog& p, const aot_fn& f, u32 b, const sset& ret, lset* after, u32 q)
+{
+	const bool own = q == LQ_OWN || q == LQ_WO, w = q == LQ_W;
+	const auto head = [&](u32 t) -> const lset& { return q == LQ_IN ? B[t].in : q == LQ_OWN ? B[t].own
+		                                                                        : w         ? B[t].w
+		                                                                                    : B[t].wo; };
+	aot_blk k = p.blk[f.b0 + b];
+	if (nofp_ && Z[b])
+		k.fl |= Z[b] == 1 ? AB_YES : AB_NO;
+	sset all = ss_all();
+	quiet(all);
+	if ((f.fa.keeps & AKE_CFG) && keepw == AKW_NONE && q < LQ_W)
+		ss_andn(all, keep_set(f.fa.keeps));
+	lset l = l_none, out = { all, cr_of(all) }, back = { ret, cr_of(ret) };
 	*after = l;
 	if (k.fl & AB_DEAD)
 		return l;
 	if (k.fl & AB_NO)
 		return k.fall != AOT_NONE ? head(k.fall) : out;
 	if (k.fl & AB_LEAVE)
-		l = back_by_blr(f, k) ? ret : own && aot_no_reader(decode(g_fetch32(k.pc + 4 * k.ng - 4))) ? ss_none()
-		                                                                                           : out;
+		l = back_by_blr(f, k) ? back : own && aot_no_reader(decode(g_fetch32(k.pc + 4 * k.ng - 4))) ? l_none
+		                                                                                            : out;
 	if (k.jt != AOT_NONE)
 	{
 		const aot_jt& t = p.jt[k.jt];
-		l = t.all ? ss_none() : out;
+		l = t.all ? l_none : out;
 		for (u32 j = 0; j < t.nt; j++)
-			ss_or(l, head(p.tgt[t.t0 + j]));
+			l_or(l, head(p.tgt[t.t0 + j]));
 		//(a conditional bctr)
 		if (cond_bctr(k) && !(k.fl & AB_YES))
-			ss_or(l, k.fall != AOT_NONE ? head(k.fall) : out);
+			l_or(l, k.fall != AOT_NONE ? head(k.fall) : out);
 		return l;
 	}
-	const sset fall = k.fall != AOT_NONE ? head(k.fall) : own && aot_no_fall(k) ? ss_none()
+	const lset fall = k.fall != AOT_NONE ? head(k.fall) : own && aot_no_fall(k) ? l_none
 	                                                                            : out;
 	if (k.site == AOT_NONE)
 	{
 		const u32 w = g_fetch32(k.pc + 4 * (k.ng - 1)), g = decode(w);
 		const bool br = g == GOP_bx || g == GOP_bcx || g == GOP_bclrx || g == GOP_bcctrx, always = br && (g == GOP_bx || (w >> 21 & 0x14) == 0x14);
 		if (k.fl & AB_RET)
-			ss_or(l, ret);
+			l_or(l, back);
 		else if (br && !(k.fl & AB_LEAVE) && !(w & 1))
-			ss_or(l, k.taken != AOT_NONE ? head(k.taken) : out);
+			l_or(l, k.taken != AOT_NONE ? head(k.taken) : out);
 		if ((!always || k.fall != AOT_NONE) && !(k.fl & AB_YES))
-			ss_or(l, fall);
+			l_or(l, fall);
 		return l;
 	}
 	const aot_site& s = p.site[k.site];
@@ -373,39 +680,51 @@ static sset out_of(const aot_prog& p, const aot_fn& f, u32 b, const sset& ret, s
 	const bool ok = aot_site_eff(p, s, &e);
 	const bool tail = s.kind == LE_TAIL || s.kind == LE_ITAIL;
 	if (tail)
-		*after = ret;
+		*after = back;
 	else if (!(k.fl & AB_NORET))
 		*after = fall;
 	if (!own && !tail && !(k.fl & AB_NORET))
 	{
 		sset x = aot_site_priv(p, s, e);
 		if (k.fall != AOT_NONE)
-			ss_andn(x, B[k.fall].own);
+			ss_andn(x, w ? B[k.fall].wo.s : B[k.fall].own.s);
 		for (u32 q = 0; q < 2; q++)
-			sib |= (after->m[q] & x.m[q]) != 0;
-		ss_andn(*after, x);
+			sib |= !w && (after->s.m[q] & x.m[q]) != 0;
+		l_andn(*after, x);
 	}
 	l = *after;
 	if (ok)
 	{
-		ss_andn(l, e.def);
+		l_andn(l, e.def);
 		if (helper(p, s))
 		{
 			const aot_fn& h = p.fn[p.tgt[s.t0]];
 			ss_andn(e.in, sv_free(p, f, h.pc, h.end - h.pc));
 		}
 	}
-	if (keepw == AKW_ALL || (keepw == AKW_AWAY && !(k.fl & AB_BACK)))
+	if (w || (keepw != AKW_NONE && carried(p, f, k, keepw == AKW_ALL)))
+	{
 		ss_or(e.in, e.carry);
+		e.crb |= cr_of(e.carry);
+	}
 	quiet(e.in);
+	lset in = { e.in, e.crb & cr_of(e.in) };
+	l_crs(in);
 	//(a jump to another function : it may be a part of this one)
 	if (!own)
-		ss_or(l, e.in);
+		l_or(l, in);
 	else if (tail)
-		ss_or(l, e.own);
+		l_or(l, e.own);
 	if (s.cond && !(k.fl & AB_YES))
-		ss_or(l, fall);
+		l_or(l, fall);
 	return l;
+}
+static sset out_of(const aot_prog& p, const aot_fn& f, u32 b, const sset& ret, sset* after, bool own = false)
+{
+	lset a;
+	const lset l = live_out_of(p, f, b, ret, &a, own ? LQ_OWN : LQ_IN);
+	*after = a.s;
+	return l.s;
 }
 static sset must_of(const aot_prog& p, const aot_fn& f, u32 b)
 {
@@ -462,8 +781,9 @@ static sset must_of(const aot_prog& p, const aot_fn& f, u32 b)
 	}
 	return e.def;
 }
-//live at the heads of fn[i]'s blocks , ret at its returns ; its saves' ASV_NEED
-static void solve(aot_prog& p, u32 i, const sset& ret, const sset& rown)
+//live at the heads of fn[i]'s blocks , ret at its returns ; its saves' ASV_NEED . up : what is made for the callers is wanted , but who
+//just goes through to them isn't read by it . w , wo : what they may read
+static void solve(aot_prog& p, u32 i, const sset& ret, const sset& rown, const sset* w = 0, const sset* wo = 0)
 {
 	const aot_fn& f = p.fn[i];
 	while (B.n < f.nb)
@@ -471,30 +791,36 @@ static void solve(aot_prog& p, u32 i, const sset& ret, const sset& rown)
 	for (u32 k = f.fa.v0; k < f.fa.v0 + f.fa.nv; k++)
 		p.sv[k].fl &= ~(u32)ASV_NEED;
 	for (u32 b = 0; b < f.nb; b++)
-		B[b].in = B[b].own = ss_none();
+		B[b].in = B[b].own = B[b].w = B[b].wo = l_none;
 	for (bool again = true; again;)
 	{
 		again = false;
 		for (u32 b = 0; b < f.nb; b++)
 			local(p, f, b);
+		read_insns(p, f);
 		for (bool ch = true; ch;)
 		{
 			ch = false;
 			for (u32 b = f.nb; b-- > 0;)
 			{
-				sset a, l = ss_none();
-				if (p.cfg->assume & AA_SIBLING_PRIVATE)
+				lset a, l = l_none;
+				for (u32 q = LQ_OWN; q <= LQ_WO && (p.cfg->assume & AA_SIBLING_PRIVATE); q += w ? LQ_WO - LQ_OWN : LQ_WO)
 				{
-					l = out_of(p, f, b, rown, &a, true);
-					ss_andn(l, B[b].def);
-					ss_or(l, B[b].ouse);
-					ch |= !ss_eq(l, B[b].own);
-					B[b].own = l;
+					l = live_out_of(p, f, b, q == LQ_OWN ? rown : *wo, &a, q);
+					l_andn(l, B[b].def);
+					l_or(l, B[b].ouse);
+					l_crs(l);
+					lset& o = q == LQ_OWN ? B[b].own : B[b].wo;
+					ch |= !l_eq(l, o);
+					o = l;
 				}
-				l = out_of(p, f, b, ret, &a);
-				ss_andn(l, B[b].def);
-				ss_or(l, B[b].use);
-				ch |= !ss_eq(l, B[b].in);
+				l = live_out_of(p, f, b, ret, &a, LQ_IN);
+				lset v = w ? live_out_of(p, f, b, *w, &a, LQ_W) : l_none;
+				for (u32 j = I0[b + 1]; j-- > I0[b];)
+					w ? before(v, I[j], &l) : before(l, I[j]);
+				ch |= !l_eq(v, B[b].w);
+				B[b].w = v;
+				ch |= !l_eq(l, B[b].in);
 				B[b].in = l;
 			}
 		}
@@ -518,21 +844,18 @@ static void solve(aot_prog& p, u32 i, const sset& ret, const sset& rown)
 		for (u32 b = 0; b < f.nb && f.fa.nv; b++)
 		{
 			const aot_blk& k = p.blk[f.b0 + b];
-			sset a, l = out_of(p, f, b, ret, &a);
+			lset a, v = w ? live_out_of(p, f, b, *w, &a, LQ_W) : l_none, l = live_out_of(p, f, b, ret, &a, LQ_IN);
 			if (k.site != AOT_NONE && helper(p, p.site[k.site]))
 			{
 				const aot_fn& h = p.fn[p.tgt[p.site[k.site].t0]];
-				need(h.pc, h.end - h.pc, a);
+				need(h.pc, h.end - h.pc, a.s);
 			}
 			for (u32 j = k.ng; j-- > 0;)
 			{
 				const u32 pc = k.pc + 4 * j;
 				if (has_sv(p, f, pc, 4))
-					need(pc, 4, l);
-				sset u, d;
-				insn(p, f, pc, &u, &d);
-				ss_andn(l, d);
-				ss_or(l, u);
+					need(pc, 4, l.s);
+				w ? before(v, I[I0[b] + j], &l) : before(l, I[I0[b] + j]);
 			}
 		}
 	}
@@ -575,16 +898,41 @@ static void chg_of(const aot_prog& p, const aot_fn& f, sset* c)
 		}
 	}
 }
-//AB_BACK of fn[i]'s blocks
-static void back_of(aot_prog& p, const aot_fn& f)
+//AB_BACK AB_AWAY of fn[i]'s blocks , what its calls say of floats , AFN_HALT
+static void back_of(aot_prog& p, aot_fn& f)
 {
-	const auto has = [&](u32 b) { return b != AOT_NONE && (p.blk[f.b0 + b].fl & AB_BACK); };
+	const auto of = [&](u32 b) { return b != AOT_NONE ? (u32)p.blk[f.b0 + b].fl & (AB_BACK | AB_AWAY) : 0u; };
 	for (u32 b = 0; b < f.nb; b++)
 	{
 		aot_blk& k = p.blk[f.b0 + b];
 		const u32 kd = k.site != AOT_NONE ? p.site[k.site].kind : (u32)LE_CALL;
-		const bool r = !(k.fl & AB_NO) && ((k.fl & AB_RET) || back_by_blr(f, k) || (!(k.fl & AB_NORET) && (kd == LE_TAIL || kd == LE_ITAIL)));
-		k.fl = (u8)(r ? k.fl | AB_BACK : k.fl & ~AB_BACK);
+		const bool blr = back_by_blr(f, k), r = !(k.fl & AB_NO) && ((k.fl & AB_RET) || blr || (!(k.fl & AB_NORET) && (kd == LE_TAIL || kd == LE_ITAIL)));
+		bool a = false;
+		if (k.fl & AB_NO)
+			a = k.fall == AOT_NONE;
+		else if (k.site != AOT_NONE)
+		{
+			aot_site& s = p.site[k.site];
+			s.nofp = rule(p, ANP_VARARGS) && says_nofp(k);
+			if (k.fl & AB_NORET)
+			{
+				a = !s.nt || !s.all;
+				for (u32 j = 0; j < s.nt; j++)
+					a |= !(p.fn[p.tgt[s.t0 + j]].fl & AFN_HALT);
+			}
+			else
+				a = k.fall == AOT_NONE && kd != LE_TAIL && kd != LE_ITAIL;
+			a |= s.cond && !(k.fl & AB_YES) && k.fall == AOT_NONE;
+		}
+		else if (k.jt != AOT_NONE)
+			a = !p.jt[k.jt].all || (cond_bctr(k) && !(k.fl & AB_YES) && k.fall == AOT_NONE);
+		else
+		{
+			const u32 w = g_fetch32(k.pc + 4 * k.ng - 4), g = decode(w);
+			const bool ends = (k.fl & AB_YES) || g == GOP_bx || ((g == GOP_bcx || g == GOP_bclrx) && (w >> 21 & 0x14) == 0x14);
+			a = ((k.fl & AB_LEAVE) && !blr) || ((g == GOP_bx || g == GOP_bcx) && k.taken == AOT_NONE) || (!ends && k.fall == AOT_NONE);
+		}
+		k.fl = (u16)((k.fl & ~(AB_BACK | AB_AWAY)) | (r ? AB_BACK : 0) | (a ? AB_AWAY : 0));
 	}
 	for (bool ch = true; ch;)
 	{
@@ -592,28 +940,33 @@ static void back_of(aot_prog& p, const aot_fn& f)
 		for (u32 b = f.nb; b-- > 0;)
 		{
 			aot_blk& k = p.blk[f.b0 + b];
-			bool r = has(k.taken) || has(k.fall);
-			for (u32 j = 0; k.jt != AOT_NONE && j < p.jt[k.jt].nt && !r; j++)
-				r = has(p.tgt[p.jt[k.jt].t0 + j]);
-			if (r && !(k.fl & AB_BACK))
+			u32 r = of(k.taken) | of(k.fall);
+			for (u32 j = 0; k.jt != AOT_NONE && j < p.jt[k.jt].nt; j++)
+				r |= of(p.tgt[p.jt[k.jt].t0 + j]);
+			if (r & ~(u32)k.fl)
 			{
-				k.fl |= AB_BACK;
+				k.fl |= (u16)r;
 				ch = true;
 			}
 		}
 	}
+	const aot_cfn* c = aot_config_fn(*p.cfg, f.pc);
+	const bool h = (f.fl & AFN_NORET) && !(f.fl & (AFN_CTXSW | AFN_ILL)) && !(c && (c->fl & (ACF_NORET | ACF_CTXSW | ACF_GIVEN | ACF_CARRY))) && f.nb && !of(0);
+	f.fl = h ? f.fl | AFN_HALT : f.fl & ~(u32)AFN_HALT;
 }
+static bool again_;//(aot_sums) the live_outs are there : what a function leaves that none of its callers reads isn't made of anything
 void aot_live_up(aot_prog& p, u32 i)
 {
 	aot_fact& a = p.fn[i].fa;
-	const aot_fn& f = p.fn[i];
+	aot_fn& f = p.fn[i];
 	a.carry = ss_none();
 	if (f.nb)
 		back_of(p, f);
 	if (!f.nb || !a.ok || ((f.fl & AFN_CTXSW) && !a.keeps))
 	{
 		a.in = a.own = a.chg = ss_all();
-		a.def = ss_none();
+		a.def = a.va = ss_none();
+		a.crb = ~0u;
 		return;
 	}
 	bool keeps = a.keeps != 0;
@@ -623,22 +976,52 @@ void aot_live_up(aot_prog& p, u32 i)
 		keeps = aot_site_eff(p, p.site[f.s0 + k], &e) && ss_any(e.carry);
 	}
 	chg_of(p, f, &a.chg);
-	const sset ret = a.keeps & AKE_ELSE ? ss_all() : ss_none();
+	//(a return to who knows where , if nobody says it isn't)
+	const bool stray = !(f.fl & (AFN_LR | AFN_HELPER)) && !(p.cfg->assume & AA_LR_PAIRED);
+	const sset ret = (a.keeps & AKE_ELSE) || stray ? ss_all() : ss_none(), wa = again_ ? f.sum.live_out : ss_all(), wo = again_ ? f.sum.own_out : wa;
+	const sset *const pw = rule(p, ANP_HALVES) ? &wa : 0, *const po = pw ? &wo : 0;
 	sib = false;
 	up_ = true;
+	u32 kc = 0;//the cr's bits , w/ those only kept
 	if (keeps)
 	{
 		keepw = AKW_ALL;
-		solve(p, i, ret, ret);
-		a.carry = B[0].in;
+		solve(p, i, ret, ret, pw, po);
+		a.carry = B[0].in.s;
+		kc = B[0].in.c;
 	}
 	keepw = AKW_NONE;
-	solve(p, i, ret, ret);
+	sset va = ss_all();
+	if (rule(p, ANP_VARARGS) && eq_branches(p, f))
+	{
+		nofp_ = true;
+		solve(p, i, ret, ret, pw, po);
+		nofp_ = false;
+		va = B[0].in.s;
+	}
+	solve(p, i, ret, ret, pw, po);
 	keepw = AKW_AWAY;
 	up_ = false;
-	a.in = B[0].in;
-	a.own = B[0].own;
+	a.in = B[0].in.s;
+	//(carry has fields : one that is read in part is read , all that is kept of it)
+	a.crb = B[0].in.c | (kc & cr_of(a.in));
+	a.own = B[0].own.s;
+	//(in , but not w/o floats)
+	a.va = a.in;
+	ss_andn(a.va, va);
 	a.assumed |= sib ? (u32)AA_SIBLING_PRIVATE : 0u;
+	//(by what is known of the callers , of those of who is called too)
+	if (again_)
+		a.assumed |= f.sum.assumed | (callers_known(p, f) ? AA_CODE_COMPLETE | AA_CODE_CONSTANT | AA_CONTEXT_PRIVATE | AA_OS_TRANSPARENT | (f.fl & AFN_LR ? 0u : (u32)AA_LR_PAIRED) : by_rule(p, f));
+	for (u32 k = 0; k < f.ns && again_; k++)
+	{
+		aot_seff e;
+		aot_site_eff(p, p.site[f.s0 + k], &e);
+		a.assumed |= e.assumed;
+	}
+	//(nobody's registers are in it : its callers are all there are)
+	for (u32 b = 0; b < f.nb && keeps && (f.fl & AFN_MAIN) && rule(p, ANP_KEPT); b++)
+		a.assumed |= p.blk[f.b0 + b].site != AOT_NONE && !(p.blk[f.b0 + b].fl & (AB_BACK | AB_AWAY)) ? (u32)AA_CODE_COMPLETE : 0u;
 	ss_andn(a.carry, a.in);
 	if (f.fl & AFN_CTXSW)
 	{
@@ -954,6 +1337,14 @@ void aot_sums(aot_prog& p)
 	for (u32 i = 0; i < p.sv.n; i++)
 		p.sv[i].fl &= ~(u32)ASV_GONE;
 	aot_live_down(p);
+	//(once more now that it is known what each leaves that somebody reads . the way down last : the saves' ASV_NEED is by it)
+	if (rule(p, ANP_HALVES) && (as & base) == base && p.fn.n && p.fn[0].fa.ins)
+	{
+		again_ = true;
+		aot_live_ups(p);
+		again_ = false;
+		aot_live_down(p);
+	}
 	for (u32 i = 0; i < p.fn.n; i++)
 	{
 		aot_fn& f = p.fn[i];

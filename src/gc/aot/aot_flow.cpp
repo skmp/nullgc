@@ -1024,9 +1024,9 @@ static void run_blk(aflow& f, u32 bi)
 	const u32 dc = decided(f, s, w);
 	if (f.rec)
 	{
-		u8& fl = p.blk[fn.b0 + bi].fl;
-		fl = (u8)((fl & ~(AB_DEAD | AB_YES | AB_NO)) | (dc == 1 ? AB_YES : dc == 2 ? AB_NO
-		                                                                           : 0));
+		u16& fl = p.blk[fn.b0 + bi].fl;
+		fl = (u16)((fl & ~(AB_DEAD | AB_YES | AB_NO)) | (dc == 1 ? AB_YES : dc == 2 ? AB_NO
+		                                                                            : 0));
 	}
 	if (dc == 2)
 	{
@@ -1699,7 +1699,7 @@ static void facts_fn(aot_prog& p, u32 i)
 	R.low = 0;
 	fl.rec = true;
 	for (u32 k = 0; k < f.nb; k++)
-		p.blk[f.b0 + k].fl = (u8)((p.blk[f.b0 + k].fl & ~(AB_YES | AB_NO)) | AB_DEAD);
+		p.blk[f.b0 + k].fl = (u16)((p.blk[f.b0 + k].fl & ~(AB_YES | AB_NO)) | AB_DEAD);
 	for (u32 k = 0; k < f.nb; k++)
 		if (fl.in[k].on)
 			run_blk(fl, k);
@@ -1823,6 +1823,29 @@ static void resume(aot_prog& p, aot_fn& f)
 	f.sum.nr = p.resume.n - f.sum.r0;
 }
 
+//AA_OBSERVED : what those read that somebody nobody knows may call . fresh : not more to what there is
+static void obs_of(aot_prog& p, bool fresh)
+{
+	if (fresh)
+	{
+		p.obs_in = p.obs_carry = ss_none();
+		p.obs_crb = 0;
+	}
+	for (u32 i = 0; i < p.fn.n && (p.cfg->assume & AA_OBSERVED); i++)
+		if (!(p.fn[i].fl & AFN_CALLERS) && (p.fn[i].pc != p.entry || (p.fn[i].fl & AFN_TAKEN)) && !((aot_reads_plant & ARP_PTR) && (i & 1)))
+		{
+			const aot_cfn* c = aot_config_fn(*p.cfg, p.fn[i].pc);
+			if (c && (c->fl & ACF_GIVEN))
+			{
+				ss_or(p.obs_in, c->in);
+				p.obs_crb = ~0u;
+				continue;
+			}
+			ss_or(p.obs_in, p.fn[i].fa.in);
+			p.obs_crb |= p.fn[i].fa.crb;
+			ss_or(p.obs_carry, p.fn[i].fa.carry);
+		}
+}
 //what order[o .. e) read and write , a group's together
 static void live_grp(aot_prog& p, u32 o, u32 e, bool rec)
 {
@@ -1830,7 +1853,9 @@ static void live_grp(aot_prog& p, u32 o, u32 e, bool rec)
 	{
 		p.fn[p.order[k]].fa.in = p.fn[p.order[k]].fa.own = ss_none();
 		p.fn[p.order[k]].fa.def = ss_all();
-		p.fn[p.order[k]].fa.chg = ss_none();
+		p.fn[p.order[k]].fa.chg = p.fn[p.order[k]].fa.va = ss_none();
+		p.fn[p.order[k]].fa.crb = 0;
+		p.fn[p.order[k]].fl &= ~(u32)AFN_HALT;
 	}
 	for (bool ch = true; ch;)
 	{
@@ -1838,14 +1863,50 @@ static void live_grp(aot_prog& p, u32 o, u32 e, bool rec)
 		for (u32 k = o; k < e; k++)
 		{
 			const aot_fact a = p.fn[p.order[k]].fa;
+			const u32 fl = p.fn[p.order[k]].fl;
 			aot_live_up(p, p.order[k]);
 			const aot_fact& x = p.fn[p.order[k]].fa;
-			ch |= !ss_eq(a.in, x.in) || !ss_eq(a.own, x.own) || !ss_eq(a.def, x.def) || !ss_eq(a.chg, x.chg);
+			ch |= !ss_eq(a.in, x.in) || !ss_eq(a.own, x.own) || !ss_eq(a.def, x.def) || !ss_eq(a.chg, x.chg) || !ss_eq(a.carry, x.carry) || a.crb != x.crb || !ss_eq(a.va, x.va) || fl != p.fn[p.order[k]].fl;
 		}
 		ch &= rec;
 	}
 	for (u32 k = o; k < e; k++)
 		p.fn[p.order[k]].fa.ins = true;
+}
+
+//AFN_MAIN : a function and its copies together , all of them or none
+static void mains(aot_prog& p)
+{
+	static avec<u8> no;
+	no.n = 0;
+	const auto of = [&](u32 i) { return p.nbase ? p.fn[i].base : i; };
+	for (u32 i = 0; i < p.fn.n; i++)
+		av_add(no) = 0;
+	for (u32 i = 0; i < p.fn.n; i++)
+		if (const aot_fn& f = p.fn[i]; (f.fl & AFN_TAKEN) || (!(f.fl & AFN_CALLERS) && f.pc != p.entry) || !(p.cfg->assume & AA_CODE_COMPLETE))
+			no[of(i)] = 1;
+	for (bool ch = true; ch;)
+	{
+		ch = false;
+		for (u32 i = 0; i < p.site.n; i++)
+			if (const aot_site& s = p.site[i]; no[of(s.fn)])
+				for (u32 k = 0; k < s.nt; k++)
+					if (u8& x = no[of(p.tgt[s.t0 + k])]; !x)
+						x = 1, ch = true;
+	}
+	for (u32 i = 0; i < p.fn.n; i++)
+		p.fn[i].fl = no[of(i)] ? p.fn[i].fl & ~(u32)AFN_MAIN : p.fn[i].fl | AFN_MAIN;
+}
+void aot_live_ups(aot_prog& p)
+{
+	mains(p);
+	for (u32 o = 0, e; o < p.order.n; o = e)
+	{
+		for (e = o; e < p.order.n && p.fn[p.order[e]].scc == p.fn[p.order[o]].scc;)
+			e++;
+		live_grp(p, o, e, e - o > 1 || (p.fn[p.order[o]].fl & AFN_REC));
+	}
+	obs_of(p, true);
 }
 
 static void facts_round(aot_prog& p)
@@ -1926,25 +1987,16 @@ static void lr_tails(aot_prog& p)
 static void all_facts(aot_prog& p)
 {
 	p.obs_in = p.obs_carry = ss_none();
-	const bool obs = p.cfg->assume & AA_OBSERVED;
+	p.obs_crb = 0;
+	mains(p);
 	//(what a pointer's callee reads : up from nothing , they call through pointers too)
 	for (bool ch = true; ch;)
 	{
 		facts_round(p);
 		const sset in = p.obs_in, ca = p.obs_carry;
-		for (u32 i = 0; i < p.fn.n && obs; i++)
-			if (!(p.fn[i].fl & AFN_CALLERS) && (p.fn[i].pc != p.entry || (p.fn[i].fl & AFN_TAKEN)))
-			{
-				const aot_cfn* c = aot_config_fn(*p.cfg, p.fn[i].pc);
-				if (c && (c->fl & ACF_GIVEN))
-				{
-					ss_or(p.obs_in, c->in);
-					continue;
-				}
-				ss_or(p.obs_in, p.fn[i].fa.in);
-				ss_or(p.obs_carry, p.fn[i].fa.carry);
-			}
-		ch = !ss_eq(in, p.obs_in) || !ss_eq(ca, p.obs_carry);
+		const u32 crb = p.obs_crb;
+		obs_of(p, false);
+		ch = !ss_eq(in, p.obs_in) || !ss_eq(ca, p.obs_carry) || crb != p.obs_crb;
 	}
 	lr_tails(p);
 }

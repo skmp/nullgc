@@ -60,6 +60,8 @@ u32 af_run(af_prog& a, u32 way, bool say);
 //A32 : left at every look at the time in turn (most : at so many of them) and entered again right there , nothing in between ; n : how
 //many . 0 .. 2 as af_run , no holes
 u32 af_turns(af_prog& a, u32 way, u32 most, bool say, u32* n);
+//by the interpreter , junk in all the summaries say nobody reads (aot_jstep.h , after af_own) : 0 as w/o
+u32 af_junk(af_prog& a, bool say);
 struct af_stat
 {
 	u64 lost;//runs of wild programs that don't end , not compared
@@ -78,6 +80,7 @@ struct af_stat
 	u64 hsp, hsf, hss, hsl;//programs , functions w/ guest saves that are the host's , those , functions that do w/o an lr but for that (af_own)
 	u64 inl;//calls whose function is part of the caller (af_own)
 	u64 lines;//access lines of the config
+	u64 jcalls, jfills, jva, jbits;//af_junk : calls , slots , those of varargs functions , cr fields that got some bits only
 	u64 same;//AF_FAST : programs the interpreter gets the same results for
 };
 extern af_stat af_st;
