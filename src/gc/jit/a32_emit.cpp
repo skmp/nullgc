@@ -779,6 +779,9 @@ static void e_node(ectx& E, u32 id)
 	case OP_a32_lsls:
 		e_shift(E, id, AS_LSL, 1);
 		return;
+	case OP_a32_lsrs:
+		e_shift(E, id, AS_LSR, 1);
+		return;
 	case OP_a32_mul:
 		if (is_kop(n.a[1]))
 			e_fail(E, "an imm operand", id);

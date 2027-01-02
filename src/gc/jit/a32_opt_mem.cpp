@@ -30,6 +30,7 @@
 
 a32_mem_stats a32_mst;
 u8 a32_mem_hp = 2;
+bool a32_mem_near;
 
 struct hgroup
 {
@@ -38,6 +39,7 @@ struct hgroup
 	s32 lo, hi, hlo, hhi, slo, shi;//distances from it : all , halfwords , s registers
 	u16 first, n;
 	s32 gain;
+	bool fp;//a word that goes by [fp , -ip] if it has no pointer , the others have one in ip
 	opnd hp;
 	s32 base;//the pointer's distance (lo , or the root's)
 	bool open, sum;//sum : the first ea is a sum only it uses
@@ -321,6 +323,7 @@ static bool hp_join(const nfn& f, mstate& S, u32 gi, u32 id, u32 k)
 	g.n++;
 	//an insn less for a word (bic) , two for the rest , and the ea's sum when this was its only use
 	g.gain += n == 4 && !s ? 1 : 2;
+	g.fp |= n == 4 && !s;
 	opnd e = x.a[0];
 	if (k && okind(e) == K_VAL && S.uses[val_id(e)][0] == 1)
 	{
@@ -461,6 +464,8 @@ static void hp_run(nfn& f, mstate& S, u32 b)
 		//hptr : two insns , + the lowest ea's sum
 		g.gain -= 2 + (g.base != g.lo ? 0 : g.lo ? k != 0
 		                                         : g.sum);
+		//(as many insns : the others have one in ip anyway . for a single word [fp , -ip] keeps a register free)
+		g.gain += a32_mem_near && !g.gain && (g.n > 1 || !g.fp);
 	}
 }
 

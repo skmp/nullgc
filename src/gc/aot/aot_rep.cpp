@@ -4,6 +4,7 @@
 #include "aot_a32_valid.h"
 #include "aot_alloc.h"
 #include "aot_late.h"
+#include "aot_opt.h"
 #include "aot_regs.h"
 #include <stdarg.h>
 #include <algorithm>
@@ -177,7 +178,8 @@ static void assumed(const aot_prog& p)
 	char b[256];
 	u32 none = 0;
 	aot_say("assume      %s\n", aot_assume_str(p.cfg->assume & ~(u32)AA_CONFIG, b, sizeof(b)));
-	u32 l = 0, m = 0;
+	u32 l = 0;
+	u64 m = 0;
 	for (u32 k = 0; const char* s = aot_pass_name(k, &m); k++)
 		if (!aot_on(*p.cfg, m))
 			l += (u32)snprintf(b + l, sizeof(b) - l, " %s", s);
@@ -285,6 +287,10 @@ static void code(const aot_prog& p, const aot_tot& t)
 	}
 	if (aot_words)
 		aot_say("bits        singles loaded as words %llu\n", (unsigned long long)aot_words);
+	if (cb_n[2] | cb_n[4] | ca_n)
+		aot_say("flags       compares w/ 0 gone %u  carries that stay %u  made behind their loop %u\n", cb_n[2], cb_n[4], ca_n);
+	if (kb_n)
+		aot_say("word bits   masks gone %u\n", kb_n);
 	if (lt_n.st)
 		aot_say("late        fprs left as f32s %u (one for both lanes %u)  looked at before a use %u  marks taken back %u\n", lt_n.st, lt_n.both, lt_n.look, lt_n.clr);
 	//the known limits , then what stops it : all of them

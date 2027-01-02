@@ -1190,7 +1190,7 @@ static void t_random(bool hle)
 			done += p.site[s].hle == AHS_ON;
 			left += p.site[s].hle == AHS_NO;
 		}
-		c.nopass = k % 2 ? fz_rnd() & aot_pass_all() : 0;
+		c.nopass = k % 2 ? fz_wide(fz_rnd()) & aot_pass_all() : 0;
 		const u32 i = aot_fn_at(p, e);
 		if (k % 4)
 			sums(p, hle);
@@ -1283,7 +1283,7 @@ static void t_random(bool hle)
 				alloc_k[0] = 6 + k / 3 % 5;
 				alloc_k[1] = 8 + 2 * (k / 3 % 7);
 			}
-			ok = ok && aot_ir_final(f, err, sizeof(err), c.nopass | ANP_FRAME | (t ? (u32)ANP_ALLOC : 0));
+			ok = ok && aot_ir_final(f, err, sizeof(err), c.nopass | ANP_FRAME | (t ? (u64)ANP_ALLOC : 0));
 			const bool less = alloc_k[0] && !(c.nopass & ANP_ALLOC);
 			alloc_k[0] = alloc_k[1] = 0;
 			CHECK(a32_mem_hp == hp0 && gc_cfg.gx_inline == il0);
@@ -1296,7 +1296,7 @@ static void t_random(bool hle)
 			CHECK(ok);
 			if (!ok)
 			{
-				printf("  program %u way %u nopass %X : %s\n", k, t, c.nopass, err);
+				printf("  program %u way %u nopass %llX : %s\n", k, t, (unsigned long long)c.nopass, err);
 				bad++;
 				continue;
 			}
@@ -1335,7 +1335,7 @@ static void t_random(bool hle)
 				if (diff++ < (getenv("NGC_AA_ALL") ? 1u << 30 : 1u))
 				{
 					char n[16];
-					printf("  program %u way %u nopass %X : pc %08X calls %u / %u cycles %u / %u", k, t, c.nopass, pc, icst, ncst, cyc2, cyc);
+					printf("  program %u way %u nopass %llX : pc %08X calls %u / %u cycles %u / %u", k, t, (unsigned long long)c.nopass, pc, icst, ncst, cyc2, cyc);
 					if (x != NST)
 						printf(" , %s %llX , irint %llX", slot_name(x, n), (unsigned long long)b.s[x], (unsigned long long)a.s[x]);
 					for (u32 q = m0; q < P_MEM; q++)

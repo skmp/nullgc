@@ -205,7 +205,7 @@ static void t_config()
 {
 	aot_config c;
 	aot_config_init(c);
-	CHECK(c.assume == (AA_DEFAULT | (jit_fp_fast ? (u32)AA_PS1_SINGLE : 0)) && c.variants == 4);
+	CHECK(c.assume == (AA_DEFAULT | (jit_fp_fast ? AA_PS1_SINGLE | AA_FCTIW_LOW : 0) | (jit_fp_fast && jit_fp_loose ? (u32)AA_ROOT_CONSTS : 0)) && c.variants == 4);
 	CHECK(!(AA_DEFAULT & (AA_LOCAL_BOUNDS | AA_INDIRECT_ABI)));//named , off
 	const bool fast = jit_fp_fast;
 	jit_fp_fast = !fast;

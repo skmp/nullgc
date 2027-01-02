@@ -60,6 +60,7 @@ bool a32_imm_ok(u32 op, u32 v)
 	case OP_a32_asr:
 	case OP_a32_ror:
 	case OP_a32_lsls:
+	case OP_a32_lsrs:
 		return v < 32;
 	case OP_h_const:
 		return true;

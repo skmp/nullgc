@@ -12,6 +12,7 @@
 #include "gc/jit/jit.h"
 #include "gc/aot/aot_opt.h"
 #include "gc/aot/aot_nat.h"
+#include "jit_fuzz.h"
 #include "gc/jit/rt.h"
 #if NGC_JIT_A32
 #include "gc/aot/aot_run.h"
@@ -58,6 +59,8 @@ static void start(const reg_v* in, u32 n)
 	for (u32 i = 0; i < 64; i++)
 		g_w32(4 * i, floats_ ? 0x3F800000 + (i << 20) : 0x7700 + i);
 	slot_st(S_LR, T_STOP);
+	for (u32 r : { S_CA, S_OV, S_SO, S_CTR })
+		slot_st(r, 0);
 	c->pc = c->npc = T_CODE;
 	c->scyc = 1000;
 	c->snext = 1ull << 60;
@@ -101,8 +104,9 @@ static u32 head_ent, head_tst;//places it can be entered again at its third insn
 static bool prove_;//w/ the analyser's facts (memory classes)
 static u32 off_, used_;//assumptions turned off , relied on
 static char fin[1 << 20];
+static bool (*spoil_)(nfn& f);//a fault planted in the finished rows : they have to be refused
 //the code as ir and by the interpreter : the same registers , cr , memory and time
-static bool same(const u32* code, u32 n, const reg_v* in, u32 nin, u32 assume, u32 nopass)
+static bool same(const u32* code, u32 n, const reg_v* in, u32 nin, u32 assume, u64 nopass)
 {
 	for (u32 i = 0; i < n; i++)
 		g_w32((T_CODE & 0x01FFFFFF) + 4 * i, code[i]);
@@ -181,7 +185,9 @@ static bool same(const u32* code, u32 n, const reg_v* in, u32 nin, u32 assume, u
 		static u8 buf[1 << 16];
 		an_mod m;
 		an_init(m, buf, sizeof(buf), 0);
-		CHECK(an_add(m, f, 0));
+		const bool sp = spoil_ && spoil_(f);
+		CHECK(!spoil_ || sp);
+		CHECK(an_add(m, f, 0) == !sp);
 		head_ent = head_tst = 0;
 		for (u32 i = 0; i < m.res.n; i++)
 			if (m.res[i].gpc == T_CODE + 8)
@@ -445,7 +451,7 @@ static void t_low()
 	rt_fm_on = fm;
 }
 //0(r3) twice in a loop , st between them , st2 behind the second (seen the next time around)
-static bool twice(u32 st, u32 st2, u32 r4, u32 assume, u32 nopass)
+static bool twice(u32 st, u32 st2, u32 r4, u32 assume, u64 nopass)
 {
 	const u32 code[] = {
 		LI(5, 4),
@@ -495,7 +501,7 @@ static void t_loads()
 #define FMULS(d, a, c) (DAB(59, d, a, 0, 25) | (c) << 6)
 #define FMADDS(d, a, c, b) (DAB(59, d, a, b, 29) | (c) << 6)
 //four singles by one , w/ what is between the loads and the stores done one after the other : to r4
-static bool scaled(u32 r4, u32 assume, u32 nopass)
+static bool scaled(u32 r4, u32 assume, u64 nopass)
 {
 	static const u32 code[] = {
 		LFS(0, 3, 0x40),
@@ -1001,6 +1007,140 @@ static void t_copies()
 	}
 	rt_fm_on = fm;
 }
+//integers : bits known over blocks , ca in the host's flags , a pointer for one access
+static void t_ints()
+{
+	const u8 fm = rt_fm_on;
+	rt_fm_on = 1;
+#if NGC_JIT_A32
+	u32 mid = 0;
+#endif
+	const auto had = [](const char* s) { return strstr(fin, s) != 0; };
+	//a half (k 1 : a word , 2 : a half w/ its sign) , & 0xFFFF behind a branch
+	for (u32 k = 0; k < 3; k++)
+		for (u32 r4 = 0; r4 < 2; r4++)
+		{
+			const u32 l = k == 2 ? 42 : k ? 32
+			                              : 40;
+			const u32 c[] = { DI(l, 5, 3, 6), DI(11, 0, 4, 0), BC(4, 2, 3), LI(5, 0), BLR, DI(28, 5, 5, 0xFFFF), DI(14, 5, 5, 1), LI(0, 0), BLR };
+			const reg_v in[] = { { 3, T_DATA + (k == 1 ? 2 : 0) }, { 4, r4 } };
+			kb_n = 0;
+			CHECK(SAME(c, in, 0, 0) && kb_n == (k == 0));
+			kb_n = 0;
+			CHECK(SAME(c, in, 0, ANP_KNOWN) && !kb_n);
+#if NGC_JIT_A32
+			CHECK(!native(c, sizeof(c) / 4, in, 2, 0, &mid));
+#endif
+		}
+	//r5 r6 - r7 r8 , + r9 r10 , + ca ; k 1 : a compare somebody wants in between
+	static const u32 v[] = { 0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF };
+	for (u32 k = 0; k < 2; k++)
+		for (u32 i = 0; i < 625; i++)
+		{
+			const u32 c[] = { DAB(31, 11, 8, 6, 8), k ? DI(11, 4, 6, 1) : NOP, DAB(31, 12, 7, 5, 136), DAB(31, 11, 11, 10, 10), DAB(31, 12, 12, 9, 138), DAB(31, 3, 12, 0, 202), BLR };
+			const reg_v in[] = { { 5, v[i % 5] }, { 6, v[i / 5 % 5] }, { 7, v[i / 25 % 5] }, { 8, v[i / 125] }, { 9, v[i % 3 + 1] }, { 10, v[i % 4 + 1] } };
+			if (i % 7 && i > 30)
+				continue;
+			cb_n[4] = 0;
+			CHECK(SAME(c, in, 0, 0) && cb_n[4] >= 2);
+#if NGC_JIT_A32
+			CHECK(!native(c, sizeof(c) / 4, in, 6, 0, &mid));
+#endif
+			cb_n[4] = 0;
+			CHECK(SAME(c, in, 0, ANP_CARRY) && !cb_n[4]);
+		}
+	//what the two rest on , planted : a mask that is needed , gone ; another carry than ca
+	{
+		const u32 c[] = { DI(42, 6, 3, 6), DI(28, 6, 5, 0xFFFF), LI(0, 0), BLR };
+		const reg_v in[] = { { 3, T_DATA } };
+		spoil_ = [](nfn& f) {
+			for (u32 i = 0; i < f.nseq; i++)
+				if (const u32 id = f.seq[i]; f.n[id].op == OP_a32_ubfx && f.aux[id] == 0x1000)
+				{
+					f.aux[id] = 0x1F00;
+					return true;
+				}
+			return false;
+		};
+		SAME(c, in, 0, 0);
+		const u32 d[] = { DAB(31, 11, 8, 6, 8), DAB(31, 12, 7, 5, 136), BLR };
+		spoil_ = [](nfn& f) {
+			for (u32 i = 0; i < f.nseq; i++)
+				if (const u32 id = f.seq[i]; f.n[id].op == OP_a32_cmp && f.n[id].a[1] == mk_imm(1))
+				{
+					f.n[id].a[1] = mk_imm(0);
+					return true;
+				}
+			return false;
+		};
+		SAME(d, in, 0, ANP_CARRY);
+		//(the rule : another sum's C)
+		spoil_ = [](nfn& f) {
+			for (u32 i = 0; i < f.nseq; i++)
+				if (const u32 id = f.seq[i]; f.n[id].op == OP_a32_sbcs)
+				{
+					f.n[id].op = OP_a32_adcs;
+					return true;
+				}
+			return false;
+		};
+		SAME(d, in, 0, 0);
+		spoil_ = 0;
+	}
+	//addic r5 , three times around , its ca wanted behind the loop (k 1 : and in it)
+	for (const s32 by : { -1, 1, 7, -0x8000 })
+		for (const u32 r5 : { 0u, 1u, 2u, 3u, 4u, 0xFFFFFFFCu, 0xFFFFFFFDu, 0xFFFFFFFEu, 0xFFFFFFF0u, 0x10000u, 0x18000u, 0x80000000u })
+			for (u32 k = 0; k < 2; k++)
+			{
+				const u32 c[] = { LI(0, 3), DAB(31, 0, 9, 0, 467), DI(12, 5, 5, by & 0xFFFF), k ? DAB(31, 6, 6, 7, 138) : DI(14, 6, 6, 5), BC(16, 0, -2), DAB(31, 4, 6, 5, 138), LI(0, 0), BLR };
+				const reg_v in[] = { { 5, r5 }, { 6, 0x1234 }, { 7, 0xFFFF0000 } };
+				ca_n = 0;
+				CHECK(SAME(c, in, 0, 0) && ca_n == !k);
+#if NGC_JIT_A32
+				CHECK(!native(c, sizeof(c) / 4, in, 3, 0, &mid));
+#endif
+				ca_n = 0;
+				CHECK(SAME(c, in, 0, ANP_CARRY) && !ca_n);
+				//(planted : of another sum)
+				if (k || r5 != 3)
+					continue;
+				spoil_ = [](nfn& f) {
+					for (u32 i = 0; i < f.nseq; i++)
+						if (const u32 id = f.seq[i]; f.n[id].op == OP_a32_setcc && (u32)imm_val(f.n[id].a[0]) == AC_CS)
+						{
+							f.n[id].a[0] = mk_imm(AC_CC);
+							return true;
+						}
+					return false;
+				};
+				SAME(c, in, 0, ANP_FOLD);
+				spoil_ = 0;
+			}
+	//srwi. r5 , r4 , 4 ; beq
+	for (const u32 r4 : { 0u, 15u, 16u, 0xF0000000u })
+	{
+		const u32 c[] = { DAB(21, 4, 5, 28, 0) | 4 << 6 | 31 << 1 | 1, BC(12, 2, 2), DI(14, 5, 5, 3), BLR };
+		const reg_v in[] = { { 4, r4 } };
+		CHECK(SAME(c, in, 0, 0) && had("a32_lsrs"));
+#if NGC_JIT_A32
+		CHECK(!native(c, sizeof(c) / 4, in, 1, 0, &mid));
+#endif
+		CHECK(SAME(c, in, 0, ANP_CARRY) && !had("a32_lsrs"));
+	}
+	//a float by itself ; words : the sum stays in its segment , goes into the next , around 0
+	for (const u32 r3 : { T_DATA, 0xC0000020u, 0x7FFFFFF8u, 0xBFFFFFF8u, 0xFFFFFFF8u })
+		for (u32 k = 0; k < 3; k++)
+		{
+			const u32 c[] = { k == 2 ? DI(36, 4, 3, 0x10) : NOP, k ? DI(32, 5, 3, 0x10) : DI(48, 1, 3, 0), k ? DI(32, 6, 3, 0x24) : DI(52, 1, 7, 0), DI(14, 3, 3, 1), BLR };
+			const reg_v in[] = { { 3, k ? r3 : r3 + 0x10 }, { 7, T_DATA + 0x30 } };
+			CHECK(SAME(c, in, 0, 0) && had("a32_hptr"));
+#if NGC_JIT_A32
+			CHECK(!native(c, sizeof(c) / 4, in, 2, 0, &mid));
+#endif
+			CHECK(SAME(c, in, 0, ANP_NEAR) && had("a32_hptr") == (k != 0));
+		}
+	rt_fm_on = fm;
+}
 #if NGC_JIT_A32
 //r3 = r3->next ; r4 = r3->regs , 0(r4) read three times a round , a test at the head : one of them is the dsp's mail , a read of it
 //changes it . by the code and the interpreter in turns
@@ -1098,6 +1238,197 @@ static void t_device()
 }
 #endif
 
+//random ints : carries , masks , loads of bytes and halves , ways around a few , loops . NGC_INTS_N=<n> programs from NGC_INTS_BASE=<n> on
+static u32 rn(u32 n)
+{
+	return fz_rnd() % n;
+}
+#define RLW(po, s, a, sh, mb, me, rc) ((u32)(po) << 26 | (s) << 21 | (a) << 16 | (sh) << 11 | (mb) << 6 | (me) << 1 | (rc))
+static u32 int_insn(u32 w)
+{
+	const u32 d = 4 + rn(7), a = 4 + rn(7), b = 4 + rn(7), rc = rn(3) == 0;
+	static const s32 im[] = { 1, -1, 0, 2, 7, -8, 0x7FFF, -0x8000 };
+	const u32 i = (u32)im[rn(8)];
+	if (w == 0)//carry heavy
+		switch (rn(12))
+		{
+		case 0:
+		case 1:
+			return DAB(31, d, a, b, 10) | rc;
+		case 2:
+		case 3:
+			return DAB(31, d, a, b, 138) | rc;
+		case 4:
+			return DAB(31, d, a, b, 8) | rc;
+		case 5:
+			return DAB(31, d, a, b, 136) | rc;
+		case 6:
+			return DI(12, d, a, i);
+		case 7:
+			return DI(13, d, a, i);
+		case 8:
+			return DI(8, d, a, i);
+		case 9:
+			return DAB(31, d, a, 0, rn(2) ? 202 : 234) | rc;
+		case 10:
+			return DAB(31, d, a, 0, rn(2) ? 200 : 232) | rc;
+		case 11:
+			return DAB(31, d, a, rn(32), 824) | rc;
+		}
+	if (w == 1)//masks
+		switch (rn(13))
+		{
+		case 0:
+			return DI(28, d, a, rn(2) ? 0xFF : rn(2) ? 0xFFFF
+			                                         : fz_rnd());
+		case 1:
+			return RLW(21, d, a, 0, rn(2) ? 24 : 16, 31, rc);
+		case 2:
+			return RLW(21, d, a, rn(32), rn(32), rn(32), rc);
+		case 3: {
+			const u32 n = 1 + rn(31);
+			return RLW(21, d, a, 32 - n, n, 31, rc);
+		}
+		case 4:
+			return RLW(20, d, a, rn(32), rn(32), rn(32), rc);
+		case 5:
+			return DI(34, d, 3, rn(64));
+		case 6:
+			return DI(40, d, 3, 2 * rn(32));
+		case 7:
+			return DI(42, d, 3, 2 * rn(32));
+		case 8:
+			return DAB(31, d, a, 0, rn(2) ? 922 : 954) | rc;
+		case 9:
+			return DAB(31, d, a, 0, 26) | rc;
+		case 10:
+			return DAB(31, d, a, b, rn(2) ? 444 : 316) | rc;
+		case 11:
+			return DAB(31, d, a, b, rn(2) ? 28 : 60) | rc;
+		case 12:
+			return DI(24, d, a, rn(2) ? 0xFF : fz_rnd());
+		}
+	switch (rn(11))
+	{
+	case 0:
+		return DI(32, d, 3, 4 * rn(64));
+	case 1:
+		return DI(36, d, 3, 4 * rn(64));
+	case 2:
+		return DI(38, d, 3, rn(256));
+	case 3:
+		return DI(44, d, 3, 2 * rn(128));
+	case 4:
+		return DI(11, rn(3) << 2, a, rn(2) ? 0 : i);
+	case 5:
+		return DI(10, rn(3) << 2, a, rn(3));
+	case 6:
+		return DI(14, d, a, i);
+	case 7:
+		return DAB(31, d, a, b, 266) | rc;
+	case 8:
+		return DAB(31, d, a, b, 40) | rc;
+	case 9:
+		return DAB(31, d, a, b, 235) | rc;
+	case 10:
+		return DAB(31, d, a, 0, 104) | rc;
+	}
+	return NOP;
+}
+static void t_ints_rnd()
+{
+	const u8 fm = rt_fm_on;
+	rt_fm_on = 1;
+	const u32 N = getenv("NGC_INTS_N") ? (u32)atoi(getenv("NGC_INTS_N")) : 300, base = getenv("NGC_INTS_BASE") ? (u32)atoi(getenv("NGC_INTS_BASE")) : 1;
+	u32 bad = 0, kb = 0, cb = 0, ca = 0, nb_ = 0;
+	static const u32 v[] = { 0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFF, 0xFFFF, 0xFFFFFFFE, 0x10000 };
+	for (u32 k = 0; k < N && bad < 6; k++)
+	{
+		fz_seed((base + k) * 2654435761u | 1);
+		u32 c[80], n = 0;
+		const u32 mix = rn(4);
+		const auto some = [&](u32 m) {
+			for (u32 i = 0; i < m; i++)
+			{
+				if (rn(8) == 0)
+				{
+					//a few over : bc on cr
+					const u32 by = 2 + rn(3);
+					c[n++] = BC(rn(2) ? 12 : 4, rn(3) * 4 + rn(3), by);
+					for (u32 q = 1; q < by; q++)
+						c[n++] = int_insn(rn(3));
+					i += by;
+					continue;
+				}
+				const u32 r = rn(10);
+				c[n++] = int_insn(mix == 0 ? (r < 7 ? 0 : 2) : mix == 1 ? (r < 7 ? 1 : 2)
+				                                                        : rn(3));
+			}
+		};
+		some(rn(6));
+		const u32 loops = rn(3);
+		for (u32 l = 0; l < loops; l++)
+		{
+			c[n++] = LI(0, 1 + rn(4));
+			c[n++] = DAB(31, 0, 9, 0, 467);
+			const u32 t = n;
+			some(1 + rn(9));
+			c[n] = BC(16, 0, (s32)t - (s32)n);
+			n++;
+			some(rn(5));
+		}
+		c[n++] = DAB(31, 11, 9, 0, 202);//addze r11 , r9
+		c[n++] = LI(0, 0);
+		c[n++] = BLR;
+		reg_v in[8] = { { 3, T_DATA } };
+		for (u32 i = 0; i < 7; i++)
+			in[i + 1] = { 4 + i, rn(3) ? v[rn(9)] : fz_rnd() };
+		kb_n = 0;
+		cb_n[4] = 0;
+		ca_n = 0;
+		const int f0 = fails;
+		bool ok = same(c, n, in, 8, 0, 0) && fails == f0;
+		kb += kb_n;
+		cb += cb_n[4];
+		ca += ca_n;
+		nb_++;
+#if NGC_JIT_A32
+		u32 mid = 0;
+		ok = ok && !native(c, n, in, 8, 0, &mid);
+#endif
+		if (!ok)
+		{
+			bad++;
+			printf("  aot_share : random program %u bad ; w/o known carry near : ", base + k);
+			printf("%s\n", same(c, n, in, 8, 0, ANP_KNOWN | ANP_CARRY | ANP_NEAR) ? "right" : "bad");
+			for (u32 i = 0; i < n; i++)
+				printf("%08X ", c[i]);
+			printf("\n");
+		}
+	}
+	printf("  aot_share : random ints : %u programs , %u bad ; masks %u carries %u behind loops %u\n", nb_, bad, kb, cb, ca);
+	CHECK(!bad && (getenv("NGC_INTS_N") || (kb && cb && ca)));
+	rt_fm_on = fm;
+}
+//a mask of what has those bits 0 anyway , one after the other and the two in one : the checker has one name for them (right code was
+//refused , rlwimi of a cntlzw in a loop)
+static void t_masks()
+{
+	const u8 fm = rt_fm_on;
+	rt_fm_on = 1;
+	static const u32 c[] = { 0x7CA70034, LI(0, 3), DAB(31, 0, 9, 0, 467), 0x7D252850, NOP, NOP, 0x910300FC, NOP, 0x7C884A78, 0x50EAC522, 0x5149C0D3, 0x4200FFE8, LI(0, 0), BLR };
+	for (u32 k = 0; k < 9; k++)
+	{
+		const reg_v in[] = { { 3, T_DATA - 192 + 4 * (k & 3) }, { 4, 0x12345678 * k }, { 5, k < 2 ? k : ~0u >> 3 * k }, { 8, 77 }, { 10, 0x9ABCDEF1 * k } };
+		CHECK(SAME(c, in, 0, 0));
+		CHECK(SAME(c, in, 0, ANP_KNOWN | ANP_CARRY | ANP_NEAR));
+#if NGC_JIT_A32
+		u32 mid = 0;
+		CHECK(!native(c, sizeof(c) / 4, in, 5, 0, &mid));
+#endif
+	}
+	rt_fm_on = fm;
+}
 static int t_aot_share()
 {
 	fails = 0;
@@ -1113,6 +1444,8 @@ static int t_aot_share()
 	mtag_update();
 	ar = nir_arena_new();
 	ar2 = nir_arena_new();
+	t_masks();
+	t_ints_rnd();
 	t_down();
 	t_steps();
 	t_low();
@@ -1127,6 +1460,7 @@ static int t_aot_share()
 	t_unswitch();
 	t_frame();
 	t_copies();
+	t_ints();
 #if NGC_JIT_A32
 	t_device();
 #endif

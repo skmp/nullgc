@@ -2029,9 +2029,9 @@ void af_own(af_prog& a, u32 assume)
 	if (a.kind != AF_FAST)
 		a.c.assume &= ~(u32)AA_PS1_SINGLE;
 	//(some of the passes left out , half of the times . NGC_AF_NOPASS=<bits> : those)
-	a.c.nopass = rn(2) ? fz_rnd() & aot_pass_all() : 0;
+	a.c.nopass = rn(2) ? fz_wide(fz_rnd()) & aot_pass_all() : 0;
 	if (const char* t = getenv("NGC_AF_NOPASS"))
-		a.c.nopass = (u32)strtoul(t, 0, 0);
+		a.c.nopass = strtoull(t, 0, 0);
 	p.want = a.want;
 	p.gqr_boot = 1;//(start_state)
 	aot_vars_none(p);
@@ -2273,7 +2273,7 @@ struct tpt//the reference was here
 };
 static std::vector<tpt> trace_;
 static bool trc_;
-static u32 less_;//passes left out besides
+static u64 less_;//passes left out besides
 //the exceptions' handler : an lfs that isn't aligned is done (the register has a single then , the code after it knows that) , a
 //stfd , a trap skipped
 static void exc()
@@ -2462,7 +2462,7 @@ static bool compile(af_prog& a, u32 way, bool say)
 	if (a.own)
 		aot_hsaves(a.p);
 	verify(a.p.fn.n <= MAXV);
-	const u32 np = ((way & AW_SUMS) ? a.c.nopass : 0) | less_;
+	const u64 np = ((way & AW_SUMS) ? a.c.nopass : 0) | less_;
 	for (u32 i = 0; i < a.p.fn.n; i++)
 	{
 		nfn f;
@@ -2493,8 +2493,10 @@ static bool compile(af_prog& a, u32 way, bool say)
 			if (way & AW_PROMOTE)
 			{
 				//(what makes singles of doubles over blocks too : by the ops' own rules here , the final code runs on ARM only)
-				static const jit_pass* const po[] = { &P_conv, &P_promote, &P_dce, &P_sink, &P_dce };
-				const jit_profile pr = { "aot_promote", AOT_MAXI, NIR_MAXB, true, true, false, false, 2, po, (u8)(np & ANP_SINK ? 3 : 5), true, true };
+				static const jit_pass* const po[] = { &P_conv, &P_promote, &P_dce, &P_fp, &P_dce, &P_root, &P_dce, &P_sink, &P_dce, &P_fuse, &P_dce };
+				const jit_profile pr = { "aot_promote", AOT_MAXI, NIR_MAXB, true, true, false, false, 2, po, (u8)(np & ANP_SINK ? 7 : np & ANP_FUSE ? 9
+				                                                                                                                                    : 11),
+				                         true, true };
 				ok = pm_run(f, pr, err, sizeof(err));
 			}
 			cfg_build(f);
@@ -2514,7 +2516,7 @@ static bool compile(af_prog& a, u32 way, bool say)
 				}
 			freeze(i, f);
 			//(--fp exact isn't what the MiSTer runs , its code is bigger than the ids)
-			if ((way & AW_FINAL) && (a.kind != AF_FPX || (way & AW_NATIVE)) && !aot_ir_final(f, err, sizeof(err), way & AW_NATIVE ? np & ~(u32)ANP_FRAME : np | ANP_FRAME))
+			if ((way & AW_FINAL) && (a.kind != AF_FPX || (way & AW_NATIVE)) && !aot_ir_final(f, err, sizeof(err), way & AW_NATIVE ? np & ~(u64)ANP_FRAME : np | ANP_FRAME))
 			{
 				//(some thousand insns of fp may take more nodes than there are ids : said , no failure)
 				ok = strstr(err, "arena overflow") != 0 && f.ng > 3000;
@@ -2841,8 +2843,8 @@ u32 af_run(af_prog& a, u32 way, bool say)
 				//(but not if it comes of how singles are kept or what is calculated in them : it is right w/o that . other holes , other nans)
 				if ((way & AW_HOLES) || (ok && nan_signs()))
 					return 0;
-				static const u32 sets[] = { ANP_FCONV | ANP_BITS | ANP_PAIRS, ANP_FCONV | ANP_BITS | ANP_PAIRS | ANP_SINK | ANP_IDIOM };
-				for (const u32 no : sets)
+				static const u64 sets[] = { ANP_FCONV | ANP_BITS | ANP_PAIRS, ANP_FCONV | ANP_BITS | ANP_PAIRS | ANP_SINK | ANP_IDIOM };
+				for (const u64 no : sets)
 				{
 					st_keep(false, winS);
 					less_ = no;

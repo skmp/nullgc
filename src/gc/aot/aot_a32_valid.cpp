@@ -44,6 +44,7 @@ static struct
 	bool left, clob, hev;
 	xevent ev;
 	u32 res[2];
+	u32 some;//the place of a result that may be anything , + 1
 	bool fl;
 	xflags flv;
 	u32 fuse, fuse_v, fuse_l;//a shift the next row does itself , the register it is said to be in : what it shifts may be in there
@@ -305,6 +306,12 @@ static bool same(bool mid)
 			}
 			if (r == m)
 				continue;
+			if (r == X_junk && !mid && l + 1 == K.some)
+			{
+				//(what the code has left there)
+				xs_set(R, l, m);
+				continue;
+			}
 			if (r == X_junk)
 			{
 				if (!mid && (!K.fuse || l != K.fuse_l))
@@ -1009,6 +1016,7 @@ static void settle(const nfn& f, u32 id)
 		{
 			xs_set(K.R, l, xlo(v));
 			xs_set(K.R, l + 1, xhi(v));
+			K.some = xhi(v) == X_junk ? l + 2 : 0;
 		}
 	}
 	const bool wf = (hopi(n.op).hf & HF_WF) != 0;
@@ -1141,6 +1149,7 @@ static void row(u32 id)
 	{
 		K.iway = 0;
 		K.left = K.clob = K.hev = K.fl = K.deep = K.xf.on = false;
+		K.some = 0;
 		K.M.nmem = K.M.flt0 = K.M.fltn = 0;
 		K.res[0] = K.res[1] = 0;
 		rule(f, id);
@@ -1355,6 +1364,7 @@ static void block(u32 b)
 			K.mm = xs_mark(K.M.s);
 			K.iway = K.nway = 0;
 			K.left = K.clob = K.hev = K.fl = K.deep = false;
+			K.some = 0;
 			switch (n.op)
 			{
 			case OP_h_br:

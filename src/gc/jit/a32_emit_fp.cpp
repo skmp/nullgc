@@ -679,6 +679,13 @@ static void e_ff(ectx& E, u32 id)
 		a_mov(c, R, a_imm(1), AC_VS);
 		return;
 	case OP_a32_ffctiw:
+		if (x & 2)
+		{
+			a_vcvt_id(c, R < 16 ? 2 * R : S14, A, true, x & 1);
+			if (R >= 16)
+				a_vmov_dd(c, R, D7);
+			return;
+		}
 		//(d16 .. have no s registers)
 		a_vcvt_id(c, R < 16 ? 2 * R : S14, A, true, x & 1);
 		a_movk(c, IP, 0xFFF80000);
@@ -1014,6 +1021,11 @@ static void e_fs(ectx& E, u32 id)
 	}
 	case OP_a32_fsrc: {
 		u32 A = so(f, id, 0);
+		if (x == 5)
+		{
+			a_vs2(c, VS_SQRT, R, A);
+			return;
+		}
 		a_vmov_si(c, S14, 0x70);
 		if (x == 4)
 		{
@@ -1043,6 +1055,20 @@ static void e_fs(ectx& E, u32 id)
 		a_mov(c, R, a_imm(x ? 1 : 0x1000000), AC_VS);
 		return;
 	case OP_a32_fsctiw:
+		if (x & 2)
+		{
+			//(d16 .. have no s registers : neon's , of two)
+			const u32 A = so(f, id, 0);
+			if (R >= 16 && (x & 1) && !(A & 1))
+			{
+				a_vncvt(c, R, A >> 1, true, 0);
+				return;
+			}
+			a_vcvt_is(c, R < 16 ? 2 * R : S14, A, x & 1);
+			if (R >= 16)
+				a_vmov_dd(c, R, D7);
+			return;
+		}
 		if (x & 1)
 		{
 			//(whole d registers , the high word a nan's)

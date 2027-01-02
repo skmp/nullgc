@@ -1651,7 +1651,7 @@ static void t_tool()
 		tprog t;
 		prog(t, e, "nopass consts cse\nnopass hptr\n");
 		CHECK(t.c.nopass == (ANP_CONSTS | ANP_CSE | ANP_HPTR) && !aot_on(t.c, ANP_CSE) && aot_on(t.c, ANP_DSE));
-		u32 bit = 0, had = 0;
+		u64 bit = 0, had = 0;
 		for (u32 n = 0; aot_pass_name(n, &bit); n++)
 		{
 			CHECK(bit && !(bit & (bit - 1)) && !(had & bit));

@@ -787,7 +787,7 @@ static u32 pick(const nfn& f, u32 v, const u64* no, u32 want, u32 i, bool may)
 	const u32 c = cls_of(f, v);
 	const hclass& k = kA32.cls[c];
 	const u32 b = k.bank, w = web_of(v), hint = A.hint[v], wh = A.whr[w];
-	const u64 callee = kA32.bank[b].callee, low = c == A32C_D ? kA32.bank[b].low : 0;
+	const u64 callee = kA32.bank[b].callee, low = c == A32C_D ? kA32.bank[b].low ^ (f.aux[v / 2] & 2 && (f.n[v / 2].op == OP_a32_fsctiw || f.n[v / 2].op == OP_a32_ffctiw) ? ~0ull : 0) : 0;
 	u64 full = 0, cl = 0;
 	for (u32 u = 0; u < kA32.bank[b].nunits; u++)
 		full |= A.ru[b][u] ? 1ull << u : 0;

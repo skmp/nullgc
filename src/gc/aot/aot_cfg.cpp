@@ -13,13 +13,13 @@
 #include "gc/gekko/gisa.h"
 #include "gc/gx/xf/xk.h"
 
-static const char* const aa_names[] = { "os_transparent", "context_private", "stack_private", "code_constant", "lr_paired", "indirect_abi", "config", "local_bounds", "ps1_single", "code_complete", "sp_paired", "pipe_words", "unknown_abi", "hle_abi", "ptr_segment", "ptr_ram", "div_defined", "as_observed", "float_ram", "ptr_down", "sibling_private" };
+static const char* const aa_names[] = { "os_transparent", "context_private", "stack_private", "code_constant", "lr_paired", "indirect_abi", "config", "local_bounds", "ps1_single", "code_complete", "sp_paired", "pipe_words", "unknown_abi", "hle_abi", "ptr_segment", "ptr_ram", "div_defined", "as_observed", "float_ram", "ptr_down", "sibling_private", "fctiw_low", "root_consts" };
 #define AA_COUNT (sizeof(aa_names) / sizeof(aa_names[0]))
 
 static const struct
 {
 	const char* n;
-	u32 bit;//ANP_*
+	u64 bit;//ANP_*
 } kPass[] = {
 	{ "consts", ANP_CONSTS },//what all callers pass
 	{ "variants", ANP_VARIANTS },//copies of a function for what some callers pass , the config's too
@@ -40,6 +40,9 @@ static const struct
 	{ "sink", ANP_SINK },//its values where they are wanted : behind loops , singles as singles
 	{ "bits", ANP_BITS },//singles that are only moved are words
 	{ "copies", ANP_COPIES },//words from ram to the pipe , more than one at once
+	{ "known", ANP_KNOWN },//masks , extensions that change nothing by what is known over blocks
+	{ "carry", ANP_CARRY },//ca stays in the host's flags
+	{ "near", ANP_NEAR },//host pointers for few accesses near each other
 	{ "fold", ANP_FOLD },//shifts in the operand of the insn that wants them
 	{ "early", ANP_EARLY },//context stores up to where the value is done with
 	{ "peep", ANP_PEEP },//.. of the next one , registers chosen
@@ -53,27 +56,30 @@ static const struct
 	{ "charge", ANP_CHARGE },//the time of more guest blocks at once
 	{ "unswitch", ANP_UNSWITCH },//tests that don't change in a loop in front of it , a copy of it for each way
 	{ "order", ANP_ORDER },//loops turned round , a branch less each time
+	{ "fctiw", ANP_FCTIW },//fctiw(z) w/o the upper word
+	{ "root", ANP_ROOT },//frsqrte and its steps are one root
+	{ "fuse", ANP_FUSE },//a single's product and sum in one insn
 };
-const char* aot_pass_name(u32 i, u32* bit)
+const char* aot_pass_name(u32 i, u64* bit)
 {
 	if (i >= sizeof(kPass) / sizeof(kPass[0]))
 		return 0;
 	*bit = kPass[i].bit;
 	return kPass[i].n;
 }
-u32 aot_pass_all()
+u64 aot_pass_all()
 {
-	u32 m = 0;
+	u64 m = 0;
 	for (u32 i = 0; i < sizeof(kPass) / sizeof(kPass[0]); i++)
 		m |= kPass[i].bit;
 	return m;
 }
 //(the frame's resume points and maps are the allocator's , places in registers need the frame's calls)
-u32 aot_nopass(u32 m)
+u64 aot_nopass(u64 m)
 {
-	m |= m & ANP_ALLOC ? (u32)ANP_FRAME : 0u;
-	m |= m & ANP_FRAME ? (u32)(ANP_CONV | ANP_HSAVES | ANP_CHARGE) : 0u;
-	m |= m & ANP_CONV ? (u32)ANP_FCONV : 0u;
+	m |= m & ANP_ALLOC ? (u64)ANP_FRAME : 0u;
+	m |= m & ANP_FRAME ? (u64)(ANP_CONV | ANP_HSAVES | ANP_CHARGE) : 0u;
+	m |= m & ANP_CONV ? (u64)ANP_FCONV : 0u;
 	return m;
 }
 
@@ -96,7 +102,7 @@ const char* aot_found_name(u32 k)
 void aot_config_init(aot_config& c)
 {
 	memset((void*)&c, 0, sizeof(c));
-	c.assume = AA_DEFAULT | (jit_fp_fast ? AA_PS1_SINGLE : 0u);
+	c.assume = AA_DEFAULT | (jit_fp_fast ? AA_PS1_SINGLE | AA_FCTIW_LOW : 0u) | (jit_fp_fast && jit_fp_loose ? AA_ROOT_CONSTS : 0u);
 	c.variants = 4;
 }
 void aot_config_free(aot_config& c)
@@ -189,7 +195,8 @@ static const char* cf_line(aot_config& c, char** w, u32 n)
 			return "which one ?";
 		for (u32 i = 1; i < n; i++)
 		{
-			u32 k = 0, m = 0;
+			u32 k = 0;
+			u64 m = 0;
 			const char* s;
 			while ((s = aot_pass_name(k, &m)) != 0 && strcmp(s, w[i]))
 				k++;

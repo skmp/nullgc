@@ -85,6 +85,8 @@ enum : u32
 	AA_FLOAT_RAM = 1 << 18,//a float loaded or stored is in ram , or goes to a device one by one in the order the code has them : what goes by twos and past others doesn't . a fault there is the end
 	AA_PTR_DOWN = 1 << 19,//a pointer that steps down in a loop by 64 kb at most w/ an access every time around doesn't walk past the start of ram
 	AA_SIBLING_PRIVATE = 1 << 20,//not default : what a call leaves in a scratch register (not r3 r4 f1) is read by no later call , only by the insns of the functions it came back to
+	AA_FCTIW_LOW = 1 << 21,//default w/ --fp fast , safe (aot_config_init) : nobody reads the upper word of what fctiw(z) leaves , which has no defined value
+	AA_ROOT_CONSTS = 1 << 22,//default w/ --fp fast (aot_config_init) : a number of initialised data that no store with a known address writes keeps its value , for the steps of a root
 	AA_DEFAULT = AA_PTR_DOWN | AA_FLOAT_RAM | AA_OS_TRANSPARENT | AA_CONTEXT_PRIVATE | AA_STACK_PRIVATE | AA_CODE_CONSTANT | AA_LR_PAIRED | AA_CONFIG | AA_CODE_COMPLETE | AA_SP_PAIRED | AA_HLE_ABI
 };
 //"os_transparent stack_private" , "-" for none
@@ -93,41 +95,47 @@ const char* aot_assume_str(u32 m, char* buf, u32 cap);
 //---- passes that can be left out (config : nopass name) ----
 //one more : a bit here , its name in aot_cfg.cpp (kPass) , aot_on(c , bit) where it starts , a line in AOT.md .
 //whatever is left out the rest stays correct (aot_fuzz , aot_a32 leave some out at random)
-enum : u32
+enum : u64
 {
-	ANP_CONSTS = 1 << 0,
-	ANP_VARIANTS = 1 << 1,
-	ANP_BRANCHES = 1 << 2,
-	ANP_SUMS = 1 << 3,
-	ANP_SAVES = 1 << 4,
-	ANP_JOIN = 1 << 5,
-	ANP_CSE = 1 << 6,
-	ANP_DSE = 1 << 7,
-	ANP_GPRUNS = 1 << 8,
-	ANP_HPTR = 1 << 9,
-	ANP_LEAN = 1 << 10,//copies for the callers that want little
-	ANP_INLINE = 1 << 11,//small functions in their callers
-	ANP_PEEP = 1 << 12,
-	ANP_IDIOM = 1 << 13,
-	ANP_ORDER = 1 << 14,//loops turned round : the last block of one is one that leaves it
+	ANP_CONSTS = 1ull << 0,
+	ANP_VARIANTS = 1ull << 1,
+	ANP_BRANCHES = 1ull << 2,
+	ANP_SUMS = 1ull << 3,
+	ANP_SAVES = 1ull << 4,
+	ANP_JOIN = 1ull << 5,
+	ANP_CSE = 1ull << 6,
+	ANP_DSE = 1ull << 7,
+	ANP_GPRUNS = 1ull << 8,
+	ANP_HPTR = 1ull << 9,
+	ANP_LEAN = 1ull << 10,//copies for the callers that want little
+	ANP_INLINE = 1ull << 11,//small functions in their callers
+	ANP_PEEP = 1ull << 12,
+	ANP_IDIOM = 1ull << 13,
+	ANP_ORDER = 1ull << 14,//loops turned round : the last block of one is one that leaves it
 	//docs/dynarec/AOT-STAGES.md , by stage . the ones w/o a row in the table : nothing to leave out yet
-	ANP_UNSWITCH = 1 << 15,//a loop for each way the tests that don't change in it come out
-	ANP_FRAME = 1 << 16,//1 : one native function , calls as host calls
-	ANP_ALLOC = 1 << 17,//2 : one allocator over the function (off : ra)
-	ANP_PIPE = 1 << 18,//3 : the pipe's position over loops
-	ANP_CONV = 1 << 19,//4 : arguments and results in registers
-	ANP_SHARE = 1 << 20,//5 : values over blocks , out of loops
-	ANP_HPTRS = 1 << 21,//5 : host pointers over blocks and loops
-	ANP_HLE = 1 << 22,//6
-	ANP_HSAVES = 1 << 23,//7 : guest saves in the host's frame
-	ANP_FCONV = 1 << 24,//8 : floats over calls
-	ANP_PAIRS = 1 << 25,//two floats at once
-	ANP_SINK = 1 << 26,//2 : values made where they are wanted
-	ANP_CHARGE = 1 << 27,//1 : fewer charges of the time
-	ANP_BITS = 1 << 28,//8 : singles that are only moved are words
-	ANP_COPIES = 1 << 29,//words from ram to the pipe , more than one at once
-	ANP_FOLD = 1 << 30,//shifts into the insns that want them , before there are registers
-	ANP_EARLY = 1u << 31//what the context wants goes there as soon as nobody else does
+	ANP_UNSWITCH = 1ull << 15,//a loop for each way the tests that don't change in it come out
+	ANP_FRAME = 1ull << 16,//1 : one native function , calls as host calls
+	ANP_ALLOC = 1ull << 17,//2 : one allocator over the function (off : ra)
+	ANP_PIPE = 1ull << 18,//3 : the pipe's position over loops
+	ANP_CONV = 1ull << 19,//4 : arguments and results in registers
+	ANP_SHARE = 1ull << 20,//5 : values over blocks , out of loops
+	ANP_HPTRS = 1ull << 21,//5 : host pointers over blocks and loops
+	ANP_HLE = 1ull << 22,//6
+	ANP_HSAVES = 1ull << 23,//7 : guest saves in the host's frame
+	ANP_FCONV = 1ull << 24,//8 : floats over calls
+	ANP_PAIRS = 1ull << 25,//two floats at once
+	ANP_SINK = 1ull << 26,//2 : values made where they are wanted
+	ANP_CHARGE = 1ull << 27,//1 : fewer charges of the time
+	ANP_BITS = 1ull << 28,//8 : singles that are only moved are words
+	ANP_COPIES = 1ull << 29,//words from ram to the pipe , more than one at once
+	ANP_FOLD = 1ull << 30,//shifts into the insns that want them , before there are registers
+	ANP_EARLY = 1ull << 31,//what the context wants goes there as soon as nobody else does
+	ANP_FCTIW = 1ull << 32,//fctiw : its integer alone
+	ANP_ROOT = 1ull << 33,//--fp fast : roots by frsqrte and its steps are vsqrt
+	ANP_FUSE = 1ull << 34,//--fp fast : a single's product and sum in one , where that isn't slower
+	ANP_KNOWN = 1ull << 40,//masks and extensions that change nothing by what is known over blocks
+	ANP_CARRY = 1ull << 41,//ca stays in the host's flags between who makes and who uses it
+	ANP_NEAR = 1ull << 42//a host pointer where it takes as many insns as going without
 };
 
 //---- config file ----
@@ -191,7 +199,7 @@ struct xk_key;//(gx/xf/xk_gen.h)
 struct aot_config
 {
 	u32 assume;//AA_*
-	u32 nopass;//ANP_*
+	u64 nopass;//ANP_*
 	u32 variants;
 	bool vars_all;//tests : a variant for whatever makes a difference , addresses in ram and one insn too
 	bool junk;//the standard entries put junk where an assumption says that nobody reads (aot_junk)
@@ -207,13 +215,13 @@ struct aot_config
 	avec<xk_key> vert;//vertex lines : types of vertices that get a kernel in the file (AOT-FILE.md 1.5)
 	char dol[65];//the program it is for , hex digits of its sha-256 , "" any
 };
-static INLINE bool aot_on(const aot_config& c, u32 pass)
+static INLINE bool aot_on(const aot_config& c, u64 pass)
 {
 	return !(c.nopass & pass);
 }
-const char* aot_pass_name(u32 i, u32* bit);//the i th of the table , 0 past the last
-u32 aot_pass_all();//all their bits
-u32 aot_nopass(u32 m);//m and what can't be done without those
+const char* aot_pass_name(u32 i, u64* bit);//the i th of the table , 0 past the last
+u64 aot_pass_all();//all their bits
+u64 aot_nopass(u64 m);//m and what can't be done without those
 void aot_config_init(aot_config& c);//the defaults
 void aot_config_free(aot_config& c);
 //adds text's lines , false + err ("line 3: ...")
@@ -642,7 +650,8 @@ struct aot_curt
 {
 	const aot_prog* p;
 	u32 fn;//aot_prog.fn , a variant : its copy
-	u32 nopass, assumed;
+	u64 nopass;
+	u32 assumed;
 	bool hs;//its saves are the host's (aot_hsave.h)
 	bool lines;//the config's access lines count (not in AIR_BEFORE)
 	const aot_in* in;
@@ -654,7 +663,7 @@ bool aot_inlined(u32 gi);//insn gi is an inlined function's
 u32 aot_owner(u32 gi);//whose insn gi is , aot_prog.fn
 u32 aot_call_pc(const nfn& f, u32 gi);//where the function the ir is of is then : at the call , or at the insn itself
 //AIR_AFTER -> AIR_FINAL , in place (aot_a32.cpp)
-bool aot_ir_final(nfn& f, char* err, u32 errcap, u32 nopass = ANP_FRAME);//ANP_* left out
+bool aot_ir_final(nfn& f, char* err, u32 errcap, u64 nopass = ANP_FRAME);//ANP_* left out
 //what the registers and the code of an AIR_FINAL cost . n : insns there are , w : estimated runs a call of the function * 64
 //(pins_weights)
 struct aot_cnt

@@ -552,8 +552,8 @@ static void t_random()
 			//way (4 : as if the allocator had given up on it) , 6 7 : the allocator's (its maps aren't the jit runtime's : made only , aot_a32 and aot_frame run such) ; every other time w/ an event
 			nfn f;
 			static const char* const how[] = { "irint", "irint , held", "ossa", "ossa , held", "a32", "a32 , some passes out", "a32 , alloc", "a32 , alloc , some passes out" };
-			c.nopass = v == 5 || v == 7 ? (fz_rnd() & aot_pass_all() & ~(u32)(ANP_PIPE | ANP_ALLOC)) | (v == 5 ? ANP_ALLOC : 0) : v == 0 || v == 2 ? (u32)ANP_ALLOC
-			                                                                                                                                       : 0;
+			c.nopass = v == 5 || v == 7 ? (fz_wide(fz_rnd()) & aot_pass_all() & ~(u64)(ANP_PIPE | ANP_ALLOC)) | (v == 5 ? ANP_ALLOC : 0) : v == 0 || v == 2 ? (u64)ANP_ALLOC
+			                                                                                                                                                : 0;
 			hint_clear();
 			f.ar = ar;
 			bool ok = aot_ir(f, p, 0, 0, AIR_AFTER, err, sizeof(err));
@@ -578,7 +578,7 @@ static void t_random()
 			CHECK(ok);
 			if (!ok)
 			{
-				printf("  program %u %s nopass %X : %s\n", k, how[v], c.nopass, err);
+				printf("  program %u %s nopass %llX : %s\n", k, how[v], (unsigned long long)c.nopass, err);
 				bad++;
 				continue;
 			}
@@ -666,7 +666,7 @@ static void t_consumer()
 		hint_clear();
 		nfn f;
 		f.ar = ar;
-		c.nopass = v < 2 ? (u32)ANP_ALLOC : 0;
+		c.nopass = v < 2 ? (u64)ANP_ALLOC : 0;
 		bool ok = aot_ir(f, p, 0, 0, AIR_AFTER, err, sizeof(err));
 		gc_context* x = gc_ctx();
 		x->gpr[3] = 30000;

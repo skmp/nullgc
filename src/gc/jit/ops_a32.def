@@ -37,6 +37,8 @@ HA(sbcs,    "unk unk > *",      OF_PURE,                    "r r > r",          
 HA(rscs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF | HF_RF, 4)
 //movs rd , a0 , lsl #k : Z = the shifted value is 0 (sar_ca)
 HA(lsls,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF,  4)
+//.. , lsr #k : Z = the bits above are 0 (srwi.)
+HA(lsrs,    "unk unk > *",      OF_PURE,                    "r r > r",                  HF_WF,  4)
 HA(mul,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > r",                  0,      4)
 //result 0 the low word , 1 the high one (two results of a node never share a register)
 HA(smull,   "unk unk > i32 i32", OF_PURE | OF_COMM,         "r r > r r",                0,      4)

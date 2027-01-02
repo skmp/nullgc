@@ -52,6 +52,7 @@ extern const jit_pass P_a32_peep;
 extern const jit_pass P_a32_mem;
 //host pointers : 0 off , 1 on , 2 w/ --fp fast only (the default)
 extern u8 a32_mem_hp;
+extern bool a32_mem_near;//.. , a pointer that takes as many insns as doing without is made too (gc/aot : near)
 //al4 dropped , pipe runs / the writes in them , pointers / the accesses off them (rows made , all compiles)
 struct a32_mem_stats
 {

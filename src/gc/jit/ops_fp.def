@@ -74,7 +74,7 @@ OP(ffstq,    L_M, "f64 > i32",             OF_PURE,                             
 //---- fast , f32 values ---- a single's lane is an f32 , the guest slots stay f64 : a slot gets fcvt_sd(x) , a use of it
 //takes x back (lift_fp.cpp sg) . denormals may be flushed (pairs : neon) . fs2 : aux 0 a + b , 1 a - b , 2 a * b ,
 //3 a / b . fs3 : a * b +- c , aux 1 : - c , 2 : negated (two roundings) . fs1 : aux 0 -a , 1 |a| , 2 -|a| , 3 1 / a ,
-//4 1 / sqrt a . fssel : a >= 0 ? b : c . fsctiw as ffctiw
+//4 1 / sqrt a , 5 sqrt a (the aot's) . fssel : a >= 0 ? b : c . fsctiw as ffctiw (| 2 : its upper word may be anything , the aot's)
 OP(fcvt_sd,  L_M, "f32 > f64",               OF_PURE,                                        ev_fcvt_sd)
 OP(fcvt_ds,  L_M, "f64 > f32",               OF_PURE,                                        ev_fcvt_ds)
 OP(fs2,      L_M, "f32 f32 > f32",           OF_PURE,                                        ev_fs2)

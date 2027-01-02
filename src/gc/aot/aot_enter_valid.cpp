@@ -1141,6 +1141,61 @@ static bool is_01(u32 x, u32 n = 8)
 		return false;
 	return v.c == EV_GET || (v.c == GOP_andx && (is_01(v.a, n - 1) || is_01(v.b, n - 1))) || ((v.c == GOP_orx || v.c == GOP_xorx) && is_01(v.a, n - 1) && is_01(v.b, n - 1));
 }
+//x's bits that are 0 whatever it is made of is , in *o those that are 1
+static u32 clear_of(u32 x, u32* o, u32 n = 8)
+{
+	const val& v = V(x);
+	*o = 0;
+	if (v.op == V_K)
+		return *o = v.a, ~v.a;
+	if (is_01(x))
+		return ~1u;
+	if (!n || (v.op != V_EXP && v.op != V_ADD))
+		return 0;
+	if (v.op == V_EXP && v.c >> 16 == 1)
+		return (v.c & MF_SIZE) > 2 || v.c & MF_SX ? 0 : (v.c & MF_SIZE) == 1 ? 0xFFFFFF00
+		                                                                     : 0xFFFF0000;
+	if (v.op == V_EXP && v.c == GOP_cntlzwx)
+		return ~63u;
+	const bool two = v.op == V_EXP && of_two(v.c);
+	if (v.op == V_EXP && v.c != GOP_rlwinmx && v.c >= GOP_COUNT)
+		return 0;
+	u32 p, q = v.b;
+	u32 a = clear_of(v.a, &p, n - 1);
+	const u32 b = two ? clear_of(v.b, &q, n - 1) : ~q, k = two && V(v.b).op == V_K ? V(v.b).a : 32;
+	if (v.op == V_ADD || v.c == GOP_addx || v.c == GOP_subfx)
+	{
+		const u32 c0 = v.op == V_EXP && v.c == GOP_subfx;
+		if (c0)
+			std::swap(a, p);
+		//(the least and the most it is made of : where no carry may or may not come)
+		const u32 l = p + q + c0, h = ~a + ~b + c0, c = (a | p) & (b | q) & ~((l ^ p ^ q) ^ (h ^ ~a ^ ~b));
+		*o = l & c;
+		return ~l & c;
+	}
+	switch (v.c)
+	{
+	case GOP_andx:
+		*o = p & q;
+		return a | b;
+	case GOP_orx:
+		*o = p | q;
+		return a & b;
+	case GOP_xorx:
+		*o = (p & b) | (a & q);
+		return (a & b) | (p & q);
+	case GOP_slwx:
+		*o = k < 32 ? p << k : 0;
+		return k < 32 ? a << k | ((1u << k) - 1) : 0;
+	case GOP_srwx:
+		*o = k < 32 ? p >> k : 0;
+		return k < 32 ? a >> k | ~(~0u >> k) : 0;
+	case GOP_rlwinmx:
+		*o = fold(GOP_rlwinmx, v.b, p, 0);
+		return ~fold(GOP_rlwinmx, v.b, ~a, 0);
+	}
+	return 0;
+}
 //x op y (the guest's , rS and rB) , the host's rows come to the same names . rlwinm and co are and , slw , srw where they are one
 static u32 alu(u32 op, u32 x, u32 y)
 {
@@ -1169,6 +1224,15 @@ static u32 alu(u32 op, u32 x, u32 y)
 	//(all there is of a byte or half that was loaded)
 	if (const val v = V(x); op == GOP_andx && ky && v.op == V_EXP && v.c >> 16 == 1 && !(v.c & MF_SX) && (v.c & MF_SIZE) < 4 && !(~V(y).a & ((1u << 8 * (v.c & MF_SIZE)) - 1)))
 		return x;
+	//(.. , of what it is made of)
+	if (u32 o; op == GOP_andx && ky)
+	{
+		const u32 z = clear_of(x, &o), m = V(y).a;
+		if (!(~m & ~z) || !(m & ~(z | o)))
+			return !(~m & ~z) ? x : k32(m & o);
+		//(a mask has no bit that is 0 anyway : two one after the other , of which the first did nothing , are as the two in one)
+		y = k32(m & ~z);
+	}
 	//(and , or , xor w/ two constants are one)
 	if (const val v = V(x); ky && v.op == V_EXP && v.c == op && V(v.b).op == V_K && (op == GOP_andx || op == GOP_orx || op == GOP_xorx))
 		return alu(op, v.a, k32(fold(op, 0, V(v.b).a, V(y).a)));
@@ -1204,8 +1268,15 @@ static u32 turned(u32 x, u32 w)
 		return k32(fold(GOP_rlwinmx, w, V(x).a, 0));
 	if (!b)
 		return alu(GOP_andx, x, k32(fold(GOP_rlwinmx, w, ~0u, 0)));
+	//(what is 0 or 1 anyway , as w/ a mask by itself (alu) : the host's rows have the two apart)
+	u32 o;
+	const u32 z = clear_of(x, &o), m = fold(GOP_rlwinmx, w, ~0u, 0);
+	if (!fold(GOP_rlwinmx, w, ~(z | o), 0))
+		return k32(fold(GOP_rlwinmx, w, o, 0));
 	if ((!mb && me == 31 - b) || (me == 31 && mb == 32 - b))
 		return mb ? alu(GOP_srwx, x, k32(mb)) : alu(GOP_slwx, x, k32(b));
+	if (const u32 all = b << 11 | 31 << 1; !(fold(GOP_rlwinmx, all, ~z, 0) & ~m))
+		w = all;
 	return mk(V_EXP, x, w & 0xFFFE, GOP_rlwinmx);
 }
 //x , y further to the left
@@ -2487,8 +2558,8 @@ static void row(u32 id, u32 i, u32 e)
 			E.cy = carry_of(E.cmp[0], no(E.cmp[1]), one);
 		else if (n.op == OP_a32_tst && y)
 			E.z = alu(GOP_andx, a, y);
-		else if (n.op == OP_a32_lsls && y)
-			E.z = x = alu(GOP_slwx, a, y);
+		else if ((n.op == OP_a32_lsls || n.op == OP_a32_lsrs) && y)
+			E.z = x = alu(n.op == OP_a32_lsls ? GOP_slwx : GOP_srwx, a, y);
 		x = x == NOV ? x : loose(id, x);
 	}
 	switch (n.op)
@@ -3581,7 +3652,7 @@ static u32 half(u32 id, u32 k)
 		                                                         : x;
 	}
 	//(the root we do at a call : that one's f1.0 . w/o a name it would take the one of f1.1 , it is stored there too)
-	if (f.n[id].op == OP_a32_fsqrt)
+	if ((f.n[id].op == OP_a32_fsqrt || (f.n[id].op == OP_a32_fsrc && (u8)f.aux[id] == 5)) && !(desc(f.g[g].gop).flags & F_FPU))
 	{
 		const aot_sum* m;
 		const u32 x = E.made[2 * E.ev[id]], y = E.made0[2 * E.ev[id]];
