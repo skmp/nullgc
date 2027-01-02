@@ -388,8 +388,8 @@ static void t_quiet()
 	w->n = 20000;
 	CHECK(w->iq.on_mem(CLIPPER_IRQ_DSP, &w->flag, 2, &w->q));
 	plat_thread* f = plat_thread_create(t_writer, w);
-	u32 n = 0, k = 0;
-	for (u64 t = w->io.ns(); n < w->n && w->io.ns() - t < 60000000000ull; k++)
+	u32 n = 0;
+	for (u64 t = w->io.ns(); n < w->n && w->io.ns() - t < 60000000000ull;)
 	{
 		//the cpu's turn (gx_poll_irq) , then it only looks at q
 		__atomic_store_n(&w->q, 1, __ATOMIC_RELAXED);
