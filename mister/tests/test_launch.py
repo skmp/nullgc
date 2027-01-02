@@ -39,8 +39,6 @@ class CommandLineTests(Sandbox):
             "--smc", "flush", "--jit-regions", "on",
             "--cycle-checks", "reduced",
             "--jit-irq-regs", "drop",
-            "--aot", "off", "--aot-cache",
-            os.path.join(self.paths["SYSTEM_DIR"], "aotcache"),
             "--disc-speed", "16",
             "--time-rec", "video", "--fps-target", "auto",
             "--gx-sync", "relaxed",

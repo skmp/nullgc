@@ -176,20 +176,11 @@ xk_pc[npc]                                                                  //ea
 - **Place independent**: no address and no relocation is in a kernel, all it reads comes by its arguments. What lies at an address (arrays, matrices) is in the constants, filled at run time.
 - **`len` 0**: there can't be a kernel for this type yet. The builder names and counts it, the file is made (exit code as without it), at run time it is drawn by today's kernels and named in the log; nobody tries again.
 - **`sum`**: FNV-1a of the record (`sum` 0), its `xk_pc` and its code: a kernel under another's key is seen.
-- **Checked** by `xk_file_check`: by the builder and the loader with the other sections, and again when it goes into the table. Sizes, every place, padding, `xk_bad`, no key twice, the constants are `xk_consts`' of the key, `sum`. What the code *does* was checked when it was made: `xk_back` replays each kernel against its nir and stops the build. A section that isn't right stops the start, with AOT Code off too.
+- **Checked** by `xk_file_check`: by the builder and the loader with the other sections, and again when it goes into the table. Sizes, every place, padding, `xk_bad`, no key twice, the constants are `xk_consts`' of the key, `sum`. What the code *does* was checked when it was made: `xk_back` replays each kernel against its nir and stops the build. A section that isn't right stops the start.
 - **At load** all of the code goes to the front of the vertex kernels' own region (`xk_run.cpp`, 1 MB, rwx), not to the TCB, in `xk_init`: `xk_file_use(p, n)` before `gc_init`, the module stays until after `gc_term`. The table has them before the first draw. 192 types and 768 KB at most, the rest is for those made at run time; more stops the build.
 - **The search** is `xk_par_file`, 0.2 to 1.3 s a type on a PC, 14 times as long on the MiSTer: 3.4 s for a position kernel, 17.9 for 3 lights, some 9 the mean of 21 types (from their time on a PC). It is a stage of its own, `vertex kernels`, before `code`: what it needs is gone again before the build takes the most.
-- **With `--aot off`** a file is looked for too (when there are kernels at all: 32-bit ARM, `--gx-kernels on`), and only `VERT` is used. `flags:` isn't compared then, a kernel depends on none of them. None of the CPU's code is read, checked or run: nullGC reads the text, the section table and `VERT`. The line at the start says so, with the file's name:
-
-```
-aot: off : the cpu's code in the file isn't used , only its vertex kernels , 23 types : /media/fat/games/GameCube/aotcache/GXXE01-..ngcaot
-aot: off : no file for GXXE01 w/ vertex kernels fits , they are made while it runs (1 don't , the first : GXXE01-..ngcaot : another config ..)
-```
-
-  None fits: the second line, no error. One that fits by its text and is damaged (its text's end, size, section table, `VERT`): loud stop, exit code 3; damage in another section isn't seen. More than one fits in one directory: loud stop as with `on`, unless their `VERT` is the same bytes (a file for each `--fp`), then the first by name. A config that can't be read stops too.
-
-  `flags:` still says which one goes first: a file `--aot on` would take, in either directory, before one for another `--fp`, and then neither a damaged one for another `--fp` nor other kernels in it are a reason to stop. So what starts with `on` starts with `off`.
-- **`--aot-kernels off`**: no file's kernels are used, with `--aot on` neither (the CPU's code is), and with `--aot off` nobody looks for one. To compare, and to look for a bug.
+- **With `--aot off`** no file is looked for: the kernels are made while the game runs.
+- **`--aot-kernels off`**: with `--aot on` the CPU's code is used and the file's kernels aren't. To compare, and to look for a bug.
 - **At the end** the log says how many vertices went through the file's kernels, and has a line `vertex NAME` for each type the file didn't have, those included that weren't done yet.
 
 ## 2. The image and what is patched in it

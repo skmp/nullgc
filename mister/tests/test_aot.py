@@ -136,12 +136,9 @@ class AotTests(Sandbox):
 
     def test_command(self):
         game = str(self.sd / "x" / "g.iso")
-        # off: said, and where the file with the vertex kernels may be
+        # off: none of its options
         cmd = L.nullgc_command(self.cfg, game, "75", 1)
-        i = cmd.index("--aot")
-        self.assertEqual(cmd[i:i + 4],
-                         ["--aot", "off", "--aot-cache", str(self.cache)])
-        self.assertNotIn("--aot-side-room", cmd)
+        self.assertFalse([a for a in cmd if a.startswith("--aot")])
         v = L.game_view(self.store, game)
         L.set_option_value(v, L.AOT_OPT, "on")
         L.save_cfg(v)

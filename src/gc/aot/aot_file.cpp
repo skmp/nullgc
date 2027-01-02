@@ -292,7 +292,6 @@ struct rd
 	u32 cap;
 	const u32* ctx;
 	u32 nctx;
-	bool other;//it isn't damaged , another build made it
 };
 static bool in_ram(u32 a, u32 n)
 {
@@ -643,10 +642,7 @@ static bool head_ok(rd& R, const af_head* h, u32 n)
 	if (n < sizeof(af_head) || memcmp(h->id, "NAOT", 4))
 		return no(R.why, R.cap, "damaged : no NAOT where the binary part begins");
 	if (h->format != AF_FORMAT)
-	{
-		R.other = true;
 		return no(R.why, R.cap, "format %u , this build has %u", h->format, AF_FORMAT);
-	}
 	if (h->nsect > 256 || sizeof(af_head) + h->nsect * sizeof(af_sect) > n)
 		return no(R.why, R.cap, "damaged : %u sections", h->nsect);
 	return true;
@@ -733,48 +729,6 @@ static bool parts(rd& R, const u8* p, u32 n)
 	if (info->image != code)
 		return no(R.why, R.cap, "damaged : INFO says %u bytes of code , there are %u", info->image, code);
 	return sound(R) && verts_ok(R);
-}
-//.. VERT alone , of n bytes at ofs of f . o : its bytes , malloc'd (an aot_mod's room in front)
-static bool vert_part(rd& R, plat_file* f, u32 ofs, u32 n, u8** o)
-{
-	static u8 b[sizeof(af_head) + 256 * sizeof(af_sect)];
-	const af_head* const h = (const af_head*)b;
-	const af_sect* const s = (const af_sect*)(h + 1);
-	if (n >= sizeof(*h) && plat_file_read(f, ofs, b, sizeof(*h)) != sizeof(*h))
-		return no(R.why, R.cap, "can't be read");
-	if (!head_ok(R, h, n))
-		return false;
-	const u32 z = h->nsect * (u32)sizeof(af_sect);
-	if (plat_file_read(f, ofs + sizeof(*h), b + sizeof(*h), z) != z)
-		return no(R.why, R.cap, "can't be read");
-	if (!table_ok(R, h, s))
-		return false;
-	const af_sect* v = 0;
-	for (u32 i = 0; i < h->nsect; i++)
-		if (!memcmp(s[i].id, "VERT", 4))
-		{
-			if (v)
-				return no(R.why, R.cap, "damaged : two sections VERT");
-			v = &s[i];
-		}
-	if (!v)
-		return no(R.why, R.cap, "damaged : no section VERT");
-	if ((v->ofs & 31) || v->ofs < sizeof(*h) + z || v->ofs > n || v->bytes > n - v->ofs || v->esize != 1 || v->count != v->bytes)
-		return no(R.why, R.cap, "damaged : section VERT has %u bytes at %u , %u of %u", v->bytes, v->ofs, v->count, v->esize);
-	u8* const mem = (u8*)malloc(sizeof(aot_mod) + 32 + (size_t)v->bytes);
-	if (!mem)
-		return no(R.why, R.cap, "no memory for %u bytes", v->bytes);
-	u8* const p = (u8*)(((uintptr_t)mem + sizeof(aot_mod) + 31) & ~(uintptr_t)31);
-	R.m.vert = p;
-	R.m.nvert = v->bytes;
-	bool ok = plat_file_read(f, ofs + v->ofs, p, v->bytes) == v->bytes || no(R.why, R.cap, "can't be read");
-	ok = ok && (aot_crc(0, p, v->bytes) == v->crc || no(R.why, R.cap, "damaged : section VERT"));
-	ok = ok && verts_ok(R);
-	if (ok)
-		*o = mem;
-	else
-		free(mem);
-	return ok;
 }
 u32 aot_file_types(const aot_mod* m)
 {
@@ -937,10 +891,8 @@ static bool own_types(const hdr& h, const aot_mod& m, char* why, u32 cap)
 	}
 	return n == v->n || no(why, cap, "damaged : %u vertex kernels , its config has %u types", v->n, n);
 }
-const aot_mod* aot_file_load(const char* path, const aot_want& w, char* why, u32 cap, u8* fits)
+const aot_mod* aot_file_load(const char* path, const aot_want& w, char* why, u32 cap)
 {
-	if (fits)
-		*fits = AFT_NO;
 	if (HOST_BIG_ENDIAN)
 	{
 		no(why, cap, "the code is for a little endian cpu");
@@ -970,14 +922,12 @@ const aot_mod* aot_file_load(const char* path, const aot_want& w, char* why, u32
 			return no(why, cap, "another dol");
 		if (!is(h, hdr::VERSION, w.version))
 			return no(why, cap, "another version of the code generator (%.*s.. , this one is %.8s..)", std::min((int)h.l[hdr::VERSION], 8), h.v[hdr::VERSION], w.version);
-		if (!w.verts && !is(h, hdr::FLAGS, w.flags))
+		if (!is(h, hdr::FLAGS, w.flags))
 			return no(why, cap, "for other options (%.*s , now %s)", std::min((int)h.l[hdr::FLAGS], 200), h.v[hdr::FLAGS], w.flags);
 		if (w.config && !is(h, hdr::CONFIG, w.config))
 			return no(why, cap, "another config (%.*s.. , the one here is %.16s..)", std::min((int)h.l[hdr::CONFIG], 16), h.v[hdr::CONFIG], w.config);
 		if (!is(h, hdr::MODULE, "main"))
 			return no(why, cap, "a side file (%.*s)", std::min((int)h.l[hdr::MODULE], 64), h.v[hdr::MODULE]);
-		if (fits)
-			*fits = is(h, hdr::FLAGS, w.flags) ? AFT_ALL : AFT_KERNELS;
 		if (!own_config(h))
 			return no(why, cap, "damaged : its config lines aren't what config-sha256 says");
 		u32 ofs, n, nf;
@@ -992,25 +942,6 @@ const aot_mod* aot_file_load(const char* path, const aot_want& w, char* why, u32
 		memset((void*)&R, 0, sizeof(R));
 		R.why = why;
 		R.cap = cap;
-		if (w.verts)
-		{
-			u8* q = 0;
-			if (!vert_part(R, f, ofs, n, &q))
-			{
-				if (fits && R.other)
-					*fits = AFT_NO;
-				return false;
-			}
-			if (!own_types(h, R.m, why, cap))
-			{
-				free(q);
-				return false;
-			}
-			r = (aot_mod*)q;
-			*r = R.m;
-			r->mem = q;
-			return true;
-		}
 		u8* const mem = (u8*)malloc(sizeof(aot_mod) + 32 + (size_t)n);
 		if (!mem)
 			return no(why, cap, "no memory for %u bytes", n);
@@ -1635,100 +1566,6 @@ const aot_mod* aot_open()
 		printf("aot: make it : the launcher's AOT Cache , or nullGC_aot (a pc's nullGC_headless) --aot-build %s %s%s\n", dir[1], gc_cfg.dol_file ? "" : "--disc ", gc_cfg.dol_file ? gc_cfg.dol_file : gc_cfg.disc_file);
 	}
 	aot_text_free(c);
-	fflush(stdout);
-	return r;
-}
-const aot_mod* aot_open_verts(bool* bad)
-{
-	static look L;
-	*bad = false;
-	if (!look_for(L))
-	{
-		//(a program that can't be read : who boots it says so)
-		*bad = L.id.bytes != 0;
-		return 0;
-	}
-	L.w.verts = true;
-	//the one --aot on would take , if there is one : its flags are this run's . another --fp's is good too , but no reason to stop then
-	const aot_mod* r = 0;
-	char err[1024], first[1200] = "", name[256] = "";
-	static char stop[16384];//why it can't be , of the ones that fit as well as r does
-	stop[0] = 0;
-	u32 nl = 0, at = 0;
-	u8 best = AFT_NO;
-	for (u32 i = 0; i < L.nd && best != AFT_ALL; i++)
-	{
-		char* n[AO_FILES];
-		const u32 k = files(L.dir[i], L.id.game, n);
-		const u8 was = best;
-		for (u32 j = 0; j < k; j++)
-		{
-			char p[8300];
-			u8 fits;
-			snprintf(p, sizeof(p), "%s/%s", L.dir[i], n[j]);
-			const aot_mod* const m = aot_file_load(p, L.w, err, sizeof(err), &fits);
-			if (fits == AFT_NO)
-			{
-				if (!nl++)
-					snprintf(first, sizeof(first), "%.100s : %.1000s", n[j], err);
-				continue;
-			}
-			if (fits < best || fits == was)
-			{
-				aot_file_free(m);
-				continue;
-			}
-			if (fits > best)
-			{
-				aot_file_free(r);
-				r = 0;
-				stop[0] = 0;
-				best = fits;
-			}
-			if (!m)
-			{
-				if (!stop[0])
-					snprintf(stop, sizeof(stop), "aot: %s : %s\naot: its vertex kernels are used w/ --aot off too : make it again or delete it\n", p, err);
-			}
-			else if (!r)
-			{
-				r = m;
-				at = i;
-				snprintf(name, sizeof(name), "%s", n[j]);
-			}
-			else
-			{
-				//(one for each --fp , say : its kernels are the same)
-				if (!stop[0] && (m->nvert != r->nvert || memcmp(m->vert, r->vert, m->nvert)))
-					say_two(L, L.dir[i], name, n[j], stop, sizeof(stop));
-				aot_file_free(m);
-			}
-		}
-		for (u32 j = 0; j < k; j++)
-			free(n[j]);
-	}
-	*bad = stop[0] != 0;
-	printf("%s", stop);
-	if (r && !*bad)
-	{
-		if (const u32 t = aot_file_types(r))
-			printf("aot: off : the cpu's code in the file isn't used , only its vertex kernels , %u types : %s/%s\n", t, L.dir[at], name);
-		else
-			printf("aot: off : %s/%s has no vertex kernels (no vertex line in its config) , they are made while it runs\n", L.dir[at], name);
-	}
-	if (*bad)
-	{
-		aot_file_free(r);
-		r = 0;
-	}
-	else if (!r)
-	{
-		printf("aot: off : no file for %s w/ vertex kernels fits , they are made while it runs", L.id.game);
-		if (nl)
-			printf(" (%u don't , the first : %s)", nl, first);
-		printf("\n");
-	}
-	aot_text_free(L.c);
 	fflush(stdout);
 	return r;
 }

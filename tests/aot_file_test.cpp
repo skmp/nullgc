@@ -1138,124 +1138,44 @@ static void t_open()
 		CHECK(opens() == (t == tier));
 	}
 	jit_fp_set(tier);
-	//w/ --aot off : the vertex kernels alone
+	//its vertex kernels
 	{
-		bool bad;
-		const auto takes = [&](u32 types) {
-			const aot_mod* const f = aot_open_verts(&bad);
-			const bool r = f && !bad && aot_file_types(f) == types && !f->code && !f->nfn;
-			aot_file_free(f);
-			return f ? r : !types && !bad;
-		};
 		const std::string one = c + "/dol-1.ngcaot", two = c + "/dol-2.ngcaot", t0 = lines_of({ 0, 1 }), t1 = lines_of({ 2 });
 		const bytes none = vert, v0 = types_of({ 0, 1 }), v1 = types_of({ 2 });
+		const auto takes = [&](u32 types) {
+			const aot_mod* const m = aot_open();
+			const bool r = m && aot_file_types(m) == types;
+			aot_file_free(m);
+			return r;
+		};
 		remove((g + "/dol-3.ngcaot").c_str());
-		vert = none;
-		//(no types , no file)
 		remove(one.c_str());
-		CHECK(takes(0));
 		vert = v0;
-		CHECK(save(t0.c_str(), one, err, sizeof(err)) && takes(2) && opens());
-		//its code isn't read , another option is nothing to it
-		bytes b = slurp(one), x = b;
+		CHECK(save(t0.c_str(), one, err, sizeof(err)) && takes(2));
+		//damaged
+		const bytes b = slurp(one);
 		u32 at, z;
-		sect(b, "CODE", &at, &z);
-		x[at] ^= 1;
-		spit(one, x);
-		CHECK(!opens() && takes(2));
-		spit(one, b);
-		jit_fp_set(tier == FP_FAST ? FP_SAFE : FP_FAST);
-		CHECK(!opens() && takes(2));
-		jit_fp_set(tier);
-		//damaged : the end
 		sect(b, "VERT", &at, &z);
 		for (u32 i = 0; i < 100; i++)
 		{
-			x = b;
+			bytes x = b;
 			x[at + rn(z)] ^= (u8)(1 << rn(8));
 			if (i & 1)
 				seal(x);
 			spit(one, x);
-			CHECK(!aot_open_verts(&bad) && bad);
+			CHECK(!opens());
 		}
-		for (u32 i = 0; i < 100; i++)
-		{
-			x = b;
-			x[bin(b) + rn(4)] ^= (u8)(1 << rn(8));
-			x[bin(b) + 12 + rn(4 + 24 * 17)] ^= (u8)(1 << rn(8));
-			spit(one, x);
-			CHECK(!aot_open_verts(&bad) && bad);
-		}
-		x = b;
-		x.pop_back();
-		spit(one, x);
-		CHECK(!aot_open_verts(&bad) && bad);
-		//another build's isn't
-		x = b;
-		x[text_at(b, "version")] ^= 1;
-		spit(one, x);
-		CHECK(takes(0));
-		x = b;
-		put(x, bin(b) + 4, AF_FORMAT + 1);
-		spit(one, x);
-		CHECK(takes(0));
-		//two w/ other kernels : the end , w/ the same ones either will do
 		spit(one, b);
-		CHECK(save(("nopass cse\n" + t0).c_str(), two, err, sizeof(err)) && !opens() && takes(2));
+		//two w/ other kernels : neither , a config says which
 		vert = v1;
-		CHECK(save(t1.c_str(), two, err, sizeof(err)));
-		CHECK(!aot_open_verts(&bad) && bad && !opens());
-		//.. for another --fp : this one's alone counts , whatever is w/ the other
-		const u32 other = tier == FP_FAST ? FP_SAFE : FP_FAST;
-		const auto fp = [&](u32 t) {
-			jit_fp_set(t);
-			aot_flags_text(flags, sizeof(flags));
-		};
-		for (u32 k = 0; k < 2; k++)
-		{
-			const std::string &a = k ? one : two, &z = k ? two : one;
-			vert = v0;
-			CHECK(save(t0.c_str(), a, err, sizeof(err)));
-			fp(other);
-			vert = v1;
-			CHECK(save(t1.c_str(), z, err, sizeof(err)) && takes(1) && opens());
-			fp(tier);
-			CHECK(takes(2) && opens());
-			b = x = slurp(z);
-			x.pop_back();
-			spit(z, x);
-			CHECK(takes(2) && opens());
-			fp(other);
-			CHECK(!aot_open_verts(&bad) && bad && !opens());
-			//(both are for others)
-			fp(FP_EXACT + FP_SAFE + FP_FAST - tier - other);
-			CHECK(!aot_open_verts(&bad) && bad && !opens());
-			spit(z, b);
-			CHECK(!aot_open_verts(&bad) && bad && !opens());
-			//(this one's in the second directory , another's in the first)
-			const std::string y = g + "/dol-3.ngcaot";
-			CHECK(!rename(z.c_str(), y.c_str()) && takes(1));
-			fp(tier);
-			CHECK(takes(2) && opens());
-			CHECK(!rename(y.c_str(), z.c_str()));
-		}
-		vert = v0;
-		CHECK(save(t0.c_str(), one, err, sizeof(err)));
-		vert = v1;
-		CHECK(save(t1.c_str(), two, err, sizeof(err)));
-		//.. a config says which , or neither
+		CHECK(save(t1.c_str(), two, err, sizeof(err)) && !opens());
 		spit(f, bytes(t1.begin(), t1.end()));
-		CHECK(takes(1) && opens());
-		spit(f, bytes({ 'j', 'u', 'n', 'k' }));
-		CHECK(takes(0));
+		CHECK(takes(1));
 		remove(f.c_str());
 		//a file that has none
 		remove(two.c_str());
 		vert.clear();
-		CHECK(save("nopass cse\n", one, err, sizeof(err)));
-		const aot_mod* const m0 = aot_open_verts(&bad);
-		CHECK(m0 && !bad && !aot_file_types(m0));
-		aot_file_free(m0);
+		CHECK(save("nopass cse\n", one, err, sizeof(err)) && takes(0));
 		//what the writer reads back : types that aren't the config's
 		CHECK(!save(t0.c_str(), two, err, sizeof(err)) && strstr(err, "isn't for the type"));
 		vert = v0;
