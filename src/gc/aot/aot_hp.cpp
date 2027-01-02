@@ -128,9 +128,10 @@ static void along(nfn& f, u32 h, opnd v, opnd p, opnd first, opnd p0)
 	sh_n.hkey++;
 }
 
-//times around that loop h says itself : a phi from a constant , by a constant , compared w/ one . 8 : it doesn't (what sh.w takes)
-static u32 trips(nfn& f, u32 h)
+//times around that loop h says itself : a phi from a constant , by a constant , compared w/ one . 0 : it doesn't
+u32 sh_times(nfn& f, u32 h)
 {
+	u32 most = 0;
 	for (u32 i = blk_beg(f, h); f.n[f.seq[i]].op == OP_phi; i++)
 	{
 		const opnd v = mk_val(f.seq[i], 0);
@@ -140,10 +141,20 @@ static u32 trips(nfn& f, u32 h)
 		for (u32 r = 0; r < f.nrpo; r++)
 			for (u32 b = f.rpo[r], j = blk_beg(f, b); sh_in(b, h) && j < blk_lim(f, b); j++)
 				if (const irn& n = f.n[f.seq[j]]; (n.op == OP_cmp4s || n.op == OP_cmp4u || n.op == OP_cmpeq) && okind(n.a[0]) == K_VAL && sh_root(f, n.a[0], &k) == v && sh_k(f, n.a[1], &c1))
-					if (const s32 t = (s32)(c1 - c0 - k) / (s32)step + 1; t > 0 && t < 8)
-						return (u32)t;
+					if (const s32 t = (s32)(c1 - c0 - k) / (s32)step + 1; t > 0)
+					{
+						if (t < 8)
+							return (u32)t;
+						most = most && most < (u32)t ? most : (u32)t;
+					}
 	}
-	return 8;
+	return most;
+}
+//(what sh.w takes)
+u32 sh_trips(nfn& f, u32 h)
+{
+	const u32 n = sh_times(f, h);
+	return n && n < 8 ? n : 8;
 }
 static void steps(nfn& f, u32 h)
 {
@@ -151,7 +162,7 @@ static void steps(nfn& f, u32 h)
 	u32 nal = 0;
 	static u32 seen[NIR_MAXB], st;
 	const u32 as = aot_cur.p->cfg->assume;
-	const u32 tr = trips(f, h);
+	const u32 tr = sh_trips(f, h);
 	for (u32 i = 0; i < na && !f.oflow; i++)
 	{
 		u32 step;
@@ -409,12 +420,13 @@ void a32_sel_hp_reg(sel_reg_fn* reg)
 	reg(OP_hptr, sel_hptr);
 	reg(OP_hpadd, sel_hpadd);
 	reg(OP_hpea, sel_hpea);
+	a32_sel_ahead_reg(reg);
 }
 bool a32_emit_share(ectx& E, u32 id)
 {
 	nfn& f = *E.f;
 	if (f.n[id].op != OP_a32_hpea)
-		return false;
+		return a32_emit_ahead(E, id);
 	const u32 r = dreg(f, id);
 	a_sub(*E.c, r, A32_BASE, a_reg(hreg_of(f, f.n[id].a[0])));
 	//(the window's top bit into the ones above it)

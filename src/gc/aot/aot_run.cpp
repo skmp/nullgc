@@ -68,6 +68,7 @@ struct a_met
 	aot_flt_at s;
 	ap_acc a;
 };
+static std::vector<aot_pword> none;//loads for a pld that are a mov now
 #define A_SB 256
 u32 aot_met_max = 1023;//the stubs' room is AP_HEAD + that many AP_SLOT
 static struct
@@ -1194,6 +1195,7 @@ static void drop()
 	if (A.on[0])
 		munmap(A.on[0], A.onb);
 	memset((void*)&A, 0, sizeof(A));
+	none.clear();
 }
 static u32 get(u32 at)
 {
@@ -1227,6 +1229,7 @@ bool aot_start(const aot_mod* m, char* err, u32 cap)
 		return false;
 	}
 	memset((void*)&A, 0, sizeof(A));
+	none.clear();
 	memset(&aot_n, 0, sizeof(aot_n));
 	if (gc_cfg.aot_count)
 		N.t = room<a_cnt>(ACN_HASH);
@@ -1528,6 +1531,20 @@ uintptr_t aot_c_fault(u8* frame)
 {
 	const u32 at = (u32)(flt_pc - (uintptr_t)A.p), w = get(at);
 	const ap_acc a = ap_decode(w);
+	//(a number only a pld wants : none from now on)
+	if (const aot_flt_at* s = aot_fault_at(flt_pc); s->said == AFL_AHEAD)
+	{
+		verify(a.ok && a.ld && !a.fp && a.k == 1 && a.r == A32_IP);
+		((an_regs*)frame)->r[a.r] = 0;
+#if NGC_JIT_A32
+		const u32 m = aot_ahead_0(w);
+		memcpy(A.p + at, &m, 4);
+		__builtin___clear_cache((char*)A.p + at, (char*)A.p + at + 4);
+		none.push_back({ at, w, 0 });
+#endif
+		aot_n.faults++;
+		return flt_pc + 4;
+	}
 	a_met& x = A.met[A.nmet];
 	memset((void*)&x, 0, sizeof(x));
 	x.s = *aot_fault_at(flt_pc);
@@ -1606,6 +1623,7 @@ static bool met_check()
 	std::vector<aot_pword> w;
 	for (u32 i = 0; i < A.nmet; i++)
 		w.push_back({ A.met[i].at, A.met[i].w, (u32)(uintptr_t)A.p + A.sb + AP_HEAD + i * AP_SLOT });
+	w.insert(w.end(), none.begin(), none.end());
 	std::sort(w.begin(), w.end(), [](const aot_pword& a, const aot_pword& b) { return a.at < b.at; });
 	//(by offset : what was there from the start , then the pieces as they lie)
 	const aot_pword *p = w.data(), *const e = p + w.size();
@@ -1645,7 +1663,9 @@ static bool met_check()
 		printf("aot: %s\n", err);
 		return false;
 	}
-	printf("aot: checked in memory after the run : %u words are branches to stubs now , %u of them in pieces , the others the file's\n", A.nmet, A.nmet - k);
+	printf("aot: checked in memory after the run : %u words are branches to stubs now , %u of them in pieces , the others the file's\n", A.nmet, (u32)std::count_if(A.met, A.met + A.nmet, [](const a_met& a) { return a.at >= A.pcs.lo; }));
+	if (!none.empty())
+		printf("aot: .. and %zu loads of a number further on are 0 now\n", none.size());
 	return true;
 }
 //FILE : x KIND FROM SIDE TO NEXT N , a way round the dispatcher ; access .. , a config's lines for what wasn't ram

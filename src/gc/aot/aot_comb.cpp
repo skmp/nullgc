@@ -82,7 +82,7 @@ static u32 other_word(const nfn& f, u32 j, u32 b, u32 base, s32 d)
 static bool nothing(const nfn& f, u32 id)
 {
 	const u32 op = h_was(f.n[id].op);
-	return (kOps[op].fl & OF_PURE) || op == OP_gchg || op == OP_h_gchg;
+	return (kOps[op].fl & OF_PURE) || op == OP_gchg || op == OP_h_gchg || op == OP_a32_pld || op == OP_a32_ahead;
 }
 //may go up over a load , or a load over it
 static bool quiet(const nfn& f, u32 id)

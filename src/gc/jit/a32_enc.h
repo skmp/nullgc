@@ -301,6 +301,7 @@ bool a_str(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
 bool a_ldrb(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
 bool a_strb(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
 bool a_ldrh(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
+bool a_pld(cbuf& c, u32 rn, s32 ofs);
 bool a_strh(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
 bool a_ldrsh(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);
 bool a_ldrsb(cbuf& c, u32 rt, u32 rn, s32 ofs, u32 cc = AC_AL);

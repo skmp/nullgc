@@ -1536,6 +1536,10 @@ static void head(nfn& f, u32 b, u32 r)
 			}
 		}
 	}
+	//(what comes round goes where the phi is , not where the value it began with waits for the loop's end)
+	for (u32 k = 0; k < nc && loop; k++)
+		if (const u32 v = cand[k].v, hr = A.rg[v]; hr != HR_NONE && f.n[v / 2].op == OP_h_phi && A.blk[v / 2] == b)
+			A.whr[web_of(v)] = (u8)hr;
 	for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && f.n[f.seq[i]].op == OP_h_phi; i++)
 	{
 		const u32 v = f.seq[i] * 2;

@@ -673,6 +673,48 @@ static void m_unal()
 		w(BLR); });
 }
 
+//elements by a list that ends where ram does : the numbers further on aren't there , 0 for the pld and nobody else sees it
+static u32 ah_, ahby_;
+static void m_ahead()
+{
+	twice([] {
+		for (u32 i = 0; i < 12; i++)
+		{
+			la(5, 0x81800000 - ahby_ * 12 + ahby_ * i);
+			w(LI(6, (i * 5) & 7));
+			w(ahby_ == 2 ? STH(6, 5, 0) : ahby_ == 4 ? STW(6, 5, 0)
+			                                         : STB(6, 5, 0));
+			la(5, DATA + 0x400 + 40 * i);
+			w(STW(5, 5, 0));
+			w(STW(6, 5, 36));
+		}
+		for (u32 i = 0; i < 2; i++)
+		{
+			w(LI(3, 12));
+			la(4, 0x81800000 - ahby_ * 12);
+			la(5, DATA + 0x400);
+			bl(ah_);
+			la(4, OUT + 0x40 + 8 * i);
+			w(STW(10, 4, 0));
+			w(STW(11, 4, 4));
+		} }, [] {
+		ah_ = pc_;
+		w(MTCTR(3));
+		w(LI(10, 0));
+		w(LI(11, 0));
+		const u32 top = pc_;
+		w(ahby_ == 2 ? LHA(6, 4, 0) : ahby_ == 4 ? LWZ(6, 4, 0)
+		                                         : LBZ(6, 4, 0));
+		w(DI(7, 6, 6, 40));
+		w(ADD(7, 5, 6));
+		w(LWZ(8, 7, 0));
+		w(LWZ(9, 7, 36));
+		w(ADD(10, 10, 8));
+		w(XOR(11, 11, 9));
+		w(ADDI(4, 4, ahby_));
+		w(16u << 26 | 16u << 21 | ((top - pc_) & 0xFFFC));//bdnz
+		w(BLR); });
+}
 //pointers that go down , host pointers w/ --fp fast : ram , a device's words (the video's timing) , ram's other view , ram again , as far
 //as its first word . where a fault or a stub says it went is told by the pointer
 static u32 dn_;
@@ -1047,6 +1089,19 @@ static void t_go()
 	const pgm down = { "down", m_down, 0, false, false };
 	sh_n.hdown = 0;
 	CHECK(go(down) && sh_n.hdown && aot_n.faults && aot_n.faults + aot_n.met > 10);
+	//(a fault , once : the code is changed there , and it is still the file's)
+	gc_cfg.aot_check = true;
+	for (const u32 by : { 1u, 2u, 4u })
+	{
+		ahby_ = by;
+		ah_n[0] = 0;
+		const pgm p = { "a list at ram's end", m_ahead, 0, false, false };
+		CHECK(go(p) && ah_n[0] && aot_n.faults == 1 && !aot_n.met);
+		printf("  a list at ram's end , numbers of %u : %u asked for , %llu faults\n", by, ah_n[0], (unsigned long long)aot_n.faults);
+		const pgm q = { "a list , no ahead", m_ahead, 0, false, false, "nopass ahead\n" };
+		CHECK(go(q) && !aot_n.faults);
+	}
+	gc_cfg.aot_check = false;
 	jit_fp_fast = false;
 
 	const pgm wait = { "idle", m_idle, 0, true, false };

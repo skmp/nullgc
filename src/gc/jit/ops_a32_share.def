@@ -1,3 +1,6 @@
 //A32 rows of shared values (gc/aot/aot_share.cpp , docs/dynarec/AOT-STAGES.md stage 5) , ops_a32.def's format
 //hpea : the guest address of a host pointer (r11 - it) , where an access doesn't take the pointer
 HA(hpea, "unk > i32", OF_PURE, "r > r", 0, 8)
+//ahead : w in the pool , a2 what the number is multiplied by (none : by shifts) . its load may be past ram's end : the record's AFL_AHEAD
+HA(ahead, "unk unk i32? >", OF_SIDE, "r r r > ! r12", HF_SCR | HF_MEM, 40)
+HA(pld, "unk #i32 >", OF_SIDE, "r - >", HF_MEM, 4)

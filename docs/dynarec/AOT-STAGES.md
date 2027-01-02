@@ -454,7 +454,7 @@ Reverse post order over the dominator tree, a scoped hash of (op, ty, aux, opera
   - sharing goes by a dataflow over all paths (what is killed between), so that a diamond in between doesn't end it.
   - never over a `gblk`, a call, `interp`: other threads and devices write memory there.
   - that it was RAM and not a device needs a proof or a word of the owner: **`ramchk %p, #n`**, a row at a place where the state is exact (right behind a `gblk`, a block's head): `sub r12, r11, h ; cmp r12, #RAM ; bhs cold`, 3 instructions; cold leaves with a kind that makes the JIT or the interpreter run at least this block, else the resume entry leads right back. Or an assumption `ptr_ram`, off, the owner's to decide. The first version has the row, and reports the counts of both.
-  - next step, `ramchk` out of loops (agreed with the owner): being in RAM is a property of the address, no store, call or event changes it, so a check holds wherever it dominates and the pointer is the same value. A pointer that doesn't change in the loop: one check before it. One that steps by at most 64 KB with an access at each step: one check of its start, since it can't get to a device without an access outside of RAM first, which faults and is done by the address (as for stepped host pointers below). An index: only with a proven bound, else the check stays. When the check before the loop fails the whole loop is left to the JIT or the interpreter; a resume entry into the loop makes the check again, as such a run may come back there.
+  - next step, `ramchk` out of loops (agreed with the owner): being in RAM is a property of the address, no store, call or event changes it, so a check holds wherever it dominates and the pointer is the same value. A pointer that doesn't change in the loop: one check before it. One that steps by at most 64 KB with an access at each step: one check of its start, since it can't get to a device without an access outside of RAM first, which faults and is done by the address (as for stepped host pointers below). The same for a base that stays and a counter that steps (`indexed`): their sum on the way in is made and checked in front. Any other index: only with a proven bound, else the check stays. When the check before the loop fails the whole loop is left to the JIT or the interpreter; a resume entry into the loop makes the check again, as such a run may come back there.
 - **On some ways only** (partial redundancy): at a merge where the value is there on one or more ways and wanted on all ways after it, the missing ways compute it at their end, if the sum of their weights is less. One round, for `hptr`, loads as above and chains costing more than `RM_CHEAP`.
 
 ### Loops
@@ -473,6 +473,19 @@ b2: %4:i32 = phi [%1, %9]            b1: %20:ptr = hptr %1
     cbr %c, b2, b3                       %22:ptr = hpadd %21, #32
                                          cbr %c, b2, b3
 ```
+
+### Asked for early (`aot_ahead.cpp`)
+
+The A9 has no prefetcher that helps here, and a miss holds up everything behind it. Two rows, made behind the host pointers, in loops that don't say themselves that they are short (fewer than 8 times around):
+
+- `ahead p, base`: a list's pointer steps, the number there is made into an address, `base + number * size + c`, and that is loaded from each time. Size 32 to 4095, both ends of what is read get a `pld`, and one each 32 bytes between. The number is the one 3 steps on, 2 where a time around is longer than a miss (a call in the loop, 160 rows).
+- `pld p, d`: a pointer that steps by 32 bytes or more with a load each time, 4 steps on. Not for stores alone. One `pld` a line: what the next step asks for anyway is left out, so a walk over all of memory by 32 bytes has one a step. Not where a loop around it walks the same lines again (`again()`): it begins less than 32 bytes further on each time (a matrix by its columns, 7 of 8 columns are in the lines of the one before), unless the walk says itself that it is longer than 512 steps, half the L1; or it begins at the same place and says that it is shorter than that.
+
+`pld` never faults, the load of the number can: 2 or 3 further on may be past the end of RAM. A test or a clamp would cost each time around, so it is a fault record of its own (`AFL_AHEAD`, AOT-FILE.md 4): 0 then. That is right because nobody can read the value: it is made and used up in one row, in ip, which the checker knows to hold nothing behind the row. The checker has a place for what was asked for (`XL_PLD`), so a wrong address or a missing `pld` is refused like a wrong store.
+
+What is always in the L1 loses by it, 2 to 7 cycles a time around; nbench's assignment (101 by 101 words, by rows and by columns) took 9.2 s and not 8.9 with a `pld` in its column walks. Nobody can know that from the code: only the loop's own count, the element's size and, for steps, the loop around it are looked at. `nopass ahead strides` shows what it does to a program.
+
+`cmpk` goes with it: `lfs`, `fcmpu` with a number that isn't 0 or a NaN, `beq` or `bne` only, no other use of the single: its word is compared in the core. Only where the element was asked for: a core load that misses holds up the core, a VFP load only its queue.
 
 ### When is a stepped pointer right
 

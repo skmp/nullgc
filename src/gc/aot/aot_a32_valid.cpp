@@ -178,6 +178,10 @@ void x_store(u32 at, u32 v, u32 n)
 {
 	xs_store(K.R, at, v, n);
 }
+void x_pld(u32 at)
+{
+	xs_set(K.R, XL_PLD, xmk(X_ST, 0, xs_get(K.R, XL_PLD), at));
+}
 u32 x_ctx(s32 ofs)
 {
 	return xadd(X_base, xk((u32)ofs));

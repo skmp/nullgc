@@ -245,7 +245,7 @@ static bool glue(const irn& n)
 //host rows whose aux is a pool index (a32_sel.h hma_* , an eval's op and aux) , --fp fast's
 static bool aux_pool(u32 op)
 {
-	return op == OP_a32_evcall || op == OP_a32_evcallv || op == OP_a32_fpev2 || op == OP_a32_fpevp || op == OP_a32_fpev1 || (op >= OP_a32_hld8 && op <= OP_a32_hst64) || (op >= OP_a32_gpp8 && op <= OP_a32_gppf32) || op == OP_a32_al4g;
+	return op == OP_a32_evcall || op == OP_a32_evcallv || op == OP_a32_fpev2 || op == OP_a32_fpevp || op == OP_a32_fpev1 || (op >= OP_a32_hld8 && op <= OP_a32_hst64) || (op >= OP_a32_gpp8 && op <= OP_a32_gppf32) || op == OP_a32_al4g || op == OP_a32_ahead || op == OP_ahead;
 }
 void (*nir_note)(const nfn& f, u32 id, char* b, u32 cap);
 //seq[at] , after ra : over a call kept (* : the context hasn't got it , a special return writes it back) , stored before it ,

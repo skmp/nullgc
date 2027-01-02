@@ -125,7 +125,7 @@ An access whose address nobody knows goes straight at RAM by default: nothing is
 | `float_ram` | only with `--fp fast`: a single's load or store that is made in another order than the guest's, two at a time (`pairs`), goes to RAM. One that doesn't stops the run, exit code 3, with the line the config needs (`access ADDR mixed`): it can't have a stub, it isn't made where the guest makes it. Accesses with a `mixed` or `mmio` line, and those known to be a device's, are never moved |
 | `ptr_down` | only with `--fp fast`: a pointer that steps down in a loop by at most 64 KB, with an access every time around, doesn't walk past the start of RAM. Guest RAM lies backwards: up, past its end, is unmapped and a fault gives the address; down, past its start, is nullGC's own context, right above the window, and nothing would fault. Only functions with such a loop list it. `noassume ptr_down` in a game's config makes the pointer again at each access, as before |
 | `fctiw_low` | only with `--fp fast` and `safe`: nobody reads the upper word of what `fctiw` and `fctiwz` leave. The architecture gives it no value; the console and the JIT have 0xFFF80000 there |
-| `root_consts` | only with `--fp fast`: a number in initialised data that no store with a known address writes keeps its value. Asked for the .5 and 3 of the steps behind `frsqrte` alone (`root`) |
+| `root_consts` | only with `--fp fast`: a number in initialised data that no store with a known address writes keeps its value. Asked for the .5 and 3 of the steps behind `frsqrte` (`root`) and the number of an `==` in a loop (`cmpk`) |
 | `hle_abi` | goes with a config's `hle` line, for that function only: what the real one leaves in a register a call may change is read by nobody outside the function that made the call. `strict` in the line turns it off for this one: then a caller with unknown callers of its own keeps the real call, as everything is read after it |
 
 **When other code does run** (a module loaded from the disc, code the program writes): the first instruction outside the program's text that the JIT or the interpreter meets ends `code_complete`. The exceptions' vectors, below 0x80001800, don't count: they are copies of the program's own.
@@ -211,6 +211,10 @@ Each can be left out alone with `nopass <name>`, in any combination; everything 
 | `share` | values and loads aren't shared over blocks, nothing leaves a loop, `i * m` stays a product |
 | `pairs` | singles are loaded, calculated with and stored one at a time (goes with `share` too) |
 | `hptrs` | host pointers don't step in loops and aren't shared over blocks (without `hptr` neither) |
+| `indexed` | the test for RAM of a pointer that is a base and a counter stays in the loop, or isn't made |
+| `ahead` | no `pld` of the element two or three numbers further on in a list (`base + list[i] * size`, 32 bytes or more). Worth it where the elements aren't in the L1; where they always are it costs 2 to 7 cycles a time around |
+| `strides` | no `pld` four steps ahead of a pointer that steps by 32 bytes or more with a load each time (there is none anyway where an outer loop walks the same lines again) |
+| `cmpk` | a single that is only compared with a number for `==` is loaded as a float in the loops of `ahead` too |
 | `alloc` | the old way: slots in the context over blocks, registers in a block |
 | `unswitch` | a test that doesn't change in a loop is made each time around |
 | `order` | a loop's blocks stay as the layout has them, its last one jumps to the head |

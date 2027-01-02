@@ -36,7 +36,7 @@ void gp_burst();
 //sent , what is left goes to gp_buf . every timeslice (gx_poll_irq) and every vi field (gx_poll) comes there too , so no
 //burst stays unseen (a slice's end w/o C , ANT_TIME : it sends them itself , the ring stays) . strict / inline : gp_buf
 //always , a burst at a time
-#define GP_BATCH 16
+#define GP_BATCH 32
 #define GP_OVER GP_RUN_MAX//bytes a run can write past gp_lim (- 1)
 #define GP_ARM_MIN (GP_BUF_SIZE + GP_OVER + GP_BURST)//bytes it has to see : what gp_buf can hold is before gp_lim
 #define GP_RING ((u32)(CTX_OFS(gp_buf) + GP_BUF_SIZE - 4))//ram's byte 0 is right below mem_base + 4

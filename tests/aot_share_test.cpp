@@ -12,8 +12,11 @@
 #include "gc/jit/jit.h"
 #include "gc/aot/aot_opt.h"
 #include "gc/aot/aot_nat.h"
+#include "gc/aot/aot_a32_valid.h"
+#include "gc/aot/aot_a32_dec.h"
 #include "jit_fuzz.h"
 #include "gc/jit/rt.h"
+#include <vector>
 #if NGC_JIT_A32
 #include "gc/aot/aot_run.h"
 #include <sys/mman.h>
@@ -40,6 +43,8 @@ struct reg_v
 	u32 r, v;
 };
 static bool floats_;//the data are small singles
+static void (*more_)();//.. , what else is there
+static bool nums_;//the data are the program's from its start
 static void start(const reg_v* in, u32 n)
 {
 	gc_context* c = gc_ctx();
@@ -58,6 +63,8 @@ static void start(const reg_v* in, u32 n)
 	}
 	for (u32 i = 0; i < 64; i++)
 		g_w32(4 * i, floats_ ? 0x3F800000 + (i << 20) : 0x7700 + i);
+	if (more_)
+		more_();
 	slot_st(S_LR, T_STOP);
 	for (u32 r : { S_CA, S_OV, S_SO, S_CTR })
 		slot_st(r, 0);
@@ -120,6 +127,13 @@ static bool same(const u32* code, u32 n, const reg_v* in, u32 nin, u32 assume, u
 	s.addr = T_CODE;
 	s.size = 4 * n;
 	s.kind = AX_TEXT;
+	if (nums_)
+	{
+		aot_sect& d = av_add(p.sect);
+		d.addr = T_DATA;
+		d.size = 16;
+		d.kind = AX_DATA;
+	}
 	p.entry = T_CODE;
 	p.mtag = gc_ctx()->mtag & ~MT_QID;
 	p.gqr_boot = 1;
@@ -150,6 +164,7 @@ static bool same(const u32* code, u32 n, const reg_v* in, u32 nin, u32 assume, u
 	memset(&sh_n, 0, sizeof(sh_n));
 	memset(&uw_n, 0, sizeof(uw_n));
 	memset(&pr_n, 0, sizeof(pr_n));
+	memset(ah_n, 0, sizeof(ah_n));
 	rmk_bad = 0;
 	nfn f;
 	f.ar = ar;
@@ -741,8 +756,7 @@ static void t_miss()
 		CHECK(SAME(code, in, 0, 0) && sh_n.chk && left == (k ? (u32)EK_PRECOND : (u32)EK_RET));
 	}
 }
-//the test in front of a loop : for a pointer that is the same or steps , not w/o an access each time around , not past 64 kb , not
-//where it's an index ; nobody comes into the loop past it
+//the test in front of a loop : for a pointer that is the same or steps , not w/o an access each time around , not past 64 kb ; nobody comes into the loop past it
 static void t_front()
 {
 	u32 code[] = {
@@ -781,12 +795,14 @@ static void t_front()
 	CHECK(SAME(code, in, 0, 0) && sh_n.load == 1 && sh_n.front == 1);
 	code[11] = DI(15, 3, 3, 2);
 	CHECK(SAME(code, in, 0, 0) && !sh_n.load && !sh_n.chk);
-	//an index
+	//a base and what steps : their sum is made in front
 	code[11] = DI(14, 6, 6, 4);
 	code[4] = DAB(31, 4, 3, 6, 266);
 	code[5] = DI(32, 8, 4, 0);
 	code[9] = DI(32, 10, 4, 0);
-	CHECK(SAME(code, in, 0, 0) && !sh_n.front);
+	CHECK(SAME(code, in, 0, 0) && sh_n.load == 1 && sh_n.chk == 1 && sh_n.front == 1);
+	CHECK(SAME(code, far, 0, 0) && left == EK_PRECOND);
+	CHECK(SAME(code, in, 0, ANP_INDEXED) && !sh_n.front);
 	//(all of it is in slots at the head)
 	const u32 ctr[] = {
 		LI(5, 4),
@@ -1248,7 +1264,6 @@ static void t_device()
 	aot_config_free(c);
 }
 #endif
-
 //random ints : carries , masks , loads of bytes and halves , ways around a few , loops . NGC_INTS_N=<n> programs from NGC_INTS_BASE=<n> on
 static u32 rn(u32 n)
 {
@@ -1440,6 +1455,258 @@ static void t_masks()
 	}
 	rt_fm_on = fm;
 }
+//---- asked for early ---- (aot_ahead.cpp)
+//each bit of the words of those rows : another one is refused
+static u32 ah_bits, ah_by;
+static void ah_spoil(const nfn& f, const av_code& c)
+{
+	const av_taps was = av_tap;
+	av_tap = { 0, 0, 0 };
+	std::vector<u8> p(c.p + c.at, c.p + c.at + c.len);
+	av_code x = c;
+	x.p = p.data() - c.at;
+	char e[512];
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 i = blk_beg(f, b), at = c.boff[b]; i < blk_lim(f, b) && f.rpoi[b] != NIR_NOBLK; i++)
+		{
+			const u32 id = f.seq[i], to = c.rend[id];
+			if (f.n[id].op == OP_a32_ahead || f.n[id].op == OP_a32_pld)
+				for (u32 a = at; a < to; a += 4)
+					for (u32 k = 0; k < 32; k++)
+					{
+						//(flags nobody asks for ; where a distance of 0 goes)
+						u32 w;
+						memcpy(&w, &p[a - c.at], 4);
+						ad_insn i;
+						const bool is = ad_decode(w, &i);
+						if (is && ((k == 20 && (i.op == AI_DP || i.op == AI_MLA)) || ((k == 21 || k == 23 || k == 24) && (i.op == AI_LDR || i.op == AI_PLD) && !i.imm)))
+							continue;
+						p[a - c.at + k / 8] ^= 1 << (k & 7);
+						ah_bits++;
+						if (av_check(f, x, e, sizeof(e)) && ah_by++ < 8)
+							printf("  ahead : +%X , bit %u of %02X%02X%02X%02X : nobody minds\n", a - c.at, k, p[a - c.at + 3], p[a - c.at + 2], p[a - c.at + 1], p[a - c.at]);
+						p[a - c.at + k / 8] ^= 1 << (k & 7);
+					}
+			at = to;
+		}
+	av_tap = was;
+}
+static u32 rows_of(const char* op)
+{
+	u32 n = 0;
+	for (const char* p = fin; (p = strstr(p, op)); p++)
+		n++;
+	return n;
+}
+#define T_LIST (T_DATA + 0x80)
+#define MULLI(d, a, i) DI(7, d, a, i)
+#define SLWI(d, s, n) (21u << 26 | (s) << 21 | (d) << 16 | (n) << 11 | (31 - (n)) << 1)
+#define BDNZ(by) BC(16, 0, by)
+static u32 lsize_;//of the list's numbers
+static f32 num_;
+static void a_list()
+{
+	for (u32 i = 0; i < 16; i++)
+		if (const u32 a = (T_LIST & 0x01FFFFFF) + i * lsize_, v = (i * 5) & 7; lsize_ == 4)
+			g_w32(a, v);
+		else
+			for (u32 k = 0; k < lsize_; k++)
+				g_w8(a + k, k + 1 == lsize_ ? (u8)v : 0);
+	u32 x;
+	memcpy(&x, &num_, 4);
+	g_w32(T_DATA & 0x01FFFFFF, x);
+}
+static void t_ahead()
+{
+	const u8 fm = rt_fm_on;
+	rt_fm_on = 1;
+	more_ = a_list;
+	prove_ = true;
+	av_tap = { 0, ah_spoil, 0 };
+	ah_bits = ah_by = 0;
+	//base + list[i] * k : loads , numbers , sizes
+	static const struct
+	{
+		u32 ld, by;
+	} ls[] = { { 42, 2 }, { 40, 2 }, { 34, 1 }, { 32, 4 } };
+	static const u32 ks[] = { 16, 32, 36, 40, 44, 56, 76, 120, 1000, 4095 };
+	static const reg_v in[] = { { 3, 12 }, { 4, T_LIST }, { 5, T_DATA + 0x10 } };
+	u32 n = 0;
+	for (const auto& l : ls)
+		for (const u32 k : ks)
+			for (u32 way = 0; way < 4; way++)
+			{
+				lsize_ = l.by;
+				const u32 far = k < 36 ? k - 4 : 32;
+				const u32 code[] = {
+					DAB(31, 3, 9, 0, 467),//mtctr r3
+					way == 2 ? DAB(31, 3, 9, 0, 467) : NOP,
+					DI(l.ld, 6, 4, 0),//2
+					k & (k - 1) ? MULLI(6, 6, k) : SLWI(6, 6, (u32)__builtin_ctz(k)),
+					DAB(31, 7, 5, 6, 266),
+					DI(32, 8, 7, 0),
+					way == 1 ? NOP : DI(32, 9, 7, far),
+					DAB(31, 10, 10, 8, 266),
+					DI(14, 4, 4, l.by),
+					way == 3 ? DI(44, 3, 5, 0x60) : NOP,//sth , elsewhere
+					BDNZ(-8),
+					BLR
+				};
+				const bool ok = SAME(code, in, 0, 0) && left == EK_RET;
+				const u32 want = k >= 32, lines = rows_of("a32_ahead");
+				n++;
+				if (!ok || ah_n[0] != want || lines != want || ah_n[1])
+				{
+					fails++;
+					printf("FAIL t_ahead : load %u by %u way %u : %s , %u asked for , %u rows , %u steps\n", l.ld, k, way, ok ? "the same" : "not the same", ah_n[0], lines, ah_n[1]);
+				}
+			}
+	lsize_ = 2;
+	const auto mk = [](u32 k, u32 ctr, std::vector<u32>& c) {
+		c = { LI(3, ctr), DAB(31, 3, 9, 0, 467), DI(42, 6, 4, 0), MULLI(6, 6, k), DAB(31, 7, 5, 6, 266), DI(32, 8, 7, 0), DAB(31, 10, 10, 8, 266), DI(14, 4, 4, 2), BDNZ(-6), BLR };
+	};
+	std::vector<u32> c;
+	//a table's address is the base
+	const u32 tab[] = { LI(3, 12), DAB(31, 3, 9, 0, 467), DI(15, 5, 0, T_DATA >> 16), DI(14, 5, 5, 0x10), DI(42, 6, 4, 0), MULLI(6, 6, 40), DAB(31, 7, 5, 6, 266), DI(32, 8, 7, 0), DI(32, 9, 7, 36), DAB(31, 10, 10, 8, 266), DI(14, 4, 4, 2), BDNZ(-7), BLR };
+	CHECK(SAME(tab, in, 0, 0) && ah_n[0] == 1 && rows_of("a32_ahead") == 1);
+	//bytes far from the pointer : as far as a load reaches , there and 3 on ; not one more (the row has 13 bits for it)
+	for (const s32 d : { 4091, 4092, 4093, 4094, 4095, -4090, -4096 })
+	{
+		lsize_ = 1;
+		const u32 code[] = { DAB(31, 3, 9, 0, 467), NOP, DI(34, 11, 4, 0), DI(34, 6, 4, d), MULLI(6, 6, 40), DAB(31, 7, 5, 6, 266), DI(32, 8, 7, 0), DAB(31, 10, 10, 8, 266), DAB(31, 10, 10, 11, 266), DI(14, 4, 4, 1), BDNZ(-8), BLR };
+		const reg_v at[] = { { 3, 12 }, { 4, T_LIST - d }, { 5, T_DATA + 0x10 } };
+		const u32 want = d <= 4092;
+		const bool ok = SAME(code, at, 0, 0);
+		if (!ok || ah_n[0] != want)
+			printf("  a byte at %d : %s , %u asked for\n", d, ok ? "the same" : "not the same", ah_n[0]);
+		CHECK(ok && ah_n[0] == want);
+	}
+	lsize_ = 2;
+	//its number loaded again behind a store : one element
+	const u32 dbl[] = { DAB(31, 3, 9, 0, 467), NOP, DI(42, 6, 4, 0), MULLI(6, 6, 40), DAB(31, 7, 5, 6, 266), DI(32, 8, 7, 0), DI(44, 3, 5, 0x60), DI(42, 6, 4, 0), MULLI(6, 6, 40), DAB(31, 7, 5, 6, 266), DI(32, 9, 7, 36), DAB(31, 10, 10, 8, 266), DI(14, 4, 4, 2), BDNZ(-11), BLR };
+	CHECK(SAME(dbl, in, 0, 0) && ah_n[0] == 1);
+	//says itself that it is short
+	mk(40, 7, c);
+	CHECK(same(c.data(), (u32)c.size(), in, 3, 0, 0) && !ah_n[0]);
+	mk(40, 12, c);
+	CHECK(same(c.data(), (u32)c.size(), in, 3, 0, 0) && ah_n[0] == 1 && strstr(txt, " = ahead "));
+	CHECK(same(c.data(), (u32)c.size(), in, 3, 0, ANP_AHEAD) && !ah_n[0] && !strstr(txt, "ahead"));
+
+	//steps : a load by 32 or more , up and down ; a store alone , less
+	static const struct
+	{
+		s32 by;
+		u32 op, rows;
+	} st[] = { { 32, 32, 1 }, { 76, 32, 1 }, { -64, 32, 1 }, { 28, 32, 0 }, { 32, 36, 0 }, { 1500, 32, 1 }, { 2400, 32, 0 } };
+	static const reg_v on[] = { { 3, 9 }, { 4, T_DATA + 0x8000 } };
+	for (const auto& s : st)
+	{
+		const u32 code[] = {
+			DAB(31, 3, 9, 0, 467),
+			NOP,
+			DI(s.op, 8, 4, 0),//2
+			DI(s.op, 9, 4, 4),
+			DAB(31, 10, 10, 8, 266),
+			DI(14, 4, 4, s.by),
+			BDNZ(-4),
+			BLR
+		};
+		CHECK(SAME(code, on, 0, 0) && ah_n[1] == s.rows && rows_of("a32_pld") == s.rows && !ah_n[0]);
+		if (ah_n[1] != s.rows)
+			printf("  step %d : %u\n", s.by, ah_n[1]);
+		CHECK(SAME(code, on, 0, ANP_STRIDES) && !ah_n[1]);
+	}
+	//two words far apart , nothing of what is between ; all of 76 bytes
+	u32 two[] = { DAB(31, 3, 9, 0, 467), DI(32, 8, 4, 0), DI(32, 9, 4, 200), DAB(31, 10, 10, 8, 266), DI(14, 4, 4, 808), BDNZ(-4), BLR };
+	CHECK(SAME(two, on, 0, 0) && ah_n[1] == 1 && rows_of("a32_pld") == 2);
+	std::vector<u32> row = { DAB(31, 3, 9, 0, 467) };
+	for (u32 i = 0; i < 19; i++)
+		row.push_back(DI(32, 8, 4, 4 * i));
+	for (const u32 x : { DI(14, 4, 4, 76), BDNZ(-20), BLR })
+		row.push_back(x);
+	CHECK(same(row.data(), (u32)row.size(), on, 2, 0, 0) && ah_n[1] == 1 && rows_of("a32_pld") == 3);
+	//all of 64 bytes , of 32 : the next step asks for the last line ; a double's two words , by 808 w/ another that is too far : one line
+	row.erase(row.begin() + 17, row.begin() + 20);
+	row[17] = DI(14, 4, 4, 64);
+	row[18] = BDNZ(-17);
+	CHECK(same(row.data(), (u32)row.size(), on, 2, 0, 0) && ah_n[1] == 1 && rows_of("a32_pld") == 2);
+	row[17] = DI(14, 4, 4, 32);
+	CHECK(same(row.data(), (u32)row.size(), on, 2, 0, 0) && ah_n[1] == 1 && rows_of("a32_pld") == 1);
+	u32 dw[] = { DAB(31, 3, 9, 0, 467), DI(50, 1, 4, 0), DI(50, 2, 4, 808), DI(14, 4, 4, 1616), BDNZ(-3), BLR };
+	CHECK(SAME(dw, on, 0, 0) && ah_n[1] == 1 && rows_of("a32_pld") == 1);
+	//a loop around it : a word further on each time (a matrix by its columns) , a line further on , the same place ; the walk says how long
+	//it is or doesn't
+	static const struct
+	{
+		u32 out, n, rows;
+	} ag[] = { { 4, 20, 0 }, { 4, 0, 0 }, { (u32)-8, 20, 0 }, { 32, 20, 1 }, { 404, 0, 1 }, { 0, 20, 0 }, { 0, 0, 1 }, { 4, 600, 1 }, { 0, 600, 1 } };
+	for (const auto& a : ag)
+	{
+		const u32 code[] = {
+			LI(6, 3),
+			DI(14, 7, 4, 0),//1
+			a.n ? LI(8, a.n) : DI(14, 8, 3, 0),
+			DI(32, 9, 7, 0),//3
+			DAB(31, 10, 10, 9, 266),
+			DI(14, 7, 7, 76),
+			DI(13, 8, 8, -1),//addic.
+			BC(4, 2, -4),
+			a.out ? DI(14, 4, 4, a.out) : NOP,
+			DI(13, 6, 6, -1),
+			BC(4, 2, -9),
+			BLR
+		};
+		CHECK(SAME(code, on, 0, 0) && ah_n[1] == a.rows && rows_of("a32_pld") == a.rows);
+		if (ah_n[1] != a.rows)
+			printf("  by %d , %u times : %u\n", (s32)a.out, a.n, ah_n[1]);
+	}
+	CHECK(ah_bits > 5000 && !ah_by);
+	printf("  aot_share : %u loops by a list , %u bits of their code and the steps' changed , %u not seen\n", n, ah_bits, ah_by);
+
+	//a single == a number
+	floats_ = nums_ = true;
+	static const struct
+	{
+		f32 v;
+		u32 bc, k, n;
+		u64 no;
+	} cs[] = { { 2, BC(4, 2, 2), 40, 1, 0 }, { 2, BC(12, 2, 2), 40, 1, 0 }, { -11, BC(4, 2, 2), 36, 1, 0 }, { 0.1f, BC(4, 2, 2), 36, 1, 0 }, { 0, BC(4, 2, 2), 40, 0, 0 }, { -0.f, BC(4, 2, 2), 40, 0, 0 }, { __builtin_nanf(""), BC(4, 2, 2), 40, 0, 0 }, { 2, BC(4, 0, 2), 40, 0, 0 }, { 2, BC(4, 2, 2), 16, 0, 0 }, { 2, BC(4, 2, 2), 40, 0, ANP_CMPK }, { 2, BC(4, 2, 2), 40, 0, ANP_AHEAD } };
+	for (const auto& x : cs)
+	{
+		num_ = x.v;
+		const u32 code[] = {
+			DAB(31, 3, 9, 0, 467),
+			DI(15, 12, 0, T_DATA >> 16),//lis
+			DI(48, 1, 12, T_DATA & 0xFFFF),//lfs f1
+			DI(42, 6, 4, 0),//3
+			MULLI(6, 6, x.k),
+			DAB(31, 7, 5, 6, 266),
+			DI(48, 0, 7, 0),
+			DI(32, 9, 7, 4),
+			63u << 26 | 0u << 16 | 1u << 11,//fcmpu cr0 , f0 , f1
+			x.bc,
+			DAB(31, 10, 10, 9, 266),
+			DI(14, 4, 4, 2),
+			BDNZ(-9),
+			DI(48, 0, 12, T_DATA & 0xFFFF),
+			DI(11, 0, 3, 0),
+			BLR
+		};
+		start(in, 3);
+		cmpk_n = 0;
+		CHECK(SAME(code, in, AA_ROOT_CONSTS, x.no) && cmpk_n == x.n && ((used_ & AA_ROOT_CONSTS) != 0) == (x.n != 0));
+		if (cmpk_n != x.n)
+			printf("  == %g by %u : %u\n", x.v, x.k, cmpk_n);
+		off_ = AA_ROOT_CONSTS;
+		cmpk_n = 0;
+		CHECK(SAME(code, in, AA_ROOT_CONSTS, x.no) && !cmpk_n);
+		off_ = 0;
+	}
+	av_tap = { 0, 0, 0 };
+	more_ = 0;
+	floats_ = nums_ = prove_ = false;
+	rt_fm_on = fm;
+}
 static int t_aot_share()
 {
 	fails = 0;
@@ -1472,6 +1739,7 @@ static int t_aot_share()
 	t_frame();
 	t_copies();
 	t_ints();
+	t_ahead();
 #if NGC_JIT_A32
 	t_device();
 #endif

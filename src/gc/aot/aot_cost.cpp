@@ -356,6 +356,8 @@ static u8 k_of(const nfn& f, const irn& n)
 		return AK_PIPE;
 	case OP_a32_hptr:
 	case OP_a32_hpea:
+	case OP_a32_ahead:
+	case OP_a32_pld:
 		return AK_HPTR;
 	case OP_a32_fld8:
 	case OP_a32_fld16:

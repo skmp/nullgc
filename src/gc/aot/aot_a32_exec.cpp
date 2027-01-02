@@ -285,6 +285,9 @@ static bool step(xmach& m, const ad_insn& i, bool* on)
 	}
 	case AI_NOP:
 		return true;
+	case AI_PLD:
+		xs_set(s, XL_PLD, xmk(X_ST, 0, xs_get(s, XL_PLD), addr(m, i, false)));
+		return true;
 	case AI_VMRS:
 		if (i.d != 15)
 			return x_bad("fpscr read");

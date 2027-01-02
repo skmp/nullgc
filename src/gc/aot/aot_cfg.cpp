@@ -16,7 +16,7 @@
 static const char* const aa_names[] = { "os_transparent", "context_private", "stack_private", "code_constant", "lr_paired", "indirect_abi", "config", "local_bounds", "ps1_single", "code_complete", "sp_paired", "pipe_words", "unknown_abi", "hle_abi", "ptr_segment", "ptr_ram", "div_defined", "as_observed", "float_ram", "ptr_down", "sibling_private", "fctiw_low", "root_consts", "abi_fprs", "result_last" };
 #define AA_COUNT (sizeof(aa_names) / sizeof(aa_names[0]))
 
-static const struct
+static constexpr struct
 {
 	const char* n;
 	u64 bit;//ANP_*
@@ -66,8 +66,25 @@ static const struct
 	{ "order", ANP_ORDER },//loops turned round , a branch less each time
 	{ "fctiw", ANP_FCTIW },//fctiw(z) w/o the upper word
 	{ "root", ANP_ROOT },//frsqrte and its steps are one root
+	{ "indexed", ANP_INDEXED },//the tests for ram of pointers made of a base and a counter in front of the loop
+	{ "ahead", ANP_AHEAD },//elements by a list are asked for some numbers early
+	{ "strides", ANP_STRIDES },//.. what long steps get to
+	{ "cmpk", ANP_CMPK },//a single == a number by its bits , in such loops
 	{ "fuse", ANP_FUSE },//a single's product and sum in one insn
 };
+//(two branches' new ones had the same)
+static constexpr bool bits_apart()
+{
+	u64 m = 0;
+	for (const auto& p : kPass)
+	{
+		if (m & p.bit)
+			return false;
+		m |= p.bit;
+	}
+	return true;
+}
+static_assert(bits_apart(), "two passes have one bit");
 const char* aot_pass_name(u32 i, u64* bit)
 {
 	if (i >= sizeof(kPass) / sizeof(kPass[0]))

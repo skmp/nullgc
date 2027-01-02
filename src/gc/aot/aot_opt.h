@@ -50,6 +50,8 @@ extern const jit_pass P_known;//aot_known.cpp
 extern const jit_pass P_fold;
 //---- M , ssa , slots as values ---- (aot_fp.cpp)
 extern const jit_pass P_fp;//ANP_FCTIW , ANP_ROOT are its parts
+extern const jit_pass P_cmpk;//ANP_CMPK (aot_fp.cpp)
+extern u32 cmpk_n;
 extern const jit_pass P_root;//.. behind it and P_dce : x times such a root
 extern const jit_pass P_fuse;
 extern u32 fp_n[4];//fctiws , roots of steps , of products and doubles , singles fused
@@ -127,4 +129,32 @@ extern u32 cb_n[5];//P_copies : words copied at once , P_fold : shifts that are 
 extern bool cb_carry;//(P_fold : ca stays in the host's flags)
 extern u32 ca_n;//P_sink : carries made behind the loop
 extern u32 kb_n;//P_known : masks that are gone
+//---- asked for early ---- (aot_ahead.cpp) ahead's w
+#define AH_PTS 3
+#define AH_FAR 4095//a load's reach , ah_par.d's
+struct ah_par
+{
+	s32 d;//the number that is loaded : its distance from the list's pointer
+	u8 n;//.. bytes
+	bool sx;
+	u32 k;//an element's bytes
+	s32 lo;//what to ask for of it : this word
+	u8 pt[AH_PTS];//.. and those so many behind it , 0 : no more
+};
+static INLINE u64 ah_word(const ah_par& p)
+{
+	return (u64)(u16)p.lo | (u64)(p.pt[0] | p.pt[1] << 6 | p.pt[2] << 12) << 16 | (u64)p.k << 34 | (u64)(p.d & 0x1FFF) << 46 | (u64)(p.n >> 1 | (u32)p.sx << 2) << 59;
+}
+static INLINE ah_par ah_parts(u64 w)
+{
+	const u32 t = (u32)(w >> 59), m = (u32)(w >> 16);
+	return { (s32)((u32)(w >> 46) << 19) >> 19, (u8)(1u << (t & 3)), (t >> 2 & 1) != 0, (u32)(w >> 34) & 0xFFF, (s16)w, { (u8)(m & 63), (u8)(m >> 6 & 63), (u8)(m >> 12 & 63) } };
+}
+bool ah_mul(u32 k, u32* a, bool* neg, u32* s);//how the row makes x * k
+static INLINE bool ah_line(const ah_par& p, u32 i, s32* at)//the i-th word a pld is for
+{
+	*at = p.lo + (i && i <= AH_PTS ? 4 * p.pt[i - 1] : 0);
+	return !i || (i <= AH_PTS && p.pt[i - 1]);
+}
+extern u32 ah_n[2];//elements , steps
 extern u32 rmk_bad;//rmk rows irint ran whose two sides weren't the same

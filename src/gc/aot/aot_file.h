@@ -271,8 +271,12 @@ void aot_file_tab(const aot_mod* m, u32 at, u32* tab);
 //w : nw words that were changed since then , sorted : a branch to .to now
 struct aot_pword
 {
-	u32 at, was, to;
+	u32 at, was, to;//(0 : not a branch , its register = 0)
 };
+static INLINE u32 aot_ahead_0(u32 w)//mov rt , #0 in the place of an AFL_AHEAD load
+{
+	return 0xE3A00000 | (w & 0xF000);
+}
 bool aot_file_check(const aot_mod* m, const u8* p, u32 at, u32 tab, const u32* cfn, const u32* t, char* err, u32 cap, const aot_pword* w = 0, u32 nw = 0);
 
 //---- the pieces ---- each one's code goes behind the last one's when somebody goes there for the first time . a branch to a piece that isn't
@@ -324,7 +328,8 @@ enum : u8
 {
 	AFL_NONE,
 	AFL_SAID,//the config says so
-	AFL_MOVED//an assumption : it is made at another place than the guest's , or once for two
+	AFL_MOVED,//an assumption : it is made at another place than the guest's , or once for two
+	AFL_AHEAD//no access of the guest's , a number for a pld : 0 where there is no ram
 };
 struct aot_fltr
 {
