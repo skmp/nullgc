@@ -2,6 +2,17 @@
 
 What is new in each test build since the one before it, newest first.
 
+## Next
+
+Not run on a board yet. A new kernel module comes with it; the launcher swaps the old one.
+
+- **DSP Sync** (new option, Loose): with Audio DSP on FPGA the game no longer waits for the DSP each time it gets ahead of it, only when it is 2.5 ms
+  ahead, half a sound frame, and at a few places where it could break: when a sound buffer starts, while a DSP program is loaded, at a reset,
+  and when the game itself asks for the answer. If sound breaks or a game hangs with the DSP on, try Strict, which is how it was, and please tell us.
+- The log's end says how far ahead the game was on average and at most, and how often and how long it waited, by reason (`dsp: fpga : sync`).
+- **Kernel module (abi 3):** the FPGA's interrupts set nullGC's flag directly, no signal interrupts the CPU's thread any more. With an
+  older module it is a signal as before, and the log says so.
+
 ## r4-aot-pre7
 
 A local build. AOT files made before it don't fit any more, the launcher offers to make them again. No game has run with all of it on a board yet.

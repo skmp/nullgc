@@ -336,6 +336,16 @@ VERTS_OPT = Option("Vertex Code", "GxVerts",
 # (DSP_ROMS), next to the binary or in a game dir
 DSP_OPT = Option("Audio DSP", "Dsp",
                  [("hle", "Off (HLE)"), ("fpga", "FPGA (needs ROMs)")], "hle")
+# how far the game may run ahead of the dsp (nullGC --dsp-sync)
+class DspSyncOption(Option):
+    """The core's DSP only."""
+    def enabled(self, cfg):
+        return GXB_OPT.current(cfg) == "fpga" and \
+            DSP_OPT.current(cfg) == "fpga"
+
+
+DSYNC_OPT = DspSyncOption("DSP Sync", "DspSync",
+                          [("loose", "Loose"), ("strict", "Strict")], "loose")
 # guest time : the cycles that ran, or the wall clock (nullGC --time-rec ; as
 # DreamSTer's)
 TIMEREC_OPT = Option("Time Reconciliation", "TimeRec",
@@ -408,7 +418,7 @@ ALL_OPTIONS = [CPU_OPT, AOT_OPT, IDLE_OPT, FP_OPT, SMC_OPT, RGN_OPT, CYC_OPT,
                OVERCLOCK_OPT, GRAM_OPT,
                CLIPPER_CLOCK_OPT, HDMI_OPT, ILACE_OPT, SYNC_OPT, LOCK_OPT,
                SCAN_OPT, WEAVE_OPT, STATS_OPT, VERTS_OPT,
-               DSP_OPT,
+               DSP_OPT, DSYNC_OPT,
                TIMEREC_OPT, FPS_OPT, LIMIT_OPT, STRETCH_OPT]
 
 
@@ -2681,7 +2691,7 @@ def configure_screen(scr, cfg, subtitle, launch=False):
              ("opt", LOCK_OPT),
              ("opt", SCAN_OPT),
              ("opt", WEAVE_OPT), ("opt", STATS_OPT),
-             ("opt", VERTS_OPT), ("opt", DSP_OPT),
+             ("opt", VERTS_OPT), ("opt", DSP_OPT), ("opt", DSYNC_OPT),
              ("opt", TIMEREC_OPT), ("opt", FPS_OPT), ("opt", LIMIT_OPT),
              ("opt", STRETCH_OPT),
              ("header", "Danger Zone"), ("restore",)]
@@ -3603,7 +3613,8 @@ def nullgc_command(view, game, mhz, pads, pad_map=True):
         if DSP_OPT.current(view) == "fpga":
             # (launch() doesn't come here without the images: dsp_error)
             rom, coef = find_dsp_roms(view)[0]
-            cmd += ["--dsp", "fpga", "--dsp-stats"]
+            cmd += ["--dsp", "fpga", "--dsp-stats",
+                    "--dsp-sync", DSYNC_OPT.current(view)]
             if rom and coef:
                 cmd += ["--dsp-rom", rom, "--dsp-coef", coef]
     if pad_map:
