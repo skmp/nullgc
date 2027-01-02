@@ -98,16 +98,38 @@ jobs:
             #qemu at configure time sets CMAKE_CROSSCOMPILING_EMULATOR , which registers the tests
             packages: g++-powerpc64-linux-gnu qemu-user-static
             test-packages: qemu-user-static libstdc++6-ppc64-cross
+          #as the MiSTer package has it (mister/make-dist.sh) : NGC_AOT_RUN , aot files run
           - target: armhf
-            cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armhf-mister.cmake
+            cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armhf-mister.cmake -DNGC_AOT_RUN=ON
             packages: qemu-user-static
             test-packages: qemu-user-static
+          #.. and what makes them (NGC_AOT : nullGC_aot in the package) , on a pc and on arm . only the tests it adds , the rest is the same
+          #code as above
+          - target: aot
+            cmake-args: -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DNGC_AOT=ON -DNGC_FRONTEND_SDL=OFF
+            no-smoke: true
+            tests: '["-L aot -E jit_aot_f", "-R jit_aot_f"]'
+          #under qemu aot_frame is about 2 h and aot_fuzz 1 h : a few of their programs here (NGC_FR_N , NGC_AF_N : of each kind , 40 and 60 w/o
+          #these) , aot_frame's list of ones that went wrong once isn't among them , aot_reads (NGC_RD_N) only
+          #counts its planted faults from 60 on , aot_a32_valid (over an hour) has one kind of 8 (NGC_AV_KIND) . the pc's job runs each of these at its full length
+          - target: armhf-aot
+            cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armhf-mister.cmake -DNGC_AOT=ON -DNGC_AOT_BUILDER=$PWD/build/pc/nullGC_headless
+            packages: qemu-user-static
+            test-packages: qemu-user-static
+            no-smoke: true
+            aot-builder: true
+            tests: '["-R hb_aot", "-L aot -E hb_aot"]'
+            test-env: NGC_FR_N=2 NGC_AF_N=3 NGC_AV_N=1 NGC_AV_KIND=0 NGC_RD_N=10
     uses: ./.github/workflows/target.yml
     with:
       target: ${{ matrix.target }}
       cmake-args: ${{ matrix.cmake-args }}
       packages: ${{ matrix.packages }}
       test-packages: ${{ matrix.test-packages }}
+      smoke: ${{ !matrix.no-smoke }}
+      tests: ${{ matrix.tests || '["-LE lint"]' }}
+      aot-builder: ${{ matrix.aot-builder || false }}
+      test-env: ${{ matrix.test-env }}
 
   #rebuilds hw-tests from source , must match the hw-tests/bins submodule byte for byte
   hwtest-bins-fresh:

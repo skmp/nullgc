@@ -20,6 +20,26 @@ on:
         required: false
         type: string
         default: ''
+      smoke:
+        required: false
+        type: boolean
+        default: true
+      #what the test jobs run , ctest arguments each , side by side
+      #(lint : format_check + ovh_check run in the format job)
+      tests:
+        required: false
+        type: string
+        default: '["-LE lint"]'
+      #build/pc/nullGC_headless : a pc's build w/ NGC_AOT=ON beside it , it makes the aot files for hb_aot_* (NGC_AOT_BUILDER)
+      aot-builder:
+        required: false
+        type: boolean
+        default: false
+      #K=V .. , the environment of the tests
+      test-env:
+        required: false
+        type: string
+        default: ''
 
 #bash w/ pipefail , the tee'd steps must fail on the cmake exit code
 defaults:
@@ -41,13 +61,13 @@ jobs:
           #ccache too , else ccache-action apt-installs it every run
           packages: ccache ${{ inputs.packages }}
           version: 1
-      - if: inputs.target == 'armhf'
+      - if: startsWith(inputs.target, 'armhf')
         uses: actions/cache@v6
         id: armtc
         with:
           path: ~/toolchains/${{ env.ARM_TC }}
           key: ${{ env.ARM_TC }}
-      - if: inputs.target == 'armhf' && steps.armtc.outputs.cache-hit != 'true'
+      - if: startsWith(inputs.target, 'armhf') && steps.armtc.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/toolchains
           curl -fsSL https://developer.arm.com/-/media/Files/downloads/gnu-a/10.2-2020.11/binrel/$ARM_TC.tar.xz | tar xJ -C ~/toolchains
@@ -65,6 +85,12 @@ jobs:
         run: |
           cmake --build build 2>&1 | tee build.log
           if grep -qi "warning" build.log; then echo "::error::build warnings"; exit 1; fi
+      - if: inputs.aot-builder
+        name: the pc's aot builder
+        run: |
+          cmake -G Ninja -S . -B build/pc -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNGC_WERROR=ON -DNGC_AOT=ON -DNGC_FRONTEND_SDL=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build/pc --target nullGC_headless
       - run: ccache -s
       #tar keeps the exec bits , the test jobs unpack it at the same absolute path
       - run: tar -cf build-${{ inputs.target }}.tar --exclude='*.o' --exclude='*.a' --exclude='.ninja_*' build
@@ -76,6 +102,7 @@ jobs:
 
   smoke:
     needs: build
+    if: inputs.smoke
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -86,13 +113,13 @@ jobs:
           packages: ${{ inputs.test-packages }}
           version: 1
           empty_packages_behavior: ignore
-      - if: inputs.target == 'armhf'
+      - if: startsWith(inputs.target, 'armhf')
         uses: actions/cache@v6
         id: armtc
         with:
           path: ~/toolchains/${{ env.ARM_TC }}
           key: ${{ env.ARM_TC }}
-      - if: inputs.target == 'armhf' && steps.armtc.outputs.cache-hit != 'true'
+      - if: startsWith(inputs.target, 'armhf') && steps.armtc.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/toolchains
           curl -fsSL https://developer.arm.com/-/media/Files/downloads/gnu-a/10.2-2020.11/binrel/$ARM_TC.tar.xz | tar xJ -C ~/toolchains
@@ -103,7 +130,12 @@ jobs:
       - run: ctest --test-dir build -L smoke -j$(nproc) --output-on-failure --no-tests=error
 
   test:
+    name: test (${{ matrix.tests }})
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: ${{ fromJSON(inputs.tests) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -114,13 +146,13 @@ jobs:
           packages: ${{ inputs.test-packages }}
           version: 1
           empty_packages_behavior: ignore
-      - if: inputs.target == 'armhf'
+      - if: startsWith(inputs.target, 'armhf')
         uses: actions/cache@v6
         id: armtc
         with:
           path: ~/toolchains/${{ env.ARM_TC }}
           key: ${{ env.ARM_TC }}
-      - if: inputs.target == 'armhf' && steps.armtc.outputs.cache-hit != 'true'
+      - if: startsWith(inputs.target, 'armhf') && steps.armtc.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/toolchains
           curl -fsSL https://developer.arm.com/-/media/Files/downloads/gnu-a/10.2-2020.11/binrel/$ARM_TC.tar.xz | tar xJ -C ~/toolchains
@@ -128,5 +160,4 @@ jobs:
         with:
           name: build-${{ inputs.target }}
       - run: tar -xf build-${{ inputs.target }}.tar
-      #format_check + ovh_check (lint) run in the format job
-      - run: ctest --test-dir build -LE lint -j$(nproc) --output-on-failure --no-tests=error
+      - run: env ${{ inputs.test-env }} ctest --test-dir build ${{ matrix.tests }} -j$(nproc) --output-on-failure --no-tests=error
