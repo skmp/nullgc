@@ -18,6 +18,9 @@
 #include "rt.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -216,6 +219,11 @@ static uintptr_t go(u32 ek)
 		rt_st.misses++;
 		return out(RT_MISS, ek);
 	}
+#if NGC_AOT_RUN
+	//(the cache would find it w/o asking)
+	if (aot_stop_at(c->pc, c->mtag))
+		return aot_takes(c->pc) ? out(RT_MISS, ek) : (uintptr_t)t->code;
+#endif
 	rt_dc.e[(c->pc >> 2) & (RT_NDC - 1)] = { c->pc, c->mtag, (u32)(uintptr_t)t->code, (u32)(t - rt.blk) };
 	return (uintptr_t)t->code;
 }
@@ -237,6 +245,10 @@ uintptr_t rt_c_link(const u8* rec)
 		rt_st.misses++;
 		return out(RT_MISS, ek);
 	}
+#if NGC_AOT_RUN
+	if (aot_stop_at(gpc, c->mtag))
+		return aot_takes(gpc) ? out(RT_MISS, ek) : (uintptr_t)t->code;
+#endif
 	//direct exits of the same mode (a mode change in the block exits through exit_npc / csc anyway)
 	if ((ek == EK_FIXED || ek == EK_COND || ek == EK_CALL) && src < rt.nblk && !rt.blk[src].dead && rt.blk[src].mtag == c->mtag)
 		link(rt_host_site(rec), *t);

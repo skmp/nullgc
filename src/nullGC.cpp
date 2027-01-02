@@ -222,8 +222,17 @@ static void usage()
 	printf("                      stays , w/o a speed limit as fast too (3 times at most) ; off : gaps , or what is too much\n");
 	printf("                      dropped (always w/ the deterministic modes ; --wav is never stretched)\n");
 #if NGC_AOT_RUN
+	printf("  --aot m             on : the cpu runs the program's aot file (docs/dynarec/AOT-FILE.md) , w/o one that fits nullGC doesn't\n");
+	printf("                      start (exit 3) ; off (default) : the jit alone , nothing of the cpu's is taken from a file\n");
 	printf("  --aot-cache dir     where the files are (default : aotcache/ beside the program) , looked for beside the program first\n");
 	printf("  --aot-version       the version of the code generator and the options its code is for\n");
+	printf("  --aot-side-room KB  room for side entries (where interrupted code goes on) , each is loaded when somebody goes there first\n");
+	printf("                      (default : for all of them , as far as the jit can spare it) . no more : the end , exit 3\n");
+	printf("  --aot-check         the code is compared w/ the file again when it is in its place : each word , where each relocated one leads\n");
+	printf("  --aot-count file    counts each way round the dispatcher by place , and the accesses that weren't ram , as lines for\n");
+	printf("                      --aot-config ; to file (docs/dynarec/AOT.md , tools/aot_weigh.py) . slower\n");
+	printf("  --aot-fp-on         aot code takes float as on while msr[fp] is off . for measuring only : a system that switches the float\n");
+	printf("                      registers when a thread uses them first goes wrong\n");
 #endif
 #if NGC_AOT
 	printf("  --aot-build dir     no emulation : the program's aot file for the MiSTer into dir , for a run w/ the same --fp , --gx-sync\n");
@@ -415,10 +424,23 @@ int main(int argc, char* argv[])
 		if (strcmp(a, "--headless") == 0)
 			headless = true;
 #if NGC_AOT_RUN
+		else if (strcmp(a, "--aot") == 0 && more && (strcmp(argv[i + 1], "on") == 0 || strcmp(argv[i + 1], "off") == 0))
+			cfg->aot = strcmp(argv[++i], "on") == 0;
 		else if (strcmp(a, "--aot-cache") == 0 && more)
 			cfg->aot_cache = argv[++i];
 		else if (strcmp(a, "--aot-version") == 0)
 			aot_ver = true;
+		else if (strcmp(a, "--aot-side-room") == 0 && more && num_arg(argv[i + 1], &n) && n && n <= RT_TCB_SIZE >> 10)
+		{
+			cfg->aot_side_room = (u32)n << 10;
+			i++;
+		}
+		else if (strcmp(a, "--aot-check") == 0)
+			cfg->aot_check = true;
+		else if (strcmp(a, "--aot-fp-on") == 0)
+			cfg->aot_fp_on = true;
+		else if (strcmp(a, "--aot-count") == 0 && more)
+			cfg->aot_count = argv[++i];
 #endif
 #if NGC_AOT
 		else if (strcmp(a, "--aot-build") == 0 && more)
@@ -838,7 +860,26 @@ int main(int argc, char* argv[])
 		printf("version: %s\nflags: %s\nformat: %u\n", aot_version(), t, AF_FORMAT);
 		return 0;
 	}
+	//(before anything is touched)
+	const aot_mod* am = 0;
+	if (cfg->aot)
+	{
+		if (core != GC_CPU_JIT || jit_lockstep || exact_ev)
+		{
+			printf("aot: --aot on needs --cpu jit , w/o --jit-lockstep and --cpu-exact-events\n");
+			return 3;
+		}
+		am = aot_open();
+		if (!am)
+			return 3;
+		if (!NGC_JIT_A32)
+		{
+			printf("aot: the file fits , but its code is for ARM and this nullGC isn't (an ARM build runs under qemu-arm)\n");
+			return 3;
+		}
+	}
 #endif
+
 #ifdef __arm__
 	if (pin && !cfg->gx_inline && plat_pins_on())
 		printf("threads : the cpu's on cpu %u , the gx's on cpu %u\n", PIN_CPU, PIN_GX);
@@ -895,6 +936,15 @@ int main(int argc, char* argv[])
 		gc_term();
 		return 2;
 	}
+#if NGC_AOT_RUN
+	if (char err[256]; am && !aot_start(am, err, sizeof(err)))
+	{
+		printf("aot: %s\n", err);
+		gc_term();
+		aot_file_free(am);
+		return 3;
+	}
+#endif
 	gc_set_test_mode(test, max_cycles);
 	if (halt_invalid)
 		gc_set_halt_on_invalid(true);
@@ -968,6 +1018,11 @@ int main(int argc, char* argv[])
 	}
 	if (gc_jit_lockstep_failed())
 		rv = 3;
+#if NGC_AOT_RUN
+	if (!aot_say())
+		rv = 3;
+	aot_stop();
+#endif
 	if (ram_file && !dump_ram(ram_file))
 	{
 		printf("can't write %s\n", ram_file);
@@ -980,6 +1035,9 @@ int main(int argc, char* argv[])
 #endif
 
 	gc_term();
+#if NGC_AOT_RUN
+	aot_file_free(am);
+#endif
 
 	return rv;
 }

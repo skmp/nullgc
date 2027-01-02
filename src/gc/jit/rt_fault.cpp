@@ -164,6 +164,9 @@ void gp_hold_end()
 #endif
 
 #if NGC_JIT_HOST && NGC_JIT_A32
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#endif
 #include <signal.h>
 #include <ucontext.h>
 
@@ -211,6 +214,14 @@ static void on_fault(int sig, siginfo_t* si, void* ctx)
 	u32 pc = (u32)uc->uc_mcontext.arm_pc;
 	u32 t = (u32)(uintptr_t)rt.tcb;
 	const rt_fm* s = 0;
+#if NGC_AOT_RUN
+	//(aot_act may be 0 : its code still runs to where it looks at the time when it was stopped)
+	if (const uintptr_t to = aot_on_fault(pc, (uintptr_t)si->si_addr))
+	{
+		uc->uc_mcontext.arm_pc = (u32)to;
+		return;
+	}
+#endif
 	if (rt.ready && pc - t < RT_TCB_SIZE && !(uc->uc_mcontext.arm_cpsr & (1u << 5)))
 		s = fm_find(pc - t);
 	if (!s)

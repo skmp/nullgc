@@ -17,6 +17,9 @@
 #include "gc/gekko/gekko_int.h"
 #include "gc/mem/gmem.h"
 #include "gc/gx/gx.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#endif
 
 #define I_B_SELF 0x48000000
 
@@ -122,6 +125,7 @@ static void jit_flush_all_blocks()
 	nj_clear();
 }
 
+static u64 int_cyc;//by the interpreter
 //an exit rt hands to C
 static u32 exit_c(u32 ek)
 {
@@ -147,7 +151,10 @@ static u32 exit_c(u32 ek)
 		//the next dispatch runs it after the event (the same boundary as the interpreter)
 		if (c->scyc >= c->snext)
 			return EK_FIXED;
-		return irint_interp_blk();
+		const u64 y = c->scyc;
+		const u32 r = irint_interp_blk();
+		int_cyc += c->scyc - y;
+		return r;
 	}
 	return ek;
 }
@@ -410,6 +417,10 @@ static void jit_cpu_term()
 
 static void jit_cpu_reset(u32 reset_vector)
 {
+#if NGC_AOT_RUN
+	//(ram is another one already : first , nothing below may take that for changed code)
+	aot_disarm();
+#endif
 	int_cpu_reset(reset_vector);
 	hint_clear();
 	tr_clear();
@@ -420,12 +431,28 @@ static void jit_cpu_reset(u32 reset_vector)
 
 static void jit_inval(u32 pa, u32 len)
 {
+#if NGC_AOT_RUN
+	aot_code_changed(pa, len, "an icbi");
+#endif
+	if (native)
+		rt_inval(pa, len);
+}
+//a page somebody has written to
+static void jit_dirty(u32 pa, u32 len)
+{
+#if NGC_AOT_RUN
+	aot_code_changed(pa, len, "a store or a dma");
+#endif
 	if (native)
 		rt_inval(pa, len);
 }
 
 static void jit_icfi()
 {
+#if NGC_AOT_RUN
+	if (aot_armed())
+		gmem_dirty_drain(jit_dirty);
+#endif
 	if (native)
 		rt_icfi();
 }
@@ -440,7 +467,7 @@ static void jit_thread_run()
 		while (c->scyc < c->snext)
 		{
 			if (gmem_dirty_pending())
-				gmem_dirty_drain(jit_inval);
+				gmem_dirty_drain(jit_dirty);
 			//b . : the idle loop , or the end of a hw-test (as the interpreter)
 			u32 w = g_fetch32(c->pc);
 			if (w == I_B_SELF)
@@ -465,6 +492,19 @@ static void jit_thread_run()
 			u32 rfl = (int_stop_on_self_branch ? (u32)RF_STOPB : 0u) | (int_exact_events ? (u32)RF_EXACT : 0u);
 			if (!jit_lockstep)
 				rfl = idle_rfl(rfl);
+#if NGC_AOT_RUN
+			//(behind a miss too : the jit's blocks end where it goes on)
+			u32 why;
+			if (aot_act && aot_run(&why))
+			{
+				miss = false;
+				if (why == AOW_TIME)
+					break;
+				continue;
+			}
+			const u32 kind = aot_act ? aot_jit_kind() : AOJ_COUNT;
+			const u64 cyc0 = c->scyc, int0 = int_cyc;
+#endif
 			u32 ek;
 			if (jit_lockstep)
 			{
@@ -494,6 +534,14 @@ static void jit_thread_run()
 				miss = false;
 				ek = cpu_jit_region(rfl);
 			}
+#if NGC_AOT_RUN
+			if (kind != AOJ_COUNT)
+			{
+				aot_jit_ran(kind, c->scyc - cyc0 - (int_cyc - int0));
+				if (int_cyc != int0)
+					aot_jit_ran(AOJ_INT, int_cyc - int0);
+			}
+#endif
 			if (ek == EK_IDLE)
 				idle_exit(c);
 			if (ek == EK_STOPB)

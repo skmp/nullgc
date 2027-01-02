@@ -27,6 +27,9 @@
 #include "gc/host/fpga_irq.h"
 #include "gc/host/time_rec.h"
 #include "gc/host/audio_out.h"
+#if NGC_AOT_RUN
+#include "gc/aot/aot_run.h"
+#endif
 #include "platform/plat.h"
 #include "platform/plat_pin.h"
 #include "prof/prf.h"
@@ -239,6 +242,9 @@ static void fq_push(u32 act, u32 tok, u32 v, bool irq)
 	}
 	st(&fq.nirq, fq.nirq + irq);
 	st(&fq.w, fq.w + 1);
+#if NGC_AOT_RUN
+	an_busy();
+#endif
 	plat_mutex_unlock(fq_mx);
 	gx_fst.n++;
 	gx_fst.nirq += irq;
@@ -788,6 +794,9 @@ void gx_stop()
 	plat_thread_join(gx_thr);
 	gx_thr = 0;
 	gx_running = false;
+#if NGC_AOT_RUN
+	an_busy();
+#endif
 	st(&sh.stop, 0);
 }
 
@@ -1154,6 +1163,10 @@ void gx_poll_irq()
 {
 	if (gc_cfg.gx_relaxed && gx_running)
 	{
+#if NGC_AOT_RUN
+		//(first : who comes from now on takes it back)
+		an_idle();
+#endif
 		//what was sent so far starts now at the latest
 		gp_settle();
 		if (gc_cfg.gx_wait)
@@ -1163,6 +1176,10 @@ void gx_poll_irq()
 			fq_take(false);
 			pe_sync();
 		}
+#if NGC_AOT_RUN
+		if (!fq_empty() || fq_miss || pe_gate_on || fpga_irq_flags.load(std::memory_order_relaxed))
+			an_busy();
+#endif
 	}
 	else
 		gx_poll();

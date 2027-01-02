@@ -97,7 +97,12 @@ struct gc_config
 	bool audio_stretch;//--audio-stretch on|off : the played sound follows the guest's speed (host/audio_stretch.h)
 
 	//ahead of time code (docs/dynarec/AOT-FILE.md 7)
+	bool aot;//--aot on|off : the cpu runs the program's aot file , w/o one the emulator doesn't start
 	const char* aot_cache;//--aot-cache DIR : where the files are , 0 : beside the game , then aotcache/
+	u32 aot_side_room;//--aot-side-room KB : bytes for the side entries that are loaded on their first use at most , 0 : what the tcb has
+	bool aot_check;//--aot-check : its code is checked once more as it lies in memory , relocated
+	const char* aot_count;//--aot-count FILE : each way in and out by place , the accesses that weren't ram , for a config and aot_weigh.py
+	bool aot_fp_on;//--aot-fp-on : aot code runs as if msr[fp] was on (wrong for lazy float switching , for measuring)
 
 	//boot
 	const char* dol_file;//dol to boot , 0 = boot the disc

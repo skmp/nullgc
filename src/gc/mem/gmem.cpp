@@ -1,5 +1,6 @@
 #include "gmem.h"
 #include "gc/gc_context.h"
+#include "gc/aot/aot_run.h"
 #include <errno.h>
 
 u8* mem_base;
@@ -152,6 +153,9 @@ void gmem_dirty_pages(u32 pa, u32 len)
 		{
 			__atomic_fetch_or(&gmem_dirty_bits[p >> 5], b, __ATOMIC_RELEASE);
 			__atomic_store_n(&gmem_dirty_any, 1, __ATOMIC_RELEASE);
+#if NGC_AOT_RUN
+			an_want();
+#endif
 		}
 	}
 }
@@ -214,6 +218,22 @@ ptrdiff_t gmem_uc;
 u32 gmem_fast = 0x51;
 //the views' segments , gmem_fast w/ nothing queued
 static u32 cm_fast = 0x51;
+static void fast_set(u32 v)
+{
+	__atomic_store_n(&gmem_fast, v, __ATOMIC_RELAXED);
+#if NGC_AOT_RUN
+	//(before the guest's memory is there there is no context)
+	if (mem_base)
+		__atomic_store_n(&gc_ctx()->AN_FAST, v, __ATOMIC_RELAXED);
+#endif
+}
+#if NGC_AOT_RUN
+void gmem_fast_ctx()
+{
+	fast_set(gmem_fast);
+	gc_ctx()->AN_GCODE = (u32)(uintptr_t)gmem_code;
+}
+#endif
 
 u8* gmem_ram_lo()
 {
@@ -224,7 +244,7 @@ void gmem_views(u8* uc_lo)
 {
 	gmem_uc = uc_lo ? uc_lo - gmem_ram_lo() : 0;
 	cm_fast = gmem_uc ? 0x11 : 0x51;
-	__atomic_store_n(&gmem_fast, gmem_cm_n ? 0 : cm_fast, __ATOMIC_RELAXED);
+	fast_set(gmem_cm_n ? 0 : cm_fast);
 }
 
 bool gmem_two_views()
@@ -287,7 +307,7 @@ static void cm_issue()
 	if (gmem_cm_fn)
 		gmem_cm_fn(cm_q, gmem_cm_n);
 	__atomic_store_n(&gmem_cm_n, 0, __ATOMIC_RELAXED);
-	__atomic_store_n(&gmem_fast, cm_fast, __ATOMIC_RELAXED);
+	fast_set(cm_fast);
 }
 
 void gmem_cm_set(void (*fn)(const gmem_cr* r, u32 n))
@@ -323,7 +343,7 @@ void gmem_cm_add(u32 pa, u32 n, u32 op)
 		cm_q[gmem_cm_n] = { lo, hi - lo, op };
 		__atomic_store_n(&gmem_cm_n, gmem_cm_n + 1, __ATOMIC_RELAXED);
 		//every ram access through mem_slow_* (it runs the queue first) until the queue ran
-		__atomic_store_n(&gmem_fast, 0, __ATOMIC_RELAXED);
+		fast_set(0);
 	}
 	plat_mutex_unlock(cm_mx);
 }

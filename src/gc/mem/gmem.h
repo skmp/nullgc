@@ -148,6 +148,9 @@ u32 gmem_dirty_drain(void (*inval)(u32 pa, u32 len));
 //maintenance is queued (mem_slow_* runs it first : a load after a dcbi reads what's below , a store isn't dropped)
 extern ptrdiff_t gmem_uc;
 extern u32 gmem_fast;
+#if NGC_AOT_RUN
+void gmem_fast_ctx();//gc_reset : what native code has in the context (gc/aot/aot_run.h AN_FAST , AN_GCODE)
+#endif
 static INLINE u8* gptr_uc(u32 pa, u32 n)
 {
 	return gptr(pa, n) + gmem_uc;

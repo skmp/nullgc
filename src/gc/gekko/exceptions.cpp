@@ -1,3 +1,7 @@
+#if NGC_AOT_RUN
+//(gekko/regs.h has pc and others as macros)
+#include "gc/aot/aot_run.h"
+#endif
 #include "exceptions.h"
 #include "mtag.h"
 #include "gc/sched.h"
@@ -144,6 +148,7 @@ void exc_rfi()
 	msr_write(m);
 #if NGC_AOT_RUN
 	exc_out(npc);
+	aot_back(npc);
 #endif
 }
 
