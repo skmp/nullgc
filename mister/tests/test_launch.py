@@ -347,11 +347,22 @@ class CommandLineTests(Sandbox):
         rom, coef = self.dsp_roms(self.paths["NULLGC_DIR"])
         cmd = L.nullgc_command(self.view(DSP_OPT="fpga"), GAME, "75", 1)
         self.assertEqual(cmd[cmd.index("--dsp") + 1], "fpga")
+        self.assertEqual(cmd[cmd.index("--dsp-sync") + 1], "loose")
         self.assertEqual(cmd[cmd.index("--dsp-rom") + 1], rom)
         self.assertEqual(cmd[cmd.index("--dsp-coef") + 1], coef)
         cmd = L.nullgc_command(self.view(DSP_OPT="fpga", GXB_OPT="null"),
                                GAME, "75", 1)
         self.assertNotIn("--dsp", cmd)
+        self.assertNotIn("--dsp-sync", cmd)
+        cmd = L.nullgc_command(self.view(DSP_OPT="fpga", DSYNC_OPT="strict"),
+                               GAME, "75", 1)
+        self.assertEqual(cmd[cmd.index("--dsp-sync") + 1], "strict")
+
+    def test_dsp_sync_greyed_out(self):
+        self.assertFalse(L.DSYNC_OPT.enabled(self.view()))
+        self.assertTrue(L.DSYNC_OPT.enabled(self.view(DSP_OPT="fpga")))
+        self.assertFalse(L.DSYNC_OPT.enabled(self.view(DSP_OPT="fpga",
+                                                       GXB_OPT="null")))
 
     def test_null_backend(self):
         cmd = L.nullgc_command(self.view(GXB_OPT="null", STATS_OPT="on",

@@ -146,6 +146,14 @@ struct sim_io : clipper_io
 		snprintf(why, nwhy, "the core's sim has its own interrupt only");
 		return false;
 	}
+	bool irq_on_mem(u32 n, u32* flag, u32 bits, u32* zero, char* why, u32 nwhy) override
+	{
+		call c(this);
+		if (n == CLIPPER_IRQ_GX && iq.on_mem(n, flag, bits, zero))
+			return true;
+		snprintf(why, nwhy, "the core's sim has its own interrupt only");
+		return false;
+	}
 	void irq_off(u32 n) override
 	{
 		call c(this);

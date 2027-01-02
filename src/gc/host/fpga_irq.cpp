@@ -41,6 +41,7 @@ static const char* const names[FPGA_IRQ_N] = { "gx", "dsp" };
 static struct
 {
 	std::atomic<bool> on;
+	bool mem;//no signal , the flag is set for us
 	std::atomic<u32> n;
 	clipper_io* io;
 	struct sigaction old;
@@ -67,6 +68,18 @@ static void on_irq(int sig)
 	wake();
 }
 
+//the flag and AN_QUIET written where the interrupt is taken : on_irq w/o a signal
+static bool on_mem(u32 l, clipper_io* io, char* why, u32 nwhy)
+{
+	static_assert(sizeof(fpga_irq_flags) == 4, "the module's word");
+	u32* q = 0;
+#if NGC_AOT_RUN
+	if (mem_base)
+		q = &gc_ctx()->AN_QUIET;
+#endif
+	return io->irq_on_mem(l, (u32*)&fpga_irq_flags, 1u << l, q, why, nwhy);
+}
+
 static void unblock(u32 l)
 {
 	sigset_t s;
@@ -87,6 +100,19 @@ bool fpga_irq_open(u32 l, clipper_io* io)
 	if (!gc_cfg.fpga_irq || l >= FPGA_IRQ_N || !io)
 		return false;
 	fpga_irq_close(l);
+	char why[200] = "", nom[200] = "";
+	L[l].n = 0;
+	L[l].waits = 0;
+	L[l].wait_ns = 0;
+	L[l].io = io;
+	fpga_irq_flags.fetch_and(~(1u << l));
+	L[l].mem = on_mem(l, io, nom, sizeof(nom));
+	if (L[l].mem)
+	{
+		L[l].on = true;
+		printf("%s: fpga : its interrupt sets the flag by itself\n", names[l]);
+		return true;
+	}
 	struct sigaction a;
 	memset(&a, 0, sizeof(a));
 	a.sa_handler = on_irq;
@@ -94,12 +120,7 @@ bool fpga_irq_open(u32 l, clipper_io* io)
 	sigemptyset(&a.sa_mask);
 	for (int s : sigs)
 		sigaddset(&a.sa_mask, s);
-	char why[200] = "sigaction failed";
-	L[l].n = 0;
-	L[l].waits = 0;
-	L[l].wait_ns = 0;
-	L[l].io = io;
-	fpga_irq_flags.fetch_and(~(1u << l));
+	snprintf(why, sizeof(why), "sigaction failed");
 	bool ok = sigaction(sigs[l], &a, &L[l].old) == 0;
 	if (ok)
 	{
@@ -114,7 +135,7 @@ bool fpga_irq_open(u32 l, clipper_io* io)
 		return false;
 	}
 	L[l].on = true;
-	printf("%s: fpga : its interrupt comes as a signal\n", names[l]);
+	printf("%s: fpga : its interrupt comes as a signal : %s\n", names[l], nom);
 	return true;
 }
 
@@ -126,11 +147,12 @@ void fpga_irq_close(u32 l)
 	L[l].io->irq_stat(l, &s);
 	L[l].io->irq_off(l);
 	L[l].on = false;
-	unhandle(l);
+	if (!L[l].mem)
+		unhandle(l);
 	fpga_irq_flags.fetch_and(~(1u << l));
-	printf("%s: fpga : %llu interrupts (%llu for nothing , masked %llu times) , %u signals seen ; waited %u times , %.1f ms\n", names[l],
-	       (unsigned long long)s.n_irq, (unsigned long long)s.n_none, (unsigned long long)s.n_mask, L[l].n.load(), L[l].waits,
-	       L[l].wait_ns * 1e-6);
+	printf("%s: fpga : %llu interrupts (%llu for nothing , masked %llu times) , %llu %s ; waited %u times , %.1f ms\n", names[l],
+	       (unsigned long long)s.n_irq, (unsigned long long)s.n_none, (unsigned long long)s.n_mask,
+	       L[l].mem ? (unsigned long long)s.n_sig : L[l].n.load(), L[l].mem ? "flags set" : "signals seen", L[l].waits, L[l].wait_ns * 1e-6);
 	L[l].io = 0;
 }
 
@@ -140,9 +162,13 @@ void fpga_irq_thread()
 	{
 		if (!L[l].on)
 			continue;
-		unblock(l);
 		char why[200] = "";
-		if (L[l].io->irq_on(l, sigs[l], why, sizeof(why)))
+		if (L[l].mem)
+		{
+			if (on_mem(l, L[l].io, why, sizeof(why)))
+				continue;
+		}
+		else if (unblock(l), L[l].io->irq_on(l, sigs[l], why, sizeof(why)))
 			continue;
 		printf("%s: fpga : the emulation thread gets no interrupts , it's polled : %s\n", names[l], why);
 		fpga_irq_close(l);
@@ -207,6 +233,9 @@ bool fpga_irq_wait(u32 lines, u64 ns)
 void fpga_irq_get(u32 l, fpga_irq_stat* s)
 {
 	*s = { L[l].n.load(), L[l].waits, L[l].wait_ns };
+	mem_wc_irq_stat m = {};
+	if (L[l].mem && L[l].on && L[l].io->irq_stat(l, &m))
+		s->n = (u32)m.n_sig;
 }
 #else
 bool fpga_irq_open(u32, clipper_io*)

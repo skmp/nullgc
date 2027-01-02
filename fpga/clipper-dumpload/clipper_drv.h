@@ -56,7 +56,15 @@ struct clipper_io
 		snprintf(why, nwhy, "this io has no interrupts");
 		return false;
 	}
-	//no signal is made after it returned (one may be pending still)
+	//the same w/o a signal : in the interrupt the bits are or'ed into *flag , then 0 is stored to *zero (0 : none) , a full
+	//barrier before each (the board : mem_wc.ko , abi 4) . again while it's on : these words now ; irq_on and this replace
+	//each other . false : why , a line that was on is as it was
+	virtual bool irq_on_mem(u32, u32*, u32, u32*, char* why, u32 nwhy)
+	{
+		snprintf(why, nwhy, "this io has signals only");
+		return false;
+	}
+	//no signal is made after it returned (one may be pending still) , no word written
 	virtual void irq_off(u32)
 	{
 	}
@@ -100,18 +108,22 @@ struct clipper_io
 };
 
 //mem_wc.ko's interrupts for an io w/o a kernel (the sims , the tests) , the same order : the io calls run after whatever
-//may have moved the lines , under its lock (rd , wr and irq_up are called back) ; the signals go out by tgkill
+//may have moved the lines , under its lock (rd , wr and irq_up are called back) ; the signals go out by tgkill , the words
+//(on_mem) are written by the thread that called
 struct clipper_irq_sw
 {
 	struct
 	{
 		bool on, armed;
 		int sig, tid;
+		u32 *flag, *zero;//flag 0 : the signal
+		u32 bits;
 		u32 run;
 		mem_wc_irq_stat s;
 	} l[CLIPPER_IRQ_N] = {};
 	bool in = false;
 	bool on(u32 line, int sig);
+	bool on_mem(u32 line, u32* flag, u32 bits, u32* zero);
 	void off(u32 line);
 	bool arm(u32 line);
 	bool stat(u32 line, mem_wc_irq_stat* s);

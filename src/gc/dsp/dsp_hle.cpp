@@ -43,7 +43,7 @@ enum
 //0x80F3 in the hi half , lo : A = iram image , B = dram image , C = dsp side addresses ,
 //x001 = main memory address (C : dram) , x002 = length (C : iram) , D001 = entry point , boots
 #define ROM_READY 0x8071FEED
-#define ROM_CMD 0x80F30000
+#define ROM_CMD DSP_BOOT_MAIL
 #define ROM_IRAM_MM 0
 #define ROM_IRAM_LEN 1
 #define ROM_DRAM_MM 2

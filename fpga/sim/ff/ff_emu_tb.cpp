@@ -3,8 +3,9 @@
 //work : mails , interrupts both ways , dma , aram dma , samples of each format , samples written , halts , resets in the middle .
 //every mail and every byte the guest sees is the same
 //--pace : a guest slower and faster than real time that also only waits for the interrupt , as an idle skip does ; --irq : that
-//w/ its interrupts (--fpga-irq async) ; --irq-lost : no signal ever comes , it goes on polled
-//  ff_emu_sim boot.s [--iters n] [--seed s] [--dsp-lat a:b] [--pace | --irq | --irq-lost] | ff_emu_sim --roms boot.s prefix (writes prefix.rom prefix.coef)
+//w/ its interrupts (--fpga-irq async) , --sig : as signals ; --irq-lost : none ever comes , it goes on polled ; --loose : --dsp-sync
+//loose , what the guest sees is the same
+//  ff_emu_sim boot.s [--iters n] [--seed s] [--dsp-lat a:b] [--pace | --irq | --irq-lost] [--sig] [--loose] | ff_emu_sim --roms boot.s prefix (writes prefix.rom prefix.coef)
 #include "ff_io.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
@@ -204,7 +205,7 @@ static bool roms(const char* src, const std::string& pre)
 	return file(pre + ".rom", &w[0x8000], DSP_IROM_N) && file(pre + ".coef", c.data(), DSP_COEF_N);
 }
 
-static bool pace_opt, irq_opt, paced, irq, lost;
+static bool pace_opt, irq_opt, loose, paced, irq, lost;
 static tb_rng pace(1);
 static u32 n_skip;//interrupts waited for w/o a look
 static s64 late_max;//ns the guest was ahead of the dsp at one of these
@@ -520,6 +521,10 @@ int main(int argc, char** argv)
 			pace_opt = irq_opt = true;
 		else if (!strcmp(argv[i], "--irq-lost"))
 			pace_opt = irq_opt = lost = true;
+		else if (!strcmp(argv[i], "--loose"))
+			loose = true;
+		else if (!strcmp(argv[i], "--sig"))
+			cfg.sig = true;
 		else
 			src = argv[i];
 	}
@@ -547,6 +552,7 @@ int main(int argc, char** argv)
 		irq = irq_opt && k;
 		paced = pace_opt && k;
 		gc_cfg.fpga_irq = irq;
+		gc_cfg.dsp_loose = loose;
 		dsp_fpga_sim_open = open_sim;
 		dsp_init();
 		if (k && !gmem_two_views())
@@ -584,7 +590,7 @@ int main(int argc, char** argv)
 	if (pace_opt)
 	{
 		printf("ff_emu_sim: %u interrupts waited for w/o a look , the guest %.1f us ahead of the dsp at most\n", n_skip, late_max / 1000.0);
-		if (!n_skip || (irq_opt && !lost && late_max > 110000))
+		if (!n_skip || (irq_opt && !lost && late_max > 110000 + loose * 2500000))
 			FAIL("the guest got ahead");
 	}
 	if (ff_d->errs)
