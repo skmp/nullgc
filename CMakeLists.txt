@@ -99,6 +99,15 @@ foreach(f ansi sjis)
 	list(APPEND NGC_CORE_SRC ${f_cpp})
 endforeach()
 
+#the version of the aot's code generator , out of its sources at every build
+if(NGC_AOT OR NGC_AOT_RUN)
+	set(ngc_aot_ver ${CMAKE_BINARY_DIR}/gen/aot_version.cpp)
+	add_custom_target(ngc_aot_version
+		COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/src -DOUT=${ngc_aot_ver} -DLIST=${CMAKE_BINARY_DIR}/gen/aot_version.txt -P ${CMAKE_SOURCE_DIR}/cmake/aot_version.cmake
+		BYPRODUCTS ${ngc_aot_ver} COMMENT "aot_version.cpp" VERBATIM)
+	list(APPEND NGC_CORE_SRC ${ngc_aot_ver})
+endif()
+
 #webgpu backend shaders : one source , the module files in this order (wgsl/common.wgsl explains the split)
 if(NGC_GX_WEBGPU)
 	set(w_names common raster tex tev pe copy main)
@@ -125,6 +134,9 @@ endif()
 find_package(Threads REQUIRED)
 
 add_library(ngc_core STATIC ${NGC_CORE_SRC})
+if(NGC_AOT OR NGC_AOT_RUN)
+	add_dependencies(ngc_core ngc_aot_version)
+endif()
 target_include_directories(ngc_core PUBLIC src)
 target_link_libraries(ngc_core PUBLIC Threads::Threads)
 #armv7 (gcc , gnu ld) : the xf's kernels w/o gcc's array prefetch (it unrolls every loop for it) and its scheduling before the
@@ -289,6 +301,20 @@ if(NGC_HW_PREBUILT)
 endif()
 if(NOT NGC_HW_TEST_DOLS)
 	message(STATUS "no hw_ tests: needs a ppc cross gcc or hw-tests/bins (git submodule update --init)")
+endif()
+#nullGC --analyze end to end (docs/dynarec/AOT.md) : the form , the same bytes twice , tools/aot_diff.py
+if(NGC_AOT AND NGC_HW_TEST_DOLS AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+	set(NGC_AOT_DOLS)
+	foreach(d ${NGC_HW_TEST_DOLS})
+		if(d MATCHES "/(br_crops|ps_quant|int_div)\\.dol$")
+			list(APPEND NGC_AOT_DOLS ${d})
+		endif()
+	endforeach()
+	if(EXISTS ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/opengx/cube_tex/cube_tex.dol)
+		list(APPEND NGC_AOT_DOLS ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins/opengx/cube_tex/cube_tex.dol)
+	endif()
+	add_test(NAME cli_aot COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/aot_run.py $<TARGET_FILE:nullGC_headless> ${CMAKE_SOURCE_DIR}/tools/aot_diff.py ${NGC_AOT_DOLS})
+	set_tests_properties(cli_aot PROPERTIES LABELS "full;jit;aot")
 endif()
 #the wii probe of the pe interrupt register (docs/hw/PE.md) on nullGC
 if(NGC_HW_TESTS AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)

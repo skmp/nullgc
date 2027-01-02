@@ -96,6 +96,9 @@ struct gc_config
 	const char* wav_file;//--wav file : also write the audio sink stream
 	bool audio_stretch;//--audio-stretch on|off : the played sound follows the guest's speed (host/audio_stretch.h)
 
+	//ahead of time code (docs/dynarec/AOT-FILE.md 7)
+	const char* aot_cache;//--aot-cache DIR : where the files are , 0 : beside the game , then aotcache/
+
 	//boot
 	const char* dol_file;//dol to boot , 0 = boot the disc
 };
