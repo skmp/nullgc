@@ -638,10 +638,368 @@ static void t_tail_in()
 }
 
 //---- constants , variants ----
+//the summary's constant for a slot , of fn[i]
+static bool kn(const tprog& t, u32 i, u32 slot, u32 bit, u32* v)
+{
+	const aot_sum& m = t.p.fn[i].sum;
+	for (u32 k = m.k0; k < m.k0 + m.nk; k++)
+		if (t.p.known[k].slot == slot && t.p.known[k].bit == bit)
+		{
+			*v = t.p.known[k].val;
+			return true;
+		}
+	return false;
+}
+//the function the call at pc goes to , from the generic one of its function
+static u32 to_of(const tprog& t, u32 pc)
+{
+	for (u32 i = 0; i < t.p.bs0; i++)
+		if (t.p.site[i].pc == pc)
+			return t.p.tgt[t.p.site[i].t0];
+	CHECK(!"no site");
+	return 0;
+}
 #define MTGQR(n, s) w(0x7C0003A6u | (s) << 21 | (16 + (n)) << 16 | 28 << 11)
 #define CRCLR6 w(0x4CC63182)
 #define CRSET6 w(0x4CC63242)
 #define PSTQ(s, i, a, q) w(60u << 26 | (s) << 21 | (a) << 16 | (q) << 12 | ((i)&0xFFF))
+static u32 e_start()
+{
+	const u32 e = pc_;
+	LIS(1, P_SP >> 16);
+	LIS(13, P_SDA >> 16);
+	w(DI(24, 13, 13, 0));
+	return e;
+}
+//stores through r6
+static void some(u32 n)
+{
+	for (u32 i = 0; i < n; i++)
+		STW(5, 4 * i, 6);
+}
+static void t_vars()
+{
+	u32 v = 0;
+	start();
+	//all agree on r3 , not on r4 ; a branch on r4 (1 leaves most of it out , 2 nothing : no copy) , a store to the pipe through r3
+	const u32 pipe = pc_;
+	STW(5, 0, 3);
+	CMPWI(4, 1);
+	const u32 x = later();
+	some(16);
+	aim(x, BEQ, pc_);
+	BLR;
+	//varargs : f1 , f2 are kept if cr1.eq
+	const u32 va = pc_;
+	STWU(1, -48, 1);
+	const u32 y = later();
+	STFD(1, 8, 6);
+	STFD(2, 16, 6);
+	aim(y, 0x40860000u, pc_);//bne cr1
+	ADDI(1, 1, 48);
+	BLR;
+	//gqr3 is what the last mtspr says : one sets it , one stores by it
+	const u32 setq = pc_;
+	LIS(9, 4);
+	w(DI(24, 9, 9, 4));
+	MTGQR(3, 9);
+	BLR;
+	const u32 useq = pc_;
+	PSTQ(1, 0, 6, 3);
+	BLR;
+	//another r3 at each call , all of them leave most of it out (6 , 4 variants)
+	const u32 many = pc_;
+	CMPWI(3, -1);
+	const u32 z = later();
+	some(16);
+	aim(z, BGT, pc_);
+	BLR;
+	const u32 e = e_start();
+	la(6, P_BUF);
+	u32 cs[16], n = 0;
+	const u32 calls0 = pc_;
+	LIS(3, 0xCC01);
+	ADDI(3, 3, -0x8000);
+	LI(4, 1);
+	cs[n++] = pc_;
+	bl(pipe);
+	LIS(3, 0xCC01);
+	ADDI(3, 3, -0x8000);
+	LI(4, 2);
+	cs[n++] = pc_;
+	bl(pipe);
+	LIS(3, 0xCC01);
+	ADDI(3, 3, -0x8000);
+	LWZ(4, 0, 13);
+	cs[n++] = pc_;
+	bl(pipe);
+	CRCLR6;
+	cs[n++] = pc_;
+	bl(va);
+	bl(setq);
+	cs[n++] = pc_;
+	bl(useq);
+	for (u32 i = 0; i < 6; i++)
+	{
+		LI(3, i);
+		cs[n++] = pc_;
+		bl(many);
+	}
+	STW(3, 4, 13);
+	b(pc_);
+	(void)calls0;
+	tprog t;
+	prog(t, e);
+	{
+		const u32 i = aot_fn_at(t.p, pipe);
+		CHECK(kn(t, i, s_gpr(3), 0, &v) && v == 0xCC008000 && !kn(t, i, s_gpr(4), 0, &v));
+		CHECK(aot_mem_class(t.p, i, pipe) == AMC_GPIPE);
+		const u32 a = to_of(t, cs[0]), c = to_of(t, cs[1]), d = to_of(t, cs[2]);
+		CHECK(a >= t.p.nbase && c == i && d == i && t.p.fn[a].base == i && t.p.fn[i].nv == 2);
+		CHECK(kn(t, a, s_gpr(4), 0, &v) && v == 1);
+		//(the store on the way that is left out : not in what it reads)
+		CHECK(!ss_has(t.p.fn[a].sum.in, s_gpr(6)) && ss_has(t.p.fn[i].sum.in, s_gpr(6)));
+	}
+	{
+		const u32 i = aot_fn_at(t.p, va);
+		CHECK(kn(t, i, S_CR + 1, 3, &v) && !v);
+		CHECK(!ss_has(t.p.fn[i].sum.in, S_PS0 + 1) && !ss_has(t.p.fn[i].sum.in, S_PS0 + 2));
+	}
+	{
+		const u32 i = aot_fn_at(t.p, useq);
+		CHECK(kn(t, i, S_GQR + 3, 0, &v) && v == 0x00040004);
+	}
+	{
+		//at most 4 , which are all different , the generic one has every resume point
+		const u32 i = aot_fn_at(t.p, many);
+		CHECK(t.p.fn[i].nv == 5 && t.p.cfg->variants == 4);
+		u32 g = 0;
+		for (u32 k = 5; k < n; k++)
+			g += to_of(t, cs[k]) == i;
+		CHECK(g == 2);
+	}
+	for (u32 i = 0; i < t.p.fn.n; i++)
+		CHECK(!(t.p.fn[i].sum.assumed & ~t.c.assume));
+	aot_vars_none(t.p);
+	CHECK(t.p.fn.n == aot_nbase(t.p) && to_of(t, cs[0]) == aot_fn_at(t.p, pipe));
+	done(t);
+	//fewer
+	prog(t, e, "variants 1\n");
+	CHECK(fn(t, many).nv == 2 && fn(t, pipe).nv == 2);
+	done(t);
+	//not all callers known : nothing is said about what they pass
+	prog(t, e, "noassume code_complete\n");
+	CHECK(!kn(t, aot_fn_at(t.p, pipe), s_gpr(3), 0, &v) && !kn(t, aot_fn_at(t.p, va), S_CR + 1, 3, &v) && !kn(t, aot_fn_at(t.p, useq), S_GQR + 3, 0, &v));
+	done(t);
+
+	//cr1.eq set by one (nothing goes) , clear by the others ; a gqr with two values , a variant for each ; one whose address is taken
+	start();
+	const u32 va2 = pc_;
+	STWU(1, -48, 1);
+	const u32 y2 = later();
+	for (u32 i = 1; i < 9; i++)
+		STFD(i, 8 * i, 6);
+	aim(y2, 0x40860000u, pc_);
+	ADDI(1, 1, 48);
+	BLR;
+	const u32 uq = pc_;
+	for (u32 i = 0; i < 4; i++)
+		PSTQ(1, 8 * i, 6, 3);
+	BLR;
+	const u32 e2 = e_start();
+	la(6, P_BUF);
+	CRSET6;
+	cs[0] = pc_;
+	bl(va2);
+	CRCLR6;
+	cs[1] = pc_;
+	bl(va2);
+	CRCLR6;
+	bl(va2);
+	LI(9, 4);
+	MTGQR(3, 9);
+	cs[2] = pc_;
+	bl(uq);
+	LI(9, 7);
+	MTGQR(3, 9);
+	cs[3] = pc_;
+	bl(uq);
+	STW(3, 4, 13);
+	b(pc_);
+	prog(t, e2);
+	{
+		const u32 i = aot_fn_at(t.p, va2), q = aot_fn_at(t.p, uq);
+		const u32 a = to_of(t, cs[0]), c = to_of(t, cs[1]);
+		CHECK(a == i && c != i && !kn(t, i, S_CR + 1, 3, &v) && kn(t, c, S_CR + 1, 3, &v) && !v && ss_has(t.p.fn[i].sum.in, S_PS0 + 1));
+		CHECK(!ss_has(t.p.fn[c].sum.in, S_PS0 + 1) && !ss_has(t.p.fn[c].sum.in, S_PS0 + 2) && ss_has(t.p.fn[a].sum.in, S_PS0 + 1));
+		const u32 a3 = to_of(t, cs[2]), a4 = to_of(t, cs[3]);
+		CHECK(a3 != a4 && t.p.fn[a3].base == q && kn(t, a3, S_GQR + 3, 0, &v) && v == 4 && kn(t, a4, S_GQR + 3, 0, &v) && v == 7);
+		CHECK(!kn(t, q, S_GQR + 3, 0, &v));
+	}
+	done(t);
+
+	//an unknown caller (a pointer in the data) : the constant isn't the function's , a call that has it still gets a variant ;
+	//gqr3 only ever gets one value : a check at the entry gives it
+	start();
+	const u32 uq2 = pc_;
+	for (u32 i = 0; i < 4; i++)
+		PSTQ(1, 8 * i, 6, 3);
+	CMPWI(3, 1);
+	const u32 z2 = later();
+	STW(5, 0, 6);
+	aim(z2, BEQ, pc_);
+	BLR;
+	const u32 e3 = e_start();
+	la(6, P_BUF);
+	LI(9, 4);
+	MTGQR(3, 9);
+	LI(3, 1);
+	cs[0] = pc_;
+	bl(uq2);
+	la(4, P_DATA);
+	LWZ(4, 0, 4);
+	MTCTR(4);
+	BCTRL;
+	STW(3, 4, 13);
+	b(pc_);
+	dw(uq2);
+	prog(t, e3);
+	{
+		const u32 i = aot_fn_at(t.p, uq2);
+		CHECK(!kn(t, i, S_GQR + 3, 0, &v) && !kn(t, i, s_gpr(3), 0, &v) && (t.p.fn[i].fl & AFN_TAKEN));
+		bool chk = false;
+		for (u32 k = 1; k < t.p.fn[i].nv; k++)
+			chk |= t.p.var[t.p.fn[i].v0 + k].chk;
+		CHECK(chk && to_of(t, cs[0]) != i);
+	}
+	done(t);
+
+	//an address in ram is no reason for a variant , nor part of one's key ; a line of the config file is
+	start();
+	const u32 rm = pc_;
+	STW(5, 0, 3);
+	STW(5, 4, 3);
+	CMPWI(4, 1);
+	const u32 z3 = later();
+	some(16);
+	aim(z3, BEQ, pc_);
+	BLR;
+	const u32 e5 = e_start();
+	la(6, P_BUF);
+	for (u32 i = 0; i < 4; i++)
+	{
+		la(3, P_BUF + 0x100 * i);
+		if (i < 2)
+			LI(4, 1);
+		else
+			LWZ(4, 0, 13);
+		cs[i] = pc_;
+		bl(rm);
+	}
+	STW(3, 4, 13);
+	b(pc_);
+	prog(t, e5);
+	{
+		const u32 i = aot_fn_at(t.p, rm), a = to_of(t, cs[0]);
+		CHECK(t.p.fn[i].nv == 2 && a != i && to_of(t, cs[1]) == a && to_of(t, cs[2]) == i && to_of(t, cs[3]) == i);
+		CHECK(kn(t, a, s_gpr(4), 0, &v) && !kn(t, a, s_gpr(3), 0, &v));
+	}
+	done(t);
+	char l[128];
+	snprintf(l, sizeof(l), "fn %08X variant r3=0x%08X cr1.eq=0 gqr3=7\nfn %08X variant r3=0x%08X\n", rm, P_BUF, rm, P_BUF + 0x200);
+	prog(t, e5, l);
+	{
+		const u32 i = aot_fn_at(t.p, rm);
+		CHECK(t.p.fn[i].nv == 4 && t.p.var[t.p.fn[i].v0 + 1].nk == 3 && t.p.var[t.p.fn[i].v0 + 1].chk && t.p.var[t.p.fn[i].v0 + 2].chk);
+		CHECK(kn(t, to_of(t, cs[2]), s_gpr(3), 0, &v) && v == P_BUF + 0x200 && to_of(t, cs[3]) == i);
+		for (u32 k = 1; k < 3; k++)
+			CHECK(t.p.fn[t.p.var[t.p.fn[i].v0 + k].at].sum.assumed & AA_CONFIG);
+	}
+	done(t);
+
+	//r13 is read before it is set (by a call) , or first and set by a function of its own
+	for (u32 k = 0; k < 2; k++)
+	{
+		start();
+		const u32 set = pc_;
+		LIS(1, P_SP >> 16);
+		LIS(13, P_SDA >> 16);
+		w(DI(24, 13, 13, 0));
+		BLR;
+		const u32 get = pc_;
+		LWZ(3, 0, 13);
+		BLR;
+		const u32 e4 = pc_;
+		if (k)
+			bl(get);
+		bl(set);
+		bl(get);
+		b(pc_);
+		prog(t, e4);
+		CHECK(t.p.sda_ok[1] == !k);
+		done(t);
+	}
+
+	//r31 is 5 at entry of all : saved and loaded again , or 5 again , it is kept . a dead way isn't in the ir : no
+	//blocks but what runs , no operands of its edge
+	start();
+	u32 f3[3];
+	for (u32 k = 0; k < 3; k++)
+	{
+		f3[k] = pc_;
+		STWU(1, -16, 1);
+		STW(31, 12, 1);
+		CMPWI(31, 5);
+		LI(31, 9);
+		LI(4, 1);
+		const u32 z3 = later();
+		LI(4, 2);
+		STW(31, 0, 6);
+		STW(5, 0, 6);
+		aim(z3, BEQ, pc_);
+		STW(4, 4, 6);
+		if (!k)
+			LWZ(31, 12, 1);
+		else
+			LI(31, k == 1 ? 5 : 6);
+		ADDI(1, 1, 16);
+		BLR;
+	}
+	const u32 e6 = e_start();
+	la(6, P_BUF);
+	for (u32 k = 0; k < 3; k++)
+	{
+		LI(31, 5);
+		bl(f3[k]);
+		STW(31, 8, 6);
+	}
+	b(pc_);
+	prog(t, e6);
+	nir_arena* ar = nir_arena_new();
+	for (u32 k = 0; k < 3; k++)
+	{
+		const u32 i = aot_fn_at(t.p, f3[k]);
+		CHECK(ss_has(t.p.fn[i].fa.pres, s_gpr(31)) == (k < 2));
+		CHECK(ss_has(t.p.fn[i].sum.out, s_gpr(31)) == (k == 2));
+		CHECK(!t.p.fn[i].sum.mem[AMC_SDA] && t.p.fn[i].sum.mem[AMC_GLOBAL]);//(r6 is known , not by r13)
+		nfn f;
+		f.ar = ar;
+		char err[256];
+		CHECK(aot_ir(f, t.p, i, 0, AIR_AFTER, err, sizeof(err)));
+		cfg_build(f);
+		u32 st = 0, phi = 0;
+		for (u32 n = 0; n < f.nseq; n++)
+		{
+			st += f.n[f.seq[n]].op == OP_st32;
+			phi += f.n[f.seq[n]].op == OP_phi;
+		}
+		for (u32 b_ = 0; b_ < f.nb; b_++)
+			CHECK(f.rpoi[b_] != NIR_NOBLK || blk_lim(f, b_) - blk_beg(f, b_) == 1);
+		CHECK(st == 3 && !phi);
+	}
+	nir_arena_free(ar);
+	done(t);
+}
 
 //every assumption off (or on) : what it gave is gone , and those left are named
 static void t_assume()
@@ -1470,6 +1828,98 @@ static void t_random()
 }
 
 //---- one program run , everything the facts say held against it ----
+//from e , r3 in : how many are wrong . constants at entry , blocks that are dead , gqrs that are always 0 , where accesses go ,
+//registers that are kept . gives r3 at the end
+static u32 follow(tprog& t, u32 e, u32 r3, const char* name, u32* res = 0)
+{
+	static actf st[64];
+	static u8 data[0x1000];
+	for (u32 i = 0; i < sizeof(data); i++)
+		data[i] = g_r8(PA(P_DATA) + i);
+	fz_state();
+	for (u32 i = 0; i < sizeof(data); i++)
+		g_w8(PA(P_DATA) + i, data[i]);
+	gc_ctx()->msr |= 0x2000;
+	mtag_update();
+	for (u32 r = 0; r < 32; r++)
+		slot_st(s_gpr(r), fz_rnd());
+	for (u32 r = 0; r < 8; r++)
+		slot_st(S_GQR + r, 0);
+	slot_st(s_gpr(3), r3);
+	slot_st(s_gpr(1), P_SP);
+	slot_st(s_gpr(13), P_SDA);
+	slot_st(S_LR, P_STOP);
+	gc_context* c = gc_ctx();
+	c->pc = c->npc = e;
+	u32 ns = 0, steps = 0, bad = 0;
+	char nm[32];
+	bool enter = true;
+#define BAD(c_, ...) do { if ((c_) && bad++ < 4) { printf("  %s : ", name); printf(__VA_ARGS__); printf("\n"); } } while (0)
+	while (c->pc != P_STOP && ++steps < 5000)
+	{
+		if (enter && ns < 64)
+		{
+			actf& a = st[ns++];
+			a.f = aot_fn_at(t.p, c->pc);
+			if (a.f == AOT_NONE)
+			{
+				BAD(true, "no function at %08X", c->pc);
+				break;
+			}
+			a.lr = (u32)slot_ld(S_LR);
+			a.sp = (u32)slot_ld(s_gpr(1));
+			for (u32 i = 0; i < S_GUEST_END; i++)
+				a.s[i] = slot_ld(i);
+			const aot_sum& m = t.p.fn[a.f].sum;
+			for (u32 k = m.k0; k < m.k0 + m.nk; k++)
+			{
+				const aot_known& n = t.p.known[k];
+				BAD(!n.bit && (u32)slot_ld(n.slot) != n.val, "%08X entered w/ %s = %X , known to be %X", c->pc, slot_name(n.slot, nm), (u32)slot_ld(n.slot), n.val);
+			}
+		}
+		const actf& a = st[ns - 1];
+		const aot_fn& F = t.p.fn[a.f];
+		const u32 op = g_fetch32(c->pc), g = gisa::decode(op), pc = c->pc, m = gisa::desc(g).mem, ra = op >> 16 & 31;
+		for (u32 k = 0; k < F.nb; k++)
+			BAD(t.p.blk[F.b0 + k].pc == pc && (t.p.blk[F.b0 + k].fl & AB_DEAD), "%08X is a dead block", pc);
+		for (u32 i = 0; i < 8; i++)
+			BAD((t.p.gqr_ok >> i & 1) && slot_ld(S_GQR + i), "%08X : gqr%u isn't 0", pc, i);
+		if (m)
+		{
+			u32 ea = ra || (m & gisa::MF_UPD) ? (u32)slot_ld(s_gpr(ra)) : 0;
+			ea += m & gisa::MF_X ? (u32)slot_ld(s_gpr(op >> 11 & 31)) : m & gisa::MF_PSQ   ? (u32)((s32)(op << 20) >> 20)
+			                                                            : m & gisa::MF_STR ? 0
+			                                                                               : (u32)(s32)(s16)op;
+			const u32 sp = m & gisa::MF_UPD ? ea : (u32)slot_ld(s_gpr(1));
+			for (u32 i = F.fa.a0; i < F.fa.a0 + F.fa.na; i++)
+			{
+				const aot_acc& x = t.p.acc[i];
+				if (x.pc != pc)
+					continue;
+				BAD(x.cls == AMC_PTR && ea >= sp && ea < a.sp && !(F.fl & AFN_ESC), "%08X : in the own frame , said not to be", pc);
+				BAD(x.cls == AMC_STACK && (x.fl & AAC_AT) && ea != a.sp + x.addr, "%08X : elsewhere in the frame", pc);
+				BAD((x.cls == AMC_GLOBAL || x.cls == AMC_SDA) && ea != x.addr, "%08X : at %08X , said %08X", pc, ea, x.addr);
+			}
+		}
+		c->npc = pc + 4;
+		cpu_op_table[g](op);
+		c->pc = c->npc;
+		enter = (g == gisa::GOP_bx || g == gisa::GOP_bcx || g == gisa::GOP_bcctrx) && c->pc != pc + 4 && ((op & 1) || aot_fn_at(t.p, c->pc) != AOT_NONE);
+		while (g == gisa::GOP_bclrx && ns && c->pc == st[ns - 1].lr && (u32)slot_ld(s_gpr(1)) == st[ns - 1].sp)
+		{
+			const actf& z = st[--ns];
+			for (u32 i = 0; i < S_GUEST_END; i++)
+				BAD(ss_has(t.p.fn[z.f].fa.pres, i) && slot_ld(i) != z.s[i], "%08X changes %s", t.p.fn[z.f].pc, slot_name(i, nm));
+			if (!ns || st[ns - 1].lr != c->pc || st[ns - 1].sp != z.sp)
+				break;
+		}
+	}
+#undef BAD
+	CHECK(c->pc == P_STOP);
+	if (res)
+		*res = (u32)slot_ld(s_gpr(3));
+	return bad;
+}
 static void pro(u32 fr)
 {
 	MFLR(0);
@@ -1740,6 +2190,443 @@ static void t_parts()
 #define STB(s, i, a) w(DI(38, s, a, i))
 #define LSWI(d, a, n) w(DAB(31, d, a, n, 597))
 #define STSWI(s, a, n) w(DAB(31, s, a, n, 725))
+//li r3 , r3 & 1 ; the table's word into ctr
+static void sw_load(u32 table, u32 r)
+{
+	SLWI(0, r, 2);
+	la(4, table);
+	LWZX(0, 4, 0);
+	MTCTR(0);
+}
+//who breaks the abi , reads what a callee leaves in its arguments , hands an address on by an fpr , .. : asm does
+static void t_odd()
+{
+	tprog t;
+	//an address whose low half is 0 , by lis ori or lis alone , kept in memory as a callback is
+	for (u32 k = 0; k < 3; k++)
+	{
+		start();
+		const u32 q = 0x80010000u, e = pc_;
+		pro(16);
+		LI(3, 5);
+		bl(q);
+		LI(3, 6);
+		if (k == 2)
+		{
+			LI(12, 0);
+			w(DI(25, 12, 12, q >> 16));//oris
+		}
+		else
+			LIS(12, q >> 16);
+		if (!k)
+			ORI(12, 12, 0);
+		STW(12, 0, 13);
+		LWZ(12, 0, 13);
+		MTCTR(12);
+		BCTRL;
+		epi(16);
+		pc_ = q;
+		ADDI(3, 3, 1);
+		CMPWI(3, 6);
+		const u32 x = later();
+		LI(3, 0);
+		BLR;
+		aim(x, BEQ, pc_);
+		LI(3, 1);
+		BLR;
+		prog(t, e);
+		u32 r = 1, r2 = 1;
+		CHECK((fn(t, q).fl & (AFN_TAKEN | AFN_CALLERS)) == AFN_TAKEN);
+		CHECK(!follow(t, e, 2, "low half 0", &r) && !r);
+		//its ir , entered w/ 6
+		{
+			irx* X = irx_new();
+			nir_arena* ar = nir_arena_new();
+			nfn f;
+			f.ar = ar;
+			char err[512];
+			CHECK(aot_ir(f, t.p, aot_fn_at(t.p, q), 0, AIR_AFTER, err, sizeof(err)));
+			slot_st(S_LR, P_STOP);
+			slot_st(s_gpr(3), 6);
+			CHECK(irint_run(*X, f) == EK_RET);
+			r2 = (u32)slot_ld(s_gpr(3));
+			nir_arena_free(ar);
+			irx_free(X);
+		}
+		CHECK(!r2);
+		done(t);
+	}
+	//a conditional bctr w/ a table : on to the next insn too . run : both ways ; its ir gets there
+	{
+		start();
+		const u32 tab = P_DATA + 0x40, h = pc_;
+		LWZ(3, 0, 5);
+		BLR;
+		const u32 f = pc_;
+		pro(16);
+		CMPLWI(3, 1);
+		const u32 x = later();
+		sw_load(tab, 3);
+		CMPWI(3, 0);
+		w(0x4C820420);//bnectr
+		const u32 on = pc_;
+		LI(14, 1);
+		LIS(5, 0x8012);
+		bl(h);
+		epi(16);
+		const u32 cs = pc_;
+		LI(3, 5);
+		aim(x, BGT, pc_);
+		epi(16);
+		dp_ = tab;
+		dw(cs);
+		dw(cs);
+		const u32 e = pc_;
+		pro(16);
+		bl(f);
+		LIS(5, 0x8013);
+		bl(h);
+		epi(16);
+		prog(t, e);
+		CHECK(t.p.jt.n == 1 && t.p.jt[0].all && t.p.jt[0].sure);
+		CHECK(!follow(t, e, 0, "conditional bctr") && !follow(t, e, 1, "conditional bctr"));
+		const aot_fn& F = fn(t, f);
+		CHECK(!ss_has(F.fa.pres, s_gpr(14)) && !ss_has(F.sum.def, s_gpr(14)) && ss_has(F.sum.out, s_gpr(14)));
+		for (u32 i = 0; i < F.nb; i++)
+			CHECK(t.p.blk[F.b0 + i].pc != on || !(t.p.blk[F.b0 + i].fl & AB_DEAD));
+		done(t);
+	}
+	//.. all of whose cases never return : it may , by the next insn
+	{
+		start();
+		const u32 tab = P_DATA + 0x40, f = pc_;
+		w(DAB(21, 3, 0, 2, 0) | 29 << 6 | 29 << 1);//rlwinm r0 , r3 , 2 , 29 , 29
+		la(4, tab);
+		LWZX(0, 4, 0);
+		MTCTR(0);
+		CMPWI(3, 0);
+		w(0x4C820420);
+		LI(14, 1);
+		BLR;
+		const u32 cs = pc_;
+		b(pc_);
+		dp_ = tab;
+		dw(cs);
+		dw(cs);
+		const u32 e = pc_;
+		pro(16);
+		bl(f);
+		LI(15, 1);
+		epi(16);
+		prog(t, e);
+		CHECK(t.p.jt.n == 1 && t.p.jt[0].all && !(fn(t, f).fl & AFN_NORET));
+		CHECK(!follow(t, e, 0, "a way past the table"));
+		done(t);
+	}
+	//a frame address left in r4 over a call that doesn't look at it , and changes it only sometimes
+	{
+		start();
+		const u32 g = pc_;
+		CMPWI(3, 0);
+		const u32 x = later();
+		LI(4, 0);
+		aim(x, BNE, pc_);
+		BLR;
+		const u32 f = pc_;
+		pro(32);
+		STW(31, 28, 1);
+		LI(31, 5);
+		ADDI(4, 1, 28);
+		bl(g);
+		LI(0, 77);
+		CMPWI(4, 0);
+		const u32 z = later();
+		STW(0, 0, 4);
+		aim(z, BEQ, pc_);
+		LWZ(31, 28, 1);
+		epi(32);
+		const u32 e = pc_;
+		pro(16);
+		bl(f);
+		epi(16);
+		prog(t, e);
+		CHECK(!follow(t, e, 2, "an address over a call") && !ss_has(fn(t, f).fa.pres, s_gpr(31)));
+		done(t);
+	}
+	//the frame's address gets out : in a struct copied by lfd , psq_l , lfs , lwzx + lfdx , lswi , bytes ; as stswi's second
+	//register ; as an argument on the stack . the callee writes r31's place
+	for (u32 k = 0; k < 8; k++)
+	{
+		static const char* const nm[] = { "out by lfd", "out by psq_l", "out by lfs", "out by lfdx", "out by lswi", "out by bytes", "out by stswi", "out on the stack" };
+		start();
+		const u32 g = pc_;
+		if (k < 7)
+		{
+			la(5, P_BUF);
+			LWZ(5, k == 6 ? 4 : 0, 5);
+		}
+		else
+			LWZ(5, 8, 1);
+		LI(0, 77);
+		STW(0, 0, 5);
+		BLR;
+		const u32 f = pc_;
+		pro(48);
+		STW(31, 44, 1);
+		LI(31, 5);
+		ADDI(6, 1, 44);
+		LI(5, 1);
+		la(9, P_BUF);
+		if (k != 6)
+		{
+			STW(6, 8, 1);
+			STW(5, 12, 1);
+		}
+		switch (k)
+		{
+		case 0:
+			LFD(0, 8, 1);
+			STFD(0, 0, 9);
+			break;
+		case 1:
+			PSQ_L(0, 8, 1);
+			PSQ_ST(0, 0, 9);
+			break;
+		case 2:
+			LFS(0, 8, 1);
+			STFS(0, 0, 9);
+			break;
+		case 3:
+			w(DAB(21, 3, 10, 0, 0) | 28 << 6 | 28 << 1);//r3 & 8 : 0
+			ADDI(10, 10, 8);
+			w(DAB(31, 0, 1, 10, 599));//lfdx
+			STFD(0, 0, 9);
+			break;
+		case 4:
+			ADDI(8, 1, 8);
+			LSWI(10, 8, 8);
+			STSWI(10, 9, 8);
+			break;
+		case 5:
+			for (u32 i = 0; i < 4; i++)
+			{
+				LBZ(10, 8 + i, 1);
+				STB(10, i, 9);
+			}
+			break;
+		case 6:
+			STSWI(5, 9, 8);
+			break;
+		}
+		for (u32 r = 5; r < 12; r++)
+			LI(r, 0);
+		bl(g);
+		LWZ(31, 44, 1);
+		epi(48);
+		const u32 e = pc_;
+		pro(16);
+		bl(f);
+		epi(16);
+		prog(t, e);
+		CHECK(!follow(t, e, 2, nm[k]));
+		CHECK((fn(t, f).fl & AFN_ESC) && !ss_has(fn(t, f).fa.pres, s_gpr(31)));
+		done(t);
+		//(those keep to their local then)
+		prog(t, e, "assume local_bounds\n");
+		CHECK(ss_has(fn(t, f).fa.pres, s_gpr(31)) && (fn(t, f).fa.assumed & AA_LOCAL_BOUNDS));
+		done(t);
+	}
+	//a float array by index , nothing of the frame in it : nothing gets out ; a word of the frame's address written over by a double
+	{
+		start();
+		const u32 f = pc_;
+		pro(48);
+		STW(31, 44, 1);
+		LI(31, 5);
+		ADDI(6, 1, 16);
+		STW(6, 8, 1);
+		STFD(1, 8, 1);
+		LFD(2, 8, 1);
+		STFD(2, 0, 13);
+		LWZ(31, 44, 1);
+		epi(48);
+		prog(t, f);
+		CHECK(!(fn(t, f).fl & AFN_ESC) && ss_has(fn(t, f).fa.pres, s_gpr(31)) && !follow(t, f, 0, "written over"));
+		done(t);
+	}
+	//a constant kept in r14 over a call that changes it , into gqr1 or r13 ; by one that leaves it alone it is one
+	for (u32 k = 0; k < 4; k++)
+	{
+		start();
+		const bool q = k < 2, brk = !(k & 1);
+		const u32 g = pc_;
+		if (brk && q)
+			LIS(14, 7);
+		else if (brk)
+			ADDI(14, 14, 0x100);
+		BLR;
+		const u32 u = pc_;
+		if (q)
+			PSQ_L(1, 0x1000, 13);
+		else
+			LWZ(3, 0, 13);
+		BLR;
+		const u32 e = pc_;
+		pro(16);
+		if (q)
+			LI(14, 0);
+		else
+			LIS(14, P_SDA >> 16);
+		bl(g);
+		if (q)
+			MTGQR(1, 14);
+		else
+			MR(13, 14);
+		bl(u);
+		epi(16);
+		prog(t, e);
+		t.p.gqr_boot = 0xFF;
+		aot_prove(t.p);
+		CHECK(!follow(t, e, 2, q ? "gqr1 from r14" : "r13 from r14"));
+		CHECK((q ? t.p.gqr_ok == (brk ? 0xFD : 0xFF) : t.p.sda_ok[1] == !brk));
+		done(t);
+	}
+	//r13 is read in a case of a jump table before it is set
+	{
+		start();
+		const u32 tab = P_DATA + 0x40, set = pc_;
+		LIS(13, P_SDA >> 16);
+		ORI(13, 13, 0);
+		BLR;
+		const u32 f = pc_;
+		w(DAB(21, 3, 0, 2, 0) | 29 << 6 | 29 << 1);
+		la(4, tab);
+		LWZX(0, 4, 0);
+		MTCTR(0);
+		BCTR;
+		const u32 c0 = pc_;
+		LWZ(3, 0, 13);
+		BLR;
+		dp_ = tab;
+		dw(c0);
+		dw(c0 + 4);
+		const u32 e = pc_;
+		pro(16);
+		bl(f);
+		bl(set);
+		epi(16);
+		prog(t, e);
+		CHECK(t.p.jt.n == 1 && !t.p.sda_ok[1]);
+		done(t);
+	}
+	//a table's index in r31 over a call : one that changes it , one that doesn't
+	for (u32 k = 0; k < 2; k++)
+	{
+		start();
+		const u32 tab = P_DATA + 0x40, g = pc_;
+		ADDI(k ? 5 : 31, k ? 5 : 31, 2);
+		BLR;
+		const u32 h = pc_;
+		LI(20, 1);
+		BLR;
+		const u32 f = pc_;
+		pro(16);
+		MR(31, 3);
+		CMPLWI(31, 1);
+		const u32 x = later();
+		bl(g);
+		sw_load(tab, 31);
+		BCTR;
+		dp_ = tab;
+		for (u32 i = 0; i < 4; i++)
+		{
+			dw(pc_);
+			if (i > 1)
+				bl(h);
+			else
+				LI(3, i);
+			epi(16);
+		}
+		aim(x, BGT, pc_);
+		epi(16);
+		const u32 e = pc_;
+		pro(16);
+		bl(f);
+		epi(16);
+		prog(t, e);
+		CHECK(!follow(t, e, 1, "a table's index over a call"));
+		CHECK(t.p.jt.n == 1 && t.p.jt[0].count == 2 && t.p.jt[0].all == (k == 1) && !t.p.jt[0].sure);
+		CHECK(ss_has(fn(t, e).fa.pres, s_gpr(20)) == (k == 1));
+		done(t);
+	}
+	//blr to what a pointer says (a return kept in a global , a word handed in) : nobody knows , it leaves there . off the
+	//stack , out of a saved register : a return
+	for (u32 k = 0; k < 5; k++)
+	{
+		start();
+		const u32 h = pc_;
+		LI(20, 1);
+		MTLR(12);
+		BLR;
+		const u32 f = pc_;
+		if (k == 4)
+			pro(16);
+		else
+			MFLR(k == 3 ? 31 : 12);
+		if (k == 0)
+		{
+			LWZ(11, 0, 3);
+			MTLR(11);
+		}
+		else if (k == 1)
+			MTLR(4);
+		else if (k == 2)
+		{
+			STW(12, 0, 13);
+			LWZ(0, 0, 13);
+			MTLR(0);
+		}
+		else if (k == 3)
+			MTLR(31);
+		if (k == 4)
+			epi(16);
+		else
+			BLR;
+		const u32 e = pc_;
+		pro(16);
+		la(3, P_DATA);
+		la(4, h);
+		bl(f);
+		epi(16);
+		dw(h);
+		prog(t, e);
+		const aot_fn& F = fn(t, f);
+		CHECK(!follow(t, e, 0, "blr by a pointer"));
+		CHECK(!!(F.fl & AFN_LRX) == (k < 3) && ss_has(fn(t, e).fa.pres, s_gpr(20)) == (k > 2));
+		nir_arena* ar = nir_arena_new();
+		nfn x;
+		x.ar = ar;
+		char err[512];
+		CHECK(aot_ir(x, t.p, aot_fn_at(t.p, f), 0, AIR_AFTER, err, sizeof(err)));
+		//(it looks where to)
+		for (u32 i = 0; i < x.nseq; i++)
+			if (x.n[x.seq[i]].op == OP_ret)
+				CHECK((x.n[x.seq[i]].a[0] != 0) == (k < 3));
+		if (k < 3)
+		{
+			irx* X = irx_new();
+			slot_st(s_gpr(3), P_DATA);
+			slot_st(s_gpr(4), h);
+			slot_st(s_gpr(13), P_SDA);
+			slot_st(S_LR, P_STOP);
+			irint_run(*X, x);
+			CHECK(gc_ctx()->pc == (k == 2 ? P_STOP : h));
+			irx_free(X);
+		}
+		nir_arena_free(ar);
+		done(t);
+	}
+}
 
 static int t_aot_find()
 {
@@ -1765,10 +2652,12 @@ static int t_aot_find()
 	t_gap_tail();
 	t_parts();
 	t_tail_in();
+	t_vars();
 	t_assume();
 	t_edges();
 	t_sibling();
 	t_tool();
+	t_odd();
 	t_random();
 	jit_fp_fast = fast0;
 	jit_debug.validate = val0;
