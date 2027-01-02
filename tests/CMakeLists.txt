@@ -55,7 +55,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
 endif()
 #whole functions (NGC_AOT builds , docs/dynarec/AOT.md)
 if(NGC_AOT)
-	add_test(NAME jit_aot COMMAND ngc_unit aot_find aot_pipe)
+	add_test(NAME jit_aot COMMAND ngc_unit aot aot_find aot_pipe aot_a32 aot_hle)
 	set_tests_properties(jit_aot PROPERTIES LABELS "unit;jit;aot")
 endif()
 #the gx thread's recordings (NGC_GX_REC , src/gc/gx/meas) : a replay's tape is the run's , w/ the consumer inline and on its thread

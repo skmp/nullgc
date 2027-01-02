@@ -313,6 +313,169 @@ static void t_tables()
 }
 
 //---- functions ----
+static void t_find()
+{
+	//halts : for ever ; dies : calls it at its end ; the next function right behind it ; tail calls ; a shared tail ; code left
+	//over ; pointers in the data and in code
+	start();
+	const u32 halts = pc_;
+	b(pc_);
+	const u32 dies = pc_;
+	STWU(1, -16, 1);
+	MFLR(0);
+	bl(halts);
+	const u32 behind = pc_;
+	LI(3, 1);
+	BLR;
+	const u32 cond = pc_;//beq over to behind , w/o a frame
+	CMPWI(3, 0);
+	bc(BEQ, behind);
+	LI(3, 2);
+	b(dies);
+	const u32 also = pc_;//(both : were it one alone they would be its parts)
+	CMPWI(3, 1);
+	bc(BEQ, behind);
+	b(dies);
+	const u32 byptr = pc_;
+	LI(3, 3);
+	BLR;
+	const u32 bycode = pc_;
+	LI(3, 4);
+	BLR;
+	const u32 gap = pc_;
+	STWU(1, -16, 1);
+	ADDI(1, 1, 16);
+	BLR;
+	const u32 e = pc_;
+	STWU(1, -16, 1);
+	MFLR(0);
+	STW(0, 20, 1);
+	bl(cond);
+	bl(also);
+	la(3, bycode);
+	bl(pc_ + 4);//the pc into lr
+	CMPWI(3, 7);
+	const u32 x = later();
+	const u32 y = later();
+	const u32 dead = pc_;
+	b(pc_ + 4);
+	aim(y, 0x48000000, pc_);
+	aim(x, BEQ, pc_);
+	LWZ(0, 20, 1);
+	ADDI(1, 1, 16);
+	MTLR(0);
+	BLR;
+	dw(12345);
+	dw(byptr);
+	dw(e + 8);//(into a body : no function)
+	tprog t;
+	prog(t, e);
+	CHECK(t.p.fn.n == 9);
+	CHECK(fn(t, e).found == AF_ENTRY && fn(t, cond).found == AF_CALL && fn(t, dies).found == AF_TAIL && fn(t, behind).found == AF_TAIL);
+	CHECK(fn(t, byptr).found == AF_PTR && fn(t, bycode).found == AF_PTR && fn(t, gap).found == AF_GAP && fn(t, halts).found == AF_CALL);
+	CHECK((fn(t, halts).fl & AFN_NORET) && (fn(t, dies).fl & AFN_NORET) && !(fn(t, cond).fl & AFN_NORET) && !(fn(t, e).fl & AFN_NORET));
+	CHECK(!has_blk(t, dies, behind) && fn(t, dies).nb == 1 && (t.p.blk[fn(t, dies).b0].fl & AB_NORET));
+	CHECK((fn(t, byptr).fl & AFN_TAKEN) && (fn(t, bycode).fl & AFN_TAKEN) && !(fn(t, gap).fl & (AFN_TAKEN | AFN_CALLERS)));
+	CHECK((fn(t, cond).fl & AFN_CALLERS) && (fn(t, behind).fl & AFN_CALLERS) && fn(t, cond).nc == 1 && fn(t, behind).nc == 2);
+	CHECK(aot_fn_at(t.p, dead) == AOT_NONE && t.p.left == 1);
+	//the bl to the next insn isn't a call
+	CHECK(fn(t, e).ns == 2 && fn(t, cond).ns == 2 && t.p.site[fn(t, cond).s0].kind == LE_TAIL && t.p.site[fn(t, cond).s0].cond);
+	CHECK((fn(t, e).fl & AFN_LR) != 0);
+	//ir of all of them
+	nir_arena* ar = nir_arena_new();
+	for (u32 i = 0; i < t.p.fn.n; i++)
+	{
+		nfn f;
+		f.ar = ar;
+		char err[512];
+		bool ok = aot_ir(f, t.p, i, 0, AIR_FINAL, err, sizeof(err));
+		CHECK(ok);
+		if (!ok)
+			printf("  %s\n", err);
+	}
+	nir_arena_free(ar);
+	done(t);
+
+	//the pc into lr , run : on to the next insn , no call
+	start();
+	MFLR(31);
+	bl(pc_ + 4);
+	const u32 here = pc_;
+	MFLR(3);
+	MTLR(31);
+	BLR;
+	prog(t, P_CODE);
+	CHECK(t.p.fn.n == 1 && fn(t, P_CODE).ns == 0 && (fn(t, P_CODE).fl & AFN_LR));
+	{
+		irx* X = irx_new();
+		nir_arena* a2 = nir_arena_new();
+		nfn f;
+		f.ar = a2;
+		char err[512];
+		CHECK(aot_ir(f, t.p, 0, 0, AIR_AFTER, err, sizeof(err)));
+		slot_st(S_LR, P_STOP);
+		CHECK(irint_run(*X, f) == EK_RET && gc_ctx()->pc == P_STOP && slot_ld(s_gpr(3)) == here);
+		nir_arena_free(a2);
+		irx_free(X);
+	}
+	done(t);
+
+	//a tail two functions share , w/ the frame up : in both ; a function that goes on into the next one : the same
+	start();
+	const u32 f1 = pc_;
+	STWU(1, -16, 1);
+	LI(3, 1);
+	const u32 tail = pc_;
+	ADDI(1, 1, 16);
+	BLR;
+	const u32 f2 = pc_;
+	STWU(1, -16, 1);
+	LI(3, 2);
+	b(tail);
+	const u32 f3 = pc_;
+	LI(4, 1);
+	const u32 f4 = pc_;
+	LI(5, 1);
+	BLR;
+	const u32 e2 = pc_;
+	MFLR(31);
+	bl(f1);
+	bl(f2);
+	bl(f3);
+	bl(f4);
+	MTLR(31);
+	BLR;
+	prog(t, e2);
+	CHECK(t.p.fn.n == 5 && has_blk(t, f2, tail) && has_blk(t, f1, tail) && fn(t, f2).ns == 0 && (fn(t, f2).fl & AFN_DUP));
+	CHECK(fn(t, f3).ni == 3 && fn(t, f4).ni == 2 && (fn(t, f1).fl & AFN_BAL) && (fn(t, f2).fl & AFN_BAL));
+	CHECK(!ss_has(fn(t, e2).fa.pres, s_gpr(31)) && ss_has(fn(t, e2).fa.pres, S_LR) && (fn(t, e2).fl & AFN_LR));
+	done(t);
+
+	//an exception table's rows aren't pointers ; a call that comes back w/ nothing behind it is cut
+	start();
+	u32 q[3];
+	for (u32 i = 0; i < 3; i++)
+	{
+		q[i] = pc_;
+		LI(3, i);
+		BLR;
+	}
+	const u32 e3 = pc_;
+	for (u32 i = 0; i < 3; i++)
+		bl(q[i]);
+	for (u32 i = 0; i < 3; i++)
+	{
+		dw(q[i]);
+		dw(8);
+		dw(P_DATA + 0x80);
+	}
+	dp_ = P_DATA + 0x84;
+	prog(t, e3);
+	CHECK(t.p.fn.n == 4 && (fn(t, e3).fl & AFN_CUT));
+	for (u32 i = 0; i < 3; i++)
+		CHECK((fn(t, q[i]).fl & (AFN_TAKEN | AFN_CALLERS)) == AFN_CALLERS);
+	done(t);
+}
 
 //---- the config ----
 static void t_config()
@@ -2647,6 +2810,7 @@ static int t_aot_find()
 	jit_board = true;
 	rt_fm_on = 1;
 	t_tables();
+	t_find();
 	t_config();
 	t_facts();
 	t_gap_tail();
