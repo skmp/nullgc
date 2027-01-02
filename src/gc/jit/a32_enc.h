@@ -502,6 +502,8 @@ void a_vqmovn(cbuf& c, u32 dd, u32 qm, bool uns, u32 bits);
 //{dd} / {sd} <-> [rn] , any address
 void a_vld1(cbuf& c, u32 dd, u32 rn);
 void a_vst1(cbuf& c, u32 dd, u32 rn);
+void a_vld1n(cbuf& c, u32 dd, u32 n, u32 rn);
+void a_vst1n(cbuf& c, u32 dd, u32 n, u32 rn);
 void a_vst1x(cbuf& c, u32 sd, u32 rn);
 //sd = f32 bits v from the literal pool
 bool ap_vldr_s(cbuf& c, apool& p, u32 sd, u32 v);

@@ -1,5 +1,6 @@
 //branch / cr / spr / load-store lifters (see lift_brls.h)
 #include "lift_brls.h"
+#include "ssa.h"
 #include "rt.h"
 #include "gc/mem/gmem.h"
 #include "gc/mem/gpipe.h"
@@ -85,6 +86,13 @@ static bool user(lctx& L)
 }
 
 //---- branches ----
+#if NGC_AOT
+//(calls and returns are nodes , the function goes on after a call)
+static INLINE bool l_fn(lctx& L)
+{
+	return (L.f.b[L.gb].fl & BF_FN) != 0;
+}
+#endif
 //bo bits (cpu_ops_br.h)
 #define BO_NOCOND 0x10
 #define BO_TRUE 0x08
@@ -104,6 +112,11 @@ static bool br_cond(lctx& L, u32 bo, u32 bi, opnd* c, bool* sense)
 	}
 	if (!(bo & BO_NOCOND))
 		cb = crb_rd(L, bi);
+#if NGC_AOT
+	if (cb && l_fn(L) && lift_fenv && lift_fenv->crb)
+		if (const u32 k = lift_fenv->crb(lift_fenv->u, L.gi))
+			cb = mk_imm(k - 1);
+#endif
 	bool wz = (bo & BO_CTRZ) != 0, wc = (bo & BO_TRUE) != 0;
 	if (zc && cb)
 	{
@@ -162,11 +175,166 @@ static INLINE u32 l_tk(lctx& L, u32 t, u32 kind)
 	return (L.f.b[L.gb].fl & BF_IDLE) && t == L.f.b[L.gb].gpc ? (u32)EK_IDLE : kind;
 }
 
+#if NGC_AOT
+//---- whole functions ----
+//the effect record of this site , false if the environment has none
+static bool fn_eff(lctx& L, u32 kind, u32 target, u16* id)
+{
+	*id = nir_eff(L.f);
+	ir_eff& e = L.f.eff[*id];
+	bool ok = lift_fenv && lift_fenv->eff(lift_fenv->u, kind, L.gpc, target, &e);
+	if (kind == LE_RET)
+	{
+		e.out = ss_none();
+		e.fl = (e.fl & ~EF_NORET) | EF_RET;
+	}
+	return ok;
+}
+//lr : where to (0 : the lr now)
+static void fn_ret(lctx& L, opnd lr = 0)
+{
+	u16 e;
+	const bool is = fn_eff(L, LE_RET, 0, &e);
+	if (!lr)
+		lr = l_rd(L, S_LR);
+	u32 k;
+	//(an lr this function made up isn't the caller's , nor one the environment says nothing of)
+	opnd t = lift_fenv && lift_fenv->lr_paired && is && !kv(L, lr, &k) ? 0 : l_emit(L, OP_brtgt, T_I32, lr);
+	l_emit(L, OP_ret, T_NONE, t, mk_ext(e));
+}
+//the call (tv : its target when that isn't known) , then ret (a tail call) or on to block fb
+static void fn_call(lctx& L, u32 kind, u32 target, opnd tv, u16 fb)
+{
+	u16 e, own = NIR_NOBLK;
+	if (!tv && lift_fenv && lift_fenv->hle && lift_fenv->hle(lift_fenv->u, L, &own))
+	{
+		if (kind == LE_TAIL)
+			fn_ret(L);
+		else
+			go(L, fb, L.gpc + 4, EK_FIXED);
+		if (own == NIR_NOBLK)
+			return;
+		l_at(L, own);
+	}
+	fn_eff(L, kind, target, &e);
+	const bool tail = kind == LE_TAIL || kind == LE_ITAIL;
+	//(a tail call comes back to the lr it was made w/ , what the callee leaves there is nobody's)
+	const opnd lr = tail ? l_rd(L, S_LR) : 0;
+	l_sync(L);
+	if (tv)
+		l_emit(L, OP_call_ind, T_NONE, tv, mk_ext(e));
+	else
+		l_emit(L, OP_call, T_NONE, mk_ext(e), 0, 0, target);
+	const ir_eff& x = L.f.eff[e];
+	if (x.fl & EF_UNK)
+		l_forget(L);
+	else
+		ssa_forget_set(L, x.out);
+	if (tail && !(x.fl & EF_NORET))
+		fn_ret(L, lr);
+	else if (fb != NIR_NOBLK && !(x.fl & EF_NORET))
+		l_br(L, fb);
+	else
+		l_exit(L, L.gpc + 4, EK_FIXED);
+}
+//b / bc
+static bool fn_br(lctx& L, bool cond, u32 t)
+{
+	const bool lk = L.op & 1;
+	const u32 fpc = L.gpc + 4;
+	const u16 tb = lk && !(L.f.b[L.gb].fl & BF_INL) ? (u16)NIR_NOBLK : l_taken_blk(L), fb = l_fall_blk(L);
+	if (lk)
+		l_wr(L, S_LR, l_k32(L, fpc));
+	//(bl to the next insn : how code finds out where it is , no call)
+	if (lk && t == fpc)
+	{
+		opnd c;
+		bool sense;
+		if (cond)
+			br_cond(L, I_D(L.op), I_A(L.op), &c, &sense);
+		go(L, fb, fpc, EK_FIXED);
+		return true;
+	}
+	opnd c = 0;
+	bool sense = true;
+	if (cond && br_cond(L, I_D(L.op), I_A(L.op), &c, &sense))
+	{
+		u16 te = tb != NIR_NOBLK ? tb : l_newblk(L, 0), fe = fb != NIR_NOBLK ? fb : l_newblk(L, BF_EXIT);
+		l_cbr(L, c, sense ? te : fe, sense ? fe : te);
+		if (fb == NIR_NOBLK)
+		{
+			l_at(L, fe);
+			l_exit(L, fpc, EK_COND);
+		}
+		if (tb != NIR_NOBLK)
+			return true;
+		l_at(L, te);
+	}
+	if (tb != NIR_NOBLK)
+		l_br(L, tb);
+	else
+		fn_call(L, lk ? LE_CALL : LE_TAIL, t, 0, fb);
+	return true;
+}
+//bclr / bcctr (ts : lr , ctr) . the taken block of a bctr : its jump table (BF_SW)
+static void fn_bind(lctx& L, u32 ts, u32 bo, u32 bi, bool lk)
+{
+	const u32 fpc = L.gpc + 4;
+	const u16 tb = lk ? (u16)NIR_NOBLK : l_taken_blk(L), fb = l_fall_blk(L);
+	opnd c;
+	bool sense;
+	if (br_cond(L, bo, bi, &c, &sense))
+	{
+		u16 te = tb != NIR_NOBLK ? tb : l_newblk(L, 0), fe = fb != NIR_NOBLK && !lk ? fb : l_newblk(L, 0);
+		l_cbr(L, c, sense ? te : fe, sense ? fe : te);
+		if (fe != fb)
+		{
+			//(lk writes lr on both ways)
+			l_at(L, fe);
+			if (lk)
+				l_wr(L, S_LR, l_k32(L, fpc));
+			go(L, fb, fpc, EK_COND);
+		}
+		if (tb != NIR_NOBLK)
+			return;
+		l_at(L, te);
+	}
+	if (tb != NIR_NOBLK)
+	{
+		l_br(L, tb);
+		return;
+	}
+	if (!lk && ts == S_LR)
+	{
+		fn_ret(L);
+		return;
+	}
+	opnd tv = l_emit(L, OP_brtgt, T_I32, l_rd(L, ts));
+	if (lk)
+		l_wr(L, S_LR, l_k32(L, fpc));
+	else
+	{
+		ir_eff e;
+		memset(&e, 0, sizeof(e));
+		if (!lift_fenv || !lift_fenv->eff(lift_fenv->u, LE_ITAIL, L.gpc, 0, &e))
+		{
+			l_exit_ind(L, tv, EK_IND);
+			return;
+		}
+	}
+	fn_call(L, lk ? LE_IND : LE_ITAIL, 0, tv, fb);
+}
+#endif
+
 //b ba bl bla
 static bool l_bx(lctx& L)
 {
 	bool lk = L.op & 1;
 	u32 t = (((L.op >> 1) & 1) ? 0 : L.gpc) + (u32)((s32)(L.op << 6) >> 6 & ~3);
+#if NGC_AOT
+	if (l_fn(L))
+		return fn_br(L, false, t);
+#endif
 	if (lk)
 		l_wr(L, S_LR, l_k32(L, L.gpc + 4));
 	go(L, l_taken_blk(L), t, lk ? EK_CALL : l_tk(L, t, EK_FIXED));
@@ -180,6 +348,10 @@ static bool l_bcx(lctx& L)
 	bool lk = L.op & 1;
 	u32 t = (((L.op >> 1) & 1) ? 0 : L.gpc) + (u32)(I_SI(L.op) & ~3);
 	u32 fpc = L.gpc + 4;
+#if NGC_AOT
+	if (l_fn(L))
+		return fn_br(L, true, t);
+#endif
 	if (lk)
 		l_wr(L, S_LR, l_k32(L, fpc));
 	u16 tb = lk ? (u16)NIR_NOBLK : l_taken_blk(L);
@@ -200,6 +372,13 @@ static bool l_bcx(lctx& L)
 static void l_bind(lctx& L, u32 ts, u32 bo, u32 bi, bool lk, u32 kind)
 {
 	u32 fpc = L.gpc + 4;
+#if NGC_AOT
+	if (l_fn(L))
+	{
+		fn_bind(L, ts, bo, bi, lk);
+		return;
+	}
+#endif
 	opnd c;
 	bool sense;
 	bool cond = br_cond(L, bo, bi, &c, &sense);
@@ -396,7 +575,9 @@ static bool l_mfspr(lctx& L)
 		v = l_rd(L, S_CTR);
 	else if (n == SPR_XER)
 	{
-		v = l_emit(L, OP_xer_get, T_I32, l_rd(L, S_SO), l_rd(L, S_OV), l_rd(L, S_CA));
+		//(statements : an argument list's order is the compiler's)
+		const opnd ca = l_rd(L, S_CA), ov = l_rd(L, S_OV), so = l_rd(L, S_SO);
+		v = l_emit(L, OP_xer_get, T_I32, so, ov, ca);
 		v = l_emit(L, OP_xer_bc, T_I32, v, l_rd(L, S_XERBC));
 	}
 	else if (n >= SPR_GQR0 && n < SPR_GQR0 + 8)
@@ -468,12 +649,12 @@ static bool l_snop(lctx& L)
 //drives) , the interpreter's then (the same code as before w/o)
 static bool l_cm(lctx& L)
 {
-	return !gmem_cm_fn;
+	return !jit_board && !gmem_cm_fn;
 }
 
 static bool l_cms(lctx& L)
 {
-	return !gmem_cm_fn && !user(L);
+	return !jit_board && !gmem_cm_fn && !user(L);
 }
 
 //---- load / store ----
@@ -488,7 +669,7 @@ static opnd ea_of(lctx& L, bool upd, bool x)
 {
 	u32 a = I_A(L.op);
 	opnd b = upd ? gpr_rd(L, a) : gpr_rd0(L, a);
-	return pin(L, x ? add32(L, b, gpr_rd(L, I_B(L.op))) : add_k(L, b, (u32)I_SI(L.op)));
+	return pin(L, l_ea(L, x ? add32(L, b, gpr_rd(L, I_B(L.op))) : add_k(L, b, (u32)I_SI(L.op))));
 }
 
 static u32 sz_ix(u32 n)
@@ -554,8 +735,15 @@ static bool l_lmstmw(lctx& L)
 		l_emit(L, OP_al4, T_NONE, ea, 0, 0, L.op);
 	}
 	bool ld = L.gop == gisa::GOP_lmw;
+	u32 no = 0;
+#if NGC_AOT
+	if ((L.f.props & P_FN) && lift_fenv && lift_fenv->skip)
+		no = lift_fenv->skip(lift_fenv->u, L.gpc);
+#endif
 	for (u32 r = I_D(L.op), i = 0; r < 32; r++, i += 4)
 	{
+		if ((no >> r) & 1)
+			continue;
 		opnd a = add_k(L, ea, i);
 		if (ld)
 			l_wr(L, s_gpr(r), l_emit(L, OP_ld32, T_I32, a));
@@ -628,9 +816,9 @@ static bool l_dcbz(lctx& L)
 static bool l_icbi(lctx& L);
 static bool l_dcst(lctx& L)
 {
-	if (gmem_cm_fn)
+	if (jit_board || gmem_cm_fn)
 		return false;
-	return rt_icfi_lazy() ? l_icbi(L) : l_nop(L);
+	return jit_board || rt_icfi_lazy() ? l_icbi(L) : l_nop(L);
 }
 
 static bool l_icbi(lctx& L)

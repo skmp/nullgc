@@ -48,7 +48,7 @@ static_assert(RT_TCB_SIZE == 25165824, "the .fill above");
 
 rt_glob rt;
 static u8* tcb_map;//the mmap fallback
-//tcb bytes past the stubs that may hold code (blocks , aborted ones) : [stub_end , dirty) . the mmap starts zero
+//tcb bytes past the stubs (and the aot) that may hold code (blocks , aborted ones) : [rt_base() , dirty) . the mmap starts zero
 //(A32 : andeq , a slide) , it's trap filled up to filled in steps
 static u32 dirty, filled;
 #define RT_FILL_STEP (64u << 10)
@@ -256,8 +256,8 @@ void rt_flush()
 	rt.maxng = 1;
 	rt_dc_clear();
 	//the old code back to the trap
-	rt_tcb_trap(rt.stub_end, dirty);
-	rt.used = dirty = rt.stub_end;
+	rt_tcb_trap(rt_base(), dirty);
+	rt.used = dirty = rt_base();
 	rt.flush_pend = 0;
 	//no code pages , nothing pending on them
 	gmem_code_clear();

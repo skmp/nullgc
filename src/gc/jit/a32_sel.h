@@ -49,6 +49,15 @@ typedef void sel_reg_fn(u32 op, sel_fn* fn);
 //---- step 0 hooks ----
 void a32_sel_mem_reg(sel_reg_fn* reg);
 void a32_sel_fp_reg(sel_reg_fn* reg);
+#if NGC_AOT
+void a32_sel_aot_reg(sel_reg_fn* reg);//whole functions' rows (gc/aot/aot_opt.cpp)
+//M op (ld* st*) at an insn the config has an access line for (gc/aot/aot_access.cpp) , r its value . false : none
+bool a32_sel_access(sctx& S, u32 op, opnd ea, opnd v, opnd* r);
+//node id's gather pipe position (its value map's gp entry , 0 : none) , o bytes behind it , and to the access rows from n0 on
+//(gc/aot/aot_pipe.cpp)
+opnd a32_sel_gp(sctx& S, u32 id, u32* o);
+void a32_sel_gp_to(sctx& S, u32 n0, opnd p, u32 o);
+#endif
 //fp compares (deferred , a32_sel_fp.cpp) : the condition of cr bit k , the field's context word , from the flags of one
 //vcmp . fp_mat : a deferred fp node (s_op) into registers , false : not one
 bool a32_sel_isfc(u32 op);
@@ -85,3 +94,7 @@ static INLINE u32 hma_lane(u64 w)
 }
 //fld* / fst* aux : the M node's (24 bits , the ops take none) | go << 24
 #define FMA_GO_SHIFT 24
+//.. of a pair two singles' insns load (gc/aot/aot_pairs.cpp) , fmldp's too : | how far behind the row's insn the other one is . that one's
+//word is the lower
+#define FMA_TWO (1u << 23)
+#define FMA_LOW (1u << 22)

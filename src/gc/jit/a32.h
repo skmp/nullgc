@@ -72,3 +72,11 @@ extern a32_stats a32_st;
 //tests (sel) : bool a32_emit_t (nfn& f , rt_bld& b , u32 tmode) is a32_emit w/o a runtime (rt_begin) , on every host ,
 //declared by its users . tmode 1 : a placeholder (udf #0xA5n , n the site's kind) for each rt site instead of the
 //rt_a32_* emitters . 2 : run sites for the tests' trampoline (a32_emit.cpp e_site) . 0 : a32_emit
+#if NGC_AOT
+//whole functions (docs/dynarec/AOT.md) : h_call , h_call_ind , h_ret , h_chk_npc have placeholders only . the sites of the
+//last a32_emit_t of mode 1 , a word each
+u32 a32_emit_sites();
+//mode 1 : told of each row's code , its cold tail's too (gc/aot/aot_cost.cpp) , 0 : nobody listens
+struct cbuf;
+extern void (*a32_row)(const nfn& f, u32 id, const cbuf& c, u32 l0, u32 l1, bool cold);
+#endif

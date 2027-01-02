@@ -17,8 +17,15 @@ bool jit_irq_regs = false;
 dse_stats dse_st;
 
 #define DS_VB OS_VB
+#if NGC_AOT
+#define DS_NLZ 4096
+#define DS_CLEAN 0xFFFF
+typedef u16 ds_ix;
+#else
 #define DS_NLZ 64
 #define DS_CLEAN 0xFF
+typedef u8 ds_ix;//1 + lz
+#endif
 struct ds_lz
 {
 	u16 st, v;//the st_slot , the compare
@@ -27,9 +34,12 @@ struct ds_lz
 };
 static ds_lz lz[DS_NLZ];
 static u32 nlz;
-static u8 lzof[NIR_MAXN];//st_slot -> 1 + lz
+static ds_ix lzof[NIR_MAXN];//st_slot -> 1 + lz
+#if NGC_AOT
+static u16 lzv[NIR_MAXN];//a compare -> 1 + the first lz it is in
+#endif
 static opnd sin[DS_VB][S_GUEST_END];//slots at the heads
-static u8 hd[DS_VB][8];//what holds each field at the heads : 0 not reached , 1 + lz , DS_CLEAN the context
+static ds_ix hd[DS_VB][8];//what holds each field at the heads : 0 not reached , 1 + lz , DS_CLEAN the context
 static u16 nblk[NIR_MAXN];
 static u8 lva[NIR_MAXSEQ];//fields live after a node
 struct ds_set
@@ -63,6 +73,21 @@ static bool ds_hard(u32 op)
 {
 	return op != OP_gblk && !gpwr(op) && (kOps[op].fl & (OF_EXIT | OF_SYNC | OF_TRAP | OF_SLOTW | OF_CALL)) != 0;
 }
+#if NGC_AOT
+//what a call of known effects e (or a ret) needs in the context : what the callee reads , and , should it not come back the
+//normal way (an event in it) , what the guest reads after it but for what the rest of the callee writes first
+static ds_set ds_call(const nfn& f, u32 id, const ir_eff* e)
+{
+	ds_set x = { { e->in.m[0], e->in.m[1] } };
+	const u32 gi = f.gidx[id];
+	if (!(kOps[f.n[id].op].fl & OF_TERM))
+		for (u32 k = 0; k < 2; k++)
+			x.m[k] |= (gi < NIR_MAXG ? gd_after(gi)[k] : ~0ull) & ~e->def.m[k];
+	//(and r1 , the saves in the host's frames are found by it)
+	ds_add(x, S_GPR + 1);
+	return x;
+}
+#endif
 static ds_set ds_event(const nfn& f, u32 id)
 {
 	ds_set x = { { ~0ull, ~0ull } };
@@ -76,6 +101,11 @@ static ds_set ds_event(const nfn& f, u32 id)
 		x.m[1] |= ~(((1ull << (S_SO + 1 - S_CR)) - 1) << (S_CR - 64));
 	x.m[0] |= lzq[gi].m[0];
 	x.m[1] |= lzq[gi].m[1];
+#if NGC_AOT
+	//(as in ds_call)
+	if (f.props & P_FN)
+		ds_add(x, S_GPR + 1);
+#endif
 	return x;
 }
 static void ds_live(const nfn& f, u32 id, ds_set& l)
@@ -110,6 +140,15 @@ static void ds_live(const nfn& f, u32 id, ds_set& l)
 		l.m[0] |= e.m[0];
 		l.m[1] |= e.m[1];
 	}
+#if NGC_AOT
+	//what it reads , and what is read after it (it may leave a slot of out that isn't in def as it was)
+	else if (const ir_eff* e = nir_known_eff(f, id))
+	{
+		const ds_set c = ds_call(f, id, e);
+		for (u32 k = 0; k < 2; k++)
+			l.m[k] = (l.m[k] & ~e->def.m[k]) | c.m[k];
+	}
+#endif
 	else if (ds_hard(n.op))
 		l.m[0] = l.m[1] = ~0ull;
 }
@@ -222,10 +261,10 @@ enum
 static bool walk(nfn& f, u32 b, u32 mode)
 {
 	static opnd c[S_GUEST_END];
-	u8 st[8];
+	ds_ix st[8];
 	bool same = true;
 	memcpy(c, sin[b], sizeof(c));
-	memcpy(st, hd[b], 8);
+	memcpy(st, hd[b], sizeof(st));
 #define LAZY(s) (st[s] && st[s] != DS_CLEAN && lz[st[s] - 1].ok)
 	auto need = [&](u32 s) {
 		ds_lz& x = lz[st[s] - 1];
@@ -243,7 +282,7 @@ static bool walk(nfn& f, u32 b, u32 mode)
 	{
 		u16 id = f.seq[i];
 		irn& n = f.n[id];
-		const u8 was = lzof[id];
+		const ds_ix was = lzof[id];
 		const bool mine = was && lz[was - 1].ok;
 		if (n.op == OP_phi)
 		{
@@ -251,6 +290,16 @@ static bool walk(nfn& f, u32 b, u32 mode)
 				nb_keep(f, id);
 			continue;
 		}
+#if NGC_AOT
+		//(a field nobody wants any more : never made)
+		if (const ir_eff* e = nir_known_eff(f, id))
+		{
+			const ds_set q = ds_call(f, id, e);
+			for (u32 s = 0; s < 8; s++)
+				if (LAZY(s) && !ds_has(q, S_CR + s) && !((lva[i] >> s) & 1))
+					st[s] = DS_CLEAN;
+		}
+#endif
 		if (ds_hard(n.op))
 			for (u32 s = 0; s < 8; s++)
 				if (LAZY(s))
@@ -299,8 +348,11 @@ static bool walk(nfn& f, u32 b, u32 mode)
 			{
 				if ((kOps[n.op].ak[j] & ~AK_OPT) != AK_VAL || okind(n.a[j]) != K_VAL || val_id(n.a[j]) >= NIR_MAXN || nblk[val_id(n.a[j])] == b)
 					continue;
-				u32 v = val_id(n.a[j]), any = 0;
-				for (u32 k = 0; k < nlz; k++)
+				u32 v = val_id(n.a[j]), any = 0, k0 = 0;
+#if NGC_AOT
+				k0 = lzv[v] ? lzv[v] - 1u : nlz;
+#endif
+				for (u32 k = k0; k < nlz; k++)
 					if (lz[k].ok && lz[k].v == v)
 					{
 						any = 1;
@@ -334,7 +386,7 @@ static bool walk(nfn& f, u32 b, u32 mode)
 					c[q] = now;
 				}
 			if (q - S_CR < 8)
-				st[q - S_CR] = mine ? was : (u8)DS_CLEAN;
+				st[q - S_CR] = mine ? was : (ds_ix)DS_CLEAN;
 		}
 		else
 			nir_slot_step(f, id, c);
@@ -353,10 +405,10 @@ static bool walk(nfn& f, u32 b, u32 mode)
 				{
 					if (!ds_has(lin[t], S_CR + s))
 						continue;
-					u8 v = LAZY(s) && !phi_home(f, t, S_CR + s) ? st[s] : (u8)DS_CLEAN;
+					ds_ix v = LAZY(s) && !phi_home(f, t, S_CR + s) ? st[s] : (ds_ix)DS_CLEAN;
 					if (mode == W_FLOW)
 					{
-						u8 m = !hd[t][s] || hd[t][s] == v ? v : (u8)DS_CLEAN;
+						ds_ix m = !hd[t][s] || hd[t][s] == v ? v : (ds_ix)DS_CLEAN;
 						if (m != hd[t][s])
 						{
 							hd[t][s] = m;
@@ -409,9 +461,13 @@ static bool walk(nfn& f, u32 b, u32 mode)
 static void ds_cr(nfn& f)
 {
 	nlz = 0;
-	memset(lzof, 0, f.nn);
+	memset(lzof, 0, f.nn * sizeof(lzof[0]));
+#if NGC_AOT
+	memset(lzv, 0, f.nn * sizeof(lzv[0]));
+#endif
+	const u32 mlz = nir_big(f) ? DS_NLZ : 64;
 	for (u32 r = 0; r < f.nrpo; r++)
-		for (u32 b = f.rpo[r], i = blk_beg(f, b); i < blk_lim(f, b) && nlz < DS_NLZ; i++)
+		for (u32 b = f.rpo[r], i = blk_beg(f, b); i < blk_lim(f, b) && nlz < mlz; i++)
 		{
 			const irn& n = f.n[f.seq[i]];
 			u32 s = n.op == OP_st_slot ? slot_of(n.a[0]) - S_CR : 8, k;
@@ -421,7 +477,11 @@ static void ds_cr(nfn& f)
 			if ((d.op != OP_cmp4s && d.op != OP_cmp4u) || is_k(f, d.a[0], &k))
 				continue;
 			lz[nlz] = { f.seq[i], (u16)val_id(n.a[1]), (u8)s, true };
-			lzof[f.seq[i]] = (u8)++nlz;
+			lzof[f.seq[i]] = (ds_ix)++nlz;
+#if NGC_AOT
+			if (!lzv[val_id(n.a[1])])
+				lzv[val_id(n.a[1])] = (u16)nlz;
+#endif
 		}
 	if (!nlz)
 		return;
@@ -443,7 +503,7 @@ static void ds_cr(nfn& f)
 	for (bool ok = false; !ok;)
 	{
 		memset(hd, 0, sizeof(hd[0]) * f.nb);
-		memset(hd[f.rpo[0]], DS_CLEAN, 8);
+		memset(hd[f.rpo[0]], 0xFF, sizeof(hd[0]));
 		for (bool same = false; !same;)
 		{
 			same = true;
@@ -458,7 +518,7 @@ static void ds_cr(nfn& f)
 	u32 any = 0;
 	for (u32 k = 0; k < nlz; k++)
 		any += lz[k].ok;
-	if (!any || f.nb + nedge > DS_VB - 8)
+	if (!any || f.nb + nedge > os_vb(f) - 8)
 		return;
 	dse_st.cmp += any;
 	//(the lists of the phis are in pred order)
@@ -524,8 +584,11 @@ static void dse_run(nfn& f, const jit_profile& p)
 	for (u32 i = 0; i < NIR_MAXG; i++)
 		lzg[i] = NIR_NOSMAP;
 	memset(lzq, 0, sizeof(lzq));
+#if NGC_AOT
+	f.lzg = lzg;
+#endif
 	cfg_build(f);
-	if (!p.pins || !(f.props & P_SSA) || f.oflow || f.nb > DS_VB - 8)
+	if (!p.pins || !(f.props & P_SSA) || f.oflow || f.nb > os_vb(f) - 8)
 		return;
 	ds_cr(f);
 	if (f.oflow)

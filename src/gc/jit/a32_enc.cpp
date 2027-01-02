@@ -886,6 +886,21 @@ void a_vst1(cbuf& c, u32 dd, u32 rn)
 {
 	a_enc(c, E(vst1), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'n', rn } });
 }
+//(n registers from dd on , 1 .. 4)
+static u32 vldst_t(u32 n)
+{
+	return n == 1 ? 7 : n == 2   ? 10
+	                    : n == 3 ? 6
+	                             : 2;
+}
+void a_vld1n(cbuf& c, u32 dd, u32 n, u32 rn)
+{
+	a_enc(c, E(vld1n), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'n', rn }, { 't', vldst_t(n) } });
+}
+void a_vst1n(cbuf& c, u32 dd, u32 n, u32 rn)
+{
+	a_enc(c, E(vst1n), { { 'D', dd >> 4 }, { 'd', dd & 15 }, { 'n', rn }, { 't', vldst_t(n) } });
+}
 void a_vst1x(cbuf& c, u32 sd, u32 rn)
 {
 	a_enc(c, E(vst1x), { { 'D', 0 }, { 'd', sd >> 1 }, { 'n', rn }, { 'h', sd & 1 } });

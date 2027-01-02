@@ -335,7 +335,9 @@ static INLINE bool cr_slot(u32 s)
 static opnd cr_word(sctx& S, opnd c)
 {
 	const irn* x = m_def(S, c);
-	return x && x->op == OP_ld_slot && cr_slot(slot_of(x->a[0])) ? S.map[val_id(c)][1] : (opnd)0;
+	if (!x || !(x->op == OP_ld_slot ? cr_slot(slot_of(x->a[0])) : x->op == OP_phi && x->ty == T_CR4))
+		return 0;
+	return S.map[val_id(c)][1];
 }
 
 //and w/ constant bits put in it
@@ -474,30 +476,31 @@ static opnd s_crcmp(sctx& S, const irn& d, bool w)
 	a32_st.fused++;
 	return t;
 }
+//a constant cr4's context word
+static u32 cr_kw(u32 v)
+{
+	return ((v * 0x08040201u) >> 3) & 0x01010101u;
+}
+//the context word of cr4 M operand c in a register
+static opnd s_crw(sctx& S, opnd c)
+{
+	const irn* d = m_def(S, c);
+	if (isk(S, c))
+		return s_const(S, cr_kw(kval(S, c, T_CR4)), T_I32);
+	if (d && (d->op == OP_cmp4s || d->op == OP_cmp4u))
+		return s_crcmp(S, *d, true);
+	if (d && a32_sel_isfc(d->op))
+		return a32_sel_fcrw(S, *d);
+	if (opnd x = cr_wform(S, c))
+		return x;
+	return s_op1(S, OP_a32_crunpk, T_I32, s_op(S, c));
+}
 static bool sel_st_slot(sctx& S, u32 id, const irn& n)
 {
-	u32 s = slot_of(n.a[0]);
-	if (!cr_slot(s))
-	{
-		s_add(S, OP_h_stctx, n.ty, n.a[0], s_reg(S, n.a[1], n.ty), 0, 0);
-		return true;
-	}
-	opnd w;
-	const irn* d = m_def(S, n.a[1]);
-	if (isk(S, n.a[1]))
-	{
-		u32 v = kval(S, n.a[1], T_CR4);
-		w = s_const(S, ((v * 0x08040201u) >> 3) & 0x01010101u, T_I32);
-	}
-	else if (d && (d->op == OP_cmp4s || d->op == OP_cmp4u))
-		w = s_crcmp(S, *d, true);
-	else if (d && a32_sel_isfc(d->op))
-		w = a32_sel_fcrw(S, *d);
-	else if (opnd x = cr_wform(S, n.a[1]))
-		w = x;
+	if (cr_slot(slot_of(n.a[0])))
+		s_add(S, OP_h_stctx, T_I32, n.a[0], s_crw(S, n.a[1]), 0, 0);
 	else
-		w = s_op1(S, OP_a32_crunpk, T_I32, s_op(S, n.a[1]));
-	s_add(S, OP_h_stctx, T_I32, n.a[0], w, 0, 0);
+		s_add(S, OP_h_stctx, n.ty, n.a[0], s_reg(S, n.a[1], n.ty), 0, 0);
 	return true;
 }
 static bool sel_gblk(sctx& S, u32 id, const irn& n)
@@ -549,6 +552,45 @@ static bool sel_exit_ind(sctx& S, u32 id, const irn& n)
 	return true;
 }
 
+#if NGC_AOT
+//what the next call or ret passes in registers : its rows are right before it
+static u16 cvp[CV_IN];
+static u32 ncvp;
+static bool sel_cv_put(sctx& S, u32 id, const irn& n)
+{
+	if (ncvp == CV_IN)
+		return false;
+	cvp[ncvp++] = (u16)id;
+	return true;
+}
+static bool sel_cv_get(sctx& S, u32 id, const irn& n)
+{
+	s_def(S, id, 0, vo(s_add(S, OP_h_cvget, n.ty, n.a[0], 0, 0, S.f->aux[id])));
+	return true;
+}
+//(the record's operand goes along)
+static bool sel_call(sctx& S, u32 id, const irn& n)
+{
+	opnd v[CV_IN];
+	const opnd to = n.op != OP_call && n.a[0] ? s_reg(S, n.a[0], T_I32) : 0;
+	for (u32 k = 0; k < ncvp; k++)
+		v[k] = cv_hr(S.f->aux[cvp[k]]) != HR_NONE ? s_reg(S, S.f->n[cvp[k]].a[1], S.f->n[cvp[k]].ty) : S.f->n[cvp[k]].a[1];
+	for (u32 k = 0; k < ncvp; k++)
+		s_add(S, OP_h_cvput, S.f->n[cvp[k]].ty, S.f->n[cvp[k]].a[0], v[k], 0, S.f->aux[cvp[k]]);
+	ncvp = 0;
+	if (n.op == OP_call)
+		s_add(S, OP_h_call, T_NONE, n.a[0], 0, 0, S.f->aux[id]);
+	else
+		s_add(S, n.op == OP_ret ? OP_h_ret : OP_h_call_ind, T_NONE, to, n.a[1], 0, 0);
+	return true;
+}
+static bool sel_chk_npc(sctx& S, u32 id, const irn& n)
+{
+	s_add(S, OP_h_chk_npc, T_NONE, n.a[0], 0, 0, S.f->aux[id]);
+	return true;
+}
+#endif
+
 //---- integer ----
 //three address dp op , the imm on the right (commutative ops swap it there)
 static opnd s_bin(sctx& S, u16 op, u32 ty, opnd a, opnd b, bool comm)
@@ -581,7 +623,10 @@ static bool sel_add(sctx& S, u32 id, const irn& n)
 static opnd s_rsbk(sctx& S, u16 op, u32 ty, u32 k, opnd b)
 {
 	if (imm_ok(op, k))
-		return s_op2(S, op, ty, s_reg(S, b, ty), s_kop(S, k, ty));
+	{
+		const opnd i = s_kop(S, k, ty);
+		return s_op2(S, op, ty, s_reg(S, b, ty), i);
+	}
 	opnd hk = s_const(S, k, ty);
 	return s_op2(S, op == OP_a32_rsbs ? OP_a32_subs : OP_a32_sub, ty, hk, s_reg(S, b, ty));
 }
@@ -977,6 +1022,7 @@ static void s_mat(sctx& S, u32 id)
 	switch (d.op)
 	{
 	case OP_ld_slot:
+	case OP_phi:
 		s_def(S, id, 0, s_op1(S, OP_a32_crpack, T_CR4, S.map[id][1]));
 		return;
 	case OP_cmp4s:
@@ -1175,6 +1221,19 @@ static bool sel_crlog(sctx& S, u32 id, const irn& n)
 //a << 4 | cr : orr rd , cr , a , lsl #4
 static bool sel_crcat(sctx& S, u32 id, const irn& n)
 {
+	//two of them at once (gc/aot/aot_idiom.cpp) : a bit a byte , the other one's four bits higher , they meet as one's do
+	if (S.f->aux[id])
+	{
+		const irn& p = S.f->n[val_id(n.a[0])];
+		const opnd x = cr_word(S, p.a[1]), y = cr_word(S, n.a[1]);
+		if (x && y)
+		{
+			const opnd t = s_op1(S, OP_a32_crpack, T_I32, s_op2(S, OP_a32_orr, T_I32, y, x, shf(AS_LSL, 4)));
+			const bool first = isk(S, p.a[0]) && kval(S, p.a[0], T_I32) == 0;
+			s_def(S, id, 0, first ? t : s_op2(S, OP_a32_orr, T_I32, t, s_reg(S, p.a[0], T_I32), shf(AS_LSL, 8)));
+			return true;
+		}
+	}
 	//mfcr's chain starts at 0
 	if (isk(S, n.a[0]) && kval(S, n.a[0], T_I32) == 0)
 	{
@@ -1335,6 +1394,14 @@ static void sel_init()
 	sel_reg(OP_exit, sel_exit);
 	sel_reg(OP_exit_npc, sel_exit_npc);
 	sel_reg(OP_exit_ind, sel_exit_ind);
+#if NGC_AOT
+	sel_reg(OP_cv_put, sel_cv_put);
+	sel_reg(OP_cv_get, sel_cv_get);
+	sel_reg(OP_call, sel_call);
+	sel_reg(OP_call_ind, sel_call);
+	sel_reg(OP_ret, sel_call);
+	sel_reg(OP_chk_npc, sel_chk_npc);
+#endif
 	sel_reg(OP_add, sel_add);
 	sel_reg(OP_sub, sel_sub);
 	sel_reg(OP_neg, sel_neg);
@@ -1389,8 +1456,254 @@ static void sel_init()
 	//---- step 0 : the memory rows (a32_sel_mem.cpp) , the fp rows (a32_sel_fp.cpp) ----
 	a32_sel_mem_reg(sel_reg);
 	a32_sel_fp_reg(sel_reg);
+#if NGC_AOT
+	a32_sel_aot_reg(sel_reg);
+#endif
 	st_done = true;
 }
+
+static void sel_node(sctx& S, u32 id, const irn& n)
+{
+#if NGC_AOT
+	u32 po = 0;
+	const opnd pos = a32_sel_gp(S, id, &po);
+	const u32 n0 = S.f->nn;
+#endif
+	bool done = false;
+	for (u32 k = 0; k < SEL_MAX && st.f[n.op][k] && !done; k++)
+		done = st.f[n.op][k](S, id, n);
+	if (!done)
+		done = sel_evcall(S, id, n);
+	if (!done)
+		nir_fail(*S.f, "no row for %s", op_name(n.op));
+#if NGC_AOT
+	if (pos)
+		a32_sel_gp_to(S, n0, pos, po);
+#endif
+}
+
+#if NGC_AOT
+//---- over ssa ---- (gc/aot/aot_promote.cpp's M) in reverse post order : a use's def is there already . phis stay (h_phi) , a cr
+//field's is its context word ; their operands are made at the ends of the ways in . the value maps go to the H node that may
+//leave . a deferred value other blocks read is made where it is , a compare again in each
+struct sssa
+{
+	u8 out[NIR_MAXN];//read in another block
+	u16 vm[NIR_MAXN];//the map made of the M list at this pool index , in block at[]
+	u16 at[NIR_MAXN];
+	u16 ph[NIR_MAXN];//an M phi's list
+	u8 wrd[NIR_MAXN];//a cr field a list of another block wants the word of : made once
+	opnd w[NIR_MAXN];//the word
+};
+static sssa SS;
+//a value of a list : a constant is one still , what is deferred is made . cr4 : the context's word
+static opnd ss_opnd(sctx& S, opnd o, u32 ty)
+{
+	o = o_bare(o);
+	if (ty == T_CR4)
+	{
+		if (isk(S, o))
+			return s_kop(S, cr_kw(kval(S, o, T_CR4)), T_I32);
+		opnd& w = SS.w[val_id(o)];
+		if (!w)
+			w = s_crw(S, o);
+		return w;
+	}
+	if (kdef(*S.f, o))
+		return s_kop(S, kval(S, o, ty), ty);
+	return s_op(S, o);
+}
+static void ss_phi(sctx& S, u32 id, const irn& n, u32 np)
+{
+	nfn& f = *S.f;
+	static const opnd none[NIR_MAXPRED] = { 0 };
+	const bool cr = n.ty == T_CR4;
+	const u16 h = s_add(S, OP_h_phi, cr ? (u8)T_I32 : n.ty, mk_pool(nir_list(f, none, np)), 0, 0, 0);
+	S.map[id][cr] = vo(h);
+	S.dfr[id] = cr;
+}
+//the operands of the phis b goes to
+static void ss_edges(sctx& S, u32 b)
+{
+	nfn& f = *S.f;
+	for (u32 x = 0; x < 2; x++)
+	{
+		const u32 t = f.b[b].succ[x];
+		if (t == NIR_NOBLK || (x && t == f.b[b].succ[0]))
+			continue;
+		for (u32 k = 0; k < f.b[t].npred; k++)
+			if (f.pred[f.b[t].pred_ofs + k] == b)
+				for (u32 i = blk_beg(f, t); i < blk_lim(f, t) && f.n[f.seq[i]].op == OP_phi; i++)
+				{
+					const irn& n = f.n[f.seq[i]];
+					if (S.uses[f.seq[i]][0])
+						f.pool[SS.ph[f.seq[i]] + 1 + k] = ss_opnd(S, list_at(f, pool_idx(n.a[0]), k), n.ty);
+				}
+	}
+}
+//the value map at l for block S.cb (its values made here)
+static u16 ss_vmap(sctx& S, u32 l)
+{
+	nfn& f = *S.f;
+	if (SS.vm[l] != NIR_NOSMAP && SS.at[l] == S.cb)
+		return SS.vm[l];
+	static u64 e[NIR_MAXN];
+	const u32 n = list_len(f, l);
+	bool here = false;
+	for (u32 j = 0; j < n; j++)
+	{
+		const u64 w = f.pool[l + 1 + j];
+		const u32 s = vm_slot(w), k = vm_kind(w), ty = slot_inf(s).ty;
+		const opnd v = (opnd)w;
+		here |= okind(v) == K_VAL && S.dfr[val_id(v)];
+		if (k == VMK_F32 && isk(S, v))
+		{
+			f32 x;
+			const u32 b = kval(S, v, T_F32);
+			memcpy(&x, &b, 4);
+			const f64 d = x;
+			u64 q;
+			memcpy(&q, &d, 8);
+			e[j] = vm_ent(s, VMK_VAL, mk_pool(nir_pool(f, q)));
+		}
+		else if (k == VMK_RET)
+			e[j] = w;
+		else
+			e[j] = vm_ent(s, k == VMK_VAL && ty == T_CR4 ? (u32)VMK_WORD : k, ss_opnd(S, v, k == VMK_VAL ? ty : k == VMK_F32 ? (u32)T_F32
+			                                                                                                                 : (u32)T_I32));
+		if (vm_words(k) == 2)
+		{
+			const opnd b = (opnd)f.pool[l + 1 + ++j];
+			here |= okind(b) == K_VAL && S.dfr[val_id(b)];
+			e[j] = ss_opnd(S, b, T_I32);
+		}
+	}
+	if (f.npool + n + 1 > f.maxpool)
+	{
+		f.oflow = 1;
+		return NIR_NOSMAP;
+	}
+	const u16 r = nir_pool(f, n);
+	for (u32 j = 0; j < n; j++)
+		nir_pool(f, e[j]);
+	//(values made for it are this block's)
+	SS.vm[l] = r;
+	SS.at[l] = here ? S.cb : (u16)NIR_NOBLK;
+	return r;
+}
+static void ss_run(sctx& S)
+{
+	nfn& f = *S.f;
+	cfg_build(f);
+	memset(SS.out, 0, f.nn);
+	memset(SS.wrd, 0, f.nn);
+	memset(SS.w, 0, f.nn * sizeof(opnd));
+	memset(SS.vm, 0xFF, sizeof(SS.vm));
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			S.sb[f.seq[i]] = (u16)b;
+	for (u32 i = 0; i < f.nseq; i++)
+	{
+		const u32 id = f.seq[i];
+		const irn& n = f.n[id];
+		auto far = [&](opnd o) {
+			if (okind(o) == K_VAL && S.sb[val_id(o)] != S.sb[id])
+				SS.out[val_id(o)] = 1;
+		};
+		for (u32 k = 0; k < kOps[n.op].na; k++)
+			far(n.a[k]);
+		nir_lists(f, id, [&](opnd& o) {
+			if (okind(o) == K_VAL && S.uses[val_id(o)][val_res(o)] < 0xFFFF)
+				S.uses[val_id(o)][val_res(o)]++;
+			far(o);
+			if (okind(o) == K_VAL && f.n[val_id(o)].ty == T_CR4)
+				SS.wrd[val_id(o)] |= SS.out[val_id(o)] | (n.op == OP_phi);
+		});
+	}
+	nb_begin(f);
+	for (u32 b = 0; b < f.nb; b++)
+		if (f.rpoi[b] == NIR_NOBLK)
+		{
+			nb_at(f, (u16)b);
+			S.gi = NIR_NOGI;
+			s_add(S, OP_h_br, T_NONE, mk_blk(b), 0, 0, 0);
+		}
+	//(a way back is made before its head's phis are read : they come first)
+	for (u32 r = 0; r < f.nrpo && !f.oflow; r++)
+	{
+		const u32 b = f.rpo[r];
+		nb_at(f, (u16)b);
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && f.n[f.seq[i]].op == OP_phi && !f.oflow; i++)
+		{
+			const irn n = f.n[f.seq[i]];
+			if (!S.uses[f.seq[i]][0])
+				continue;
+			S.gi = f.gidx[f.seq[i]];
+			ss_phi(S, f.seq[i], n, f.b[b].npred);
+			SS.ph[f.seq[i]] = (u16)pool_idx(f.n[f.nn - 1].a[0]);
+		}
+	}
+	for (u32 r = 0; r < f.nrpo && !f.fail && !f.oflow; r++)
+	{
+		const u32 b = f.rpo[r];
+		nb_at(f, (u16)b);
+		S.fok = 0;
+		S.cb = (u16)b;
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && !f.fail && !f.oflow; i++)
+		{
+			const u32 id = f.seq[i];
+			const irn n = f.n[id];
+			const op_info& o = kOps[n.op];
+			a32_st.sel_nodes++;
+			if (n.op == OP_phi || ((o.fl & OF_PURE) && o.nr && !S.uses[id][0] && (o.nr < 2 || !S.uses[id][1])))
+				continue;
+			S.gi = f.gidx[id];
+			if (i + 1 == blk_lim(f, b))
+				ss_edges(S, b);
+			//(an access has the pipe's position as an operand , nothing else is in its map)
+			const u16 vm = f.vmap[id] == NIR_NOSMAP || aot_acc_n(n.op) ? (u16)NIR_NOSMAP : ss_vmap(S, f.vmap[id]);
+			const u32 n1 = f.nn;
+			sel_node(S, id, n);
+			if (S.dfr[id] && SS.out[id] && (n.op == OP_fcvt_ds || n.op == OP_fcvt_sd || n.op == OP_fplane || n.op == OP_select))
+				s_mat(S, id);
+			if (n.ty == T_CR4 && SS.wrd[id])
+				ss_opnd(S, mk_val(id, 0), T_CR4);
+			if (vm == NIR_NOSMAP)
+				continue;
+			u32 h = f.nn;
+			while (h-- > n1 && !nir_leaves(f, h) && !(hopi(f.n[h].op).hf & HF_MEM))
+				;
+			if (h < n1 || h >= f.nn)
+				nir_fail(f, "%s has no row that leaves", op_name(n.op));
+			else
+				f.vmap[h] = vm;
+		}
+	}
+	nb_end(f);
+	if (f.fail || f.oflow)
+		return;
+	//(a decided branch has one way less : the phis there too)
+	static u16 op[NIR_MAXPRED];
+	static u32 oo[NIR_MAXB], on[NIR_MAXB];
+	memcpy(op, f.pred, f.npred * sizeof(u16));
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		oo[b] = f.b[b].pred_ofs;
+		on[b] = f.b[b].npred;
+	}
+	cfg_build(f);
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b) && f.n[f.seq[i]].op == OP_h_phi && on[b] != f.b[b].npred; i++)
+		{
+			const u32 l = pool_idx(f.n[f.seq[i]].a[0]);
+			u32 n = 0;
+			for (u32 k = 0; k < on[b]; k++)
+				if (n < f.b[b].npred && op[oo[b] + k] == f.pred[f.b[b].pred_ofs + n])
+					f.pool[l + 1 + n++] = f.pool[l + 1 + k];
+			f.pool[l] = n;
+		}
+}
+#endif
 
 static void sel_run(nfn& f, const jit_profile& p)
 {
@@ -1409,6 +1722,10 @@ static void sel_run(nfn& f, const jit_profile& p)
 			if (okind(n.a[k]) == K_VAL && S.uses[val_id(n.a[k])][val_res(n.a[k])] < 0xFFFF)
 				S.uses[val_id(n.a[k])][val_res(n.a[k])]++;
 	}
+#if NGC_AOT
+	if (f.props & P_SSA)
+		return ss_run(S);
+#endif
 	nb_begin(f);
 	for (u32 b = 0; b < f.nb && !f.fail && !f.oflow; b++)
 	{
@@ -1426,13 +1743,7 @@ static void sel_run(nfn& f, const jit_profile& p)
 			//dead pure nodes (dce leaves none , a pass may)
 			if ((o.fl & OF_PURE) && o.nr && !S.uses[id][0] && (o.nr < 2 || !S.uses[id][1]))
 				continue;
-			bool done = false;
-			for (u32 k = 0; k < SEL_MAX && st.f[n.op][k] && !done; k++)
-				done = st.f[n.op][k](S, id, n);
-			if (!done)
-				done = sel_evcall(S, id, n);
-			if (!done)
-				nir_fail(f, "no row for %s", op_name(n.op));
+			sel_node(S, id, n);
 		}
 	}
 	nb_end(f);

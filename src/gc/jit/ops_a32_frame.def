@@ -1,0 +1,23 @@
+//A32 rows of a function's frame : prologue , native calls and returns , time in amounts of their own , tables
+//(gc/aot/aot_frame.cpp , docs/dynarec/AOT-STAGES.md stage 1) , ops_a32.def's format . made after ra , by P_frame ; HF_MEM : no guest
+//slot in the context is written by them
+//the host stack is near its end : out to the dispatcher , at the function's own entry . before the frame is there
+HA(stk,     ">",                OF_EXIT | OF_SYNC | OF_SIDE, "",                        HF_WF | HF_MEM, 12)
+//push , vpush , sub sp : nfn.fr
+HA(prol,    ">",                OF_SIDE,                    "",                         HF_MEM, 16)
+//h_gblk , h_gchg w/ what they charge (P_charge moves it) , aux the guest block's pc
+HA(gblk,    "#i32 >",           OF_SYNC | OF_TIME | OF_EXIT | OF_SIDE, "-",             HF_WF | HF_MEM, 16)
+HA(gchg,    "#i32 >",           OF_TIME | OF_SIDE,          "-",                        HF_MEM, 8)
+//h_call , h_call_ind : bl , then the flags of the callee's last charge (fchg) : time is up
+HA(call,    "eff >",            OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_MEMR | OF_MEMW | OF_SIDE, "- ! call",   HF_WF, 32)
+HA(calli,   "i32 eff >",        OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_MEMR | OF_MEMW | OF_SIDE, "r - ! call", HF_WF, 32)
+//a call and the ret behind it : the epilogue , then a branch . the record : what the callee reads , what the callers need from here
+HA(tail,    "eff >",            OF_TERM | OF_EXIT | OF_SYNC, "-",                       0,      20)
+HA(taili,   "i32 eff >",        OF_TERM | OF_EXIT | OF_SYNC, "r -",                     0,      24)
+//the last charge , right before its fret (cmp r10 , #0 for none) ; fret : h_ret , the epilogue
+HA(fchg,    "#i32 >",           OF_TIME | OF_SIDE,          "-",                        HF_WF | HF_MEM, 8)
+HA(fret,    "i32? eff >",       OF_TERM | OF_EXIT | OF_SYNC, "r -",                     HF_RF,  24)
+//a jump table , all targets known : a0 the guest's target , a word per guest word between the lowest and the highest of them , aux a free register . a1 the
+//first case (its pc : tpc) , a2 the next swc block , that has no code ; the last one has no a1
+HA(sw,      "i32 blk blk >",    OF_TERM,                    "r - -",                    0,      12)
+HA(swc,     "blk blk? >",       OF_TERM,                    "- -",                      0,      4)

@@ -1,0 +1,5 @@
+//A32 rows of functions we do ourselves (gc/aot/aot_hle.cpp , docs/dynarec/AOT-STAGES.md stage 6) , ops_a32.def's format
+//vsqrt.f64
+HA(fsqrt,   "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+//the downcount less a0 , or aux
+HA(gcyc,    "unk? >",           OF_TIME | OF_SIDE,          "r >",                      HF_MEM, 8)

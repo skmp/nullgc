@@ -7,11 +7,18 @@
 
 pin_stats pin_st;
 
+#if NGC_AOT
+#define PN_MAXB NIR_MAXB
+#define PN_MAXCP 16384
+typedef u32 pn_ix;
+#else
 #define PN_MAXB 128//blocks (a region has at most 16 guest blocks , their exits and side blocks)
+#define PN_MAXCP 1024
+typedef u16 pn_ix;//a value : node * 2 + result
+#endif
 #define PN_NC 64//candidates : the bits of the masks
 #define PN_NONE 0xFF
-#define PN_NO 0xFFFF
-#define PN_MAXCP 1024
+#define PN_NO ((pn_ix)~0)
 
 struct pn_st
 {
@@ -26,11 +33,11 @@ struct pn_st
 	//the registers' contents in a block
 	u16 pos[NIR_MAXN];
 	s32 last[NIR_MAXN * 2];//last use
-	u16 nxv[NIR_MAXN * 2];
-	u16 ren[NIR_MAXN * 2];//a pin's value -> its copy
+	pn_ix nxv[NIR_MAXN * 2];
+	pn_ix ren[NIR_MAXN * 2];//a pin's value -> its copy
 	struct
 	{
-		u16 at, vx;
+		pn_ix at, vx;
 	} cp[PN_MAXCP];
 	u32 ncp;
 	//f32 lanes (forms) : candidates , those w/ ps1 along , read before the region writes them , maybe stored back before
@@ -41,6 +48,7 @@ struct pn_st
 	u16 rep[NIR_MAXN];//a value -> what takes its place (id + 1) , f32
 	u16 cvt[NIR_MAXN];//an f32 pin's value -> its f64
 	u8 frd[NIR_MAXN];//1 a pin's f32 , 2 read as a double too
+	u64 gs;//the candidates that are guest state (names aren't in the context)
 };
 //written on every way there , per place in seq
 static u64 s_mat[NIR_MAXSEQ];
@@ -67,7 +75,10 @@ enum
 	PK_INTERP,//and written by it
 	PK_CALL,//clobbers the caller saved registers
 	PK_CSYNC,//call + sync
-	PK_EXIT
+	PK_EXIT,
+	//whole functions (NGC_AOT) : a call , a ret , their records say what they read and change
+	PK_FCALL,
+	PK_RET
 };
 static u32 pk_of(const nfn& f, u32 id)
 {
@@ -88,6 +99,15 @@ static u32 pk_of(const nfn& f, u32 id)
 	case OP_h_exit_npc:
 	case OP_h_exit_ind:
 		return PK_EXIT;
+#if NGC_AOT
+	case OP_h_call:
+	case OP_h_call_ind:
+		return PK_FCALL;
+	case OP_h_ret:
+		return PK_RET;
+	case OP_h_chk_npc:
+		return PK_SYNC;
+#endif
 	case OP_a32_evcall:
 	case OP_a32_evcallv:
 		return (kOps[(u32)(f.pool[f.aux[id]] >> 32)].fl & OF_SYNC) ? PK_CSYNC : PK_CALL;
@@ -114,9 +134,10 @@ static u64 c_bit(const pn_st& P, u32 s)
 	return c == PN_NONE ? 0 : 1ull << c;
 }
 
-//the pins insn gi writes in the context when the interpreter runs it
-static u64 c_defs(const pn_st& P, const nfn& f, u32 gi)
+//the pins node id (PK_INTERP) writes in the context : its insn's when the interpreter runs it , what a call may leave changed
+static u64 c_defs(const pn_st& P, const nfn& f, u32 id)
 {
+	const u32 gi = f.gidx[id];
 	if (gi >= f.ng || f.g[gi].gop >= gisa::GOP_INVALID)
 		return ~0ull;
 	gisa::regset d = gisa::ud(f.g[gi].gop, f.g[gi].word).def;
@@ -145,15 +166,116 @@ static u64 c_defs(const pn_st& P, const nfn& f, u32 gi)
 	return m;
 }
 
+//a call's or a ret's record : the pins it reads (*rd) , those a call may leave changed
+#if NGC_AOT
+static const ir_eff& eff_of(const nfn& f, u32 id)
+{
+	return f.eff[opay(f.n[id].a[f.n[id].op != OP_h_call]) & 0xFFFF];
+}
+static u64 c_eff(const pn_st& P, const nfn& f, u32 id, u64* rd, u64* chg = 0)
+{
+	const ir_eff& e = eff_of(f, id);
+	if (e.fl & EF_UNK)
+	{
+		*rd = P.gs;
+		if (chg)
+			*chg = P.gs;
+		return P.gs;
+	}
+	u64 m = 0;
+	*rd = 0;
+	if (chg)
+		*chg = 0;
+	for (u64 g = P.gs; g; g &= g - 1)
+	{
+		const u32 c = (u32)__builtin_ctzll(g);
+		const u32 s = P.cs[c], s1 = (P.tw >> c) & 1 ? s + 32 : s;//(both lanes in it : either one)
+		if (chg)
+			*chg |= (u64)(ss_has(e.chg, s) || ss_has(e.chg, s1)) << c;
+		*rd |= (u64)(ss_has(e.in, s) || ss_has(e.in, s1)) << c;
+		m |= (u64)(ss_has(e.out, s) || ss_has(e.out, s1)) << c;
+	}
+	return m;
+}
+#else
+static u64 c_eff(const pn_st& P, const nfn& f, u32 id, u64* rd, u64* chg = 0)
+{
+	*rd = 0;
+	if (chg)
+		*chg = 0;
+	return 0;
+}
+#endif
+//dirty ones a call wants stored before it : what it reads , and what it may change , for good or until it returns (it may as
+//well not , or leave in there : the frame above writes back only what nothing below has changed)
+static u64 c_pre(const pn_st& P, const nfn& f, u32 id, u64 cs, u64* wr)
+{
+	u64 rd, chg;
+	*wr = c_eff(P, f, id, &rd, &chg);
+	return rd | *wr | chg | cs;
+}
+
+//dirty ones that matter at seq[i] , a call that takes the caller saved registers : those something needs later (s_vat : live
+//were no register caller saved) , and w/ the context read there (ctx) guest state . a jit region : all
+#if NGC_AOT
+static u64 s_vat[NIR_MAXSEQ];
+static u64 c_keep(const pn_st& P, const nfn& f, u32 i, bool ctx)
+{
+	return nir_big(f) ? s_vat[i] | (ctx ? P.gs : 0) : ~0ull;
+}
+#else
+static u64 c_keep(const pn_st& P, const nfn& f, u32 i, bool ctx)
+{
+	return ~0ull;
+}
+#endif
+
 //---- loops , block weights ----
 static bool in_set(const u64* m, u32 b)
 {
 	return (m[b >> 6] >> (b & 63)) & 1;
 }
+#if NGC_AOT
+//whole functions : a branch between a way that gets to a ret and one that never does (exits , calls that don't return) goes
+//there 1 time in 16 , a jump table's cases (BF_SW , a chain of compares) are as likely each
+static u8 s_ret[NIR_MAXB];
+static void ways(const nfn& f)
+{
+	memset(s_ret, 0, f.nb);
+	for (u32 b = 0; b < f.nb; b++)
+		s_ret[b] = f.b[b].seq_len && f.n[f.seq[blk_lim(f, b) - 1]].op == OP_h_ret;
+	for (bool chg = true; chg;)
+	{
+		chg = false;
+		for (u32 r = f.nrpo; r-- > 0;)
+		{
+			const u32 b = f.rpo[r];
+			for (u32 s = 0; s < 2 && !s_ret[b]; s++)
+				if (f.b[b].succ[s] != NIR_NOBLK && s_ret[f.b[b].succ[s]])
+					s_ret[b] = chg = true;
+		}
+	}
+}
+//what of p's runs (w) go to its successor b , the other one o
+static u64 way(const nfn& f, u32 p, u32 b, u32 o, u64 w)
+{
+	if (f.b[p].fl & BF_SW)
+	{
+		u32 k = 1;
+		for (u32 q = f.b[p].succ[1]; q != NIR_NOBLK && (f.b[q].fl & BF_SW) && k < NIR_MAXB; q = f.b[q].succ[1])
+			k++;
+		const u64 t = k == 1 ? w - w / 16 : w / k;
+		return f.b[p].succ[0] == b ? t : w - t;
+	}
+	if (s_ret[o] != s_ret[b])
+		return s_ret[b] ? w - w / 16 : w / 16;
+	return w / 2;
+}
+#endif
 static void weights(pn_st& P, nfn& f)
 {
 	memset(P.depth, 0, sizeof(P.depth));
-	memset(P.lset, 0, sizeof(P.lset));
+	memset(P.lset, 0, f.nb * sizeof(P.lset[0]));
 	static u16 stk[NIR_MAXPRED];
 	for (u32 r = 0; r < f.nrpo; r++)
 	{
@@ -187,6 +309,10 @@ static void weights(pn_st& P, nfn& f)
 		P.w[b] = 0;
 		f.b[b].depth = P.depth[b];
 	}
+#if NGC_AOT
+	if (nir_big(f))
+		ways(f);
+#endif
 	for (u32 r = 0; r < f.nrpo; r++)
 	{
 		u32 b = f.rpo[r];
@@ -202,9 +328,18 @@ static void weights(pn_st& P, nfn& f)
 				w += P.w[p];
 			else if (P.depth[o] != P.depth[b])
 				w += P.depth[o] > P.depth[b] ? P.w[p] / 8 : P.w[p] - P.w[p] / 8;
+#if NGC_AOT
+			else if (nir_big(f))
+				w += way(f, p, b, o, P.w[p]);
+#endif
 			else
 				w += P.w[p] / 2;
 		}
+#if NGC_AOT
+		//(a loop few get to is one)
+		if (nir_big(f) && !w)
+			w = 1;
+#endif
 		if (in_set(P.lset[b], b))
 			w *= 8;
 		P.w[b] = w > (1u << 24) ? 1u << 24 : w ? (u32)w
@@ -221,6 +356,9 @@ static void flow(pn_st& P, nfn& f, u64 all, u64 cs)
 	//(blocks nothing leads to aren't walked)
 	memset(s_dat, 0, sizeof(s_dat[0]) * f.nseq);
 	memset(s_lat, 0, sizeof(s_lat[0]) * f.nseq);
+	//(a jit region : names too stay live while they are dirty)
+	const u64 dl = nir_big(f) ? P.gs : ~0ull;
+	u64 x;
 	for (bool chg = true; chg;)
 	{
 		chg = false;
@@ -238,6 +376,12 @@ static void flow(pn_st& P, nfn& f, u64 all, u64 cs)
 					d |= c_bit(P, slot_of(f.n[id].a[0])) & all;
 					break;
 				case PK_SYNC:
+					d &= ~P.gs;
+					break;
+				case PK_FCALL:
+					d &= ~c_pre(P, f, id, cs, &x);
+					break;
+				case PK_RET:
 				case PK_CSYNC:
 				case PK_INTERP:
 				case PK_EXIT:
@@ -281,16 +425,25 @@ static void flow(pn_st& P, nfn& f, u64 all, u64 cs)
 				case PK_HEAD:
 				case PK_SYNC:
 				case PK_EXIT:
-					l |= s_dat[i];
+					l |= s_dat[i] & dl;
 					break;
 				case PK_INTERP:
-					l = (l & ~(cs | c_defs(P, f, f.gidx[id]))) | s_dat[i];
+					l = (l & ~(cs | c_defs(P, f, id))) | (s_dat[i] & (dl | cs) & c_keep(P, f, i, true));
 					break;
 				case PK_CSYNC:
-					l = (l & ~cs) | s_dat[i];
+					l = (l & ~cs) | (s_dat[i] & (dl | cs) & c_keep(P, f, i, true));
+					break;
+				case PK_FCALL:
+					//(what is neither stored nor changed : in its state map)
+					c_pre(P, f, id, cs, &x);
+					l = (l & ~(cs | x)) | (s_dat[i] & (dl | cs) & c_keep(P, f, i, true));
+					break;
+				case PK_RET:
+					c_eff(P, f, id, &x);
+					l |= s_dat[i] & x;
 					break;
 				case PK_CALL:
-					l = (l & ~cs) | (s_dat[i] & cs);
+					l = (l & ~cs) | (s_dat[i] & cs & c_keep(P, f, i, false));
 					break;
 				}
 			}
@@ -369,8 +522,11 @@ static void forms(pn_st& P, nfn& f, u64 all)
 			{
 				u32 id = f.seq[i], k = pk_of(f, id);
 				const irn& n = f.n[id];
+				u64 rd;
 				if (k == PK_INTERP)
-					m &= ~c_defs(P, f, f.gidx[id]);
+					m &= ~c_defs(P, f, id);
+				else if (k == PK_FCALL)
+					m &= ~c_eff(P, f, id, &rd);
 				if (k != PK_LD && k != PK_ST)
 					continue;
 				u64 c = c_bit(P, slot_of(n.a[0]));
@@ -405,7 +561,7 @@ static void forms(pn_st& P, nfn& f, u64 all)
 			u32 id = f.seq[i], k = pk_of(f, id);
 			if (k == PK_LD)
 				P.lvin |= c_bit(P, slot_of(f.n[id].a[0])) & m & ~s_mat[i];
-			else if (k == PK_HEAD || k == PK_SYNC || k == PK_CSYNC || k == PK_INTERP || k == PK_EXIT)
+			else if (k == PK_HEAD || k == PK_SYNC || k == PK_CSYNC || k == PK_INTERP || k == PK_EXIT || k == PK_FCALL || k == PK_RET)
 				P.part |= s_dat[i] & ~s_mat[i] & m;
 		}
 	P.f32 = m;
@@ -444,6 +600,206 @@ static const u8 kPinG[] = { 4, 5, 6, 7, 8, 9 };
 #define PN_FD 6
 static const u8 kPinD[] = { 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 };
 
+#if NGC_AOT
+//whole functions : slots live at the same time never get the same register , the others may . a callee saved one costs its
+//save and restore the first time , a caller saved one a store and a load around every call its slots live over
+pins_opt pins_fn = { 6, 0, 0 };
+struct as_st
+{
+	u64 itf[PN_NC];//live together w/ it
+	u64 xc[PN_NC];//runs of calls it is live over (loads after , stores before)
+	u32 span[PN_NC];//blocks it is in
+	u64 in[64];//candidates per register (gprs , then d0-d31 at 16)
+	u64 half[32];//s16-s31
+	u64 no[16];//gprs : the candidates that are around where a row writes it
+};
+//gprs a row writes or wants its operands in
+static u32 row_gprs(const nfn& f, const irn& n)
+{
+	const hop_info& h = hopi(n.op);
+	u32 m = (u32)h.clob[0];
+	for (u32 k = 0; k < 3; k++)
+		if (h.a[k].k == HK_FIX && h.a[k].cls == A32C_G && n.a[k])
+			m |= 1u << h.a[k].reg;
+	for (u32 k = 0; k < 2; k++)
+		if (h.r[k].k == HK_FIX && h.r[k].cls == A32C_G)
+			m |= 1u << h.r[k].reg;
+	return m;
+}
+static void live_sets(pn_st& P, const nfn& f, as_st& A)
+{
+	memset(&A, 0, sizeof(A));
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		if (f.rpoi[b] == NIR_NOBLK)
+			continue;
+		u64 any = P.lin[b];
+		u32 rg = 0;
+		if (b == f.rpo[0])
+			for (u64 m = any; m; m &= m - 1)
+				A.itf[__builtin_ctzll(m)] |= any;
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+		{
+			const u32 id = f.seq[i], k = pk_of(f, id);
+			const irn& n = f.n[id];
+			u64 df = 0, x;//what gets a value here
+			if (k == PK_ST || k == PK_LD)
+			{
+				any |= c_bit(P, slot_of(n.a[0]));
+				df = k == PK_ST ? c_bit(P, slot_of(n.a[0])) : 0;
+			}
+			else if (k == PK_INTERP)
+				df = s_lat[i] & c_defs(P, f, id);
+			else if (k == PK_FCALL)
+				df = s_lat[i] & c_eff(P, f, id, &x);
+			any |= s_lat[i] | s_dat[i];
+			for (u64 m = df; m; m &= m - 1)
+				A.itf[__builtin_ctzll(m)] |= s_lat[i] | df;
+			if (hopi(n.op).hf & HF_CALL)
+			{
+				//(what the node itself moves is in the gains)
+				u64 st = s_dat[i] & c_keep(P, f, i, false), ld = s_lat[i] & ~df;
+				if (k == PK_FCALL)
+					st &= ~c_pre(P, f, id, 0, &x);
+				else if (k != PK_CALL)
+					st &= ~P.gs;
+				for (u64 m = st | ld; m; m &= m - 1)
+				{
+					const u32 c = (u32)__builtin_ctzll(m);
+					A.xc[c] += (u64)P.w[b] * (((st >> c) & 1) + ((ld >> c) & 1));
+				}
+				rg |= row_gprs(f, n) & 7;
+			}
+			else
+				rg |= row_gprs(f, n);
+		}
+		for (u32 r = 0; r < 16; r++)
+			if ((rg >> r) & 1)
+				A.no[r] |= any;
+		for (u64 m = any; m; m &= m - 1)
+			A.span[__builtin_ctzll(m)]++;
+	}
+	for (u32 c = 0; c < P.nc; c++)
+		for (u64 m = A.itf[c]; m; m &= m - 1)
+			A.itf[__builtin_ctzll(m)] |= 1ull << c;
+}
+static u64 assign_fn(pn_st& P, nfn& f, s64* gain, u64* cs)
+{
+	static const u8 cg[] = { A_LR, A_R3, A_R2 };
+	static as_st A;
+	live_sets(P, f, A);
+	s64 save = P.w[f.rpo[0]];
+	for (u32 i = 0; i < f.nseq; i++)
+		if (f.n[f.seq[i]].op == OP_h_ret)
+			for (u32 b = 0; b < f.nb; b++)
+				if (i >= blk_beg(f, b) && i < blk_lim(f, b))
+					save += f.rpoi[b] != NIR_NOBLK ? P.w[b] : 0;
+	save /= 2;
+	u64 take = 0, dused = 0;//d registers w/ f32 lanes
+	*cs = 0;
+	for (u32 c = 0; c < P.nc; c++)
+		if ((P.tw >> c) & 1)
+		{
+			const u32 c1 = P.cix[P.cs[c] + 32];
+			A.itf[c] |= A.itf[c1];
+			for (u64 m = A.itf[c1]; m; m &= m - 1)
+				A.itf[__builtin_ctzll(m)] |= 1ull << c;
+			A.itf[c] &= ~(1ull << c);
+		}
+	for (;;)
+	{
+		u32 bc = PN_NC;
+		s64 bg = 0;
+		for (u32 c = 0; c < P.nc; c++)
+		{
+			const s64 g = pins_fn.order ? gain[c] * 16 / (s64)(A.span[c] + pins_fn.order) : gain[c];
+			if (gain[c] > 0 && (bc == PN_NC || g > bg))
+			{
+				bc = c;
+				bg = g;
+			}
+		}
+		if (bc == PN_NC || f.npin >= NIR_MAXPIN)
+			break;
+		s64 best = gain[bc];
+		gain[bc] = 0;
+		const u64 itf = A.itf[bc], me = 1ull << bc;
+		const u32 s = P.cs[bc];
+		u32 h = HR_NONE;
+//the register that leaves most
+#define TRY(use, cost, hr) \
+			if (!((use) & itf) && gain0 - (s64)(cost) > net) \
+			{ \
+				net = gain0 - (s64)(cost); \
+				h = hr; \
+			}
+		const s64 gain0 = best;
+		s64 net = 0;
+		if ((P.f32 >> bc) & 1)
+		{
+			//s31 - s20 , ps0 the high half ; next to its other lane if that has one
+			const u32 o = P.cix[s < S_PS1 ? s + 32 : s - 32], odd = s < S_PS1;
+			for (u32 k = 0; k < PN_FD; k++)
+			{
+				const u32 r = 2 * (15 - k) + odd;
+				if (A.in[16 + (r >> 1)])
+					continue;
+				const bool nx = o != PN_NONE && ((A.half[r ^ 1] >> o) & 1);
+				TRY(A.half[r], ((dused >> (r >> 1)) & 1 ? 0 : save) - nx, mk_hr(A32C_S, r))
+			}
+			if (h != HR_NONE)
+			{
+				A.half[hr_reg(h)] |= me;
+				dused |= 1ull << (hr_reg(h) >> 1);
+			}
+		}
+		else if (hd_cls(*f.hd, P.cty[bc]) == A32C_G)
+		{
+			for (u32 k = 0; k < pins_fn.callee && k < sizeof(kPinG); k++)
+				TRY(A.in[kPinG[k]], A.in[kPinG[k]] ? 0 : save, mk_hr(A32C_G, kPinG[k]))
+			for (u32 k = 0; k < pins_fn.caller && k < sizeof(cg); k++)
+				if (!(A.no[cg[k]] & me))
+					TRY(A.in[cg[k]], A.xc[bc], mk_hr(A32C_G, cg[k]))
+			if (h != HR_NONE)
+				A.in[hr_reg(h)] |= me;
+		}
+		else if (hd_cls(*f.hd, P.cty[bc]) == A32C_D)
+		{
+			for (u32 k = 0; k < sizeof(kPinD); k++)
+			{
+				const u32 r = kPinD[k];
+				if (!((dused >> r) & 1))
+					TRY(A.in[16 + r], r >= 16 ? A.xc[bc] : A.in[16 + r] ? 0
+					                                                    : save,
+					    mk_hr(A32C_D, r))
+			}
+			if (h != HR_NONE)
+				A.in[16 + hr_reg(h)] |= me;
+		}
+#undef TRY
+		if (h == HR_NONE)
+			continue;
+		if (!(hr_units(*f.hd, h) & f.hd->bank[hr_bank(*f.hd, h)].callee))
+			*cs |= me;
+		P.creg[bc] = (u8)h;
+		take |= me;
+		nir_pin& p = f.pin[f.npin++];
+		p.slot = (u16)s;
+		p.hr = (u8)h;
+		p.ty = (P.f32 >> bc) & 1 ? (u8)T_F32 : P.cty[bc];
+		p.form = (P.f32 >> bc) & 1 ? PF_F32 : p.ty == T_F64 ? PF_F64
+		                                                    : PF_WORD;
+		p.tw = (P.f32 & P.tw) >> bc & 1;
+	}
+	P.f32 &= take;
+	P.tw &= take;
+	for (u32 c = 0; c < P.nc; c++)
+		if ((P.tw >> c) & 1)
+			P.cix[P.cs[c] + 32] = (u8)c;
+	return take;
+}
+#endif
+
 static u64 choose(pn_st& P, nfn& f, u64* cs)
 {
 	//candidates : the 64 slots w/ the most weighted accesses
@@ -461,7 +817,7 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 			u32 id = f.seq[i];
 			const irn& n = f.n[id];
 			u32 k = pk_of(f, id);
-			if (k == PK_CALL || k == PK_CSYNC || k == PK_INTERP)
+			if (k == PK_CALL || k == PK_CSYNC || k == PK_INTERP || k == PK_FCALL)
 				callw += P.w[b];
 			if (k != PK_LD && k != PK_ST)
 				continue;
@@ -493,10 +849,21 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 		P.nc++;
 		aw[bs] = 0;
 	}
+	P.gs = 0;
+	for (u32 c = 0; c < P.nc; c++)
+		if (P.cs[c] < S_SYN0)
+			P.gs |= 1ull << c;
 	if (!P.nc)
 		return 0;
 	u64 all = P.nc == 64 ? ~0ull : (1ull << P.nc) - 1;
+#if NGC_AOT
+	memset(s_vat, 0xFF, f.nseq * sizeof(s_vat[0]));
+	P.f32 = P.tw = 0;//(c_eff looks : the scratch has another function's)
+#endif
 	flow(P, f, all, 0);
+#if NGC_AOT
+	memcpy(s_vat, s_lat, f.nseq * sizeof(s_vat[0]));
+#endif
 	forms(P, f, all);
 	//what a pin saves : its accesses , less the load in the preheader and the stores at exits and sync ops
 	s64 gain[PN_NC];
@@ -517,11 +884,22 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 					gain[c] += P.w[b];
 			}
 			else if (k == PK_SYNC || k == PK_CSYNC || k == PK_EXIT)
-				m = s_dat[i];
+				m = nir_big(f) ? s_dat[i] & P.gs : s_dat[i];
+			else if (k == PK_FCALL)
+			{
+				u64 x;
+				m = s_dat[i] & c_pre(P, f, id, 0, &x);
+				l = s_lat[i] & x;
+			}
+			else if (k == PK_RET)
+			{
+				c_eff(P, f, id, &m);
+				m &= s_dat[i];
+			}
 			else if (k == PK_INTERP)
 			{
-				m = s_dat[i];
-				l = s_lat[i] & c_defs(P, f, f.gidx[id]);
+				m = nir_big(f) ? s_dat[i] & P.gs : s_dat[i];
+				l = s_lat[i] & c_defs(P, f, id);
 			}
 			for (u32 c = 0; c < P.nc; c++)
 				gain[c] -= (s64)P.w[b] * (s64)(((m >> c) & 1) + ((l >> c) & 1));
@@ -534,6 +912,10 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 			gain[c] += gain[c1];
 			gain[c1] = 0;
 		}
+#if NGC_AOT
+	if (nir_big(f))
+		return assign_fn(P, f, gain, cs);
+#endif
 	//best first
 	u32 nfd = 0, dused = 0;
 	u16 half[PN_NC];//a half of a d register kept for the other lane
@@ -548,7 +930,7 @@ static u64 choose(pn_st& P, nfn& f, u64* cs)
 		for (u32 c = 0; c < P.nc; c++)
 			if (gain[c] > 0 && (bc == PN_NC || gain[c] > gain[bc]))
 				bc = c;
-		if (bc == PN_NC || f.npin >= NIR_MAXPIN)
+		if (bc == PN_NC || f.npin >= 48)
 			break;
 		s64 g = gain[bc];
 		gain[bc] = 0;
@@ -677,15 +1059,21 @@ static void load(pn_st& P, nfn& f, u64 m, u32 gi)
 }
 //wr : as flush's
 //lz : what P_dse left for the head (done last)
-static u16 state_map(pn_st& P, nfn& f, u64 m, u64 wr, u16 lz)
+//hm : the ones that are in the context too , for the readers of the map
+static u16 state_map(pn_st& P, nfn& f, u64 m, u64 wr, u16 lz, u64 hm = 0)
 {
 	u32 n = lz == NIR_NOSMAP ? 0 : (u32)f.pool[lz];
 	const u32 nz = n;
+	//(ps1 is the register's value only where the region wrote both : a load brings ps0)
+	const u64 tw = P.tw & (m | wr);
 	for (u32 c = 0; c < P.nc; c++)
-		n += ((m >> c) & 1) + ((m & P.tw) >> c & 1);
+		n += (((m | hm) >> c) & 1) + (((m | hm) & tw) >> c & 1);
 	u16 p = nir_pool(f, n);
 	for (u32 c = 0; c < P.nc; c++)
-		if ((m & P.f32) >> c & 1)
+		if ((hm >> c) & 1)
+			for (u32 l = 0; l <= ((tw >> c) & 1); l++)
+				nir_pool(f, sm_ent(P.cs[c] + 32 * l, SMK_HOME, P.creg[c]));
+		else if ((m & P.f32) >> c & 1)
 		{
 			u32 loc = P.creg[c] | ((wr >> c) & 1 ? 0u : (u32)P.pfl[c] << 8);
 			nir_pool(f, sm_ent(P.cs[c], SMK_F32, loc));
@@ -720,19 +1108,19 @@ static u32 pflags(pn_st& P, nfn& f)
 		if (!P.pfl[c])
 			P.pfl[c] = (u8)++n;
 	}
-	if (n > RT_NPFLG)
-		nir_fail(f, "pins: too many flags");
 	return n;
 }
 
 static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 {
 	const u32 nfl = pflags(P, f);
+	if (nfl > RT_NPFLG)
+	{
+		nir_fail(f, "pins: too many flags");
+		return;
+	}
 	//(names aren't in the context : only a call's save / restore moves them)
-	u64 gs = 0;
-	for (u32 c = 0; c < P.nc; c++)
-		if (P.cs[c] < S_SYN0)
-			gs |= 1ull << c;
+	const u64 gs = P.gs;
 	u32 b0 = f.rpo[0];
 	u64 lent = P.lin[b0];
 	memset(P.rep, 0, sizeof(P.rep[0]) * f.nn);
@@ -763,7 +1151,7 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			u32 id = f.seq[i];
 			irn& n = f.n[id];
 			u32 k = pk_of(f, id), gi = f.gidx[id];
-			u64 dm = s_dat[i] & gs;
+			u64 dm = s_dat[i] & gs, wr = 0;
 			u32 c = k == PK_LD || k == PK_ST ? P.cix[slot_of(n.a[0])] : (u32)PN_NONE;
 			if (c != PN_NONE && !((all >> c) & 1))
 				c = PN_NONE;
@@ -841,11 +1229,26 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			case PK_INTERP:
 			case PK_EXIT:
 			case PK_CSYNC:
-				flush(P, f, k == PK_CSYNC || k == PK_INTERP ? dm | (s_dat[i] & cs) : dm, s_mat[i], gi);
+				flush(P, f, k == PK_CSYNC || k == PK_INTERP ? dm | (s_dat[i] & cs & c_keep(P, f, i, true)) : dm, s_mat[i], gi);
 				break;
 			case PK_CALL:
-				flush(P, f, s_dat[i] & cs, s_mat[i], gi);
+				flush(P, f, s_dat[i] & cs & c_keep(P, f, i, false), s_mat[i], gi);
 				break;
+			case PK_FCALL: {
+				//the ones that stay : a special return writes the dirty ones back (SMK_REG ..) , SMK_HOME the others . (an f32
+				//that isn't written on every way here and never read before that : nothing is in the register yet , load)
+				const u64 fl = s_dat[i] & c_pre(P, f, id, cs, &wr) & c_keep(P, f, i, true), hm = s_lat[i] & gs & ~(cs | wr) & (fl | ~s_dat[i]) & ~(P.f32 & ~P.lvin & ~s_mat[i]);
+				flush(P, f, fl, s_mat[i], gi);
+				if ((dm & ~fl) | hm)
+					f.smap[id] = state_map(P, f, dm & ~fl, s_mat[i], NIR_NOSMAP, hm);
+				break;
+			}
+			case PK_RET: {
+				u64 rd;
+				c_eff(P, f, id, &rd);
+				flush(P, f, dm & rd, s_mat[i], gi);
+				break;
+			}
 			}
 			if (i + 1 == blk_lim(f, b) && nfl)
 			{
@@ -858,7 +1261,9 @@ static void rewrite(pn_st& P, nfn& f, u64 all, u64 cs)
 			nb_keep(f, (u16)id);
 			u64 l = s_lat[i];
 			if (k == PK_INTERP)
-				load(P, f, l & (cs | (c_defs(P, f, gi) & gs)), gi);
+				load(P, f, l & (cs | (c_defs(P, f, id) & gs)), gi);
+			else if (k == PK_FCALL)
+				load(P, f, l & (cs | wr), gi);
 			else if (k == PK_CALL || k == PK_CSYNC)
 				load(P, f, l & cs, gi);
 		}
@@ -891,8 +1296,8 @@ static void need_copy(pn_st& P, nfn& f, u32 at, u32 vx)
 		nir_fail(f, "pins: too many copies");
 		return;
 	}
-	P.cp[P.ncp].at = (u16)at;
-	P.cp[P.ncp++].vx = (u16)vx;
+	P.cp[P.ncp].at = (pn_ix)at;
+	P.cp[P.ncp++].vx = (pn_ix)vx;
 }
 
 //per block : each pinwr joined to its value's def where the register is free from there on (its old content isn't
@@ -900,6 +1305,11 @@ static void need_copy(pn_st& P, nfn& f, u32 at, u32 vx)
 static void contents(pn_st& P, nfn& f)
 {
 	const hdesc& d = *f.hd;
+	//(pins that share a register : the first one of them stands for it)
+	u8 rp[NIR_MAXPIN];
+	for (u32 p = 0; p < f.npin; p++)
+		for (rp[p] = 0; f.pin[rp[p]].hr != f.pin[p].hr;)
+			rp[p]++;
 	nb_begin(f);
 	for (u32 b = 0; b < f.nb && !f.oflow && !f.fail; b++)
 	{
@@ -915,7 +1325,7 @@ static void contents(pn_st& P, nfn& f)
 					P.last[vx_of(f.n[id].a[a])] = (s32)i;
 		}
 		//per pin : the values that are its content (chained) , where that content began , the last site that reads it
-		u16 eh[NIR_MAXPIN];
+		pn_ix eh[NIR_MAXPIN];
 		s32 est[NIR_MAXPIN], lsite[NIR_MAXPIN];
 		bool cs[NIR_MAXPIN];
 		for (u32 p = 0; p < f.npin; p++)
@@ -941,18 +1351,18 @@ static void contents(pn_st& P, nfn& f)
 					}
 			if (f.smap[id] != NIR_NOSMAP)
 				for (u32 j = 0; j < f.pool[f.smap[id]] && sm_kind(f.pool[f.smap[id] + 1 + j]) != SMK_CMP; j++)
-					lsite[pin_of(f, sm_slot(f.pool[f.smap[id] + 1 + j]))] = (s32)i;
+					lsite[rp[pin_of(f, sm_slot(f.pool[f.smap[id] + 1 + j]))]] = (s32)i;
 			if (n.op == OP_h_pinrd)
 			{
-				u32 p = pin_of(f, slot_of(n.a[0]));
+				u32 p = rp[pin_of(f, slot_of(n.a[0]))];
 				P.nxv[id * 2] = eh[p];
-				eh[p] = (u16)(id * 2);
+				eh[p] = (pn_ix)(id * 2);
 				//(even one w/o uses reads it here)
 				continue;
 			}
 			if (n.op != OP_h_pinwr)
 				continue;
-			u32 p = pin_of(f, slot_of(n.a[0]));
+			u32 p = rp[pin_of(f, slot_of(n.a[0]))];
 			u32 R = f.pin[p].hr;
 			u32 vx = vx_of(n.a[1]), v = vx >> 1, r = vx & 1;
 			bool same = false;
@@ -984,7 +1394,7 @@ static void contents(pn_st& P, nfn& f)
 			{
 				set_pin(f, v, r, R);
 				P.nxv[vx] = PN_NO;
-				eh[p] = (u16)vx;
+				eh[p] = (pn_ix)vx;
 				est[p] = P.pos[v];
 				pin_st.joined++;
 				continue;
@@ -1045,6 +1455,14 @@ static void same_st(nfn& f)
 					continue;
 				c = v;
 			}
+#if NGC_AOT
+			else if (k == PK_FCALL && !(eff_of(f, id).fl & EF_UNK))
+			{
+				for (u32 s = 0; s < S_GUEST_END; s++)
+					if (ss_has(eff_of(f, id).out, s))
+						cur[s] = 0;
+			}
+#endif
 			else if (k != PK_NONE && k != PK_HEAD)
 				memset(cur, 0, sizeof(cur));
 			nb_keep(f, (u16)id);
@@ -1059,14 +1477,19 @@ static void pins_run(nfn& f, const jit_profile& p)
 	if (!p.pins || !f.hd || f.hd->tgt != HT_A32)
 		return;
 	cfg_build(f);
-	if (f.nb > PN_MAXB || f.oflow || f.b[f.rpo[0]].npred)
+	if (f.nb > (nir_big(f) ? PN_MAXB : 128u) || f.oflow || f.b[f.rpo[0]].npred)
 	{
 		if (!f.oflow)
 			nir_fail(f, "pins: too many blocks , or no preheader");
 		return;
 	}
 	//(P_dse's compares , w/ or w/o pins)
-	for (u32 i = 0; i < f.nseq; i++)
+#if NGC_AOT
+	const bool lz = f.lzg != 0;//(it can be left out)
+#else
+	const bool lz = true;
+#endif
+	for (u32 i = 0; i < f.nseq && lz; i++)
 		if (f.n[f.seq[i]].op == OP_h_gblk)
 			f.smap[f.seq[i]] = dse_lazy(f.gidx[f.seq[i]]);
 	pn_st& P = *(pn_st*)nir_scratch(f);
@@ -1074,6 +1497,23 @@ static void pins_run(nfn& f, const jit_profile& p)
 	weights(P, f);
 	u64 cs = 0;
 	u64 all = choose(P, f, &cs);
+#if NGC_AOT
+	//(a whole function : the last ones that need flags of their own go without a register)
+	while (nir_big(f) && pflags(P, f) > RT_NPFLG)
+	{
+		u32 p = f.npin;
+		while (!P.pfl[P.cix[f.pin[p - 1].slot]])
+			p--;
+		const u32 c = P.cix[f.pin[p - 1].slot];
+		P.creg[c] = HR_NONE;
+		P.f32 &= ~(1ull << c);
+		P.tw &= ~(1ull << c);
+		all &= ~(1ull << c);
+		cs &= ~(1ull << c);
+		memmove(&f.pin[p - 1], &f.pin[p], (f.npin - p) * sizeof(f.pin[0]));
+		f.npin--;
+	}
+#endif
 	if (!all)
 		return;
 	flow(P, f, all, cs);
@@ -1093,4 +1533,12 @@ static void pins_run(nfn& f, const jit_profile& p)
 	pin_st.regions++;
 	pin_st.pins += f.npin;
 }
+#if NGC_AOT
+void pins_weights(nfn& f, u32* w)
+{
+	pn_st& P = *(pn_st*)nir_scratch(f);
+	weights(P, f);
+	memcpy(w, P.w, f.nb * sizeof(w[0]));
+}
+#endif
 const jit_pass P_pins = { "pins", pins_run, P_HIR, 0, P_CFG | P_USES };

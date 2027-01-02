@@ -352,6 +352,8 @@ static const ecase ecases[] = {
 	{ "vqmovun.s16 d6, q3", [](cbuf& c) { a_vqmovn(c, 6, 3, true, 8); }, "46 62 b2 f3" },
 	{ "vld1.32 {d17}, [r12]", [](cbuf& c) { a_vld1(c, 17, A_R12); }, "8f 17 6c f4" },
 	{ "vst1.32 {d1}, [r12]", [](cbuf& c) { a_vst1(c, 1, A_R12); }, "8f 17 0c f4" },
+	{ "vld1.32 {d28-d30}, [r12]", [](cbuf& c) { a_vld1n(c, 28, 3, A_R12); }, "8f c6 6c f4" },
+	{ "vst1.32 {d28-d29}, [r12]", [](cbuf& c) { a_vst1n(c, 28, 2, A_R12); }, "8f ca 4c f4" },
 	{ "vst1.32 {d3[1]}, [r12]", [](cbuf& c) { a_vst1x(c, 7, A_R12); }, "8f 38 8c f4" },
 	{ "vst1.32 {d15[0]}, [r3]", [](cbuf& c) { a_vst1x(c, 30, A_R3); }, "0f f8 83 f4" },
 	//---- hints , udf ----

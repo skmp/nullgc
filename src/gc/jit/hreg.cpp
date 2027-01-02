@@ -216,16 +216,17 @@ bool h_validate(const nfn& f, char* err, u32 errcap)
 			for (u32 r = 0; r < o.nr; r++)
 			{
 				u32 hr = f.hreg[id][r];
+				const u32 fix = h_fix_r(f, id, r);
 				u32 c = hd_cls(*d, res_ty(n, r));
 				if (hr == HR_NONE)
 				{
-					if (h.r[r].k == HK_FIX)
+					if (fix != HR_NONE)
 						return h_err(err, errcap, "%%%u %s: result %u has no register , the row fixes one", id, op_name(n.op), r);
 					continue;
 				}
 				if (hr_cls(hr) != c || hr_reg(hr) >= d->cls[c].nregs)
 					return h_err(err, errcap, "%%%u %s: result %u in a register of the wrong class", id, op_name(n.op), r);
-				if (h.r[r].k == HK_FIX && hr != mk_hr(h.r[r].cls, h.r[r].reg))
+				if (fix != HR_NONE && hr != fix)
 					return h_err(err, errcap, "%%%u %s: result %u not in its fixed register", id, op_name(n.op), r);
 				if (h.r[r].k == HK_TIED)
 				{
@@ -242,7 +243,7 @@ bool h_validate(const nfn& f, char* err, u32 errcap)
 				u32 hr = f.hreg[val_id(v)][val_res(v)];
 				if (hr == HR_NONE)
 					return h_err(err, errcap, "%%%u %s: operand %u (%%%u) has no register", id, op_name(n.op), a, val_id(v));
-				if (h.a[a].k == HK_FIX && hr != mk_hr(h.a[a].cls, h.a[a].reg))
+				if (h_fix_a(f, id, a) != HR_NONE && hr != h_fix_a(f, id, a))
 					return h_err(err, errcap, "%%%u %s: operand %u not in its fixed register", id, op_name(n.op), a);
 			}
 		}

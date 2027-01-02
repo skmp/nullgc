@@ -58,6 +58,36 @@ static void gp_aside(gc_context* c, u32 at)
 //in the ring the rest of the run still goes to where it was : as many bytes as slow accesses put in between (over) it's
 //behind the pipe's real place . no burst from there on may be sent before the run's end , the gx thread would read what the
 //run writes over it : the last over bytes wait in pre , and what a slow pipe write adds (pipe) goes behind them
+static void mid_now(gc_context* c, bool pipe)
+{
+	gp_settle();
+	if (c->gp_fill >= GP_BURST)
+		gp_burst();
+	if (gp_mid.ring && pipe)
+	{
+		gp_settle();
+		memmove(mid_ptr(c->gp_fill, gp_mid.npre), mid_ptr(0, gp_mid.npre), gp_mid.npre);
+		gp_aside(c, 0);
+	}
+}
+static void mid_over()
+{
+	if (gp_mid.over > sizeof(gp_mid.pre) - (GP_BURST + GP_RUN_MAX + 64))
+		gp_mid.over = 0;//(hundreds of them in one run)
+}
+static void mid_aside(gc_context* c, bool pipe)
+{
+	if (gp_mid.ring && pipe)
+	{
+		gp_mid.over += c->gp_fill;
+		gp_aside(c, gp_mid.npre);
+	}
+	else
+	{
+		memmove(mid_ptr(c->gp_fill, gp_mid.npre), mid_ptr(0, gp_mid.npre), gp_mid.npre);
+		gp_aside(c, 0);
+	}
+}
 u32 gp_mid_in(gc_context* c, u32 go, bool pipe)
 {
 	u32 st = c->gp_fill;
@@ -65,8 +95,7 @@ u32 gp_mid_in(gc_context* c, u32 go, bool pipe)
 		c->gp_fill = gp_mid.fill;
 	else if (st == GP_STASH)
 	{
-		if (gp_mid.over > sizeof(gp_mid.pre) - (GP_BURST + GP_RUN_MAX + 64))
-			gp_mid.over = 0;//(hundreds of them in one run)
+		mid_over();
 		gp_join(c, gp_mid.fill + go, gp_mid.over);
 	}
 	else
@@ -77,15 +106,7 @@ u32 gp_mid_in(gc_context* c, u32 go, bool pipe)
 		c->gp_fill = st + go;
 		st = GP_STASH;
 	}
-	gp_settle();
-	if (c->gp_fill >= GP_BURST)
-		gp_burst();
-	if (st == GP_STASH && gp_mid.ring && pipe)
-	{
-		gp_settle();
-		memmove(mid_ptr(c->gp_fill, gp_mid.npre), mid_ptr(0, gp_mid.npre), gp_mid.npre);
-		gp_aside(c, 0);
-	}
+	mid_now(c, st == GP_STASH && pipe);
 	return st;
 }
 void gp_mid_out(gc_context* c, u32 st, u32 go, bool pipe)
@@ -96,16 +117,7 @@ void gp_mid_out(gc_context* c, u32 st, u32 go, bool pipe)
 	else
 	{
 		gp_mid.from = gp_mid.fill + go;
-		if (gp_mid.ring && pipe)
-		{
-			gp_mid.over += c->gp_fill;
-			gp_aside(c, gp_mid.npre);
-		}
-		else
-		{
-			memmove(mid_ptr(c->gp_fill, gp_mid.npre), mid_ptr(0, gp_mid.npre), gp_mid.npre);
-			gp_aside(c, 0);
-		}
+		mid_aside(c, pipe);
 	}
 	c->gp_fill = st;
 }
@@ -116,6 +128,40 @@ void gp_mid_end(gc_context* c)
 	else
 		c->gp_fill = gp_mid.fill;
 }
+#if NGC_AOT_RUN
+void gp_hold_in(bool pipe)
+{
+	gc_context* c = gc_ctx();
+	if (!c->gp_lim)
+	{
+		c->gp_lim = GP_BURST;
+		mid_over();
+		gp_mid.fill = c->gp_fill;
+		gp_join(c, gp_mid.fill, gp_mid.over);
+	}
+	else
+	{
+		gp_mid.fill = c->gp_fill;
+		gp_mid.ring = gp_in_ring(c);
+		gp_mid.over = gp_mid.npre = 0;
+	}
+	mid_now(c, pipe);
+}
+void gp_hold_out(bool pipe)
+{
+	gc_context* c = gc_ctx();
+	gp_settle();
+	gp_mid.from = gp_mid.fill;
+	mid_aside(c, pipe);
+	c->gp_lim = 0;
+}
+void gp_hold_end()
+{
+	gc_context* c = gc_ctx();
+	c->gp_lim = GP_BURST;
+	gp_join(c, c->gp_fill, 0);
+}
+#endif
 
 #if NGC_JIT_HOST && NGC_JIT_A32
 #include <signal.h>
@@ -246,10 +292,23 @@ uintptr_t rt_c_fmslow(u8* frame)
 	u64 a[3] = { ea & r.am[0], (s.kind & FM_LD) ? 0 : rt_host_saved(frame, s.val) & r.am[1], 0 };
 	u64 v[2] = { 0, 0 };
 	const bool pipe = !(s.kind & FM_LD) && gp_hit(ea);
+#if NGC_AOT
+	if (s.fl & FMF_POS)
+	{
+		c->gp_fill = R[A32_BASE] - R[s.pos] + s.go;
+		gp_hold_in(pipe);
+	}
+	u32 gst = (s.go && !(s.fl & FMF_POS)) || (s.fl & FMF_GP) ? gp_mid_in(c, s.go, pipe) : 0;
+#else
 	u32 gst = s.go || (s.fl & FMF_GP) ? gp_mid_in(c, s.go, pipe) : 0;
+#endif
 	r.ev(v, a, r.aux);
 	if (gst)
 		gp_mid_out(c, gst, s.go, pipe);
+#if NGC_AOT
+	if (s.fl & FMF_POS)
+		gp_hold_out(pipe);
+#endif
 	rt_set_end(c->scyc + r.rem);
 	if (s.kind & FM_LD)
 		rt_host_put(frame, s.val, v[0] & r.rm);

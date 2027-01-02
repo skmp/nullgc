@@ -390,6 +390,13 @@ bool rt_perfmap_on()
 	return on != 0;
 }
 
+void rt_perfmap_line(const u8* at, u32 bytes, const char* what, u32 pc)
+{
+	if (!rt_perfmap_on())
+		return;
+	fprintf(pm, "%llx %x %s_%08X\n", (unsigned long long)(uintptr_t)at, bytes, what, pc);
+	fflush(pm);
+}
 void rt_perfmap_stubs()
 {
 	if (!rt_perfmap_on())

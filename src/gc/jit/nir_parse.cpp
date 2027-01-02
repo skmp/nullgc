@@ -1,6 +1,9 @@
 //nir text form reader (the format is in nir_print.cpp) , for tests , fixtures and tools . node ids are kept as written
 #include "hreg.h"
 #include "nir_vec.h"
+#if NGC_AOT
+#include "a32_regs.h"
+#endif
 #include <stdarg.h>
 
 struct prs
@@ -114,16 +117,21 @@ static u32 ty_find(const char* w, u32 n)
 }
 
 static opnd p_opnd(prs& p, u8 ak);
+#if NGC_AOT
+#define PRS_MAXL NIR_MAXB
+#else
+#define PRS_MAXL 256
+#endif
 static opnd p_list(prs& p)
 {
-	opnd v[256];
+	opnd v[PRS_MAXL];
 	u32 n = 0;
 	ws(p);
 	if (!lit(p, "]"))
 	{
 		for (;;)
 		{
-			if (n >= 256)
+			if (n >= PRS_MAXL)
 			{
 				perr(p, "list too long");
 				return 0;
@@ -143,6 +151,77 @@ static opnd p_list(prs& p)
 	return mk_pool(nir_list(*p.f, v, n));
 }
 
+#if NGC_AOT
+//an effect record , <in .. out ..> (nir_print.cpp p_eff)
+static u32 p_mem(prs& p, const char* w, u32 n)
+{
+	u32 m = 0;
+	if (n == 1 && *w == '-')
+		return 0;
+	while (n)
+	{
+		u32 l = 0, c = 0;
+		while (l < n && w[l] != ',')
+			l++;
+		while (c < AMC_COUNT && !(strlen(amc_name(c)) == l && memcmp(amc_name(c), w, l) == 0))
+			c++;
+		if (c == AMC_COUNT)
+			perr(p, "bad memory class");
+		m |= 1u << c;
+		l += l < n;
+		w += l;
+		n -= l;
+	}
+	return m & AMC_ALL;
+}
+static opnd p_eff(prs& p)
+{
+	u16 id = nir_eff(*p.f);
+	ir_eff& e = p.f->eff[id];
+	e.fl = EF_RET;
+	sset* to = 0;
+	p.s++;
+	for (;;)
+	{
+		ws(p);
+		const char* w = p.s;
+		while (p.s < p.e && *p.s != ' ' && *p.s != '>')
+			p.s++;
+		u32 n = (u32)(p.s - w);
+		if (!n)
+			break;
+		if (n == 1 && *w == '*' && !to)
+			e.fl = (e.fl & ~EF_RET) | EF_UNK;
+		else if (n == 2 && memcmp(w, "in", 2) == 0)
+			to = &e.in;
+		else if (n == 3 && memcmp(w, "out", 3) == 0)
+		{
+			to = &e.out;
+			e.fl &= ~EF_RET;
+		}
+		else if (n == 3 && memcmp(w, "def", 3) == 0)
+			to = &e.def;
+		else if (n == 3 && memcmp(w, "chg", 3) == 0)
+			to = &e.chg;
+		else if (n > 4 && n < 10 && memcmp(w, "var=", 4) == 0)
+			e.var = (u16)atoi(w + 4);
+		else if (n == 5 && memcmp(w, "noret", 5) == 0)
+			e.fl |= EF_NORET;
+		else if (n > 3 && (memcmp(w, "rd=", 3) == 0 || memcmp(w, "wr=", 3) == 0))
+			(*w == 'r' ? e.mrd : e.mwr) = (u8)p_mem(p, w + 3, n - 3);
+		else if (!to || !ss_word(to, w, n))
+		{
+			perr(p, "bad effect '%.*s'", (int)n, w);
+			return 0;
+		}
+	}
+	if (!lit(p, ">"))
+		perr(p, "'>' expected");
+	ss_or(e.chg, e.out);
+	return mk_ext(id);
+}
+#endif
+
 static opnd p_opnd(prs& p, u8 ak)
 {
 	ws(p);
@@ -153,6 +232,10 @@ static opnd p_opnd(prs& p, u8 ak)
 		return 0;
 	}
 	char c = *p.s;
+#if NGC_AOT
+	if (c == '<' && (ak & ~AK_OPT) == AK_EFF)
+		return p_eff(p);
+#endif
 	if (c == '_')
 	{
 		p.s++;
@@ -302,7 +385,294 @@ static bool attr(prs& p, const char* key, u64* v, int base)
 	return false;
 }
 
-static void p_node(prs& p, u8* seen)
+#if NGC_AOT
+//name=reg , a slot and a register
+static bool p_slreg(prs& p, char sep, u32* sl, u32* hr)
+{
+	const char* w;
+	u32 n = word(p, &w);
+	*sl = slot_find(w, n);
+	if (*sl == S_SYN_END || p.s >= p.e || *p.s != sep)
+		return false;
+	p.s++;
+	n = word(p, &w);
+	*hr = n ? hr_find(p.f->hd, w, n) : HR_NONE;
+	return *hr != HR_NONE;
+}
+//pin r31=r5:i32.word[.both]
+static void p_pin(prs& p)
+{
+	nfn& f = *p.f;
+	u32 s, h;
+	const char* w;
+	if (f.npin >= NIR_MAXPIN || !p_slreg(p, '=', &s, &h) || p.s >= p.e || *p.s++ != ':')
+	{
+		perr(p, "bad pin line");
+		return;
+	}
+	nir_pin& x = f.pin[f.npin++];
+	x.slot = (u16)s;
+	x.hr = (u8)h;
+	x.tw = 0;
+	u32 n = word(p, &w), k = 0;
+	while (k < n && w[k] != '.')
+		k++;
+	x.ty = (u8)ty_find(w, k);
+	w += k;
+	n -= k;
+	if (n > 5 && memcmp(w + n - 5, ".both", 5) == 0)
+	{
+		x.tw = 1;
+		n -= 5;
+	}
+	if (n == 5 && memcmp(w, ".word", 5) == 0)
+		x.form = PF_WORD;
+	else if (n == 4 && (memcmp(w, ".f64", 4) == 0 || memcmp(w, ".f32", 4) == 0))
+		x.form = w[2] == '6' ? PF_F64 : PF_F32;
+	else
+		perr(p, "bad pin form");
+	if (x.ty == T_COUNT)
+		perr(p, "bad pin type");
+}
+//frame saves=r4,r5,lr,d8 slots=1 ret=paired
+static void p_frame(prs& p)
+{
+	nfn& f = *p.f;
+	const char* w;
+	bool ok = lit(p, "saves=");
+	f.fr.on = 1;
+	for (bool more = ok && !lit(p, "-"); more && ok; more = lit(p, ","))
+	{
+		const u32 n = word(p, &w), h = n ? hr_find(f.hd, w, n) : (u32)HR_NONE;
+		if (h == HR_NONE)
+			ok = false;
+		else if (hr_cls(h))
+		{
+			ok = !f.fr.nd || hr_reg(h) == f.fr.d0 + f.fr.nd;
+			f.fr.d0 = f.fr.nd++ ? f.fr.d0 : (u8)hr_reg(h);
+		}
+		else
+			f.fr.g |= (u16)(1u << hr_reg(h));
+	}
+	u64 sl = 0;
+	ok = ok && attr(p, "slots", &sl, 10) && lit(p, "ret=");
+	f.fr.slots = (u16)sl;
+	const u32 n = ok ? word(p, &w) : 0;
+	f.fr.chk = n == 7 && !memcmp(w, "checked", 7);
+	if (!ok || (!f.fr.chk && (n != 6 || memcmp(w, "paired", 6))))
+		perr(p, "bad frame line");
+}
+//hsaves r31:-4 f31.1:-20
+static void p_hsaves(prs& p)
+{
+	nir_frame& r = p.f->fr;
+	for (ws(p); p.s < p.e && !p.bad; ws(p))
+	{
+		const char* w;
+		const u32 n = word(p, &w), s = slot_find(w, n);
+		const bool ok = s < S_GUEST_END && r.nh < NIR_HS && lit(p, ":"), neg = ok && lit(p, "-");
+		u64 v = 0;
+		if (!ok || !num(p, &v, 10))
+			return perr(p, "bad hsaves line");
+		r.hs[r.nh++] = { neg ? -(s32)v : (s32)v, (u8)s };
+	}
+}
+//conv in: r3=r0 r1=r2:both lr=told out: r3=r0
+static u32 pl_word(prs& p)
+{
+	const char* w;
+	const u32 n = word(p, &w);
+	if (n == 4 && !memcmp(w, "told", 4))
+		return HR_NONE | CVF_TOLD << 8;
+	if (n == 5 && !memcmp(w, "known", 5))
+		return HR_NONE | CVF_KNOWN << 8;
+	const u32 h = n ? hr_find(&kA32, w, n) : (u32)HR_NONE;
+	if (h == HR_NONE)
+		perr(p, "bad place");
+	return h | (p.s < p.e && *p.s == ':' && lit(p, ":both") ? (u32)CVF_BOTH << 8 : 0u);
+}
+static void p_conv(prs& p)
+{
+	nir_conv& c = p.f->fr.cv;
+	bool ok = lit(p, "in:");
+	for (u32 q = 0; q < 2 && ok && !p.bad; q++)
+	{
+		cv_pl* const l = q ? c.out : c.in;
+		u8& n = q ? c.no : c.ni;
+		for (;;)
+		{
+			ws(p);
+			if (p.s >= p.e || (!q && lit(p, "out:")))
+				break;
+			const char* w;
+			const u32 k = word(p, &w), s = slot_find(w, k);
+			ok = s < S_GUEST_END && lit(p, "=") && n < (q ? CV_OUT : CV_IN);
+			const u32 x = ok ? pl_word(p) : 0;
+			if (!ok || p.bad)
+				break;
+			u64 v = 0;
+			if ((x >> 8 & CVF_KNOWN) && (!lit(p, ":") || !num(p, &v, 0)))
+				ok = false;
+			l[n++] = { (u8)s, (u8)x, (u8)(x >> 8), 0, (u32)v };
+		}
+	}
+	if (!ok)
+		perr(p, "bad conv line");
+}
+//pl= : aux of a cv row
+static bool pl_attr(prs& p, u64* aux)
+{
+	if (!lit(p, "pl="))
+		return false;
+	*aux = pl_word(p);
+	return true;
+}
+//(gp , m.r31 : in maps only)
+static u32 vm_slot_find(const char* w, u32 n)
+{
+	if (n > 2 && memcmp(w, "m.", 2) == 0)
+	{
+		const u32 s = slot_find(w + 2, n - 2);
+		return s < S_GUEST_END ? S_MEM + s : (u32)S_SYN_END;
+	}
+	return n == 2 && memcmp(w, "gp", 2) == 0 ? (u32)S_GP : slot_find(w, n);
+}
+//sm=[slot:kind:reg[/flag] ..]
+static bool sm_attr(prs& p, u64* sm)
+{
+	const char* s0 = p.s;
+	if (!lit(p, "sm=["))
+	{
+		p.s = s0;
+		return false;
+	}
+	static u64 e[2 * S_SYN0];
+	u32 n = 0;
+	while (!lit(p, "]") && !p.bad)
+	{
+		const char* w;
+		u32 k = word(p, &w);
+		const u32 s = vm_slot_find(w, k);
+		u64 v = 0, v1 = 0;
+		static const char* const kn[] = { "reg", "spill", "word", "f32", "home", "cmp", "k", "hptr", "add", "cmps", "cmpu", "ctx", "ret" };
+		u32 kd = 0;
+		if (s != S_SYN_END && lit(p, ":"))
+		{
+			k = word(p, &w);
+			while (kd < SMK_COUNT && !(strlen(kn[kd]) == k && memcmp(kn[kd], w, k) == 0))
+				kd++;
+		}
+		else
+			kd = SMK_COUNT;
+		if (kd >= SMK_COUNT || !lit(p, ":") || n + 2 > sizeof(e) / sizeof(e[0]))
+		{
+			perr(p, "bad state map");
+			break;
+		}
+		if (kd == SMK_CMP || kd == SMK_SPILL || kd == SMK_RET)
+		{
+			if (!num(p, &v, 0) || (kd == SMK_CMP && (!lit(p, ":") || !num(p, &v1, 0))))
+				perr(p, "bad state map");
+		}
+		else if (kd == SMK_CTX)
+		{
+			k = word(p, &w);
+			v = slot_find(w, k);
+			if (v >= S_GUEST_END)
+				perr(p, "bad state map");
+		}
+		else
+		{
+			const bool none = (kd == SMK_K || kd == SMK_CMPS || kd == SMK_CMPU) && lit(p, "-");
+			k = none ? 0 : word(p, &w);
+			v = k ? hr_find(p.f->hd, w, k) : HR_NONE;
+			if ((v == HR_NONE && !none) || (p.s < p.e && *p.s == '/' && (p.s++, !num(p, &v1, 10))))
+				perr(p, "bad state map");
+			v |= v1 << 8;
+			if (kd != SMK_CMP && sm_words(kd) == 2 && (!lit(p, ":") || !num(p, &v1, 0)))
+				perr(p, "bad state map");
+		}
+		e[n++] = sm_ent(s, kd, (u32)v);
+		if (sm_words(kd) == 2)
+			e[n++] = v1;
+	}
+	*sm = nir_pool(*p.f, n);
+	for (u32 k = 0; k < n; k++)
+		nir_pool(*p.f, e[k]);
+	return true;
+}
+//vm=[slot:kind:operand[,operand] ..]
+static bool vm_attr(prs& p, u64* vm)
+{
+	const char* s0 = p.s;
+	if (!lit(p, "vm=["))
+	{
+		p.s = s0;
+		return false;
+	}
+	static u64 e[2 * S_SYN0];
+	u32 n = 0;
+	while (!lit(p, "]") && !p.bad)
+	{
+		const char* w;
+		u32 k = word(p, &w), kd = 0;
+		const u32 s = vm_slot_find(w, k);
+		if (s != S_SYN_END && lit(p, ":"))
+		{
+			k = word(p, &w);
+			while (kd < VMK_COUNT && !(strlen(kVmk[kd]) == k && memcmp(kVmk[kd], w, k) == 0))
+				kd++;
+		}
+		else
+			kd = VMK_COUNT;
+		if (kd == VMK_COUNT || !lit(p, ":") || n + 2 > sizeof(e) / sizeof(e[0]))
+		{
+			perr(p, "bad value map");
+			break;
+		}
+		e[n++] = vm_ent(s, kd, p_opnd(p, AK_VAL));
+		if (vm_words(kd) == 2)
+		{
+			if (!lit(p, ","))
+				perr(p, "bad value map");
+			e[n++] = p.bad ? 0 : p_opnd(p, AK_VAL);
+		}
+	}
+	*vm = nir_pool(*p.f, n);
+	for (u32 k = 0; k < n; k++)
+		nir_pool(*p.f, e[k]);
+	return true;
+}
+//pw= : a pool word , aux its index
+static bool pw_attr(prs& p, u64* aux)
+{
+	u64 v;
+	if (!attr(p, "pw", &v, 0))
+		return false;
+	*aux = nir_pool(*p.f, v);
+	return true;
+}
+#else
+static bool sm_attr(prs& p, u64* sm)
+{
+	return false;
+}
+static bool vm_attr(prs& p, u64* vm)
+{
+	return false;
+}
+static bool pw_attr(prs& p, u64* aux)
+{
+	return false;
+}
+static bool pl_attr(prs& p, u64* aux)
+{
+	return false;
+}
+#endif
+
+//drop : not in the block
+static void p_node(prs& p, u8* seen, bool drop = false)
 {
 	nfn& f = *p.f;
 	u64 id = 0;
@@ -368,14 +738,14 @@ static void p_node(prs& p, u8* seen)
 		if (p.bad)
 			return;
 	}
-	u64 aux = 0, gi = NIR_NOGI, fl = 0, dead = 0, sm = NIR_NOSMAP;
+	u64 aux = 0, gi = NIR_NOGI, fl = 0, dead = 0, sm = NIR_NOSMAP, vm = NIR_NOSMAP;
 	u8 hr[2] = { HR_NONE, HR_NONE };
 	for (;;)
 	{
 		ws(p);
 		if (p.s >= p.e)
 			break;
-		if (!attr(p, "aux", &aux, 0) && !attr(p, "gi", &gi, 10) && !attr(p, "fl", &fl, 0) && !attr(p, "dead", &dead, 0) && !hr_attr(p, hr) && !attr(p, "sm", &sm, 10))
+		if (!attr(p, "aux", &aux, 0) && !attr(p, "gi", &gi, 10) && !attr(p, "fl", &fl, 0) && !attr(p, "dead", &dead, 0) && !hr_attr(p, hr) && !sm_attr(p, &sm) && !vm_attr(p, &vm) && !pw_attr(p, &aux) && !pl_attr(p, &aux) && !attr(p, "sm", &sm, 10))
 		{
 			perr(p, "junk '%.*s'", (int)(p.e - p.s), p.s);
 			return;
@@ -398,7 +768,15 @@ static void p_node(prs& p, u8* seen)
 			f.hreg[g][0] = f.hreg[g][1] = HR_NONE;
 			f.smap[g] = NIR_NOSMAP;
 		}
+#if NGC_AOT
+		f.vmap[g] = NIR_NOSMAP;
+#endif
 	}
+#if NGC_AOT
+	//(<*> says nothing of which one it is)
+	if (op == OP_ret || op == OP_h_ret || op == OP_a32_fret)
+		f.eff[opay(a[1]) & 0xFFFF].fl |= EF_RET;
+#endif
 	irn& x = f.n[id];
 	x.op = op;
 	x.ty = ty;
@@ -415,12 +793,16 @@ static void p_node(prs& p, u8* seen)
 		f.hreg[id][1] = hr[1];
 		f.smap[id] = (u16)sm;
 	}
+#if NGC_AOT
+	f.vmap[id] = (u16)vm;
+#endif
 	if (nb_cur(f) == NIR_NOBLK)
 	{
 		perr(p, "node outside a block");
 		return;
 	}
-	nb_keep(f, (u16)id);
+	if (!drop)
+		nb_keep(f, (u16)id);
 }
 
 bool nir_parse(nfn& f, const char* text, char* err, u32 errcap)
@@ -466,8 +848,20 @@ bool nir_parse(nfn& f, const char* text, char* err, u32 errcap)
 			f.pc0 = (u32)v;
 			f.mtag = (u16)mt;
 			f.nspill = (u16)ns;
-			f.props = (u32)pr & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR | P_RA | P_VEC);
+			f.props = (u32)pr & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR | P_RA | P_GRA | P_LATE | P_VEC);
 		}
+#if NGC_AOT
+		else if (lit(p, "pin "))
+			p_pin(p);
+		else if (lit(p, "frame "))
+			p_frame(p);
+		else if (lit(p, "conv "))
+			p_conv(p);
+		else if (lit(p, "hsaves "))
+			p_hsaves(p);
+		else if (lit(p, "drop "))
+			p_node(p, seen, true);
+#endif
 		else if (lit(p, "gi "))
 		{
 			u64 i = 0, gp = 0, w = 0, ofs = 0, gfl = 0;
@@ -518,7 +912,7 @@ bool nir_parse(nfn& f, const char* text, char* err, u32 errcap)
 				if (p.s < p.e)
 					perr(p, "junk '%.*s'", (int)(p.e - p.s), p.s);
 				irb& x = f.b[b];
-				x.fl = (u8)bf;
+				x.fl = (bfl_t)bf;
 				x.g0 = (u16)g0;
 				x.ng = (u16)ng;
 				x.tpc = (u32)tpc;

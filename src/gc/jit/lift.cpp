@@ -3,6 +3,10 @@
 #include "ssa.h"
 #include <new>
 
+#if NGC_AOT
+const lift_env* lift_fenv;
+#endif
+
 lift_tab lift_table;
 static bool lift_ready;
 
@@ -159,6 +163,24 @@ static void lift_run(nfn& f, const jit_profile& p)
 		L.gi = x.ng ? x.g0 : NIR_NOGI;
 		ssa_enter(L, b);
 		nb_at(f, b);
+#if NGC_AOT
+		//a jump table's case , of the bctr at g0
+		if (x.fl & BF_SW)
+		{
+			L.gi = x.g0;
+			opnd c = l_emit(L, OP_brtgt, T_I32, l_rd(L, S_CTR));
+			c = l_emit(L, OP_cmpeq, T_I1, c, l_k32(L, x.tpc));
+			const u16 t = L.gsucc[b][0], n = L.gsucc[b][1];
+			const u16 e = n != NIR_NOBLK ? n : l_newblk(L, BF_EXIT);
+			l_cbr(L, c, t, e);
+			if (n == NIR_NOBLK)
+			{
+				l_at(L, e);
+				l_exit_ind(L, l_emit(L, OP_brtgt, T_I32, l_rd(L, S_CTR)), EK_IND);
+			}
+			continue;
+		}
+#endif
 		l_emit(L, OP_gblk, T_NONE, 0, 0, 0, x.gpc);
 		for (u32 i = 0; i < sn && !f.oflow; i++)
 		{
@@ -170,6 +192,13 @@ static void lift_run(nfn& f, const jit_profile& p)
 			L.gpc = f.g[L.gi].gpc;
 			L.last = i == sn - 1;
 			L.interp_last = false;
+#if NGC_AOT
+			//(a nop : no way around keeps r0 for it)
+			if ((x.fl & BF_FN) && L.op == 0x60000000)
+				continue;
+			if ((x.fl & BF_FN) && lift_fenv && lift_fenv->save && lift_fenv->save(lift_fenv->u, L))
+				continue;
+#endif
 			lift_fn* lf = p.interp_only ? 0 : lift_table.f[L.gop];
 			if (!lf || !lf(L))
 				l_interp(L);
@@ -187,6 +216,14 @@ static void lift_run(nfn& f, const jit_profile& p)
 		{
 			if (x.fl & BF_STOPB)
 				l_exit(L, x.fpc, EK_STOPB);
+#if NGC_AOT
+			else if ((x.fl & BF_FN) && L.interp_last && gisa::ends_block(L.gop, L.op) && L.gsucc[b][1] != NIR_NOBLK && x.fpc)
+			{
+				l_sync(L);
+				l_emit(L, OP_chk_npc, T_NONE, mk_imm(EK_FIXED), 0, 0, x.fpc);
+				l_br(L, L.gsucc[b][1]);
+			}
+#endif
 			else if (L.interp_last && gisa::ends_block(L.gop, L.op))
 				l_exit_npc(L, (x.fl & BF_IDLE) ? (u32)EK_IDLE : (u32)EK_FIXED);
 			else if (L.gsucc[b][1] != NIR_NOBLK && x.fpc)

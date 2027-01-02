@@ -34,7 +34,8 @@ void gp_burst();
 //and it looks again . the rest of the emulator never sees the gap : whatever reads or changes the pi fifo regs or the gx'
 //state settles first (gx_poll , gx_poll_irq , gx_park , gx_sync , gx_stop , pi fifo reads , a new wpar) : the bursts are
 //sent , what is left goes to gp_buf . every timeslice (gx_poll_irq) and every vi field (gx_poll) comes there too , so no
-//burst stays unseen . strict / inline : gp_buf always , a burst at a time
+//burst stays unseen (a slice's end w/o C , ANT_TIME : it sends them itself , the ring stays) . strict / inline : gp_buf
+//always , a burst at a time
 #define GP_BATCH 16
 #define GP_OVER GP_RUN_MAX//bytes a run can write past gp_lim (- 1)
 #define GP_ARM_MIN (GP_BUF_SIZE + GP_OVER + GP_BURST)//bytes it has to see : what gp_buf can hold is before gp_lim
@@ -50,6 +51,15 @@ static INLINE u32 gp_part(const gc_context* c)
 }
 void gp_settle();
 void gp_reset();
+#if NGC_AOT_RUN
+//code that holds the position in a register over accesses (gc/aot/aot_pipe.cpp) , one of them isn't ram : gp_fill = the
+//position , gp_hold_in , the access , gp_hold_out . the code goes on writing where it was : gp_lim is 0 until its next look (or
+//whatever settles w/ gp_fill = the position) , that joins the bytes from there on w/ what was before them (rt_fault.cpp) .
+//pipe : the access writes the pipe
+void gp_hold_in(bool pipe);
+void gp_hold_out(bool pipe);
+void gp_hold_end();//gp_lim is 0
+#endif
 
 //host pointer to buffer bytes [f,f+n)
 #if HOST_BIG_ENDIAN

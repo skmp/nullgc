@@ -2,7 +2,16 @@
 #include "passes.h"
 #include "ssa.h"
 #include "irint.h"
+#if NGC_AOT
+#include "lift.h"
+#endif
 #include "gc/gekko/mtag.h"
+#if NGC_AOT
+#include "gc/gekko/spr.h"
+#undef spr
+#undef lr
+#undef ctr
+#endif
 
 bool gdead_strict;
 bool ctrack_seed = true;
@@ -34,9 +43,118 @@ static u64 rs64(const gisa::regset& r)
 	return (u64)r.crbits | ((u64)r.xs << 32);
 }
 
+#if NGC_AOT
+//---- whole functions ---- how a block of one ends , when a call , a return or an op the function goes on after does it .
+//what is live there comes from the effect records (lift.h lift_env , the lifter asks the same)
+enum : u8
+{
+	GE_NONE,//none of these : the cfg says
+	GE_ALL,//whoever runs then may read all of it
+	GE_SET,//what is in l
+	GE_FALL//and what is live into the fall through
+};
+struct gd_end
+{
+	sset l, d;//d : GE_FALL , what is written on the way there
+	u8 k;
+};
+static gd_end gde[NIR_MAXB];
+static bool gd_ask(u32 kind, u32 site, u32 to, ir_eff& e)
+{
+	memset(&e, 0, sizeof(e));
+	e.fl = EF_UNK;
+	const bool ok = lift_fenv && lift_fenv->eff(lift_fenv->u, kind, site, to, &e);
+	return (ok || kind != LE_ITAIL) && !(e.fl & EF_UNK);
+}
+static gd_end gd_end_of(const nfn& f, const irb& x)
+{
+	gd_end r = { ss_none(), ss_none(), GE_NONE };
+	if (!(x.fl & BF_FN) || !x.seq_len)
+		return r;
+	const u32 id = f.seq[x.seq_beg + x.seq_len - 1], g = f.n[id].op, w = f.aux[id];
+	if (!gisa::ends_block(g, w))
+		return r;
+	r.k = GE_ALL;
+	const bool imm = g == gisa::GOP_bx || g == gisa::GOP_bcx, lk = w & 1;
+	if (!imm && g != gisa::GOP_bclrx && g != gisa::GOP_bcctrx)
+		return r;
+	const bool cond = g != gisa::GOP_bx && (w >> 21 & 0x14) != 0x14;
+	//(an inlined call , the way back from one)
+	if ((x.fl & BF_INL) || (g == gisa::GOP_bclrx && x.succ[0] != NIR_NOBLK))
+	{
+		r.k = GE_NONE;
+		return r;
+	}
+	if (!lk && g != gisa::GOP_bclrx && x.succ[0] != NIR_NOBLK)
+	{
+		//a branch inside , a jump table . (not taken it may run out of the function : an exit)
+		if (g != gisa::GOP_bcx || !cond || x.succ[1] != NIR_NOBLK)
+			r.k = GE_NONE;
+		return r;
+	}
+	const u32 pc = f.g[f.gidx[id]].gpc, to = imm ? rgn_br_target(g, w, pc) : 0;
+	if (!lk && g == gisa::GOP_bcx && !x.tpc)
+		return r;
+	bool back = lk, noret = false;
+	sset def = ss_none();
+	if (lk || g != gisa::GOP_bclrx)
+	{
+		ir_eff e;
+		if (!gd_ask(lk ? imm ? LE_CALL : LE_IND : imm ? LE_TAIL
+		                                              : LE_ITAIL,
+		            pc, to, e))
+			return r;
+		noret = (e.fl & EF_NORET) != 0;
+		r.l = e.in;
+		def = e.def;
+		back &= !noret;
+	}
+	if (!lk && !noret)
+	{
+		ir_eff e;
+		if (!gd_ask(LE_RET, pc, 0, e))
+			return r;
+		ss_andn(e.in, def);
+		ss_or(r.l, e.in);
+	}
+	r.k = back || cond ? GE_FALL : GE_SET;
+	r.d = back && !cond ? def : ss_none();
+	if (r.k == GE_FALL && x.succ[1] == NIR_NOBLK)
+		r.k = GE_ALL;
+	return r;
+}
+static void gd_ends(const nfn& f)
+{
+	for (u32 b = 0; b < f.nb; b++)
+		gde[b] = gd_end_of(f, f.b[b]);
+}
+static u32 gd_ek(u32 b)
+{
+	return gde[b].k;
+}
+//the set as gisa's flag bits , everything that isn't a flag stays live
+static u64 gd_bits(const sset& l)
+{
+	u64 r = GD_ALL;
+	for (u32 c = 0; c < 8; c++)
+		if (!ss_has(l, S_CR + c))
+			r &= ~(0xFull << (28 - 4 * c));
+	static const u32 xs[4][2] = { { S_CA, gisa::XS_CA }, { S_OV, gisa::XS_OV }, { S_SO, gisa::XS_SO }, { S_FPSCR, gisa::XS_FPSCR } };
+	for (u32 i = 0; i < 4; i++)
+		if (!ss_has(l, xs[i][0]))
+			r &= ~((u64)xs[i][1] << 32);
+	return r;
+}
+#endif
 //live after the G block b : everything if it may leave the region , else its in region succs' live ins
 static u64 gd_out(const nfn& f, u32 b, const u64* lin)
 {
+#if NGC_AOT
+	if (gd_ek(b) == GE_ALL)
+		return GD_ALL;
+	if (gd_ek(b))
+		return gd_bits(gde[b].l) | (gdead_strict ? GD_FLAGS : 0) | (gd_ek(b) == GE_FALL ? lin[f.b[b].succ[1]] & ~(gd_bits(gde[b].d) & GD_FLAGS) : 0);
+#endif
 	//(b . : as gd_regs)
 	if (f.b[b].succ[0] == b && f.b[b].succ[1] == NIR_NOBLK)
 		return ~0ull;
@@ -51,8 +169,59 @@ static u64 gd_out(const nfn& f, u32 b, const u64* lin)
 	return o;
 }
 
+//the exceptions an insn may raise . a whole function runs in the mode it is made for (else it leaves , chk_npc) : what depends
+//on that is known , and so are the sprs (each mflr / mtlr would have everything live)
+#if NGC_AOT
+static u8 gd_traps_fn(u32 mtag, u32 gop, u32 w)
+{
+	u8 tr = gisa::desc(gop).trap;
+	const u32 fl = gisa::desc(gop).flags;
+	if (jit_fp_fast && (tr & gisa::TR_FPU))
+		tr &= ~(gisa::TR_FPE | gisa::TR_ALIGN);
+	if (mtag & MT_FP)
+		tr &= ~gisa::TR_FPU;
+	if ((mtag & MT_FPX0) && (fl & gisa::F_FPSCR))
+		tr &= ~gisa::TR_FPE;
+	if (!(mtag & MT_PR))
+		tr &= ~gisa::TR_PRIV;
+	if ((fl & gisa::F_PS) && (mtag & MT_PSE) && ((mtag & MT_LSQE) || !gisa::desc(gop).mem))
+		tr &= ~gisa::TR_PROG;
+	if (fl & gisa::F_SPR)
+	{
+		const u32 n = gisa::spr_num(w);
+		if (n == SPR_XER || n == SPR_LR || n == SPR_CTR)
+			tr = 0;
+		else if ((n >= SPR_GQR0 && n <= SPR_DMAL) || n == SPR_SRR0 || n == SPR_SRR1 || (n >= SPR_SPRG0 && n <= SPR_SPRG3))
+			tr &= ~gisa::TR_PROG;
+	}
+	return tr;
+}
+#endif
+static INLINE u8 gd_traps(const nfn& f, u32 gop, u32 w)
+{
+#if NGC_AOT
+	if ((f.props & P_FN) && !gdead_strict)
+		return gd_traps_fn(f.mtag, gop, w);
+#endif
+	return gisa::desc(gop).trap;
+}
+//.. a handler may look at any register then
+static bool gd_handler(u32 gop, u8 tr)
+{
+	//(no alignment exceptions in translated code w/ --fp fast)
+	if (jit_fp_fast && tr != 0xFF && (tr & gisa::TR_FPU))
+		tr &= ~(gisa::TR_FPU | gisa::TR_FPE | gisa::TR_ALIGN);
+	return tr && !(jit_fp_fast && (gop == gisa::GOP_lmw || gop == gisa::GOP_stmw));
+}
+#if NGC_AOT
+bool gd_reads_all(u32 mtag, u32 gop, u32 w)
+{
+	return gd_handler(gop, gop < gisa::GOP_INVALID ? gd_traps_fn(mtag, gop, w) : (u8)0xFF);
+}
+#endif
+
 //one insn backward : live before it . a trap the handler continues from sees what it reads , strict : every flag
-static u64 gd_step(u32 gop, u32 w, u64 live, u64* dead)
+static u64 gd_step(const nfn& f, u32 gop, u32 w, u64 live, u64* dead)
 {
 	if (gop >= gisa::GOP_INVALID)
 	{
@@ -63,7 +232,7 @@ static u64 gd_step(u32 gop, u32 w, u64 live, u64* dead)
 	u64 use = rs64(du.use), def = rs64(du.def);
 	*dead = def & ~live;
 	live = use | (live & ~def);
-	u8 tr = gisa::desc(gop).trap;
+	u8 tr = gd_traps(f, gop, w);
 	//--fp fast : no fp exceptions , no alignment ones but the interpreter's , their handlers may see dead flags (fp unavailable : the block's mode says it is)
 	if (jit_fp_fast && !gdead_strict && (tr & gisa::TR_FPU))
 		tr &= ~(gisa::TR_FPU | gisa::TR_FPE | gisa::TR_ALIGN);
@@ -82,6 +251,28 @@ const u64* gd_live(u32 gi)
 {
 	return gd_head[gi];
 }
+#if NGC_AOT
+static u64 gd_tail[NIR_MAXG][2];
+const u64* gd_after(u32 gi)
+{
+	return gd_tail[gi];
+}
+//(after gd_head is done)
+static void gd_tails(const nfn& f)
+{
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		const irb& x = f.b[b];
+		if (!x.seq_len)
+			continue;
+		const u32 gi = f.gidx[f.seq[blk_lim(f, b) - 1]], t = x.succ[1];
+		const u32 h = gd_ek(b) == GE_FALL && f.b[t].seq_len ? f.gidx[f.seq[blk_beg(f, t)]] : (u32)NIR_NOGI;
+		for (u32 k = 0; k < 2 && gi < NIR_MAXG; k++)
+			gd_tail[gi][k] = h < NIR_MAXG ? gd_head[h][k] : gd_ek(b) == GE_ALL ? ~0ull
+			                                                                   : 0;
+	}
+}
+#endif
 //the flag slots , from S_CR on
 static u32 gd_slots(u64 live)
 {
@@ -100,18 +291,16 @@ static u64 gd_xs(u32 xs)
 }
 static void gd_rstep(const nfn& f, u32 gop, u32 w, u64* l)
 {
-	u8 tr = gop < gisa::GOP_INVALID ? gisa::desc(gop).trap : (u8)0xFF;
-	//(no alignment exceptions in translated code w/ --fp fast)
-	if (jit_fp_fast && tr != 0xFF && (tr & gisa::TR_FPU))
-		tr &= ~(gisa::TR_FPU | gisa::TR_FPE | gisa::TR_ALIGN);
-	if (jit_fp_fast && (gop == gisa::GOP_lmw || gop == gisa::GOP_stmw))
-		tr = 0;
-	//a handler may look at any
-	if (tr)
+	if (gd_handler(gop, gop < gisa::GOP_INVALID ? gd_traps(f, gop, w) : (u8)0xFF))
 	{
 		l[0] = l[1] = ~0ull;
 		return;
 	}
+#if NGC_AOT
+	//(a nop , a save that is gone : r0 is as it is . the jit goes by the table)
+	if ((f.props & P_FN) && w == 0x60000000)
+		return;
+#endif
 	gisa::defuse d = gisa::ud(gop, w);
 	//(w/ enabled exceptions they may keep frD)
 	if (d.fpx0 && !(f.mtag & MT_FPX0))
@@ -122,7 +311,7 @@ static void gd_rstep(const nfn& f, u32 gop, u32 w, u64* l)
 static void gd_regs(const nfn& f)
 {
 	static u64 in[NIR_MAXB][2];
-	memset(in, 0, sizeof(in));
+	memset(in, 0, f.nb * sizeof(in[0]));
 	for (bool chg = true; chg;)
 	{
 		chg = false;
@@ -132,6 +321,15 @@ static void gd_regs(const nfn& f)
 			const irb& x = f.b[b];
 			//(b . : the end of a program , or a hang , whoever looks at it wants all of them)
 			const bool self = x.succ[0] == b && x.succ[1] == NIR_NOBLK;
+#if NGC_AOT
+			if (gd_ek(b))
+			{
+				if (gd_ek(b) != GE_ALL)
+					for (u32 k = 0; k < 2; k++)
+						l[k] = gde[b].l.m[k] | (gd_ek(b) == GE_FALL ? in[x.succ[1]][k] & ~gde[b].d.m[k] : 0);
+			}
+			else
+#endif
 			if (!(self || (x.fl & BF_OUT) || (!x.tpc && !x.fpc) || (x.tpc && x.succ[0] == NIR_NOBLK) || (x.fpc && x.succ[1] == NIR_NOBLK)))
 			{
 				l[0] = l[1] = 0;
@@ -161,6 +359,9 @@ static void gdead_run(nfn& f, const jit_profile& p)
 {
 	pass_env();
 	static u64 lin[NIR_MAXB];
+#if NGC_AOT
+	gd_ends(f);
+#endif
 	if (p.pins)
 		gd_regs(f);
 	for (u32 b = 0; b < f.nb; b++)
@@ -175,7 +376,7 @@ static void gdead_run(nfn& f, const jit_profile& p)
 			for (u32 i = blk_lim(f, b); i-- > blk_beg(f, b);)
 			{
 				u32 id = f.seq[i];
-				live = gd_step(f.n[id].op, f.aux[id], live, &d);
+				live = gd_step(f, f.n[id].op, f.aux[id], live, &d);
 			}
 			if (live != lin[b])
 			{
@@ -193,7 +394,7 @@ static void gdead_run(nfn& f, const jit_profile& p)
 			irn& n = f.n[id];
 			u32 w = f.aux[id];
 			u64 d;
-			live = gd_step(n.op, w, live, &d);
+			live = gd_step(f, n.op, w, live, &d);
 			f.dead[id] = d;
 			n.fl &= ~(NF_NORC | NF_NOCA | NF_NOOV);
 			if (n.op >= gisa::GOP_INVALID)
@@ -225,6 +426,10 @@ static void gdead_run(nfn& f, const jit_profile& p)
 		if (p.pins && f.b[b].seq_len && f.gidx[f.seq[blk_beg(f, b)]] < NIR_MAXG)
 			gd_head[f.gidx[f.seq[blk_beg(f, b)]]][1] |= (u64)gd_slots(live) << (S_CR - 64);
 	}
+#if NGC_AOT
+	if (p.pins)
+		gd_tails(f);
+#endif
 }
 
 //---- P_ctrack ----
@@ -569,9 +774,9 @@ static void ctrack_run(nfn& f, const jit_profile& p)
 {
 	pass_env();
 	ct_st& c = *(ct_st*)nir_scratch(f);
-	memset(c.rp, 0, sizeof(c.rp));
-	memset(c.kn, 0, sizeof(c.kn));
-	memset(c.ccbr, 0, sizeof(c.ccbr));
+	memset(c.rp, 0, f.maxn * sizeof(c.rp[0]));
+	memset(c.kn, 0, f.maxn * sizeof(c.kn[0]));
+	memset(c.ccbr, 0, f.maxn * sizeof(c.ccbr[0]));
 	c.nsd = 0;
 	cfg_build(f);
 	if (f.oflow)
@@ -584,7 +789,8 @@ static void ctrack_run(nfn& f, const jit_profile& p)
 	}
 	ct_phis(c, f);
 	//seeds , the live in loads of r2 , r13 , so (so only when 0)
-	if (ctrack_seed && is_pre(f) && !noseed(f.pc0))
+	//(not a whole function : nothing runs , the values are nobody's)
+	if (ctrack_seed && !(f.props & P_FN) && is_pre(f) && !noseed(f.pc0))
 		for (u32 i = blk_beg(f, 0); i < blk_lim(f, 0) && c.nsd < CT_SEEDS; i++)
 		{
 			u16 id = f.seq[i];
@@ -707,7 +913,8 @@ static void dce_run(nfn& f, const jit_profile& p)
 	}
 	while (nw)
 	{
-		const irn& n = f.n[wl[--nw]];
+		const u32 wid = wl[--nw];
+		const irn& n = f.n[wid];
 		const op_info& o = kOps[n.op];
 		for (u32 j = 0; j < o.na; j++)
 		{
@@ -730,6 +937,18 @@ static void dce_run(nfn& f, const jit_profile& p)
 				wl[nw++] = (u16)val_id(n.a[j]);
 			}
 		}
+#if NGC_AOT
+		const u32 l = f.vmap[wid];
+		for (u32 k = 0; l != NIR_NOSMAP && k < list_len(f, l); k++)
+		{
+			const opnd a = list_at(f, l, k);
+			if (okind(a) == K_VAL && !live[val_id(a)])
+			{
+				live[val_id(a)] = 1;
+				wl[nw++] = (u16)val_id(a);
+			}
+		}
+#endif
 	}
 	u32 nb = f.nb;
 	nb_begin(f);
@@ -750,13 +969,18 @@ static void dce_run(nfn& f, const jit_profile& p)
 }
 
 //---- P_join ----
+#if NGC_AOT
+#define JN_MAXPRED NIR_MAXPRED
+#else
+#define JN_MAXPRED (NIR_MAXB * NIR_MAXPRED)
+#endif
 static void join_run(nfn& f, const jit_profile& p)
 {
-	static u16 to[NIR_MAXB], opred[NIR_MAXB * NIR_MAXPRED];
+	static u16 to[NIR_MAXB], opred[JN_MAXPRED];
 	static u32 oofs[NIR_MAXB];
 	static u16 onp[NIR_MAXB], into[NIR_MAXB], osuc[NIR_MAXB][2];
 	cfg_build(f);
-	if (f.oflow || (u32)f.npred > NIR_MAXB * NIR_MAXPRED)
+	if (f.oflow || (u32)f.npred > JN_MAXPRED)
 		return;
 	u32 nb = f.nb, n = 0;
 	for (u32 b = 0; b < nb; b++)
@@ -840,8 +1064,14 @@ struct os_ld
 {
 	u16 blk, v, res, ld;
 	u16 src;//the slot it is loaded from , OS_SRC_NAME its synthetic name , OS_SRC_CONST made again (an M const)
+	u16 nx;//the block's next , OS_NOHL
 };
+#define OS_NOHL 0xFFFF
+#if NGC_AOT
+#define OS_MAXHL 60000
+#else
 #define OS_MAXHL 6000
+#endif
 #define OS_SRC_NAME 0xFFFF
 #define OS_SRC_CONST 0xFFFE
 struct os_st
@@ -852,14 +1082,16 @@ struct os_st
 	u16 phil[NIR_MAXN];//phi -> its list (pool) , 0xFFFF not a phi
 	os_ld hl[OS_MAXHL];//head loads (block , value)
 	u32 nhl;
+	u16 hlh[NIR_MAXB], hlt[NIR_MAXB];//a block's head loads , in order
 	u32 nnames;
+	u16 gpn;//the gather pipe position's , 0 not used : one is live at a time (gc/aot/aot_pipe.cpp)
 	opnd in[OS_VB][S_GUEST_END];//per block head : the value each guest slot holds , 0 not reached yet , OS_NONE
 };
 static_assert(sizeof(os_st) <= NIR_SCRATCH, "ossa state fits the scratch");
 
 static u16 os_name(nfn& f, os_st& o)
 {
-	if (S_SYN0 + o.nnames >= S_SYN_END)
+	if (S_SYN0 + o.nnames >= S_SYN_END || (!nir_big(f) && o.nnames >= NIR_FRAMESYN))
 	{
 		f.oflow = 1;
 		return S_SYN0;
@@ -867,6 +1099,23 @@ static u16 os_name(nfn& f, os_st& o)
 	pass_st.names++;
 	return (u16)(S_SYN0 + o.nnames++);
 }
+
+#if NGC_AOT
+static u16 os_name(nfn& f, os_st& o, u32 id)
+{
+	const u32 op = f.n[id].op;
+	if (op != OP_gp_open && op != OP_gp_chk && op != OP_gp_adv && !(op == OP_phi && f.aux[id] == (SSA_PHI_HOME | S_GP)))
+		return os_name(f, o);
+	if (!o.gpn)
+		o.gpn = os_name(f, o);
+	return o.gpn;
+}
+#else
+static u16 os_name(nfn& f, os_st& o, u32)
+{
+	return os_name(f, o);
+}
+#endif
 
 //a gather pipe write sees no guest slot
 static u32 os_fl(u32 op)
@@ -890,13 +1139,22 @@ void nir_slot_step(const nfn& f, u32 id, opnd* c)
 		if (s < S_GUEST_END)
 			c[s] = okind(n.a[1]) == K_VAL ? mk_val(val_id(n.a[1]), val_res(n.a[1])) : (opnd)OS_NONE;
 	}
+#if NGC_AOT
+	//a call of known effects : what it may change , the rest is as before
+	else if (const ir_eff* e = nir_known_eff(f, id))
+	{
+		for (u32 s = 0; s < S_GUEST_END; s++)
+			if (ss_has(e->out, s))
+				c[s] = OS_NONE;
+	}
+#endif
 	else if ((os_fl(n.op) & (OF_CALL | OF_SLOTW)) && n.op != OP_al4)
 		for (u32 s = 0; s < S_GUEST_END; s++)
 			c[s] = OS_NONE;
 }
 void nir_slots(nfn& f, opnd (*in)[S_GUEST_END])
 {
-	if (f.nb > OS_VB)
+	if (f.nb > os_vb(f))
 		return;
 	memset(in, 0, sizeof(in[0]) * f.nb);
 	for (u32 s = 0; s < S_GUEST_END; s++)
@@ -951,8 +1209,8 @@ static void os_use(nfn& f, os_st& o, opnd v, u32 b)
 	u32 d = val_id(v), r = val_res(v);
 	if (o.blk[d] == b || o.blk[d] == NIR_NOBLK)
 		return;
-	for (u32 i = 0; i < o.nhl; i++)
-		if (o.hl[i].blk == b && o.hl[i].v == d && o.hl[i].res == r)
+	for (u32 i = o.hlh[b]; i != OS_NOHL; i = o.hl[i].nx)
+		if (o.hl[i].v == d && o.hl[i].res == r)
 			return;
 	if (o.nhl >= OS_MAXHL)
 	{
@@ -962,13 +1220,19 @@ static void os_use(nfn& f, os_st& o, opnd v, u32 b)
 	u32 src = OS_SRC_NAME;
 	if (f.n[d].op == OP_const)
 		src = OS_SRC_CONST;
-	else if (b < OS_VB && f.nb <= OS_VB)
+	else if (f.nb <= os_vb(f))
 		for (u32 s = 0; s < S_GUEST_END && src == OS_SRC_NAME; s++)
 			if (o.in[b][s] == mk_val(d, r) && slot_inf(s).ty == res_ty(f.n[d], r))
 				src = s;
 	if (src == OS_SRC_NAME && !o.nm[d][r])
-		o.nm[d][r] = os_name(f, o);
+		o.nm[d][r] = os_name(f, o, d);
+	if (o.hlh[b] == OS_NOHL)
+		o.hlh[b] = (u16)o.nhl;
+	else
+		o.hl[o.hlt[b]].nx = (u16)o.nhl;
+	o.hlt[b] = (u16)o.nhl;
 	os_ld& x = o.hl[o.nhl++];
+	x.nx = OS_NOHL;
 	x.blk = (u16)b;
 	x.v = (u16)d;
 	x.res = (u16)r;
@@ -980,11 +1244,30 @@ static opnd os_get(const os_st& o, opnd v, u32 b)
 {
 	if (okind(v) != K_VAL || o.blk[val_id(v)] == b)
 		return v;
-	for (u32 i = 0; i < o.nhl; i++)
-		if (o.hl[i].blk == b && o.hl[i].v == val_id(v) && o.hl[i].res == val_res(v))
+	for (u32 i = o.hlh[b]; i != OS_NOHL; i = o.hl[i].nx)
+		if (o.hl[i].v == val_id(v) && o.hl[i].res == val_res(v))
 			return mk_val(o.hl[i].ld, 0);
 	return v;
 }
+
+#if NGC_AOT
+//a value map's operands (a list may be another site's too)
+static void os_map(nfn& f, const os_st& o, u32 id, u32 b)
+{
+	const u32 l = f.vmap[id], n = l == NIR_NOSMAP ? 0 : list_len(f, l);
+	bool same = true;
+	for (u32 j = 0; j < n; j++)
+		same &= os_get(o, list_at(f, l, j), b) == list_at(f, l, j);
+	if (same)
+		return;
+	f.vmap[id] = nir_pool(f, n);
+	for (u32 j = 0; j < n; j++)
+	{
+		const u64 e = f.pool[l + 1 + j];
+		nir_pool(f, (e & ~0xFFFFFFFFull) | os_get(o, (opnd)e, b));
+	}
+}
+#endif
 
 static void ossa_run(nfn& f, const jit_profile& p)
 {
@@ -995,7 +1278,9 @@ static void ossa_run(nfn& f, const jit_profile& p)
 	memset(o.phinm, 0, f.nn * sizeof(u16));
 	memset(o.phil, 0xFF, f.nn * sizeof(u16));
 	o.nhl = 0;
+	memset(o.hlh, 0xFF, f.nb * sizeof(o.hlh[0]));
 	o.nnames = 0;
+	o.gpn = 0;
 	nir_slots(f, o.in);
 	//phis : names , the pred stores are uses at the pred's end
 	for (u32 b = 0; b < f.nb; b++)
@@ -1008,7 +1293,7 @@ static void ossa_run(nfn& f, const jit_profile& p)
 			o.phil[id] = (u16)pool_idx(n.a[0]);
 			if ((f.aux[id] & SSA_PHI_HOME) && (f.aux[id] & ~SSA_PHI_HOME) < S_GUEST_END)
 				continue;
-			o.phinm[id] = os_name(f, o);
+			o.phinm[id] = os_name(f, o, id);
 			u32 l = pool_idx(n.a[0]);
 			for (u32 j = 0; j < list_len(f, l); j++)
 				os_use(f, o, list_at(f, l, j), f.pred[f.b[b].pred_ofs + j]);
@@ -1023,6 +1308,11 @@ static void ossa_run(nfn& f, const jit_profile& p)
 			for (u32 j = 0; j < x.na; j++)
 				if ((x.ak[j] & ~AK_OPT) == AK_VAL)
 					os_use(f, o, n.a[j], b);
+#if NGC_AOT
+			const u32 l = f.vmap[f.seq[i]];
+			for (u32 j = 0; l != NIR_NOSMAP && j < list_len(f, l); j++)
+				os_use(f, o, list_at(f, l, j), b);
+#endif
 		}
 	if (f.oflow)
 		return;
@@ -1043,14 +1333,12 @@ static void ossa_run(nfn& f, const jit_profile& p)
 			f.aux[id] = 0;
 			nb_keep(f, id);
 			for (u32 r = 0; r < 2; r++)
-				if (o.nm[id][r])
+				if (o.nm[id][r] && o.nm[id][r] != s)
 					nb_add(f, OP_st_slot, (u8)res_ty(n, r), mk_slot(o.nm[id][r]), mk_val(id, r), 0, 0, f.gidx[id]);
 		}
-		for (u32 k = 0; k < o.nhl; k++)
+		for (u32 k = o.hlh[b]; k != OS_NOHL; k = o.hl[k].nx)
 		{
 			os_ld& x = o.hl[k];
-			if (x.blk != b)
-				continue;
 			const irn& d = f.n[x.v];
 			if (x.src == OS_SRC_CONST)
 				x.ld = nb_add(f, OP_const, d.ty, d.a[0], 0, 0, f.aux[x.v], NIR_NOGI);
@@ -1067,6 +1355,9 @@ static void ossa_run(nfn& f, const jit_profile& p)
 			for (u32 j = 0; j < x.na; j++)
 				if ((x.ak[j] & ~AK_OPT) == AK_VAL)
 					n.a[j] = os_get(o, n.a[j], b);
+#if NGC_AOT
+			os_map(f, o, id, b);
+#endif
 			if (x.fl & OF_TERM)
 			{
 				//synthetic phis of the succs : their values for this edge
@@ -1083,7 +1374,11 @@ static void ossa_run(nfn& f, const jit_profile& p)
 						u16 ph = f.seq[q];
 						if (!o.phinm[ph])
 							continue;
-						opnd v = os_get(o, list_at(f, o.phil[ph], pj), b);
+						opnd v = list_at(f, o.phil[ph], pj);
+						//(it is there already , the position)
+						if (okind(v) == K_VAL && o.nm[val_id(v)][val_res(v)] == o.phinm[ph])
+							continue;
+						v = os_get(o, v, b);
 						nb_add(f, OP_st_slot, f.n[ph].ty, mk_slot(o.phinm[ph]), v, 0, 0, f.gidx[id]);
 					}
 				}

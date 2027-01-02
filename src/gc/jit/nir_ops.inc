@@ -6,6 +6,7 @@
 //  unk                                     a value of any type (H rows only : helper call arguments)
 //  #<ty>                                   an immediate only (K_IMM , K_POOL for wide ones)
 //  slot blk ext list                       a guest slot name , a block , a helper id , a pool list
+//  eff                                     an effect record (nir.h ir_eff)
 //  '?' suffix                              optional (K_NONE allowed)
 //up to 3 args , 2 results . eval : ev_<name> (defined by the owner) or ev_none
 //the H rows come last (hreg.h OP_H_FIRST) : HG generic host rows (ops_h.def) , HX x86-64 rows (ops_x64.def , op
@@ -15,6 +16,15 @@
 #include "ops_int.def"
 #include "ops_brls.def"
 #include "ops_fp.def"
+#if NGC_AOT
+//whole functions (docs/dynarec/AOT-STAGES.md) , a file per stage , the same for the A32 rows (ops_a32.def)
+#include "ops_pipe.def"
+#include "ops_share.def"
+#include "ops_hle.def"
+#include "ops_hsave.def"
+#include "ops_late.def"
+#include "ops_access.def"
+#endif
 #ifndef HG
 #define NIR_OPS_HG
 #define HG(n, s, f, c, h) OP(n, L_H, s, f, ev_none)

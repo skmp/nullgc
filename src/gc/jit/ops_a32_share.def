@@ -1,0 +1,3 @@
+//A32 rows of shared values (gc/aot/aot_share.cpp , docs/dynarec/AOT-STAGES.md stage 5) , ops_a32.def's format
+//hpea : the guest address of a host pointer (r11 - it) , where an access doesn't take the pointer
+HA(hpea, "unk > i32", OF_PURE, "r > r", 0, 8)

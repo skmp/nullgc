@@ -44,8 +44,24 @@ extern bool jit_irq_regs;
 u16 dse_lazy(u32 gi);
 //guest slots (a bit each) the guest may read from the block head at insn gi on (P_gdead , profile.pins)
 const u64* gd_live(u32 gi);
+#if NGC_AOT
+//the ones read after the call at insn gi came back , on the way on (what a special return out of the callee has to find in the
+//context : the guest goes on from there) ; none for a tail call , whose ret says what is
+const u64* gd_after(u32 gi);
+//a handler of what insn w may raise looks at any register (a whole function , in mode mtag)
+bool gd_reads_all(u32 mtag, u32 gop, u32 w);
+#endif
 //slots holding a value at a block head : tracked for the guest slots of the first OS_VB blocks (values , OS_NONE , 0 : not reached)
+#if NGC_AOT
+#define OS_VB NIR_MAXB
+#else
 #define OS_VB 128
+#endif
+//a jit region's limit
+static INLINE u32 os_vb(const nfn& f)
+{
+	return nir_big(f) ? OS_VB : 128;
+}
 #define OS_NONE 0x1FFF//(an opnd that is none : K_NONE w/ a payload) a value w/o a name
 void nir_slots(nfn& f, opnd (*in)[S_GUEST_END]);
 void nir_slot_step(const nfn& f, u32 id, opnd* c);

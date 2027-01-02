@@ -136,6 +136,32 @@ static INLINE const hop_info& hopi(u32 op)
 {
 	return kHops[op - OP_H_FIRST];
 }
+//gpcps : the s register of its wanted word r (aot_opt.h : gpcp_n , gpcp_w)
+static INLINE u32 h_gpcps(u32 aux, u32 r)
+{
+	return mk_hr(1, 2 * (aux >> 16 & 15) - 1 - (aux >> (20 + 3 * r) & 7));
+}
+//the register operand k , result r of node id has to be in (the row's , a place's : aux) , HR_NONE : any
+static INLINE u32 h_fix_a(const nfn& f, u32 id, u32 k)
+{
+	const hcon& c = hopi(f.n[id].op).a[k];
+#if NGC_AOT
+	if (f.n[id].op == OP_h_cvput && k == 1)
+		return cv_hr(f.aux[id]);
+#endif
+	return c.k == HK_FIX ? mk_hr(c.cls, c.reg) : (u32)HR_NONE;
+}
+static INLINE u32 h_fix_r(const nfn& f, u32 id, u32 r)
+{
+	const hcon& c = hopi(f.n[id].op).r[r];
+#if NGC_AOT
+	if (f.n[id].op == OP_h_cvget)
+		return cv_hr(f.aux[id]);
+	if (f.n[id].op == OP_a32_gpcps)
+		return h_gpcps(f.aux[id], r);
+#endif
+	return c.k == HK_FIX ? mk_hr(c.cls, c.reg) : (u32)HR_NONE;
+}
 //units of bank b row op clobbers
 static INLINE u64 hop_clob(const hdesc& d, u32 op, u32 b)
 {
@@ -159,9 +185,46 @@ enum : u32
 	SMK_WORD,//loc = hreg , it holds the context's 32 bit word (a pinned cr field)
 	SMK_F32,//loc = hreg | (1 + n) << 8 , an f32 the slot is the f64 of . n : the frame's flag n is 0 , nothing to store (0 : always)
 	SMK_HOME,//in the context (written back) , listed for the validator only
-	SMK_CMP//a cr field : a compare of slots once the others are stored , loc = sm_cmp , the entry after it (SMK_HOME) has b in
+	SMK_CMP,//a cr field : a compare of slots once the others are stored , loc = sm_cmp , the entry after it (SMK_HOME) has b in
 	//its slot part
+#if NGC_AOT_RUN
+	//of a value map (nir.h VMK_*) . a register byte may be a spill slot (sm_sp)
+	//a word more after these
+	SMK_K,//loc = HR_NONE , the word : the slot's value
+	SMK_HPTR,//loc = hreg of a host pointer | hreg of its key << 8 (HR_NONE : the word) , the slot : the key less the pointer
+	SMK_ADD,//loc = hreg , the word is added
+	//a cr field : loc = hreg of a | hreg of b << 8 (HR_NONE : it is the word , both : a is , b is 0) , so : the slot's once the
+	//others are stored
+	SMK_CMPS,
+	SMK_CMPU,
+	//one word again
+	SMK_CTX,//loc = a slot : its context word (or double) from before any of this map is stored , the slot has the same value
+	SMK_RET,//loc = 0 : the guest address the function returns to , where the next site up goes on
+	SMK_COUNT
+#else
+	SMK_COUNT = SMK_CMP + 1
+#endif
 };
+#if NGC_AOT_RUN
+//a spill slot's register byte in SMK_WORD SMK_F32 SMK_HPTR .. SMK_CMPU , of classes nobody has : h7.n slot n (h7.31 is HR_NONE) , h6.n
+//31 + n , h5.n 63 + n
+#define SM_NSPILL 95u
+static INLINE bool sm_sp(u32 h)
+{
+	return h >= 5 << 5 && h != HR_NONE;
+}
+static INLINE u32 sm_spn(u32 h)
+{
+	return h >= 7 << 5 ? h - (7 << 5) : h >= 6 << 5 ? h - (6 << 5) + 31
+	                                                : h - (5 << 5) + 63;
+}
+static INLINE u32 sm_sph(u32 n)
+{
+	return n < 31 ? (7 << 5) + n : n < 63 ? (6 << 5) + n - 31
+	                                      : (5 << 5) + n - 63;
+}
+#define sm_words(k) ((k) == SMK_CMP || ((k) >= SMK_K && (k) <= SMK_CMPU) ? 2u : 1u)
+#endif
 static INLINE u64 sm_ent(u32 slot, u32 kind, u32 loc)
 {
 	return ((u64)slot << 32) | (kind << 16) | (loc & 0xFFFF);

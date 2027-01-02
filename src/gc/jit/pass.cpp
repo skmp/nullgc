@@ -3,6 +3,10 @@
 #include "ra.h"
 
 jit_dbg jit_debug;
+#if NGC_AOT
+bool jit_board;
+void (*pm_left)(nfn& f, const char* pass);
+#endif
 
 void jit_debug_env()
 {
@@ -72,6 +76,13 @@ bool pm_run(nfn& f, const jit_profile& p, char* err, u32 errcap)
 			snprintf(err, errcap, "%s: %s", x.name, nir_fail_msg(f));
 			return false;
 		}
+#if NGC_AOT
+		if (pm_left)
+			pm_left(f, x.name);
+		//a whole function's nodes and lists outgrow the 16 bit ids w/o this (half of them are dead after a rewrite)
+		if (nir_big(f) && ((f.nn > f.maxn / 3 && f.nn - f.nseq > f.nn / 4) || f.npool > f.maxpool / 3))
+			nir_compact(f);
+#endif
 		if (jit_dump_on(x.name))
 		{
 			printf("---- %s (%s)\n", x.name, p.name);
@@ -87,7 +98,7 @@ bool pm_run(nfn& f, const jit_profile& p, char* err, u32 errcap)
 				snprintf(err, errcap, "after %s: %s", x.name, e);
 				return false;
 			}
-			if ((f.props & P_RA) && f.hd && !ra_validate(f, *f.hd, e, sizeof(e)))
+			if ((f.props & P_RA) && !(f.props & P_GRA) && f.hd && !ra_validate(f, *f.hd, e, sizeof(e)))
 			{
 				snprintf(err, errcap, "after %s: ra: %s", x.name, e);
 				return false;

@@ -86,6 +86,61 @@ void l_cbr(lctx& L, opnd c, u16 t, u16 f);
 void l_exit(lctx& L, u32 pc, u32 kind);
 void l_exit_npc(lctx& L, u32 kind);
 void l_exit_ind(lctx& L, opnd v, u32 kind);
+#if NGC_AOT
+//---- whole functions ---- (blocks w/ BF_FN , gc/aot/aot_form.cpp)
+//what the lifter asks about a call or return at guest pc site : the effect record . it comes in unknown (EF_UNK , what a
+//site is w/o an answer) . a tail call (a branch out of the function) is a call and a ret
+enum
+{
+	LE_CALL,//bl , bcl : target
+	LE_TAIL,//b , bc
+	LE_IND,//bctrl , blrl (target 0)
+	LE_ITAIL,//bctr nothing is known of (BF_SW blocks : what is) . false : no call , it leaves (exit_ind)
+	LE_RET//blr
+};
+struct lift_env
+{
+	void* u;
+	bool (*eff)(void* u, u32 kind, u32 site, u32 target, ir_eff* e);
+	bool lr_paired;//a ret needs no target (AOT.md's assumption)
+	//what slot s holds when the function is entered (entry) , or wherever the context is read again after something that may
+	//have written it (!entry : a value it has all through the program) . 0 : nothing is known of any
+	bool (*known)(void* u, u32 s, bool entry, u64* v);
+	//gqr n at insn gi (psq) . 0 , or false : unknown , the insn goes through interp . the mode's interned set isn't asked in a
+	//whole function
+	bool (*gqr)(void* u, u32 gi, u32 n, u32* v);
+	//registers the lmw / stmw at pc needn't load / store (bit r) . 0 : none
+	u32 (*skip)(void* u, u32 pc);
+	//gpr r at the head of G block b , and the cr bit the branch at insn gi asks (0 not known , 1 clear , 2 set) , 0 : nothing
+	bool (*head)(void* u, u32 b, u32 r, u32* v);
+	u32 (*crb)(void* u, u32 gi);
+	//where the access of insn gi goes
+	bool (*ea)(void* u, u32 gi, u32* v);
+	//the call at L's insn done here , its time too , the current block goes on after it . own : the block that has to make the
+	//call after all (none : left as it is) . false : nothing is emitted
+	bool (*hle)(void* u, lctx& L, u16* own);
+	//a save or a restore that isn't done in the guest's stack . false : the insn is lifted as it is , w/o what skip says
+	bool (*save)(void* u, lctx& L);
+	//the register the access at pc always goes to , said by the config . 0 : it says nothing
+	u32 (*reg)(void* u, u32 pc);
+};
+extern const lift_env* lift_fenv;//0 : all unknown
+#endif
+//the access of this insn : ea , or the constant it is known to be
+static INLINE opnd l_ea(lctx& L, opnd ea)
+{
+#if NGC_AOT
+	u32 k;
+	if (lift_fenv && lift_fenv->reg && (k = lift_fenv->reg(lift_fenv->u, L.gpc)) != 0)
+	{
+		l_emit(L, OP_accis, T_NONE, ea, 0, 0, k);
+		return l_k32(L, k);
+	}
+	if ((L.f.props & P_FN) && lift_fenv && lift_fenv->ea && lift_fenv->ea(lift_fenv->u, L.gi, &k))
+		return l_k32(L, k);
+#endif
+	return ea;
+}
 //the fallback : the current insn by the interpreter
 void l_interp(lctx& L);
 //the tail of block b (NIR_NOBLK : empty)

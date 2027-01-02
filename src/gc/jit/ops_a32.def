@@ -81,6 +81,16 @@ HA(evcallv, "unk? unk? unk? >",   OF_CALL | OF_SIDE,        "r0 r1 r2 > ! call",
 #include "ops_a32_mem.def"
 //---- fp ----
 #include "ops_a32_fp.def"
+#if NGC_AOT
+//---- whole functions ----
+#include "ops_a32_frame.def"
+#include "ops_a32_pipe.def"
+#include "ops_a32_share.def"
+#include "ops_a32_hle.def"
+#include "ops_a32_late.def"
+#include "ops_a32_ccall.def"
+#include "ops_a32_access.def"
+#endif
 //---- vertex kernels ----
 #ifndef HV
 #define OPS_A32_HV

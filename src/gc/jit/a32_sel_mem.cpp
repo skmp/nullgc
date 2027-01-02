@@ -14,7 +14,7 @@ bool a32_fm_ok(const nfn& f, u32 gi)
 		return false;
 	//two views of guest ram : 0xC has to fault (the 2 gb window) . 0x8 goes past the queued maintenance : a dcbst / dcbf
 	//that runs late writes the newer bytes , a dcbi is never queued (cpu_ops_ls.cpp)
-	if (gmem_two_views() && gmem_ea_mask() != 0x80000000u)
+	if (!jit_board && gmem_two_views() && gmem_ea_mask() != 0x80000000u)
 		return false;
 	return gi >= f.ng || !hint_has(f.g[gi].gpc, HINT_SLOWMEM);
 }
@@ -50,6 +50,21 @@ static bool gst_ok(sctx& S)
 	u32 pc = f.g[S.gi].gpc;
 	return hint_has(pc, HINT_GP) && !hint_has(pc, HINT_NOGP, GP_MAXMISS);
 }
+//h : gst8 gst16 gst32
+static void add_gst(sctx& S, u16 h, opnd ea, opnd v, u32 aux)
+{
+#if NGC_AOT
+	//(a whole function has the lis of it too : nothing to test)
+	const nfn& f = *S.f;
+	const irn* e = nir_big(f) && okind(ea) == K_VAL ? &f.n[val_id(ea)] : 0;
+	if (e && e->op == OP_h_const && !e->a[0] && f.aux[val_id(ea)] == 0xCC008000)
+	{
+		s_add(S, h - OP_a32_gst8 + OP_a32_gpw8, T_NONE, v, 0, 0, aux);
+		return;
+	}
+#endif
+	s_add(S, h, T_NONE, ea, v, 0, aux);
+}
 static bool sel_gst(sctx& S, u32 id, const irn& n)
 {
 	nfn& f = *S.f;
@@ -59,7 +74,7 @@ static bool sel_gst(sctx& S, u32 id, const irn& n)
 	if (!h || !gst_ok(S))
 		return false;
 	opnd ea = s_reg(S, n.a[0], T_I32);
-	s_add(S, h, T_NONE, ea, s_reg(S, n.a[1], T_I32), 0, f.aux[id]);
+	add_gst(S, h, ea, s_reg(S, n.a[1], T_I32), f.aux[id]);
 	return true;
 }
 static bool sel_gpw(sctx& S, u32 id, const irn& n)
@@ -72,11 +87,28 @@ static bool sel_gpw(sctx& S, u32 id, const irn& n)
 	return true;
 }
 
+#if NGC_AOT
+static bool a32_access(const sctx& S)
+{
+	const u32 pc = S.gi < S.f->ng ? S.f->g[S.gi].gpc : 0;
+	return hint_has(pc, HINT_MIXED) || hint_has(pc, HINT_MMIO);
+}
+#endif
 static bool sel_fm(sctx& S, u32 id, const irn& n)
 {
 	nfn& f = *S.f;
 	if (sel_gst(S, id, n))
 		return true;
+#if NGC_AOT
+	const bool acc = a32_access(S);
+	const opnd v = acc && n.a[1] ? s_reg(S, n.a[1], T_I32) : 0;
+	if (opnd r; acc && a32_sel_access(S, n.op, s_reg(S, n.a[0], T_I32), v, &r))
+	{
+		if (kOps[n.op].nr)
+			s_def(S, id, 0, r);
+		return true;
+	}
+#endif
 	if (!a32_fm_ok(f, S.gi))
 		return false;
 	u16 h = fm_row(n.op);
@@ -96,6 +128,10 @@ static u16 sel_ev(sctx& S, u32 mop, u8 ty, opnd a0, opnd a1)
 }
 opnd a32_sel_ld32(sctx& S, opnd ea)
 {
+#if NGC_AOT
+	if (opnd r; a32_sel_access(S, OP_ld32, ea, 0, &r))
+		return r;
+#endif
 	if (a32_fm_ok(*S.f, S.gi))
 		return vo(s_add(S, OP_a32_fld32, T_I32, ea, 0, 0, 0));
 	return vo(sel_ev(S, OP_ld32, T_I32, ea, 0));
@@ -103,7 +139,11 @@ opnd a32_sel_ld32(sctx& S, opnd ea)
 void a32_sel_st32(sctx& S, opnd ea, opnd v)
 {
 	if (gst_ok(S))
-		s_add(S, OP_a32_gst32, T_NONE, ea, v, 0, 0);
+		add_gst(S, OP_a32_gst32, ea, v, 0);
+#if NGC_AOT
+	else if (opnd r; a32_sel_access(S, OP_st32, ea, v, &r))
+		return;
+#endif
 	else if (a32_fm_ok(*S.f, S.gi))
 		s_add(S, OP_a32_fst32, T_NONE, ea, v, 0, 0);
 	else

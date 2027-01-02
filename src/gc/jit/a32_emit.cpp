@@ -9,6 +9,10 @@
 #include "jit_prof.h"
 #include "rt.h"
 #include "gc/gc_context.h"
+#if NGC_AOT
+#include "gc/aot/aot_nat.h"
+#include "gc/aot/aot_opt.h"
+#endif
 
 //the frame (rt.h) : spill slots in vldr / vstr reach of sp , synthetic names in ldr / str reach
 static_assert(RT_SPILL_OFS + 8 * RT_NSPILL <= 1020, "spill slots past vldr's reach");
@@ -216,6 +220,18 @@ static void e_shift(ectx& E, u32 id, u32 sh, u32 s)
 //slots are 8 bytes) and no context slot is one ; P6's (paired singles native) w/ 16 byte slots
 static bool e_ldst(cbuf& c, bool st, u32 cls, u32 r, u32 base, s32 ofs, bool byte)
 {
+#if NGC_AOT
+	//past vldr's reach in a native frame , that is as big as it takes : by r12 (somebody may have it)
+	if (ofs > 1020 && base == A_SP && cls != A32C_G)
+	{
+		a_str_pre(c, A32_IP, A_SP, -8);
+		ofs += 8;
+		a_add(c, A32_IP, A_SP, a_imm(ofs & ~1023));
+		const bool ok = e_ldst(c, st, cls, r, A32_IP, ofs & 1023, byte);
+		a_ldr_post(c, A32_IP, A_SP, 8);
+		return ok;
+	}
+#endif
 	switch (cls)
 	{
 	case A32C_G:
@@ -231,12 +247,16 @@ static bool e_ldst(cbuf& c, bool st, u32 cls, u32 r, u32 base, s32 ofs, bool byt
 	return false;
 }
 //a slot's place : the frame (synthetic names) or the context , and whether it is a byte
-static void slot_at(u32 s, u32* base, s32* ofs, bool* byte)
+static void slot_at(ectx& E, u32 s, u32* base, s32* ofs, bool* byte)
 {
 	if (s >= S_SYN0)
 	{
 		*base = A_SP;
+#if NGC_AOT
+		*ofs = E.syn + 8 * (s32)(E.nm ? E.nm[s - S_SYN0] : s - S_SYN0);
+#else
 		*ofs = RT_SYN_OFS + 8 * (s32)(s - S_SYN0);
+#endif
 		*byte = false;
 		return;
 	}
@@ -251,6 +271,10 @@ void e_smap_st(ectx& E, u32 id)
 	const nfn& f = *E.f;
 	if (f.smap[id] == NIR_NOSMAP)
 		return;
+#if NGC_AOT
+	if (a32_emit_map(E, id))
+		return;
+#endif
 	u32 p = f.smap[id];
 	for (u32 i = 0; i < f.pool[p]; i++)
 	{
@@ -263,26 +287,87 @@ void e_smap_st(ectx& E, u32 id)
 			a32_emit_f32st(E, id, sm_slot(e), hr_reg(sm_loc(e) & 0xFF), sm_loc(e) >> 8);
 			continue;
 		}
-		slot_at(sm_slot(e), &base, &ofs, &byte);
+		slot_at(E, sm_slot(e), &base, &ofs, &byte);
 		e_chk(E, e_ldst(*E.c, true, hr_cls(sm_loc(e)), hr_reg(sm_loc(e)), base, ofs, byte), "a slot out of reach", id);
 	}
 }
 //a site w/o a runtime (a32_emit_t , tests) . mode 1 : udf #0xA5n , n the kind . 2 : the test's trampoline frame :
-//[sp , #RT_FRAME] the return , +4 an evcall thunk , +8 an interp thunk . gblk nothing , an exit stores its pc (r = the
+//[sp , #RT_FRAME] the return , +4 an evcall thunk , +8 an interp thunk . gblk , gchg (d0) their cycles off r10 , an exit stores its pc (r = the
 //register , else ip = pc_k (kind 2) or npc (3)) and returns through the return word ; an evcall (5) / interp (1)
 //calls its thunk w/ r3 = two words after the call (d0 , d1) : op | ty << 16 , aux / the guest word , its pc
+//whole functions (NGC_AOT) : a call (6) as an evcall , its thunk at +12 , r0 the target (r , 16 : pc_k) , d1 the effect
+//record's number , r0-r3 at +24 .. +36 (arguments and results of it) ; a ret (7) an exit to r (16 : the context's lr) ; chk_npc (8) mode 1 only
+#if NGC_AOT
+//the tests' look (node , before / after) : nothing it runs in changes
+static void e_look(ectx& E, u32 id, u32 q)
+{
+	cbuf& c = E.b->cb;
+	a_push(c, 0x500F);
+	a_mrs(c, A_R1);
+	a_push(c, 6);
+	a_vpush(c, 0, 8);
+	a_vpush(c, 16, 16);
+	a_movk(c, A_R0, id);
+	a_mov(c, A_R1, a_imm(q));
+	a_ldr(c, A32_IP, A_SP, RT_FRAME + 16 + 24 + 8 + 64 + 128);
+	a_blx(c, A32_IP);
+	a_vpop(c, 16, 16);
+	a_vpop(c, 0, 8);
+	a_pop(c, 6);
+	a_msr(c, A_R1);
+	a_pop(c, 0x500F);
+}
+#endif
 void e_site(ectx& E, u32 id, u32 kind, u32 r, u32 pc_k, u32 d0, u32 d1)
 {
 	cbuf& c = E.b->cb;
+#if NGC_AOT
+	if (E.nat)
+	{
+		an_c_site(E, id, kind, r, pc_k, d0, d1);
+		return;
+	}
+#endif
 	if (E.tmode == 1)
 	{
+#if NGC_AOT
+		E.nsite++;
+#endif
 		a_udf(c, 0xA50 | kind);
 		return;
 	}
 	switch (kind)
 	{
 	case 0:
+		a_sub(c, A32_DC, A32_DC, a_imm(d0));
 		return;
+#if NGC_AOT
+	case 6:
+		for (u32 q = 0; q < 4; q++)
+			a_str(c, q, A_SP, RT_FRAME + 24 + 4 * q);
+		if (r == 16)
+			a_movk(c, A_R0, pc_k);
+		else
+			a_mov(c, A_R0, a_reg(r));
+		a_adr(c, A_R3, cb_pc(c) + 16);
+		a_ldr(c, A32_IP, A_SP, RT_FRAME + 12);
+		a_blx(c, A32_IP);
+		a_b(c, cb_pc(c) + 12);
+		cb_u32(c, d0);
+		cb_u32(c, d1);
+		for (u32 q = 0; q < 4; q++)
+			a_ldr(c, q, A_SP, RT_FRAME + 24 + 4 * q);
+		return;
+	case 7:
+		if (r == 16)
+		{
+			r = A32_IP;
+			a_ldr(c, r, A32_BASE, a32_cofs(slot_inf(S_LR).ofs));
+		}
+		a_str(c, r, A32_BASE, a32_cofs(CTX_OFS(pc)));
+		a_ldr(c, A_PC, A_SP, RT_FRAME);
+		return;
+#endif
 	case 1:
 	case 5:
 		a_adr(c, A_R3, cb_pc(c) + 16);
@@ -348,12 +433,23 @@ static u32 node_max(u32 op)
 	case OP_h_exit:
 	case OP_h_exit_npc:
 	case OP_h_exit_ind:
+#if NGC_AOT
+	case OP_h_call:
+	case OP_h_call_ind:
+	case OP_h_ret:
+	case OP_h_chk_npc:
+#endif
 		return RT_A32_SITE_MAX;
 	}
 	return hopi(op).maxsz;
 }
 
 static void e_node(ectx& E, u32 id);
+#if NGC_AOT
+#define SPILL_AT(E) (E).spl
+#else
+#define SPILL_AT(E) RT_SPILL_OFS
+#endif
 
 //NGC_JIT_PROF_CNT : the block's counter . every register is live , the flags too
 static void e_count(ectx& E, u32 b)
@@ -372,6 +468,9 @@ static void e_count(ectx& E, u32 b)
 	jp_mark(JP_CNT, b, l0, c.len);
 }
 
+#if NGC_AOT
+void (*a32_row)(const nfn& f, u32 id, const cbuf& c, u32 l0, u32 l1, bool cold);
+#endif
 //the block's nodes
 static void e_block(ectx& E, u32 b)
 {
@@ -381,13 +480,37 @@ static void e_block(ectx& E, u32 b)
 	{
 		u32 id = f.seq[i];
 		u32 mx = node_max(f.n[id].op);
+#if NGC_AOT
+		mx += E.tmode == 2 && (f.n[id].op == OP_h_call || f.n[id].op == OP_h_call_ind) ? 2 * 16 : 0;
+		//(its map's stores in front)
+		if ((f.props & P_GRA) && !E.nat && f.smap[id] != NIR_NOSMAP)
+			mx += A32_MAP_MAX((u32)f.pool[f.smap[id]]);
+		mx += E.tmode == 2 && f.n[id].op == OP_h_gblk ? 2 * 64 : 0;
+		//(mtmsr's second way)
+		mx += E.nat && f.n[id].op == OP_h_interp ? 48 : 0;
+		//(the frame's slots past vldr's reach : by r12)
+		if (nir_big(f) && (f.n[id].op == OP_h_ldctx || f.n[id].op == OP_h_stctx || f.n[id].op == OP_h_spill || f.n[id].op == OP_h_fill))
+			mx += 12;
+#endif
 		//the literal pool before its oldest use leaves reach (P4 select makes no users)
 		if (E.pool.nu && ap_due(c, E.pool, mx + 8))
 			ap_flush(c, E.pool, true);
 		u32 l0 = c.len;
+#if NGC_AOT
+		if (E.nat)
+			an_node(E, id, false);
+#endif
 		e_node(E, id);
+#if NGC_AOT
+		if (E.nat)
+			an_node(E, id, true);
+#endif
 		if (jp_on && !E.tmode)
 			jp_node(f, id, b, l0, c.len, false);
+#if NGC_AOT
+		if (a32_row)
+			a32_row(f, id, c, l0, c.len, false);
+#endif
 		if (c.len - l0 > mx && !c.oflow)
 			e_fail(E, "bigger than its maxsz", id);
 	}
@@ -396,11 +519,12 @@ static void e_block(ectx& E, u32 b)
 
 //evm_t's ram path inline (rt_call.cpp , gmem.h mem_ram_pa) : ea in r0 (a store's value in r1) , r2 r3 r12 free (the call
 //clobbers them anyway) . the segments gmem_fast lets through (gmem_fast >> (ea >> 29) & 1 : 0x51 , 0x11 w/ the window's
-//two views , 0 while maintenance is queued ; tmode : 0x51) , pa = ea & 0x1FFFFFFF , pa + n <= RAM_SIZE , then
+//two views , 0 while maintenance is queued ; tmode : 0x51 , native code : the context's copy) , pa = ea & 0x1FFFFFFF , pa + n <= RAM_SIZE , then
 //one access at mem_base - pa + (4 - n) (the a32 target is le : ram byte reversed below r11 , no swaps) . the two misses
 //are the b<cc>s at fs[0] and fs[1] , bound to the call site by the caller
-static bool ram_fast(cbuf& c, u32 mop, u32* fs, bool tmode)
+static bool ram_fast(ectx& E, u32 mop, u32* fs)
 {
+	cbuf& c = *E.c;
 	u32 n, st = 0, sx = 0;
 	switch (mop)
 	{
@@ -433,7 +557,12 @@ static bool ram_fast(cbuf& c, u32 mop, u32* fs, bool tmode)
 		return false;
 	}
 	a_shift(c, 3, A32_ARG0, AS_LSR, 29);
-	if (tmode)
+#if NGC_AOT
+	if (E.nat)
+		a_ldr(c, 2, A32_BASE, CTX_OFS(AN_FAST));
+	else
+#endif
+	if (E.tmode)
 		a_mov(c, 2, a_imm(0x51));
 	else
 	{
@@ -537,17 +666,17 @@ static void e_node(ectx& E, u32 id)
 		return;
 	}
 	case OP_h_fill:
-		e_chk(E, e_ldst(c, false, hr_cls(f.hreg[id][0]), dreg(f, id), A_SP, RT_SPILL_OFS + 8 * (s32)kv(f, n.a[0]), false), "a fill", id);
+		e_chk(E, e_ldst(c, false, hr_cls(f.hreg[id][0]), dreg(f, id), A_SP, SPILL_AT(E) + 8 * (s32)kv(f, n.a[0]), false), "a fill", id);
 		return;
 	case OP_h_spill:
-		e_chk(E, e_ldst(c, true, hcls_of(f, n.a[1]), hreg_of(f, n.a[1]), A_SP, RT_SPILL_OFS + 8 * (s32)kv(f, n.a[0]), false), "a spill", id);
+		e_chk(E, e_ldst(c, true, hcls_of(f, n.a[1]), hreg_of(f, n.a[1]), A_SP, SPILL_AT(E) + 8 * (s32)kv(f, n.a[0]), false), "a spill", id);
 		return;
 	case OP_h_ldctx:
 	case OP_h_stctx: {
 		u32 base;
 		s32 ofs;
 		bool byte;
-		slot_at(slot_of(n.a[0]), &base, &ofs, &byte);
+		slot_at(E, slot_of(n.a[0]), &base, &ofs, &byte);
 		if (n.op == OP_h_ldctx)
 			e_chk(E, e_ldst(c, false, hr_cls(f.hreg[id][0]), dreg(f, id), base, ofs, byte), "a slot out of reach", id);
 		else if (okind(n.a[1]) != K_VAL)
@@ -558,13 +687,22 @@ static void e_node(ectx& E, u32 id)
 	}
 	case OP_h_gchg:
 		if (E.tmode)
-			e_site(E, id, 0);
+			e_site(E, id, 0, 0, 0, jit_blen(f, f.gidx[id]));
 		else
 			rt_a32_gchg(b, jit_blen(f, f.gidx[id]));
 		return;
 	case OP_h_gblk:
+#if NGC_AOT
+		//(the tests : what it says goes there , they look at the context and put it back)
+		if (E.tmode == 2 && (f.props & P_GRA))
+		{
+			e_look(E, id, 0);
+			e_smap_st(E, id);
+			e_look(E, id, 1);
+		}
+#endif
 		if (E.tmode)
-			e_site(E, id, 0);
+			e_site(E, id, 0, 0, 0, jit_blen(f, f.gidx[id]));
 		else
 			rt_a32_gblk(b, f.aux[id], jit_blen(f, f.gidx[id]), f.smap ? f.smap[id] : NIR_NOSMAP);
 		return;
@@ -586,6 +724,10 @@ static void e_node(ectx& E, u32 id)
 	case OP_h_exit_ind: {
 		u32 k = kv(f, n.a[n.op == OP_h_exit_ind ? 1 : 0]);
 		u32 rem = jit_rem_after(f, id);
+#if NGC_AOT
+		if ((f.props & P_GRA) && !E.nat)
+			e_smap_st(E, id);
+#endif
 		if (E.tmode)
 			e_site(E, id, n.op == OP_h_exit ? 2 : n.op == OP_h_exit_npc ? 3
 			                                                            : 4,
@@ -598,6 +740,29 @@ static void e_node(ectx& E, u32 id)
 			rt_a32_exit_ind(b, k, hreg_of(f, n.a[0]), rem);
 		return;
 	}
+#if NGC_AOT
+	//(it says where a value is)
+	case OP_h_phi:
+	case OP_h_cvput:
+	case OP_h_cvget:
+		return;
+	//(no runtime for them yet : placeholders , the tests' sites)
+	case OP_h_call:
+	case OP_h_call_ind:
+	case OP_h_ret:
+	case OP_h_chk_npc: {
+		const bool ret = n.op == OP_h_ret, ind = n.op == OP_h_call_ind;
+		if (!E.tmode)
+		{
+			e_fail(E, "whole functions aren't run yet", id);
+			return;
+		}
+		e_site(E, id, ret ? 7 : n.op == OP_h_chk_npc ? 8
+		                                             : 6,
+		       (ind || ret) && okind(n.a[0]) == K_VAL ? hreg_of(f, n.a[0]) : 16, f.aux[id], f.aux[id], ret || n.op == OP_h_chk_npc ? 0 : opay(n.a[ind]) & 0xFFFF);
+		return;
+	}
+#endif
 	//---- a32 ----
 	case OP_a32_mvn:
 		if (is_kop(n.a[0]))
@@ -744,7 +909,7 @@ static void e_node(ectx& E, u32 id)
 			}
 		//ram loads / stores : inline when the ea is ram (evm_t's test , mem_ram_pa) , the call site otherwise
 		u32 fs[2] = { 0, 0 }, fd = 0;
-		bool fast = ram_fast(c, mop, fs, E.tmode);
+		bool fast = ram_fast(E, mop, fs);
 		u32 l0 = c.len;
 		if (fast)
 		{
@@ -766,6 +931,10 @@ static void e_node(ectx& E, u32 id)
 	//---- step 0 : the row modules ----
 	if (a32_emit_mem(E, id) || a32_emit_fp(E, id))
 		return;
+#if NGC_AOT
+	if (a32_emit_aot(E, id))
+		return;
+#endif
 	e_fail(E, "no emitter", id);
 }
 
@@ -831,12 +1000,28 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 		return false;
 	}
 	layout(E, f);
+#if NGC_AOT
+	if (f.fr.on)
+		aot_order(f, E.order, E.pos);
+#endif
 	cbuf& c = b.cb;
 	u32 base = c.len;
 	E.nfix = 0;
 	E.ncold = 0;
 	E.bad = false;
 	memset(E.bound, 0, sizeof(E.bound));
+#if NGC_AOT
+	E.nsite = 0;
+	//(a size , not a frame : many names run over the pins' flags . slots may take more than the runtime's)
+	E.syn = nir_big(f) && (tmode == 1 || f.nspill > RT_NSPILL) ? RT_SPILL_OFS + 8 * f.nspill : RT_SYN_OFS;
+	E.spl = RT_SPILL_OFS;
+	E.pfl = RT_PFLG_OFS;
+	E.nm = 0;
+	E.tail = false;
+	E.nat = f.fr.on;
+	if (E.nat)
+		an_begin(E);
+#endif
 	ap_init(E.pool);
 	if (jp_on && !tmode)
 		jp_begin();
@@ -856,6 +1041,11 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 			}
 		if (jp_cnt && !tmode)
 			e_count(E, bk);
+#if NGC_AOT
+		//(nothing leads there : a table's way for another index)
+		if (E.nat && f.rpoi[bk] == NIR_NOBLK)
+			continue;
+#endif
 		e_block(E, bk);
 	}
 	if (!E.bad && E.nfix)
@@ -870,6 +1060,11 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 	if (E.pool.nw)
 		ap_flush(c, E.pool, false);
 	//---- step 0 : the row modules' cold tails , after the pool (nothing falls into them) ----
+#if NGC_AOT
+	E.tail = true;
+	if (E.nat)
+		an_cold(E);
+#endif
 	for (u32 i = 0; i < E.ncold && !E.bad; i++)
 	{
 		const u32 l0 = c.len;
@@ -877,10 +1072,18 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 			a_bind(c, E.cold[i].at[j]);
 		if (E.cold[i].kind < ECK_MEM)
 			a32_emit_fp_tail(E, i);
+#if NGC_AOT
+		else if (E.cold[i].kind >= ECK_AOT)
+			a32_emit_aot_tail(E, i);
+#endif
 		else
 			a32_emit_mem_tail(E, i);
 		if (jp_on && !tmode)
 			jp_node(f, E.cold[i].id, 0, l0, c.len, true);
+#if NGC_AOT
+		if (a32_row)
+			a32_row(f, E.cold[i].id, c, l0, c.len, true);
+#endif
 	}
 	if (E.bad)
 	{
@@ -888,6 +1091,10 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 			nir_fail(f, "a32_emit: failed");
 		return false;
 	}
+#if NGC_AOT
+	if (E.nat && !an_end(E))
+		return false;
+#endif
 	u32 words = (c.len - base) / 4;
 	a32_st.blocks++;
 	a32_st.pool += E.pool.words;
@@ -910,3 +1117,9 @@ bool a32_emit_t(nfn& f, rt_bld& b, u32 tmode)
 	//an overflowed buffer : rt_end refuses it
 	return true;
 }
+#if NGC_AOT
+u32 a32_emit_sites()
+{
+	return ex.nsite;
+}
+#endif

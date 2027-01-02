@@ -1,0 +1,19 @@
+//A32 rows of the gather pipe over loops (gc/aot/aot_pipe.cpp , docs/dynarec/AOT-STAGES.md stage 3) , ops_a32.def's format
+//the M rows one by one , the position p = r11 - gp_fill (the bytes go down in host memory) . gps* : any alignment (gp_fill has
+//none) , an s register's word goes through ip . gpchk , gpclose : a full burst in the cold tail (rt_a32_gpburst)
+HA(gpos,    "> i32",            OF_SIDE,                    "> r",                      HF_MEM, 8)
+HA(gps8,    "i32 unk #i32 >",   OF_SIDE,                    "r r - >",                  HF_MEM, 4)
+HA(gps16,   "i32 unk #i32 >",   OF_SIDE,                    "r r - > ! r12",            HF_SCR | HF_MEM, 8)
+HA(gps32,   "i32 unk #i32 >",   OF_SIDE,                    "r r - > ! r12",            HF_SCR | HF_MEM, 8)
+HA(gpadv,   "i32 #i32 > i32",   OF_SIDE,                    "r - > r",                  HF_MEM, 4)
+HA(gpchk,   "i32 #i32 > i32",   OF_SIDE,                    "r - > r ! r12",            HF_WF | HF_MEM, 24)
+HA(gpdone,  "i32 >",            OF_SIDE,                    "r > ! r12",                HF_MEM, 8)
+HA(gpend,   "i32 #i32 >",       OF_SIDE,                    "r - > ! r12 lr",           HF_WF | HF_MEM, 28)
+//ram to the pipe , 8 * n bytes at once (gc/aot/aot_comb.cpp) : a0 a host pointer (hptr) , aux n << 16 | the first word's distance
+//from it , any alignment on both sides . one access that may fault , each word is read once : a2 (gpcp_pos , gpcp_ord) has the order
+//the guest reads them in (its fault record has it too) . gpcpw : word aux >> 20 is a
+//register's too . gpcps : two words are (aux >> 20 , >> 23) , it goes through d0-d3 and they stay there (h_fix_r) , the second one is
+//of the guest insn aux >> 26 behind the row's
+HA(gpcp,    "unk i32 #i32 >",   OF_SIDE,                    "r r - > ! r12 d27 d28 d29 d30", HF_SCR | HF_MEM, 32)
+HA(gpcpw,   "unk i32 #i32 > i32", OF_SIDE,                  "r r - > r ! r12 d27 d28 d29 d30", HF_SCR | HF_MEM, 36)
+HA(gpcps,   "unk i32 #i32 > f32 f32", OF_SIDE,              "r r - > r r ! r12 d0 d1 d2 d3", HF_SCR | HF_MEM, 32)

@@ -1,0 +1,13 @@
+//M rows of the gather pipe over loops (gc/aot/aot_pipe.cpp , docs/dynarec/AOT-STAGES.md stage 3) , nir_ops.inc's format
+//the position (gp_fill , gpipe.h) as a value : gp_open reads it , gp_put* write o bytes past it , gp_adv moves it by n of them ,
+//gp_chk too and looks at gp_lim (a burst may go , the position may be elsewhere then) , gp_done writes it back , gp_close is
+//gp_chk and gp_done . while it is open gp_fill is stale : an op that may run C has a gp entry in its value map (vmap) . one
+//position is live at a time , every byte of it once and in order (aot_pipe_valid)
+OP(gp_open,  L_M, "> i32",             OF_SIDE,                                                ev_gp_open)
+OP(gp_put8,  L_M, "i32 i32 #i32 >",    OF_SIDE,                                                ev_gp_put8)
+OP(gp_put16, L_M, "i32 i32 #i32 >",    OF_SIDE,                                                ev_gp_put16)
+OP(gp_put32, L_M, "i32 i32 #i32 >",    OF_SIDE,                                                ev_gp_put32)
+OP(gp_adv,   L_M, "i32 #i32 > i32",    OF_SIDE,                                                ev_gp_adv)
+OP(gp_chk,   L_M, "i32 #i32 > i32",    OF_TIME | OF_SIDE,                                      ev_gp_chk)
+OP(gp_done,  L_M, "i32 >",             OF_SIDE,                                                ev_gp_done)
+OP(gp_close, L_M, "i32 #i32 >",        OF_TIME | OF_SIDE,                                      ev_gp_close)
