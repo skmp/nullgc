@@ -332,7 +332,8 @@ static void fpga_halt(bool halted)
 static void fpga_cpu_mail()
 {
 	kick_begin();
-	io->wr(CLIPPER_DSP_CMBH, dsp.cmb >> 16);
+	//(the low half is the doorbell)
+	io->wr_post(CLIPPER_DSP_CMBH, dsp.cmb >> 16);
 	io->wr(CLIPPER_DSP_CMBL, dsp.cmb & 0xFFFF);
 	kick_end();
 }
@@ -385,7 +386,7 @@ static void fpga_aid(u64 cyc)
 	u32 d = k > 1023 ? 1023 : (u32)k;
 	if (d && d != dead_l)
 	{
-		io->wr(CLIPPER_DSP_DEADLINE, d);
+		io->wr_post(CLIPPER_DSP_DEADLINE, d);
 		dead_l = d;
 	}
 }

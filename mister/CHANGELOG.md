@@ -2,6 +2,22 @@
 
 What is new in each test build since the one before it, newest first.
 
+## r4-aot-pre11
+
+A local build. No game has run with it. Its new kernel module has been loaded on a board once, for a small test of the registers alone.
+
+- **AOT Code:** `fn ADDR nonote` in a game's config leaves the vertex numbers out (see r4-aot-pre10) for one function. For copy loops that only draw strips:
+  they have nothing to gain by them and take a little longer. A line that changes nothing is said when the file is made, and one with an address inside a function
+  (a loop's, from a profile) stops it and names the function. AOT files made before don't fit any more.
+- **AOT Code and the GX thread:** the numbers a copy loop tells no longer outlive the bytes they are about when a game moves its FIFO in the middle of them.
+  The whole first round for the GX thread (r4-aot-pre9 to this one), two recorded scenes of a game replayed on a board: 13 % less work in the easy one
+  and 17 % less in the heavy one. A game gains less than that where the GX thread has to wait for the CPU, or the CPU is the slower one.
+- **Sound, video and DSP registers:** the CPU no longer waits for the FPGA at each sample of the sound, nor at some other writes nobody waits for.
+  This needs the new mem_wc.ko of this zip, the launcher loads it; with an older one every write is waited for as before.
+  Measured on a board, the writes alone: a sample of the sound takes 0.05 us in place of 0.32 in a run of 160. That is about 1 % of the CPU thread's time, no game was timed.
+  The other way round, a nullGC from before this one that is started by hand while the new module is loaded keeps a copy of the game's memory and can't use the FPGA's DSP:
+  start it from its own launcher, that loads its own module.
+
 ## r4-aot-pre10
 
 A quick local build: put together without tests, no game has run with it. AOT files made before it don't fit any more.

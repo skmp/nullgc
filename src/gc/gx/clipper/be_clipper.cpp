@@ -515,7 +515,7 @@ struct drv_io : cb_io
 	{
 		if (dead)
 			return;
-		c()->wr(CLIPPER_APER_ADDR, a);
+		c()->wr_post(CLIPPER_APER_ADDR, a);
 		c()->wr(CLIPPER_APER_DATA, v);
 	}
 	bool board() override
@@ -541,9 +541,9 @@ struct drv_io : cb_io
 		nl = nl > 576 ? 576 : nl;
 		bool dbl;
 		pa += clipper_vi_fit(hdmi, s->frame, &nl, &dbl) * s->stride;
-		c()->wr(CLIPPER_VI_XFB, pa | s->lit);
-		c()->wr(CLIPPER_VI_SIZE, w | nl << 16);
-		c()->wr(CLIPPER_VI_STRIDE, s->stride);
+		c()->wr_post(CLIPPER_VI_XFB, pa | s->lit);
+		c()->wr_post(CLIPPER_VI_SIZE, w | nl << 16);
+		c()->wr_post(CLIPPER_VI_STRIDE, s->stride);
 		vc = 1 | (dbl ? 2 : 0);
 		c()->wr(CLIPPER_VI_CTRL, vc | bnd);
 	}
@@ -567,10 +567,10 @@ struct drv_io : cb_io
 		m = m > 31 ? 31 : m;
 		dx = dx > m ? m : dx < -m ? -m
 		                          : dx;
-		c()->wr(CLIPPER_VI_XFB, s->up & ~31u);
-		c()->wr(CLIPPER_VI_XFB, (s->low & ~31u) | CLIPPER_VI_XFB_LOW);
-		c()->wr(CLIPPER_VI_SIZE, w | ((u32)dx & 63) << CLIPPER_VI_DX | s->height << 16);
-		c()->wr(CLIPPER_VI_STRIDE, s->stride);
+		c()->wr_post(CLIPPER_VI_XFB, s->up & ~31u);
+		c()->wr_post(CLIPPER_VI_XFB, (s->low & ~31u) | CLIPPER_VI_XFB_LOW);
+		c()->wr_post(CLIPPER_VI_SIZE, w | ((u32)dx & 63) << CLIPPER_VI_DX | s->height << 16);
+		c()->wr_post(CLIPPER_VI_STRIDE, s->stride);
 		vc = 1;
 		c()->wr(CLIPPER_VI_CTRL, vc | bnd);
 	}

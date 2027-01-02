@@ -26,7 +26,14 @@ struct clipper_io
 	{
 	}
 	virtual u32 rd(u32 r) = 0;
+	//before any access after it , and after whatever was written to memory before it : the doorbells' , and what a read comes after
 	virtual void wr(u32 r, u32 v) = 0;
+	//posted : not waited for . after the wr_post and wr before it , before the next wr (same thread) ; NOT after what was written to
+	//memory , and a rd after it may be there first . each one is made
+	virtual void wr_post(u32 r, u32 v)
+	{
+		wr(r, v);
+	}
 	virtual void mwr(u32 pa, const void* s, u32 n) = 0;
 	virtual void mrd(u32 pa, void* d, u32 n) = 0;
 	//ddr3 [pa , pa + n) to write directly (aligned words or more at a time , in order : it's write combining at best) , 0 :
@@ -204,7 +211,7 @@ u64 clipper_ns();
 
 //the board : the lightweight bridge and the ddr3 window through /dev/mem (uncached : O_SYNC) or /dev/mem_wc (mister-utils'
 //mem_wc.ko , write combining) when it's there ; irq 0 , /dev/uioN (uio_pdrv_genirq on GIC 73) , /dev/mem_wc (nullGC's mem_wc.ko , abi 2 : SIGUSR1) or /dev/polly2
-//(polly2-rtl's driver : SIGUSR1) , for irq_wait ; mhz the core's clock . 0 if it can't (a line on stderr , clipper_hw_who's prefix)
+//(polly2-rtl's driver : SIGUSR1) , for irq_wait ; wr_post through /dev/mem_dev (abi 3) when it's there , a line says which ; mhz the core's clock . 0 if it can't (a line on stderr , clipper_hw_who's prefix)
 clipper_io* clipper_hw_open(const char* irq, double mhz);
 extern const char* clipper_hw_who;
 //the board w/ a clipper bitstream loaded and running , w/o touching the lw bridge : a cyclone v soc , the fpga in user

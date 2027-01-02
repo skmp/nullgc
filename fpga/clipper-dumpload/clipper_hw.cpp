@@ -9,6 +9,11 @@
 //abi 1) maps guest ram's part of the window twice , /dev/mem_wb (cached) over the process' guest ram , /dev/mem_wc
 //(write combining) , and cleans / invalidates the cached one's lines (MEM_WC_IOC_MAINT , l1 and the pl310) ; the interrupts as signals
 //(irq_on) are its too , abi 2
+//abi 3's /dev/mem_dev is a second mapping of the registers , device memory : a write there (wr_post) is posted , one
+//through /dev/mem (wr) waits for the fpga's answer . the doorbells stay w/ the second : the pl310 drains its store buffer
+//(the ring's last lines , from the write combining view) at a strongly ordered access , not at a device one , and a dsb is
+//the cpu's own only (L2C-310 TRM 2.5.2 ; its cache sync isn't to be had here) . device writes are in order among
+//themselves and before the next strongly ordered one , the dsb in wr is the barrier between the two mappings
 #include "clipper_drv.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +31,15 @@
 
 const char* clipper_hw_who = "clipper-dumpload";
 
+static void dmb()
+{
+#if defined(__arm__) || defined(__aarch64__)
+	__asm__ volatile("dmb sy" ::: "memory");
+#else
+	__sync_synchronize();
+#endif
+}
+
 static void dsb()
 {
 #if defined(__arm__) || defined(__aarch64__)
@@ -38,6 +52,7 @@ static void dsb()
 struct clipper_hw : clipper_io
 {
 	volatile u32* lw;
+	volatile u32* lp = 0;//the same , device memory (/dev/mem_dev)
 	volatile u8* m;
 	u64 t0, c0 = 0;
 	double mhz;
@@ -61,6 +76,9 @@ struct clipper_hw : clipper_io
 	}
 	u32 rd(u32 r) override
 	{
+		//(AUDIO_DATA is written through the other mapping)
+		if (lp)
+			dmb();
 		u32 v = lw[r >> 2];
 		dsb();
 		return v;
@@ -69,6 +87,13 @@ struct clipper_hw : clipper_io
 	{
 		dsb();
 		lw[r >> 2] = v;
+	}
+	void wr_post(u32 r, u32 v) override
+	{
+		if (lp)
+			lp[r >> 2] = v;
+		else
+			wr(r, v);
 	}
 	void mwr(u32 pa, const void* s, u32 n) override
 	{
@@ -357,6 +382,25 @@ struct clipper_hw : clipper_io
 	}
 };
 
+//the registers as device memory , 0 : not (why)
+static volatile u32* hw_posted(char* why, u32 n)
+{
+	int f = open("/dev/mem_dev", O_RDWR | O_CLOEXEC);
+	if (f < 0)
+	{
+		snprintf(why, n, "/dev/mem_dev : %s , it's nullGC's mem_wc.ko's , abi 3", strerror(errno));
+		return 0;
+	}
+	u32 abi = 0;
+	void* p = MAP_FAILED;
+	if (ioctl(f, MEM_WC_IOC_ABI, &abi) < 0 || abi < 3)
+		snprintf(why, n, "/dev/mem_dev : not nullGC's mem_wc.ko's , abi 3");
+	else if ((p = mmap(0, CLIPPER_LW_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, f, CLIPPER_LW_BASE)) == MAP_FAILED)
+		snprintf(why, n, "/dev/mem_dev : mmap : %s", strerror(errno));
+	close(f);
+	return p == MAP_FAILED ? 0 : (volatile u32*)p;
+}
+
 clipper_io* clipper_hw_open(const char* irq, double mhz)
 {
 	int f = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
@@ -384,6 +428,12 @@ clipper_io* clipper_hw_open(const char* irq, double mhz)
 	}
 	clipper_hw* h = new clipper_hw;
 	h->lw = (volatile u32*)lw;
+	char why[160];
+	h->lp = hw_posted(why, sizeof(why));
+	if (h->lp)
+		printf("%s: registers : writes posted (/dev/mem_dev) , the doorbells' waited for\n", clipper_hw_who);
+	else
+		printf("%s: registers : every write waited for (%s)\n", clipper_hw_who, why);
 	h->m = (volatile u8*)m;
 	h->mhz = mhz;
 	h->t0 = clipper_ns();
