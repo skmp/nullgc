@@ -174,8 +174,8 @@ static void t_final()
 		nfn f;
 		nfn_init(f, ar);
 		aot_cur = aot_curt();
-		const bool ok = nir_parse(f, t, err, sizeof(err)) && aot_ir_final(f, err, sizeof(err), k == 0 ? 0 : k == 1 ? (u32)ANP_FCONV
-		                                                                                                           : (u32)ANP_CONV);
+		const bool ok = nir_parse(f, t, err, sizeof(err)) && aot_ir_final(f, err, sizeof(err), k == 0 ? 0 : k == 1 ? (u64)ANP_FCONV
+		                                                                                                           : (u64)ANP_CONV);
 		CHECK(ok);
 		if (!ok)
 			printf("  %s\n", err);

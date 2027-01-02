@@ -198,16 +198,16 @@ static bool alloc_try(nfn& f, const nir_snap& h, u32 i, char* err, u32 errcap)
 	return false;
 }
 //slots as values , to H
-static bool vals(nfn& f, u32 nopass, char* err, u32 errcap)
+static bool vals(nfn& f, u64 nopass, char* err, u32 errcap)
 {
 	static const struct
 	{
 		const jit_pass* p;
-		u32 no;//out w/ all of these
-	} all[] = { { &P_conv, 0 }, { &P_promote, 0 }, { &P_dce, 0 }, { &P_bits, ANP_BITS }, { &P_sink, ANP_SINK }, { &P_dce, ANP_SINK | ANP_BITS }, { &P_late, ANP_FCONV }, { &P_dce, ANP_FCONV }, { &P_a32_legal, 0 }, { &P_a32_sel, 0 }, { &P_a32_mem, 0 }, { &P_copies, ANP_COPIES }, { &P_fold, ANP_FOLD }, { &P_hback, 0 }, { &P_early, ANP_EARLY }, { &P_mapk, 0 } };
+		u64 no;//out w/ all of these
+	} all[] = { { &P_conv, 0 }, { &P_promote, 0 }, { &P_dce, 0 }, { &P_fp, ANP_FCTIW | ANP_ROOT }, { &P_dce, ANP_ROOT }, { &P_root, ANP_ROOT }, { &P_dce, ANP_ROOT }, { &P_bits, ANP_BITS }, { &P_sink, ANP_SINK }, { &P_dce, ANP_SINK | ANP_BITS }, { &P_fuse, ANP_FUSE }, { &P_dce, ANP_FUSE }, { &P_late, ANP_FCONV }, { &P_dce, ANP_FCONV }, { &P_a32_legal, 0 }, { &P_a32_sel, 0 }, { &P_a32_mem, 0 }, { &P_copies, ANP_COPIES }, { &P_known, ANP_KNOWN }, { &P_fold, ANP_FOLD }, { &P_hback, 0 }, { &P_early, ANP_EARLY }, { &P_mapk, 0 } };
 	const jit_pass* ps[sizeof(all) / sizeof(all[0])];
 	u32 n = 0;
-	nopass |= aot_late_on(nopass) ? 0u : (u32)ANP_FCONV;
+	nopass |= aot_late_on(nopass) ? 0u : (u64)ANP_FCONV;
 	for (u32 i = 0; i < sizeof(all) / sizeof(all[0]); i++)
 		if (!all[i].no || (~nopass & all[i].no))
 			ps[n++] = all[i].p;
@@ -215,7 +215,7 @@ static bool vals(nfn& f, u32 nopass, char* err, u32 errcap)
 	return pm_run(f, m, err, errcap);
 }
 //one allocator (aot_alloc.h)
-static bool one_alloc(nfn& f, u32 nopass, char* err, u32 errcap)
+static bool one_alloc(nfn& f, u64 nopass, char* err, u32 errcap)
 {
 	static nir_snap h;
 	alloc_st.fns++;
@@ -258,17 +258,20 @@ static bool one_alloc(nfn& f, u32 nopass, char* err, u32 errcap)
 	snprintf(err, errcap, "after alloc: its values: %s", e);
 	return false;
 }
-bool aot_ir_final(nfn& f, char* err, u32 errcap, u32 nopass)
+bool aot_ir_final(nfn& f, char* err, u32 errcap, u64 nopass)
 {
 	const bool old = (nopass & ANP_ALLOC) != 0, il = gc_cfg.gx_inline;
 	const u8 hp = a32_mem_hp;
 	gc_cfg.gx_inline |= (nopass & ANP_GPRUNS) != 0;
 	a32_mem_hp = nopass & ANP_HPTR ? 0 : hp;
+	a32_mem_near = !old && !(nopass & ANP_NEAR);
 	a32_time_ctx = !(nopass & ANP_FRAME);
+	cb_carry = !(nopass & ANP_CARRY);
 	f.hd = &kA32;
 	bool ok = old ? pm_run(f, kAotHProf, err, errcap) : one_alloc(f, nopass, err, errcap);
 	gc_cfg.gx_inline = il;
 	a32_mem_hp = hp;
+	a32_mem_near = false;
 	ok = ok && (!old || !aot_late_on(nopass) || pm_run(f, kLateOld, err, errcap));
 	if (!ok)
 		return false;

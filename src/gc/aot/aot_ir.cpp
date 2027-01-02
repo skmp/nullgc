@@ -415,7 +415,7 @@ bool aot_ir(nfn& f, const aot_prog& p, u32 i, u32 v, u32 what, char* err, u32 er
 	if (v && v < p.fn[i].nv)
 		i = p.var[p.fn[i].v0 + v].at;
 	//(before is the jit's cleanup , all of it)
-	const u32 np = what != AIR_BEFORE ? aot_nopass(p.cfg->nopass) : 0;
+	const u64 np = what != AIR_BEFORE ? aot_nopass(p.cfg->nopass) : 0;
 	const bool hs = what != AIR_BEFORE && p.fn[i].nh;
 	aot_cur = { &p, i, np, 0, hs, what != AIR_BEFORE, 0, 0 };
 	if (!aot_form(f, p, i, what != AIR_BEFORE))
@@ -449,7 +449,7 @@ bool aot_ir(nfn& f, const aot_prog& p, u32 i, u32 v, u32 what, char* err, u32 er
 	for (u32 k = 0; k < PM_N; k++)
 	{
 		const jit_pass* q = pipe_m[k];
-		const u32 bit = (q == &P_join) * ANP_JOIN + (q == &P_cse) * ANP_CSE + (q == &P_dse) * ANP_DSE;
+		const u64 bit = (q == &P_join) * ANP_JOIN + (q == &P_cse) * ANP_CSE + (q == &P_dse) * ANP_DSE;
 		if (!(np & bit))
 			ps[m.npipe++] = q;
 	}

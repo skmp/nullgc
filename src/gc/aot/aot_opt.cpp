@@ -7,7 +7,7 @@ bool aot_opt_m(nfn& f, char* err, u32 errcap)
 	static const struct
 	{
 		const jit_pass* p;
-		u32 no;//out w/ all of these
+		u64 no;//out w/ all of these
 	} all[] = { { &P_idiom, ANP_IDIOM }, { &P_pipe, ANP_PIPE }, { &P_share, ANP_SHARE | ANP_HPTRS | ANP_PAIRS }, { &P_unswitch, ANP_UNSWITCH } };
 	const jit_pass* ps[sizeof(all) / sizeof(all[0]) + 1];
 	u32 n = 0;

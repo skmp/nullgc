@@ -19,7 +19,7 @@ struct cbs
 	u16 as[NIR_MAXN];
 };
 static cbs K;
-u32 cb_n[4];
+u32 cb_n[5];
 enum : u8
 {
 	CA_DROP = 1,
@@ -314,6 +314,13 @@ static u32 takes(const irn& n, u32 aux, u32 s, bool* rev)
 	}
 	return 2;
 }
+bool cb_carry = true;
+//a store whose place may turn out to be no ram : patched it keeps the flags , if somebody wants them , w/ 4 insns more . two of them
+//may be a run into the pipe that nobody knows for one : no flags over those
+static bool stores(u32 op)
+{
+	return (op >= OP_a32_fst8 && op <= OP_a32_fst32) || (op >= OP_a32_hst8 && op <= OP_a32_hst32) || op == OP_a32_hst64 || op == OP_a32_fmst || op == OP_a32_fmst2;
+}
 //cmp x , #0 that only eq and ne are asked of (row i) , x made in its block : by the row that makes it (adds subs rsbs) , an and
 //nobody else wants as tst
 static bool zero(nfn& f, u32 b, u32 i)
@@ -346,17 +353,57 @@ static bool zero(nfn& f, u32 b, u32 i)
 		K.act[d] = CA_DROP;
 		return true;
 	}
-	const u32 s = n.op == OP_a32_add ? OP_a32_adds : n.op == OP_a32_sub                             ? OP_a32_subs
-	                                                 : n.op == OP_a32_rsb                           ? OP_a32_rsbs
-	                                                   : n.op == OP_a32_adds || n.op == OP_a32_subs ? (u32)n.op
-	                                                                                                : 0u;
+	const bool sh = cb_carry && n.op == OP_a32_lsr && okind(n.a[1]) == K_IMM && imm_val(n.a[1]) > 0 && imm_val(n.a[1]) < 32;
+	const u32 s = n.op == OP_a32_add ? OP_a32_adds : n.op == OP_a32_sub                                                                    ? OP_a32_subs
+	                                                 : n.op == OP_a32_rsb                                                                  ? OP_a32_rsbs
+	                                                   : sh                                                                                ? OP_a32_lsrs
+	                                                     : n.op == OP_a32_adds || n.op == OP_a32_subs || (cb_carry && n.op == OP_a32_sbcs) ? (u32)n.op
+	                                                                                                                                       : 0u;
+	//(one that has them as it is , its carry may be asked for in between)
+	const u32 rf = s == n.op && cb_carry ? 0u : (u32)HF_RF;
+	u32 st = 0;
 	for (u32 j = K.at[d] + 1; j < i && s; j++)
-		if (hopi(f.n[f.seq[j]].op).hf & (HF_WF | HF_RF | HF_CALL))
+	{
+		const u32 hf = K.act[f.seq[j]] ? 0u : (u32)hopi(f.n[f.seq[j]].op).hf;
+		if (hf & (HF_WF | rf | HF_CALL))
 			return false;
+		st += stores(f.n[f.seq[j]].op);
+	}
+	if (st > 1 && cb_carry)
+		return false;
 	if (!s)
 		return false;
 	n.op = (u16)s;
 	K.act[id] = CA_DROP;
+	return true;
+}
+//cmp ca , #1 (row i) , who asks wants C only : it is there if ca is made of it here and nobody has had the flags since
+static bool carry(nfn& f, u32 b, u32 i)
+{
+	const u32 id = f.seq[i];
+	const irn& c = f.n[id];
+	if (c.op != OP_a32_cmp || f.aux[id] || okind(c.a[0]) != K_VAL || val_res(c.a[0]) || okind(c.a[1]) != K_IMM || imm_val(c.a[1]) != 1)
+		return false;
+	const u32 d = val_id(c.a[0]);
+	const irn& n = f.n[d];
+	if (K.blk[d] != b || n.op != OP_a32_setcc || (u32)imm_val(n.a[0]) != AC_CS)
+		return false;
+	u32 st = 0;
+	for (u32 j = K.at[d] + 1; j < i; j++)
+		if (!K.act[f.seq[j]] && ((hopi(f.n[f.seq[j]].op).hf & (HF_WF | HF_CALL)) || (stores(f.n[f.seq[j]].op) && st++)))
+			return false;
+	for (u32 j = i + 1; j < blk_lim(f, b); j++)
+	{
+		const irn& u = f.n[f.seq[j]];
+		const u32 hf = hopi(u.op).hf;
+		if ((hf & HF_RF) && u.op != OP_a32_adcs && u.op != OP_a32_sbcs && u.op != OP_a32_rscs)
+			return false;
+		if (hf & (HF_WF | HF_CALL))
+			break;
+	}
+	K.act[id] = CA_DROP;
+	if (!--K.use[d])
+		K.act[d] = CA_DROP;
 	return true;
 }
 static void fold_run(nfn& f, const jit_profile&)
@@ -406,7 +453,12 @@ static void fold_run(nfn& f, const jit_profile&)
 		}
 	for (u32 b = 0; b < f.nb; b++)
 		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
-			if (!K.act[f.seq[i]] && zero(f, b, i))
+			if (cb_carry && carry(f, b, i))
+			{
+				cb_n[4]++;
+				any = true;
+			}
+			else if (!K.act[f.seq[i]] && zero(f, b, i))
 			{
 				cb_n[2]++;
 				any = true;

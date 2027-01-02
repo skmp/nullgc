@@ -29,6 +29,7 @@ struct snk
 	u16 nuse[NIR_MAXN];
 };
 static snk K;
+u32 ca_n;
 
 static opnd rep(opnd o)
 {
@@ -455,6 +456,78 @@ static bool split(nfn& f)
 		}
 	return any;
 }
+//x + c's carry that is only wanted behind the loop : made again there of the sum , ((x + c) - c) + c . the loop's add leaves it alone
+//then (who sinks takes the two down)
+static bool carries(nfn& f)
+{
+	static u8 in[NIR_MAXN], out[NIR_MAXN];//.1 wanted in its loop , behind it
+	static u16 to[NIR_MAXN], sub[NIR_MAXN];
+	memset(in, 0, f.nn);
+	memset(out, 0, f.nn);
+	blocks(f);
+	//fn(operand , the block it is wanted in)
+	const auto all = [&](auto fn) {
+		for (u32 i = 0; i < f.nseq; i++)
+		{
+			const u32 id = f.seq[i], b = K.blk[id];
+			const bool phi = f.n[id].op == OP_phi;
+			if (f.rpoi[b] == NIR_NOBLK)
+				continue;
+			for (u32 k = 0; k < kOps[f.n[id].op].na && !phi; k++)
+				fn(f.n[id].a[k], b);
+			u32 k = 0;
+			nir_lists(f, id, [&](opnd& o) {
+				fn(o, phi ? (u32)f.pred[f.b[b].pred_ofs + k] : b);
+				k++;
+			});
+		}
+	};
+	all([&](opnd& o, u32 b) {
+		if (okind(o) != K_VAL || val_res(o) != 1 || f.n[val_id(o)].op != OP_addc)
+			return;
+		const u32 v = val_id(o), h = K.lp.in[K.blk[v]];
+		(h == NIR_NOBLK || f.rpoi[b] == NIR_NOBLK || aot_in_loop(K.lp, b, h) ? in : out)[v] = 1;
+	});
+	memset(to, 0xFF, f.nn * sizeof(u16));
+	bool any = false;
+	for (u32 i = 0, n = f.nn; i < n; i++)
+	{
+		const opnd c = f.n[i].a[1];
+		if (!out[i] || in[i] || okind(c) != K_IMM || !imm_val(c) || !imm_fits(-(s64)imm_val(c)))
+			continue;
+		const u16 t = nir_node(f, OP_add, T_I32, mk_val(i, 0), mk_imm(-imm_val(c)), 0, 0, NIR_NOGI);
+		sub[i] = t;
+		to[i] = nir_node(f, OP_addc, T_I32, mk_val(t, 0), c, 0, 0, f.gidx[i]);
+		if (f.oflow)
+			return false;
+		to[t] = to[to[i]] = NIR_NOBLK;
+		any = true;
+		ca_n++;
+	}
+	if (!any)
+		return false;
+	all([&](opnd& o, u32) {
+		if (okind(o) == K_VAL && val_res(o) == 1 && f.n[val_id(o)].op == OP_addc && to[val_id(o)] != NIR_NOBLK)
+			o = (o & (OV_KILL | OV_WEAK)) | mk_val(to[val_id(o)], 1);
+	});
+	nb_begin(f);
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		nb_at(f, (u16)b);
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+		{
+			const u32 id = f.seq[i];
+			nb_keep(f, (u16)id);
+			if (to[id] != NIR_NOBLK)
+			{
+				nb_keep(f, sub[id]);
+				nb_keep(f, to[id]);
+			}
+		}
+	}
+	nb_end(f);
+	return !f.oflow;
+}
 //all id is made of is there at the end of x , or can be
 static bool can_go(const nfn& f, u32 id, u32 x, u32 deep)
 {
@@ -519,6 +592,10 @@ static void sink_run(nfn& f, const jit_profile& p)
 		return;
 	cfg_build(f);
 	aot_loops_of(f, K.lp);
+	if (!(aot_cur.nopass & ANP_CARRY) && carries(f))
+		cfg_build(f);
+	if (f.oflow)
+		return;
 	auto count = [&] {
 		blocks(f);
 		memset(K.nuse, 0, f.nn * sizeof(u16));

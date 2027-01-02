@@ -265,7 +265,7 @@ static bool make(af_prog& a, u32 kind, u32 n, nir_arena* ar)
 			gone.push_back(aot_leave{ a.p.fn[i].pc, i & 1 ? "left out by the config" : "too big" });
 			continue;
 		}
-		if (!aot_ir(f, a.p, a.p.fn[i].base, a.p.fn[i].var, AIR_AFTER, err, sizeof(err)) || !aot_ir_final(f, err, sizeof(err), aot_cur.nopass & ~(u32)ANP_FRAME) || !an_add(m, f, a.p.fn[i].var))
+		if (!aot_ir(f, a.p, a.p.fn[i].base, a.p.fn[i].var, AIR_AFTER, err, sizeof(err)) || !aot_ir_final(f, err, sizeof(err), aot_cur.nopass & ~(u64)ANP_FRAME) || !an_add(m, f, a.p.fn[i].var))
 		{
 			printf("  program %u : function %u : %s %s\n", n, i, err, nir_fail_msg(f));
 			return false;

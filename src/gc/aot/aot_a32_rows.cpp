@@ -372,8 +372,9 @@ static bool ints(u32 op)
 	case OP_a32_tst:
 		x_flags(nz(xand(A(0), shifted(1))));
 		return true;
-	case OP_a32_lsls: {
-		const u32 r = isk(1) ? shk(A(0), AH_LSL, imm(1)) : xsh(AH_LSL, A(0), A(1));
+	case OP_a32_lsls:
+	case OP_a32_lsrs: {
+		const u32 t = op == OP_a32_lsls ? AH_LSL : AH_LSR, r = isk(1) ? shk(A(0), t, imm(1)) : xsh(t, A(0), A(1));
 		x_flags(nz(r));
 		x_res(0, r);
 		return true;
@@ -778,6 +779,11 @@ static bool fast(u32 op)
 		return true;
 	}
 	case OP_a32_ffctiw:
+		if (aux & 2)
+		{
+			x_res(0, xpr(xfp(XF_ID, A(0), xk(0), xk(!(aux & 1))), X_junk));
+			return true;
+		}
 		x_res(0, xpr(xfp(XF_ID, A(0), xk(0), xk(!(aux & 1))), xk(0xFFF80000)));
 		return true;
 	case OP_a32_fflds:
@@ -835,6 +841,11 @@ static bool fast(u32 op)
 		return true;
 	}
 	case OP_a32_fsrc:
+		if (x == 5)
+		{
+			x_res(0, xfp(XF_SQRT, S(0)));
+			return true;
+		}
 		x_res(0, s3(AV_DIV, xk(0x3F800000), x == 4 ? xfp(XF_SQRT, S(0)) : S(0)));
 		return true;
 	case OP_a32_fssel: {
@@ -858,8 +869,13 @@ static bool fast(u32 op)
 		return true;
 	}
 	case OP_a32_fsctiw:
+		if (x & 2)
+		{
+			const bool odd = cls(0) == A32C_P ? !(aux >> 8 & 1) : hr_reg(f.hreg[val_id(f.n[G.id].a[0])][val_res(f.n[G.id].a[0])]) & 1;
+			x_res(0, xpr((x & 1) && hr_reg(f.hreg[G.id][0]) >= 16 && !odd ? xfp(XF_NIS, S(0), xk(0 | 256)) : xfp(XF_IS, S(0), xk(0), xk(!(x & 1))), X_junk));
+		}
 		//(neon's : any nan is there)
-		if (x & 1)
+		else if (x & 1)
 			x_res(0, xpr(xfp(XF_NIS, S(0), xk(0 | 256)), xk(~0u)));
 		else
 			x_res(0, xpr(xfp(XF_IS, S(0), xk(0), xk(1)), xk(0xFFF80000)));

@@ -310,11 +310,12 @@ static void one(const wout& w, aot_prog& p, u32 i, u32 v, bool jit, nir_arena* a
 		p.fn[ci].sum.assumed |= aot_cur.assumed;
 		t_ir(t, part, f);
 		//(before's registers are counted , not written)
-		if (!aot_ir_final(f, e + n, sizeof(e) - n, k == AIR_BEFORE ? (u32)(ANP_ALLOC | ANP_FRAME) : aot_cur.nopass))
+		if (!aot_ir_final(f, e + n, sizeof(e) - n, k == AIR_BEFORE ? (u64)(ANP_ALLOC | ANP_FRAME) : aot_cur.nopass))
 		{
 			why = e;
 			break;
 		}
+		p.fn[ci].sum.assumed |= aot_cur.assumed;
 		aot_a32_stats(f, &a[k], true);
 		if (!a[k].emitted)
 		{

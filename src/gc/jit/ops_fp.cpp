@@ -425,6 +425,10 @@ static u64 s1(u32 k, u64 a)
 		return a | 0x80000000u;
 	case 3:
 		return wf(1.0f / fw(a));
+#if NGC_AOT
+	case 5:
+		return wf(sqrtf(fw(a)));
+#endif
 	}
 	return wf(1.0f / sqrtf(fw(a)));
 }

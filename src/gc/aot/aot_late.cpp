@@ -47,7 +47,7 @@ void aot_late_regs(aot_prog& p)
 		p.f64s |= 5 * st[r] < 7 * lk[r] ? 1u << r : 0u;
 }
 
-bool aot_late_on(u32 nopass)
+bool aot_late_on(u64 nopass)
 {
 	return jit_fp_fast && !(nopass & (ANP_FCONV | ANP_CONV | ANP_FRAME | ANP_ALLOC));
 }

@@ -43,7 +43,13 @@ static INLINE u32 gpcp_ord(opnd o, u32 k)
 	return k == 7 ? r & 7 : (u32)imm_val(o) >> (8 + 3 * k) & 7;
 }
 extern const jit_pass P_copies;
+extern const jit_pass P_known;//aot_known.cpp
 extern const jit_pass P_fold;
+//---- M , ssa , slots as values ---- (aot_fp.cpp)
+extern const jit_pass P_fp;//ANP_FCTIW , ANP_ROOT are its parts
+extern const jit_pass P_root;//.. behind it and P_dce : x times such a root
+extern const jit_pass P_fuse;
+extern u32 fp_n[4];//fctiws , roots of steps , of products and doubles , singles fused
 extern const jit_pass P_early;
 //---- H , registers chosen and peep done ---- (aot_ir_final , w/o those of its nopass)
 extern const jit_pass P_frame;//aot_frame.cpp
@@ -109,5 +115,8 @@ struct aot_unswitch_stats
 extern aot_unswitch_stats uw_n;
 extern u32 id_n[4];//P_idiom : x != 0 that is a bit , fields put in , two of a mfcr's , negs gone
 extern u32 ea_n;//P_early : stores that went up
-extern u32 cb_n[4];//P_copies : words copied at once , P_fold : shifts that are operands , compares w/ 0 that are gone ; copied words written over
+extern u32 cb_n[5];//P_copies : words copied at once , P_fold : shifts that are operands , compares w/ 0 that are gone ; copied words written over ; carries that stay
+extern bool cb_carry;//(P_fold : ca stays in the host's flags)
+extern u32 ca_n;//P_sink : carries made behind the loop
+extern u32 kb_n;//P_known : masks that are gone
 extern u32 rmk_bad;//rmk rows irint ran whose two sides weren't the same

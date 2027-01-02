@@ -8,7 +8,7 @@
 #include "aot_run.h"
 #include "gc/jit/pass.h"
 
-bool aot_late_on(u32 nopass);
+bool aot_late_on(u64 nopass);
 void aot_late_regs(aot_prog& p);//which fprs it is for , behind the conventions
 bool aot_quiet(const nfn& f, u32 id);
 extern const jit_pass P_late;//M , ssa , behind P_sink : the stores , the looks

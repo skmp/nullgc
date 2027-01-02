@@ -87,7 +87,7 @@ static int t_aot_fuzz()
 					const u32 r = af_run(a, ow[j], bad < 6);
 					runs++;
 					if (r && bad++ < 6)
-						printf("  aot_fuzz : program %u (%s) , way %X , own summaries , assumed %X , nopass %X\n", i, kn[k], ow[j], as[q], a.c.nopass);
+						printf("  aot_fuzz : program %u (%s) , way %X , own summaries , assumed %X , nopass %llX\n", i, kn[k], ow[j], as[q], (unsigned long long)a.c.nopass);
 				}
 			}
 			af_free(a);
