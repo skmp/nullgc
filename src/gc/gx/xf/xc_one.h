@@ -468,6 +468,7 @@ static void x1_log()
 
 //the n vertices (<= XC_WIN) at s to o , their codes , x y , clip coordinates to the window from i0 on
 alignas(8) static u16 x1_ins[XC_BLK][4];//all ones : inside
+static u32 x1_out;//a vertex of the window's has a code
 static INLINE void x1_const()
 {
 	const u32 cd = x1.cd;
@@ -488,6 +489,7 @@ static INLINE void x1_codes(u32 n, u32 i0)
 			continue;
 		}
 		xc_coded = true;
+		x1_out = 1;
 		const f32* a = xw.p[(i0 + i) / 4][0];
 		vst1q_u32(&xw.code[i0 + i], xc_code4(vld1q_f32(a), vld1q_f32(a + 4), vld1q_f32(a + 8), vld1q_f32(a + 12)));
 	}
@@ -655,18 +657,23 @@ static INLINE void x1_places(u32 nv, u32 i0)
 	for (u32 i = 0; i < nv; i += 4, at = vaddq_u32(at, st))
 		vst1q_u32(&xw.at[i0 + i], at);
 }
+//the tests' counts , nt triangles
+static INLINE void x1_count(u32 nt)
+{
+	gx_stats.tris_rej += xk.rej;
+	gx_stats.tris_cull += xk.cull;
+	gx_stats.tris += nt - xk.rej - xk.cull - xk.nc;
+	x1.few = xk.nd * 2 < nt;
+}
 //the tests are done : the prims , all of it to the arena , v : the triangles' first vertex . why : XR_REC : as records (the tests were
-//xt_testb's) , else why not . false : x1_rest , after the tests again if it was XR_REC
+//x1_tb's) , else why not . false : x1_rest , after the tests again if it was XR_REC
 template<u32 T>
 static INLINE bool x1_put(u32 nv, u32 nt, u32 i0, u32 v, u32 odd, const u8* ix, u32 why)
 {
 	const u32 nd = xk.nd;
-	gx_stats.tris_rej += xk.rej;
-	gx_stats.tris_cull += xk.cull;
-	gx_stats.tris += nt - xk.rej - xk.cull - xk.nc;
-	x1.few = nd * 2 < nt;
 	if (xk.nc || (nd * GX_TILES > xs->cl && (why == XR_REC ? x1_grefs() : xc_refs(0, (xk.n + 3) / 4)) > xs->cl))
 		return false;
+	x1_count(nt);
 	if (!nd)
 		return true;
 	u32 n = nv * xe.vw;

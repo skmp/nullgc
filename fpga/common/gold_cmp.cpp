@@ -57,6 +57,15 @@ static bool state_same(const side* a, const side* b, uint32_t sa, uint32_t sb)
 		printf("%s: %s\n", P, ea ? ea : eb);
 		return false;
 	}
+	//where a map that isn't preloaded has its cache in tmem : the core has no such cache (COMMANDS.md 10.1)
+	for (uint32_t n = 0; n < 8; n++)
+	{
+		const uint32_t i1 = 0x8C + (n & 3) + (n >> 2) * 0x20, i2 = i1 + 4;
+		if (x.snap.bp[i1] >> 21 & 1 || y.snap.bp[i1] >> 21 & 1)
+			continue;
+		x.snap.bp[i1] &= ~0x7FFFu, y.snap.bp[i1] &= ~0x7FFFu;
+		x.snap.bp[i2] &= ~0x7FFFu, y.snap.bp[i2] &= ~0x7FFFu;
+	}
 	return x.isp == y.isp && x.wmask == y.wmask && !memcmp(x.snap.bp, y.snap.bp, sizeof(x.snap.bp)) && !memcmp(x.snap.tevreg, y.snap.tevreg, sizeof(x.snap.tevreg));
 }
 

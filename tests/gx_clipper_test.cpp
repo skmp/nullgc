@@ -10,6 +10,7 @@
 #include "gc/gx/gx.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/clipper/crl_enc.h"
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/sw/sw_gold.h"
 #include "gc/gx/tex/tex_int.h"
@@ -564,9 +565,42 @@ static void t_compact_split()
 		printf("compact split : %u segments , %u flagged\n", nseg, split);
 }
 
+//a draw's maps right from the regs : as from the contexts
+static void t_tex_use()
+{
+	u64 r = 0x9E3779B97F4A7C15ull;
+	auto rnd = [&]() { r ^= r << 13; r ^= r >> 7; r ^= r << 17; return (u32)(r >> 20); };
+	std::unique_ptr<gx_snap> s(new gx_snap());
+	tev_ctx* tev = tev_create();
+	tex_ctx* tex = tex_create();
+	u32 some = 0;
+	for (u32 k = 0; k < 20000; k++)
+	{
+		const u32 m = k & 1 ? 0xFFFFFF : 0x1C7FFF;
+		for (u32 i = 0x80; i < 0xC0; i++)
+			s->bp[i] = rnd() & m;
+		for (u32 i = 0x27; i < 0x30; i++)
+			s->bp[i] = rnd() & 0xFFFFFF;
+		s->bp[BP_GENMODE] = rnd() & 0xFFFFFF;
+		s->seq++;
+		tev_setup(tev, s.get());
+		tex_setup(tex, s.get());
+		u32 la[8], ha[8], lb[8], hb[8], na = 0, nb = 0;
+		const u32 a = crl_tex_use(tev, tex, la, ha, 8, &na), b = crl_tex_use_of(s.get(), lb, hb, 8, &nb);
+		CHECK_EQ(a, b);
+		CHECK_EQ(na, nb);
+		CHECK(na != nb || (!memcmp(la, lb, na * 4) && !memcmp(ha, hb, na * 4)));
+		some += na;
+	}
+	CHECK(some > 20000);
+	tex_destroy(tex);
+	tev_destroy(tev);
+}
+
 static int t_clipper()
 {
 	fails = 0;
+	t_tex_use();
 	t_same(false);
 	t_same(true);
 	t_split();

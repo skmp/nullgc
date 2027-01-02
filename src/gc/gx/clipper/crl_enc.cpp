@@ -585,6 +585,44 @@ u32 crl_tex_use(const tev_ctx* tev, const tex_ctx* tex, u32* lo, u32* hi, u32 n,
 	return f;
 }
 
+u32 crl_tex_use_of(const gx_snap* st, u32* lo, u32* hi, u32 n, u32* nr)
+{
+	//tev_fetch_plan's maps , in its order , each once
+	u8 pl[TEV_FETCH_MAX];
+	const u32 g = st->bp[BP_GENMODE], ref = st->bp[BP_IND_REF], ni = (g >> 16) & 7;
+	u32 np = 0, had = 0, f = 0, m = 0;
+	const auto add = [&](u32 i) {
+		pl[np] = (u8)i;
+		np += ~had >> i & 1;
+		had |= 1u << i;
+	};
+	for (u32 k = 0; k < (ni < 4 ? ni : 4); k++)
+		add((ref >> (k * 6)) & 7);
+	for (u32 i = 0; i <= ((g >> 10) & 15); i++)
+	{
+		const u32 o = st->bp[BP_TEV_ORDER + i / 2] >> ((i & 1) * 12);
+		if (o >> 6 & 1)
+			add(o & 7);
+	}
+	for (u32 i = 0; i < np; i++)
+	{
+		tex_map_src s;
+		if (!tex_map_of(st, pl[i], &s))
+			continue;
+		f |= s.tmem || tex_fmt_ci(s.fmt) ? GV_SI_TMEMTEX : 0;
+		f |= s.tmem ? 0 : GV_SI_RAMTEX;
+		if (s.tmem || m >= n)
+			continue;
+		tex_map_ram_span(&s, &lo[m], &hi[m]);
+		bool dup = false;
+		for (u32 j = 0; j < m && !dup; j++)
+			dup = lo[j] == lo[m] && hi[j] == hi[m];
+		m += !dup;
+	}
+	*nr = m;
+	return f;
+}
+
 //---- compact prims . a draw's vertices are written as they come , its prims wait (C_PEND at most) and follow them , on 16
 //bytes : a prim's vertices are in the arena before it , and the arena is still written in order . a vertex is written
 //once in a draw and segment , the triangles share it (C_VH places by its bits' hash , the last one in each)

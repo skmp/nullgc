@@ -20,7 +20,6 @@ static struct
 	alignas(16) u32 w[XC_TRI][2];//the prim's words 0 , 1 (w/o its state header)
 	alignas(16) u32 t[XC_TRI];//its first tile
 	alignas(16) u32 d[XC_TRI];//tiles more in x , y (halfwords)
-	alignas(16) u32 b[XC_TRI + 8];//(xc_test W 2) its tiles : x0 , x1 , y0 , y1 , a byte each
 	u32 k[XC_TRI / 4 + 2];//4 triangles , a byte each : 1 drawn , 2 for the clipper
 	u32 n, nd, nc;//triangles , drawn , for the clipper
 	u32 rej, cull;
@@ -35,6 +34,9 @@ static struct
 	u32 oc, rj;//codes that clip , that drop
 	bool lim;//the scissor limit can drop triangles (gx_su_lost)
 	gx_rs rs;
+	//x1_tb's , x y of each : what the least , the most of 3 in 12ths becomes (xc_test's 5 , - 6) less the offset , the scissor
+	alignas(16) s16 r[4][2][8];
+	bool rk;//.. they are there (x1_tbk)
 } xg;
 
 static INLINE int16x8_t xg_v(const s16* p)
@@ -45,8 +47,7 @@ static INLINE int16x8_t xg_v(const s16* p)
 
 //T : XT_* , C : BP_GENMODE's cull (0 none , 1 : area < 0 goes , 2 : area > 0)
 //cp , xp : codes and x | y << 16 from the first vertex on , nt triangles , odd : a strip's first one is an odd one
-//W : 1 the prims' words , their tiles , 2 the tiles as bytes (xc_rec.h)
-template<u32 T, u32 C, u32 W = 1>
+template<u32 T, u32 C>
 XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 {
 	const int16x8_t lo_b = xg_v(xg.lo_b), hi_b = xg_v(xg.hi_b), sc_l = xg_v(xg.lo), sc_h = xg_v(xg.hi), row = xg_v(xg.sh);
@@ -60,7 +61,7 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 		ca = vld1q_dup_u32(xw.code);
 		xa = vld1q_dup_u32(xw.xy);
 	}
-	u32 *w = xk.w[0], *tp = xk.t, *dp = xk.d, *kp = xk.k, *bp = xk.b;
+	u32 *w = xk.w[0], *tp = xk.t, *dp = xk.d, *kp = xk.k;
 	const u32* jp = xw.tr + XC_FIRST;
 	for (s32 n = (s32)nt; n > 0; n -= 4)
 	{
@@ -157,30 +158,19 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 		on = vbicq_u32(on, vtstq_u32(em, em));
 		ndr = vsubq_u32(ndr, on);
 		//words 0 , 1 : x0 y0 x1 y1 , 10 bits each
-		if (W == 1)
-		{
-			vu4 lu = vreinterpretq_u32_s16(l), hu = vreinterpretq_u32_s16(h);
-			vu4 wl = vsliq_n_u32(lu, vshrq_n_u32(lu, 16), 10), wh = vsliq_n_u32(hu, vshrq_n_u32(hu, 16), 10);
-			uint32x4x2_t o;
-			o.val[0] = vsliq_n_u32(wl, wh, 20);
-			o.val[1] = vshrq_n_u32(vshlq_n_u32(wh, 12), 24);
-			vst2q_u32(w, o);
-			w += 8;
-		}
+		vu4 lu = vreinterpretq_u32_s16(l), hu = vreinterpretq_u32_s16(h);
+		vu4 wl = vsliq_n_u32(lu, vshrq_n_u32(lu, 16), 10), wh = vsliq_n_u32(hu, vshrq_n_u32(hu, 16), 10);
+		uint32x4x2_t o;
+		o.val[0] = vsliq_n_u32(wl, wh, 20);
+		o.val[1] = vshrq_n_u32(vshlq_n_u32(wh, 12), 24);
+		vst2q_u32(w, o);
+		w += 8;
 		//tiles
-		if (W == 2)
-		{
-			vst1q_s16((s16*)bp, vorrq_s16(vshrq_n_s16(l, 5), vshlq_n_s16(vshrq_n_s16(h, 5), 8)));
-			bp += 4;
-		}
-		else
-		{
-			int16x8_t tl = vshrq_n_s16(l, 5), td = vsubq_s16(vshrq_n_s16(h, 5), tl);
-			vst1q_s32((s32*)tp, vpaddlq_s16(vmulq_s16(tl, row)));
-			vst1q_s16((s16*)dp, td);
-			tp += 4;
-			dp += 4;
-		}
+		int16x8_t tl = vshrq_n_s16(l, 5), td = vsubq_s16(vshrq_n_s16(h, 5), tl);
+		vst1q_s32((s32*)tp, vpaddlq_s16(vmulq_s16(tl, row)));
+		vst1q_s16((s16*)dp, td);
+		tp += 4;
+		dp += 4;
 		//1 or 2
 		vu4 kk = vorrq_u32(vshrq_n_u32(on, 31), vshlq_n_u32(vshrq_n_u32(cl, 31), 1));
 		uint8x8_t kb = vmovn_u16(vcombine_u16(vmovn_u32(kk), vmovn_u32(kk)));
@@ -197,10 +187,8 @@ XC_FN xc_test(const u32* cp, const u32* xp, u32 nt, u32 odd)
 }
 
 #define XT_C(T) { xc_test<T, 0>, xc_test<T, 1>, xc_test<T, 2> }
-#define XT_CB(T) { xc_test<T, 0, 2>, xc_test<T, 1, 2>, xc_test<T, 2, 2> }
 typedef void xc_test_fn(const u32* cp, const u32* xp, u32 nt, u32 odd);
 static xc_test_fn* const xt_test[XT_N][3] = { XT_C(0), XT_C(1), XT_C(2), XT_C(3), XT_C(4) };
-static xc_test_fn* const xt_testb[XT_N][3] = { XT_CB(0), XT_CB(1), XT_CB(2), XT_CB(3), XT_CB(4) };//x1_gbin's
 
 //---- the arm's side
 static gx_csink* xs;//the draw's , 0 : no triangle yet , or nothing is drawn

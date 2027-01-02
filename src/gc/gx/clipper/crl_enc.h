@@ -105,3 +105,5 @@ void crl_enc_efb_reset();
 struct tev_ctx;
 struct tex_ctx;
 u32 crl_tex_use(const tev_ctx* tev, const tex_ctx* tex, u32* lo = 0, u32* hi = 0, u32 n = 0, u32* nr = 0);
+//the same right from the regs (bp 0x00 , 0x27 - 0x2F , 0x80 - 0xBF , no others)
+u32 crl_tex_use_of(const gx_snap* st, u32* lo, u32* hi, u32 n, u32* nr);

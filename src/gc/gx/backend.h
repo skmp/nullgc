@@ -12,8 +12,10 @@
 //in command stream order , a draw may also come from the cpu thread in gx_sync() (the gx side idle) .
 //peek/poke come from the cpu thread after gx_sync() , the gx side is idle then
 //
-//state : st is the live bp register file (gx_bp) , only valid during the call , st->seq changes when
-//any register changed , a backend that defers work copies it
+//state : st is the live bp register file (gx_bp) , only valid during the call , a backend that defers work copies it .
+//at a draw the same st->seq as at an earlier one : all registers as far as they count are as they were (written and back to what
+//they were is no change) . what doesn't count : where a map that isn't preloaded has its cache in tmem (bits 0-14 of IMAGE1 and
+//IMAGE2) , these may differ then
 struct gx_rs;
 //--xf-fast on neon : records of triangles straight from the xf (xf/xf_dir.h) , w/o gx_tri , for a backend that takes the
 //clipper's prim records (docs/fpga/COMMANDS.md 5.4)

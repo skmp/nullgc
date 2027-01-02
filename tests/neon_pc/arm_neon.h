@@ -58,6 +58,8 @@ typedef np_x<uint32x4_t, 3> uint32x4x3_t;
 typedef np_x<uint32x4_t, 4> uint32x4x4_t;
 typedef np_x<uint32x2_t, 4> uint32x2x4_t;
 typedef np_x<uint16x4_t, 2> uint16x4x2_t;
+typedef np_x<int16x8_t, 2> int16x8x2_t;
+typedef np_x<uint16x8_t, 2> uint16x8x2_t;
 typedef np_x<uint8x8_t, 2> uint8x8x2_t;
 typedef np_x<uint8x8_t, 3> uint8x8x3_t;
 typedef np_x<uint8x8_t, 4> uint8x8x4_t;
@@ -290,6 +292,10 @@ NP2(vceq_u8, uint8x8_t, uint8x8_t, a == b ? -1 : 0)
 NP2(vcge_u8, uint8x8_t, uint8x8_t, a >= b ? -1 : 0)
 NP2(vtst_u8, uint8x8_t, uint8x8_t, a& b ? -1 : 0)
 NP2(vorn_u8, uint8x8_t, uint8x8_t, a | ~b)
+NP2(vornq_u8, uint8x16_t, uint8x16_t, a | ~b)
+NP2(vceqq_u8, uint8x16_t, uint8x16_t, a == b ? -1 : 0)
+NP2(vcgeq_u8, uint8x16_t, uint8x16_t, a >= b ? -1 : 0)
+NP2(vtstq_u16, uint16x8_t, uint16x8_t, a& b ? -1 : 0)
 NP1(vclz_s32, int32x2_t, int32x2_t, a ? __builtin_clz((u32)a) : 32)
 static INLINE s32 np_shl(s32 a, s32 b)
 {
@@ -311,6 +317,7 @@ static INLINE V np_bsl(const M& m, const V& a, const V& b)
 #define vbslq_f32 np_bsl
 #define vbslq_s32 np_bsl
 #define vbslq_u32 np_bsl
+#define vbslq_u16 np_bsl
 #define vbsl_s32 np_bsl
 
 //other sizes
@@ -321,8 +328,32 @@ NP1(vmovn_u16, uint16x8_t, uint8x8_t, a)
 NP1(vmovn_u32, uint32x4_t, uint16x4_t, a)
 NP1(vqmovn_s32, int32x4_t, int16x4_t, np_sat<s16>(a))
 NPN(vshrn_n_u16, uint16x8_t, uint8x8_t, a >> n)
+NPN(vshrn_n_s16, int16x8_t, int8x8_t, a >> n)
 NP2(vmull_u8, uint8x8_t, uint16x8_t, (u32)a* b)
 NP2(vmull_s16, int16x4_t, int32x4_t, (s32)a* b)
+static INLINE int32x4_t vmlsl_s16(int32x4_t a, int16x4_t b, int16x4_t c)
+{
+	return vsubq_s32(a, vmull_s16(b, c));
+}
+static INLINE int16x8_t vqdmulhq_lane_s16(int16x8_t a, int16x4_t b, int l)
+{
+	const s32 k = b.v[l];
+	return np_1<int16x8_t>(a, [k](s16 x) { return np_sat<s16>((s64)x * k * 2 >> 16); });
+}
+static INLINE uint16x4_t vpaddl_u8(uint8x8_t a)
+{
+	uint16x4_t r;
+	for (u32 i = 0; i < 4; i++)
+		r.v[i] = (u16)(a.v[i * 2] + a.v[i * 2 + 1]);
+	return r;
+}
+static INLINE uint16x4_t vpadd_u16(uint16x4_t a, uint16x4_t b)
+{
+	uint16x4_t r;
+	for (u32 i = 0; i < 2; i++)
+		r.v[i] = (u16)(a.v[i * 2] + a.v[i * 2 + 1]), r.v[2 + i] = (u16)(b.v[i * 2] + b.v[i * 2 + 1]);
+	return r;
+}
 static INLINE uint32x4_t vmull_n_u16(uint16x4_t a, u16 b)
 {
 	return np_1<uint32x4_t>(a, [b](u16 x) { return (u32)x * b; });
@@ -508,6 +539,8 @@ static INLINE void np_stk(typename V::E* p, const np_x<V, K>& r)
 	for (u32 i = 0; i < V::N * K; i++)
 		memcpy((void*)(p + i), &r.val[i % K].v[i / K], sizeof(typename V::E));
 }
+#define vld2q_s16 np_ldk<int16x8_t, 2>
+#define vld2q_u16 np_ldk<uint16x8_t, 2>
 #define vld2q_u32 np_ldk<uint32x4_t, 2>
 #define vld3q_u32 np_ldk<uint32x4_t, 3>
 #define vld4_u32 np_ldk<uint32x2_t, 4>

@@ -617,6 +617,7 @@ static void feed(u32 pr, u32 nv, const std::vector<u8>& b, u32 cut)
 		const u32 sz = p->size;
 		CHECK_EQ(sz * nv, b.size());
 		vtx_begin(1);
+		gx_draw_state();
 		CHECK_EQ(xf_open(pr, p), XF_RAW);
 		vtx_stats.raw++;
 		for (u32 i = 0; i < nv;)

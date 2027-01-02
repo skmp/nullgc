@@ -28,8 +28,11 @@ struct gx_xf_regs
 extern gx_cp_regs gx_cpr;
 extern gx_xf_regs gx_xf;
 extern gx_snap gx_bp;
-//bp regs whose value changed since the clipper encoder looked , a bit each (gx/clipper/crl_enc.cpp clears them)
+//bp regs a draw found changed since the clipper encoder looked , a bit each (gx/clipper/crl_enc.cpp clears them)
 extern u32 gx_bp_chg[8];
+//before a draw (gx_cp_exec's do it themselves) : gx_bp.seq , gx_bp_chg and the xf (xf_changed) get the regs that differ from
+//what they were at the last one
+void gx_draw_state();
 
 static INLINE f32 gx_xf_f32(u32 addr)
 {

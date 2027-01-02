@@ -13,6 +13,7 @@
 #include "gc/gx/gx_fifo.h"
 #include "gc/gx/gx_act.h"
 #include "gc/gx/vtx/vtx.h"
+#include "gc/gx/xf/xf.h"
 #include "gc/gx/backend.h"
 #include "gc/cp/cp.h"
 #include "gc/pi/pi.h"
@@ -97,6 +98,148 @@ static void t_wrap(bool inl)
 	CHECK_EQ(gx_stats.vertices, 1000);
 	CHECK_EQ(ReadMem16(0xCC00100E), 0x777);
 	CHECK_EQ(gxt_cp_dist(), 0);
+}
+
+//register writes in a row (gx_cp.cpp cp_regs) against a plain model of the regs : masked ones , the same value again , xf runs
+//of any length and place , cp regs and ops between them , over the end of a small ring
+static void t_reg_rows(bool inl)
+{
+	gxt_mode(inl, BASE, 4096);
+	static u32 bp[256], mem[XF_MEM_SIZE], reg[XF_REG_SIZE], tev[2][8];
+	gx_sync();
+	memcpy(bp, gx_bp.bp, sizeof(bp));
+	memcpy(mem, gx_xf.mem, sizeof(mem));
+	memcpy(reg, gx_xf.reg, sizeof(reg));
+	memcpy(tev, gx_bp.tevreg, sizeof(tev));
+	u32 r = 0x2545F491, mask = 0xFFFFFF, nb = 0, nx = 0;
+	const u64 b0 = gx_stats.bp_writes, x0 = gx_stats.xf_words;
+	auto rnd = [&]() { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return r >> 4; };
+	auto wr = [&](u32 a, u32 v) {
+		gxt_bp(a, v);
+		nb++;
+		if (a == BP_MASK)
+			bp[a] = mask = v;
+		else
+		{
+			bp[a] = (bp[a] & ~mask) | (v & mask);
+			mask = 0xFFFFFF;
+			if (a >= BP_TEV_REG_LO && a < BP_TEV_REG_LO + 8)
+				tev[bp[a] >> 23][a & 7] = bp[a];
+		}
+	};
+	for (u32 k = 0; k < 20000; k++)
+	{
+		const u32 what = rnd() % 16;
+		if (what < 7)
+		{
+			//(few values : often the same one again)
+			static const u8 a[12] = { 0x00, 0x28, 0x40, 0x41, 0x80, 0x8C, 0x90, 0x94, 0xC0, 0xE0, 0xE1, 0xF3 };
+			wr(a[rnd() % 12], (rnd() & 3) * 0x410821 | (rnd() & 1) << 23);
+		}
+		else if (what == 7)
+			wr(BP_MASK, rnd() & 0xFFFFFF);
+		else if (what == 8)
+			wr(BP_TOKEN, k & 0xFFFF);
+		else if (what == 9)
+			gxt_cp(CPR_MATIDX_A, rnd() & 0x3F);
+		else if (what == 10)
+			gxt_u8(GXC_NOP);
+		else
+		{
+			const bool rg = what < 13;
+			const u32 n = rnd() % 16 + 1, a = rg ? 0x20 + rnd() % 0x30 : rnd() % (rnd() & 1 ? 0x120 : XF_MEM_SIZE - 16);
+			u32 w[16];
+			for (u32 i = 0; i < n; i++)
+			{
+				w[i] = rnd() & 0x01000001;
+				const u32 at = xf_load_addr(rg ? XF_REG_BASE + a : a, n, i);
+				if (at != ~0u)
+					(rg ? reg : mem)[at & (XF_MEM_SIZE - 1)] = w[i];
+			}
+			gxt_xf((rg ? XF_REG_BASE : 0) + a, n, w);
+			nx += n;
+		}
+		if (!(k % 500))
+		{
+			gxt_flush();
+			CHECK(!memcmp(bp, gx_bp.bp, sizeof(bp)));
+			CHECK(!memcmp(tev, gx_bp.tevreg, sizeof(tev)));
+			CHECK(!memcmp(mem, gx_xf.mem, sizeof(mem)));
+			CHECK(!memcmp(reg, gx_xf.reg, sizeof(reg)));
+		}
+	}
+	gxt_flush();
+	CHECK(!memcmp(bp, gx_bp.bp, sizeof(bp)));
+	CHECK(!memcmp(tev, gx_bp.tevreg, sizeof(tev)));
+	CHECK(!memcmp(mem, gx_xf.mem, sizeof(mem)));
+	CHECK(!memcmp(reg, gx_xf.reg, sizeof(reg)));
+	CHECK_EQ(gx_stats.bp_writes - b0, nb);
+	CHECK_EQ(gx_stats.xf_words - x0, nx);
+}
+
+//the number of the bp state at a draw : the last draw's again when the regs are back to what they were , a new one when a draw
+//can tell
+static void t_draw_state(bool inl)
+{
+	gxt_mode(inl);
+	gxt_cp(CPR_VCD_LO, GX_VA_DIRECT << 9);
+	gxt_cp(CPR_VAT_A, 1 | GX_F_F32 << 1);
+	gxt_u8(GXC_NOP);
+	auto draw = [&]() {
+		gxt_draw(GX_PRIM_TRIS, 0, 3);
+		for (u32 i = 0; i < 9; i++)
+			gxt_f32(0);
+		gxt_flush();
+		return gx_bp.seq;
+	};
+	const u32 i1 = BP_TX(BP_TX_IMAGE1, 5), i2 = BP_TX(BP_TX_IMAGE2, 5);
+	gxt_bp(BP_ZMODE, 0x17);
+	gxt_bp(i1, 0x0D8100);
+	gxt_bp(i2, 0x0DC200);
+	gxt_bp(BP_TEV_REG_LO, 0x000123);
+	gxt_bp(BP_TEV_REG_LO, 0x800456);
+	u32 q = draw();
+	CHECK_EQ(draw(), q);
+	//there and back
+	gxt_bp(BP_ZMODE, 0x07);
+	gxt_bp(BP_ZMODE, 0x17);
+	CHECK_EQ(draw(), q);
+	gxt_bp(BP_ZMODE, 0x07);
+	u32 n = draw();
+	CHECK(n != q);
+	//back after a draw w/ the other value is a change too , never an old number
+	gxt_bp(BP_ZMODE, 0x17);
+	u32 m = draw();
+	CHECK(m != n && m != q);
+	q = m;
+	//the color and the konst reg behind one address
+	gxt_bp(BP_TEV_REG_LO, 0x000123);
+	gxt_bp(BP_TEV_REG_LO, 0x800456);
+	CHECK_EQ(draw(), q);
+	gxt_bp(BP_TEV_REG_LO, 0x000124);
+	gxt_bp(BP_TEV_REG_LO, 0x800456);
+	m = draw();
+	CHECK(m != q);
+	q = m;
+	//the tmem regions : only a preloaded map's count , the sizes above them always
+	gxt_bp(i1, 0x0D8300);
+	gxt_bp(i2, 0x0DC400);
+	CHECK_EQ(draw(), q);
+	CHECK_EQ(gx_bp.bp[i1], 0x0D8300);
+	gxt_bp(i2, 0x0D4400);
+	m = draw();
+	CHECK(m != q);
+	q = m;
+	gxt_bp(i1, 0x2D8300);
+	m = draw();
+	CHECK(m != q);
+	q = m;
+	gxt_bp(i2, 0x0D4500);
+	m = draw();
+	CHECK(m != q);
+	q = m;
+	gxt_bp(i1, 0x2D8301);
+	CHECK(draw() != q);
 }
 
 //a draw waiting for vertices keeps the cmd idle bit clear
@@ -1245,6 +1388,8 @@ static int gx_fifo_tests()
 		gc_cfg.gx_relaxed = m == 2;
 		t_partial(inl);
 		t_wrap(inl);
+		t_reg_rows(inl);
+		t_draw_state(inl);
 		t_breakpoint(inl);
 		t_reconfig(inl);
 		t_commands(inl);
@@ -1266,6 +1411,8 @@ static int gx_fifo_tests()
 		gc_cfg.gx_relaxed = m == 2;
 		t_partial(inl);
 		t_wrap(inl);
+		t_reg_rows(inl);
+		t_draw_state(inl);
 		t_breakpoint(inl);
 		t_reconfig(inl);
 		t_commands(inl);

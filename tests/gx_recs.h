@@ -120,6 +120,20 @@ static bool rc_add(rc_tiles* o, const rc_seg* s, const std::vector<std::vector<u
 					if (q + gw[g] > s->state.size())
 						return rc_bad(o, "state %u : group %u", h, g);
 					a.insert(a.end(), &s->state[q], &s->state[q] + gw[g]);
+					//(where a map that isn't preloaded has its cache in tmem doesn't count , gx_draw_state)
+					if (g == 3)
+						for (u32 i = 0; i < gw[3]; i++)
+						{
+							u32& x = a[a.size() - gw[3] + i];
+							const u32 r = x >> 24, k = r & 0xDC;
+							if (k != 0x8C && k != 0x90)
+								continue;
+							const u32 i1 = k == 0x8C ? r : r - 4;
+							bool pre = false;
+							for (u32 j = 0; j < gw[3]; j++)
+								pre = pre || (s->state[q + j] >> 24 == i1 && s->state[q + j] >> 21 & 1);
+							x &= pre ? ~0u : ~0x7FFFu;
+						}
 				}
 				id = o->st->insert({ a, (u32)o->st->size() + 1 }).first->second;
 			}
