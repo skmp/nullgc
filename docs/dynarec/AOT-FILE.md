@@ -263,7 +263,7 @@ The code puts the operands in registers, passes the guest pc and the remaining c
 | `spr[56]` | `AN_SEVENT`: 1, `sched_free` is an event's time, the stub may end a slice there; 0, it is that of something C looks at behind a slice. By `own_slices` |
 | `spr[57..58]` | `aot_dcref`, a u64 |
 | `spr[59]` | `AN_SLICES`: slices the stub `ANT_TIME` booked by itself, a count |
-| `spr[60]` | `AN_QUIET`: 1, no other thread and no device has something for the guest's interrupts. 1 by `gx_poll_irq` before it looks, 0 by who has something, behind it (`an_busy`). A new source of interrupts from another thread that isn't in `pi.intsr` at once has to call it |
+| `spr[60]` | `AN_QUIET`: 1, no other thread and no device has something for the guest's interrupts. 1 by `gx_poll_irq` before it looks, 0 by who has something, behind it (`an_busy`; `mem_wc.ko` in its interrupt). A new source of interrupts from another thread that isn't in `pi.intsr` at once has to call it |
 | `spr[61]` | where `gmem_code` is, for the burst's stub |
 | `spr[62]` | `AN_WANT`: 1, another thread wants the cpu loop for something that is no interrupt: `gc_stop`, code written to (`gmem_dirty_pages`). By `an_want`; `an_c` puts it back to 0 before it looks for both |
 | `spr[63..66]` | the clock for `mftb` and `mfdec` without C, by `aot_clk_out`: how far `aot_dcref` is from a whole tick, the decrementer and the time base at that tick. Who sets `aot_dcref` in another way has to write them too; `ANT_TIME` does, only the first changes |

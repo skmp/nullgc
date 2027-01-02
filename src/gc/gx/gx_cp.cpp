@@ -3,6 +3,7 @@
 #include "gx_cp.h"
 #include "gx.h"
 #include "gx_fifo.h"
+#include "gx_act.h"
 #include "gx_note.h"
 #include "backend.h"
 #include "vtx/vtx.h"
@@ -342,7 +343,11 @@ static void bp_write(u32 v)
 	case BP_COPY:
 		//to the xfb
 		if (nv & 0x4000)
+		{
 			pe_gate_xfb();
+			//(one writer)
+			gx_act_set(&gx_n_xfb, gx_n_xfb + 1);
+		}
 		gx_be->op(&gx_bp, reg);
 #if NGC_GX_REC
 		gxr_xfb = gxr_xfb || (nv & 0x4000);

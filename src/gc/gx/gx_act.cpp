@@ -9,6 +9,7 @@ static gx_act_cnt cnt;//the sampler's
 static plat_thread* thr;
 static u32 quit;
 bool gx_act_rt;
+u32 gx_n_xfb;
 
 static INLINE u32 look(u32* p)
 {

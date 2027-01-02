@@ -29,9 +29,11 @@ static_assert(sizeof(mem_wc_batch) == 16 && offsetof(mem_wc_batch, n) == 8 && of
 #if defined(__arm__) || defined(__aarch64__) || defined(__i386__) || defined(__x86_64__)
 static_assert(MEM_WC_IOC_ABI == 0x80045740u && MEM_WC_IOC_MAINT == 0xC0105741u, "the ioctl numbers");
 static_assert(MEM_WC_IOC_IRQ_ON == 0x40205742u && MEM_WC_IOC_IRQ_OFF == 0x40045743u && MEM_WC_IOC_IRQ_ARM == 0x40045744u && MEM_WC_IOC_IRQ_STAT == 0xC0285745u, "abi 2's");
+static_assert(MEM_WC_IOC_IRQ_MEM == 0x40385746u, "abi 4's");
 #endif
 static_assert(sizeof(mem_wc_irq) == 32 && sizeof(mem_wc_irq_stat) == 40 && offsetof(mem_wc_irq_stat, n_irq) == 8, "mem_wc_irq");
-static_assert(MEM_WC_ABI == 3 && MEM_WC_CLEAN == GMEM_CM_CLEAN && MEM_WC_INV == GMEM_CM_INV && MEM_WC_FLUSH == GMEM_CM_FLUSH, "ops");
+static_assert(sizeof(mem_wc_irq_mem) == 56 && offsetof(mem_wc_irq_mem, flag) == 32 && offsetof(mem_wc_irq_mem, bits) == 48, "mem_wc_irq_mem");
+static_assert(MEM_WC_ABI == 4 && MEM_WC_CLEAN == GMEM_CM_CLEAN && MEM_WC_INV == GMEM_CM_INV && MEM_WC_FLUSH == GMEM_CM_FLUSH, "ops");
 #endif
 
 //---- the batches gmem_cm_fn got ; nc : run them as the board would , the write combining buffer the memory below

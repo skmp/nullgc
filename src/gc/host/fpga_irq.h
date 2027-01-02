@@ -2,8 +2,9 @@
 #include "types.h"
 #include <atomic>
 
-//the fpga's interrupts (clipper's fences , the audio dsp's) for the emulator : mem_wc.ko makes each a signal of the
-//emulation thread (docs/de10/DE10.md 3.2) , the handler here sets a sticky flag and counts , nothing else . the flag is the
+//the fpga's interrupts (clipper's fences , the audio dsp's) for the emulator : mem_wc.ko sets a sticky flag here for each , in
+//the interrupt (abi 4 , docs/de10/DE10.md 3.2) ; an older one makes it a signal of the emulation thread , the handler here sets
+//the flag and counts , nothing else . either way AN_QUIET (aot_run.h) goes to 0 behind it . the open says which . the flag is the
 //truth : who works on it takes it first , then reads what the fpga says (FENCE_DONE , the dsp's mail) , then acts :
 //an interrupt after the take sets it again , one before it is in what was read . so none is lost , a take w/ nothing new
 //can happen
@@ -33,7 +34,8 @@ extern std::atomic<u32> fpga_irq_flags;
 bool fpga_irq_open(u32 line, clipper_io* io);
 //any thread : no signal after it . its counts are printed
 void fpga_irq_close(u32 line);
-//the emulation thread's start (gc.cpp) : the signals of the lines that are on come here from now on . every other thread of
+//the emulation thread's start (gc.cpp) : the signals of the lines that are on (w/o signals : the context's word is the one
+//there now) come here from now on . every other thread of
 //plat_thread_create has them blocked
 void fpga_irq_thread();
 //on , i.e. interrupts will come (it can go off in fpga_irq_thread only)
@@ -55,7 +57,7 @@ void fpga_irq_raise(u32 line);
 //watchdog , gc_stop ; after a false the registers themselves (a level the module masked : it's unmasked here)
 bool fpga_irq_wait(u32 lines, u64 ns);
 
-//since the open : interrupts the handler saw , fpga_irq_wait's calls that had to wait and their time
+//since the open : interrupts the handler saw (or that set the flag by themselves) , fpga_irq_wait's calls that had to wait and their time
 struct fpga_irq_stat
 {
 	u32 n, waits;

@@ -169,18 +169,19 @@ bool vo_due_off(u64* o)
 
 void (*vo_post_hook)(const vo_field* f);
 
-//--speed-log : guest speed (guest time against wall time) , vi fields and frames (a new xfb) a second , the guest
-//time the idle skip jumped over
+//--speed-log : guest speed (guest time against wall time) , vi fields , frames (a field w/ another xfb than the last) and
+//copies to the xfb (pictures the game finished) a second , the guest time the idle skip jumped over
 static void speed_field(const vo_field* f)
 {
 	static u64 t0, c0, i0;
-	static u32 nf, nfr, last_xfb;
+	static u32 nf, nfr, last_xfb, x0;
 	u64 now = plat_time_us();
 	if (!t0)
 	{
 		t0 = now;
 		c0 = sched_now();
 		i0 = idle_st.cyc;
+		x0 = __atomic_load_n(&gx_n_xfb, __ATOMIC_RELAXED);
 		return;
 	}
 	nf++;
@@ -192,10 +193,11 @@ static void speed_field(const vo_field* f)
 		return;
 	u64 dc = sched_now() - c0, di = idle_st.cyc - i0;
 	u64 khz = dc * 1000 / dt;
-	printf("speed : %u%% (%u.%u MHz guest) , %u.%u fields/s , %u.%u frames/s , idle skipped %u%%",
+	const u32 x1 = __atomic_load_n(&gx_n_xfb, __ATOMIC_RELAXED), nx = x1 - x0;
+	printf("speed : %u%% (%u.%u MHz guest) , %u.%u fields/s , %u.%u frames/s , %u.%u copies/s , idle skipped %u%%",
 	       (u32)(dc * 100000 / ((u64)GEKKO_CLOCK / 1000 * dt)), (u32)(khz / 1000), (u32)(khz % 1000 / 100),
 	       (u32)(nf * 1000000ull / dt), (u32)(nf * 10000000ull / dt % 10), (u32)(nfr * 1000000ull / dt),
-	       (u32)(nfr * 10000000ull / dt % 10), dc ? (u32)(di * 100 / dc) : 0u);
+	       (u32)(nfr * 10000000ull / dt % 10), (u32)(nx * 1000000ull / dt), (u32)(nx * 10000000ull / dt % 10), dc ? (u32)(di * 100 / dc) : 0u);
 	trec_log(dt);
 	//the cpu thread's waits for the gx thread (room in the fifo , sync) , the gx thread w/ nothing to do , at the hw
 	static gx_act_cnt last;
@@ -235,6 +237,7 @@ static void speed_field(const vo_field* f)
 	t0 = now;
 	c0 = sched_now();
 	i0 = idle_st.cyc;
+	x0 = x1;
 	nf = nfr = 0;
 }
 

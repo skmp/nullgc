@@ -359,7 +359,7 @@ static void dsp_check_start()
 static void csr_write(u16 v)
 {
 	if (core->sync)
-		core->sync();
+		core->sync(DSP_CSR, v);
 	u64 now = sched_now();
 	u32 old = dsp.csr;
 	if (v & DSP_CSR_RES)
@@ -388,7 +388,7 @@ static void csr_write(u16 v)
 static u16 dsp_r16_x(u32 off, bool side)
 {
 	if (core->sync && (off == DSP_CMB_HI || off == DSP_DMB_HI || off == DSP_CSR))
-		core->sync();
+		core->sync(off, -1);
 	switch (off)
 	{
 	case DSP_CMB_HI:
