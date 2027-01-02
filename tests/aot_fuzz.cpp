@@ -1824,6 +1824,36 @@ static sset fn_live(const aot_prog& p, u32 i, const sset& ret, bool down, aot_pr
 	ss_or(back, in[0]);
 	return back;
 }
+//the memory an insn gets to : its function's own frame (and maybe what it was called w/ on the stack) , r13's window , or through a
+//pointer , anything : who calls it may have said where in the frame something is to go
+static void mem_set(u32 x, u8* rd, u8* wr)
+{
+	const gisa::op_desc& d = gisa::desc(gisa::decode(x));
+	const u32 b = x >> 16 & 31;
+	const bool st = (d.flags & gisa::F_STORE) != 0, own = b == 1 && !(d.mem & gisa::MF_X);
+	if (!st && !(d.flags & gisa::F_LOAD))
+		return;
+	(st ? *wr : *rd) |= own ? 1u << AMC_STACK | (st ? 0u : 1u << AMC_UNK) : b == 13 && !(d.mem & gisa::MF_X) ? 1u << AMC_SDA
+	                                                                                                         : AMC_ALL & ~(1u << AMC_STACK);
+}
+//an address of its frame gets somewhere (r1 read by more than an access off it , the frame's own steps) : a callee may write in there
+static bool sp_out(const aot_prog& p, const aot_fn& f)
+{
+	bool r = false;
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 j = 0; j < p.blk[f.b0 + b].ng; j++)
+		{
+			const u32 x = g_r32((p.blk[f.b0 + b].pc + 4 * j) & 0x01FFFFFF), g = gisa::decode(x), fl = gisa::desc(g).flags;
+			const gisa::defuse d = gisa::ud(g, x);
+			if (!(d.use.gprs & 2))
+				continue;
+			if (fl & (gisa::F_LOAD | gisa::F_STORE))
+				r |= (fl & gisa::F_STORE) && !(fl & gisa::F_FPU) && (x >> 21 & 31) == 1 && g != gisa::GOP_stwu;
+			else
+				r |= d.def.gprs != 2;
+		}
+	return r;
+}
 void af_sums(af_prog& a)
 {
 	aot_prog& p = a.p;
@@ -1832,6 +1862,8 @@ void af_sums(af_prog& a)
 		aot_sum& s = p.fn[i].sum;
 		s.ok = true;
 		s.in = s.out = s.chg = s.live_out = s.saves = ss_none();
+		s.mrd = s.mwr = 0;
+		p.fn[i].fl |= sp_out(p, p.fn[i]) ? (u32)AFN_ESC : 0u;
 	}
 	for (bool chg = true; chg;)
 	{
@@ -1840,6 +1872,7 @@ void af_sums(af_prog& a)
 		{
 			aot_fn& f = p.fn[i];
 			sset o = ss_none(), t = ss_none();//t : what a tail call changes , behind the restores
+			u8 rd = 0, wr = 0;
 			f.sum.saves = ss_none();
 			for (u32 b = 0; b < f.nb; b++)
 			{
@@ -1848,6 +1881,7 @@ void af_sums(af_prog& a)
 				{
 					const u32 pc = k.pc + 4 * j, x = g_r32(pc & 0x01FFFFFF);
 					sset d;
+					mem_set(x, &rd, &wr);
 					rs_set(gisa::ud(gisa::decode(x), x).def, d, false);
 					if (save_[(pc - P_CODE) / 4] == 2)
 						ss_or(f.sum.saves, d);
@@ -1857,7 +1891,10 @@ void af_sums(af_prog& a)
 				if (k.site != AOT_NONE)
 				{
 					const aot_site& c = p.site[k.site];
-					ss_or(c.kind == LE_TAIL || c.kind == LE_ITAIL ? t : o, p.fn[p.tgt[c.t0]].sum.out);
+					const aot_sum& q = p.fn[p.tgt[c.t0]].sum;
+					ss_or(c.kind == LE_TAIL || c.kind == LE_ITAIL ? t : o, q.out);
+					rd |= q.mrd & ~(1u << AMC_STACK);
+					wr |= q.mwr & ~(1u << AMC_STACK);
 				}
 			}
 			sset w = o;
@@ -1870,7 +1907,9 @@ void af_sums(af_prog& a)
 			ss_or(o, t);
 			ss_del(o, s_gpr(1));
 			const sset in = fn_live(p, i, ss_none(), false, &p);
-			chg |= !ss_eq(o, f.sum.out) || !ss_eq(in, f.sum.in) || !ss_eq(w, f.sum.chg);
+			chg |= !ss_eq(o, f.sum.out) || !ss_eq(in, f.sum.in) || !ss_eq(w, f.sum.chg) || rd != f.sum.mrd || wr != f.sum.mwr;
+			f.sum.mrd = rd;
+			f.sum.mwr = wr;
 			f.sum.out = o;
 			f.sum.chg = w;
 			f.sum.in = in;
