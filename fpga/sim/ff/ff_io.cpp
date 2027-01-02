@@ -112,9 +112,19 @@ static void d_post()
 	ff_p.beats++;
 }
 
+//the posted writes on their way (wr_post) : one after the other , each when the bus is free , a read goes first
+static std::deque<std::pair<u32, u32>> pq;
+static bool rd_first;
+#define PQ_MAX 12//the store buffers' and the bridge's
+
 //the earliest edge
 void ff_step()
 {
+	if (!ax.on && !rd_first && !pq.empty())
+	{
+		ax = { true, true, false, false, pq.front().first, pq.front().second };
+		pq.pop_front();
+	}
 	u64 t = tc < td ? tc : td;
 	if (C.video)
 		t = t < th ? t : th, t = t < ta ? t : ta;
@@ -177,8 +187,13 @@ void ff_step()
 
 static u32 access(bool we, u32 a, u32 d)
 {
-	ax = { true, we, false, false, a, d };
 	u64 t = ff_clk;
+	rd_first = !we;
+	while ((ax.on || (we && !pq.empty())) && ff_clk - t <= 400000)
+		ff_step();
+	rd_first = false;
+	if (!ax.on)
+		ax = { true, we, false, false, a, d };
 	while (ax.on)
 	{
 		ff_step();
@@ -264,6 +279,13 @@ struct ffio : clipper_io
 	{
 		call c(this);
 		access(true, r, v);
+	}
+	void wr_post(u32 r, u32 v) override
+	{
+		call c(this);
+		for (u64 t = ff_clk; pq.size() >= PQ_MAX && ff_clk - t <= 400000;)
+			ff_step();
+		pq.push_back({ r, v });
 	}
 	void mwr(u32 pa, const void* s, u32 n) override
 	{

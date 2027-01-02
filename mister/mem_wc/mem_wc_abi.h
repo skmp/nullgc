@@ -3,7 +3,12 @@
 //this file
 //  /dev/mem_wc  mmap : phys (the offset) write combining (normal non-cacheable) , as mister-utils' mem_wc
 //  /dev/mem_wb  mmap : phys (the offset) cached (normal write-back) , the same bytes as a mem_wc mapping of them
-//  ioctls (either node) : MEM_WC_IOC_ABI , MEM_WC_IOC_MAINT , abi 2 : MEM_WC_IOC_IRQ_*
+//  /dev/mem_dev abi 3 , mmap : phys (the offset) device , the fpga's registers only (MEM_WC_IRQ_LW .. + MEM_WC_IRQ_LW_SPAN) : a
+//               write is posted (the cpu doesn't wait for its answer) , each one is made , none merged , in their order . NOT
+//               ordered : against writes to normal or write combining memory , they can be in the cpu's or the pl310's store
+//               buffer still when a later one of these is at the fpga (a doorbell wants the strongly ordered /dev/mem : it
+//               drains both) ; a read right after may be there before it
+//  ioctls (any node) : MEM_WC_IOC_ABI , MEM_WC_IOC_MAINT , abi 2 : MEM_WC_IOC_IRQ_*
 //a range is a user va inside a /dev/mem_wb mapping of the caller (any protection) , 32 byte lines (the a9's l1 and the pl310's) . ops
 //run in order , each on l1 (by va) and the pl310 (by phys) : clean writes dirty lines back , inv drops lines (dirty
 //ones too) , flush both
@@ -12,8 +17,8 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-//2 : 1 and the interrupts (1's ioctls are what they were)
-#define MEM_WC_ABI 2
+//2 : 1 and the interrupts , 3 : 2 and /dev/mem_dev (the ioctls are what they were)
+#define MEM_WC_ABI 3
 
 #define MEM_WC_CLEAN 1
 #define MEM_WC_INV 2

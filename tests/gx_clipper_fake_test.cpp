@@ -71,6 +71,10 @@ struct fk_io : clipper_io
 	virtual void fence(u32, bool)
 	{
 	}
+	//what was written to ddr3 so far is there (a test that looks into it)
+	virtual void settle()
+	{
+	}
 	fk_io() : m(CLIPPER_DDR_SPAN)
 	{
 	}
@@ -326,6 +330,7 @@ static void* fk_open()
 //guest ram [pa , pa + n) in the window (as the backend : le hosts reversed below GUEST_TOP)
 static u8* win(u32 pa, u32 n)
 {
+	F->settle();
 	u32 a = HOST_BIG_ENDIAN ? CLIPPER_GBASE + pa : CLIPPER_GTOP - pa - n;
 	return &F->m[a - CLIPPER_DDR_BASE];
 }
@@ -333,16 +338,16 @@ static u8* win(u32 pa, u32 n)
 static void watch(u32 pa, u32 n)
 {
 	u32 a = HOST_BIG_ENDIAN ? CLIPPER_GBASE + pa : CLIPPER_GTOP - pa - n;
+	F->settle();
 	F->wlo = a;
 	F->whi = a + n;
 	F->nwatch = 0;
 }
 
 //---------------------------------------------------------------- the driver : the ring's end
-static int t_ring()
+static int ring_run(fk_io& io)
 {
 	fails = 0;
-	fk_io io;
 	F = &io;
 	clipper_drv d;
 	clipper_drv_init(&d, &io, "fake");
@@ -393,7 +398,101 @@ static int t_ring()
 	F = 0;
 	return fails;
 }
+static int t_ring()
+{
+	fk_io io;
+	return ring_run(io);
+}
 UNIT_TEST(clipper_drv_ring, t_ring);
+
+//the board's writes as they may arrive , at their latest (clipper_hw.cpp) : memory's wait in the store buffers till a strongly
+//ordered access (wr , rd) , wr_post's are on their way till the next wr , some of them land w/ any call , in order ; a rd
+//doesn't wait for them . weak : the doorbell posted too (the mistake)
+struct late_io : fk_io
+{
+	struct ent
+	{
+		u32 a;
+		std::vector<u8> b;
+	};
+	std::vector<ent> mem;
+	std::vector<std::pair<u32, u32>> reg;
+	bool weak = false;
+	u32 rnd = 1, n_late = 0, n_post = 0;
+	void drain()
+	{
+		for (const ent& e : mem)
+			fk_io::mwr(e.a, e.b.data(), (u32)e.b.size());
+		mem.clear();
+	}
+	void settle() override
+	{
+		drain();
+	}
+	void land(bool all)
+	{
+		rnd = rnd * 1664525 + 1013904223;
+		size_t n = all ? reg.size() : (rnd >> 16) % (reg.size() + 1);
+		for (size_t i = 0; i < n; i++)
+			fk_io::wr(reg[i].first, reg[i].second);
+		reg.erase(reg.begin(), reg.begin() + n);
+	}
+	void mwr(u32 pa, const void* s, u32 n) override
+	{
+		mem.push_back({ pa, std::vector<u8>((const u8*)s, (const u8*)s + n) });
+		land(false);
+	}
+	void mrd(u32 pa, void* d, u32 n) override
+	{
+		drain();
+		fk_io::mrd(pa, d, n);
+	}
+	u32 rd(u32 r) override
+	{
+		if (!weak)
+			drain();
+		land(false);
+		n_late += !reg.empty();
+		return fk_io::rd(r);
+	}
+	void wr(u32 r, u32 v) override
+	{
+		if (weak && r == CLIPPER_RING_WPTR)
+		{
+			fk_io::wr(r, v);
+			return;
+		}
+		drain();
+		land(true);
+		fk_io::wr(r, v);
+	}
+	void wr_post(u32 r, u32 v) override
+	{
+		n_post++;
+		reg.push_back({ r, v });
+		land(false);
+	}
+};
+
+static int t_ring_late()
+{
+	late_io io, bad;
+	int f = ring_run(io);
+	//the doorbell before the ring's words : seen here
+	u32 mk[2] = { GV_CMD_HDR(GV_OP_MARK, 0, 1), 0 };
+	F = &bad;
+	clipper_drv d;
+	clipper_drv_init(&d, &bad, "fake");
+	clipper_start(&d);
+	bad.weak = true;
+	memset(&bad.m[0], 0xFF, 64);
+	clipper_ring_cmd(&d, mk, 2);
+	bad.rd(CLIPPER_STATUS);
+	f += bad.nfault == 0;
+	F = 0;
+	return f;
+}
+UNIT_TEST(clipper_drv_ring_late, t_ring_late);
 
 //---------------------------------------------------------------- the backend
 #define TEX 0x00700000//rgb565 16x16
@@ -522,11 +621,11 @@ static bool open_fake()
 	return gx_be_clipper.init();
 }
 
-static int t_fake_v(u32 ver)
+static int t_fake_v(u32 ver, bool late)
 {
 	const char* io0 = gc_cfg.clipper_io;
 	bool fl0 = gx_be_failed;
-	fk_io* io = new fk_io;
+	fk_io* io = late ? new late_io : new fk_io;
 	F = io;
 	io->ver = ver;
 	bool ok = open_fake();
@@ -583,6 +682,7 @@ static int t_fake_v(u32 ver)
 	g_w32(TEX + 128, 0x13572468);
 	watch(TEX, 512);
 	rect(10, 10, 100, 100, 0.5f * 0xFFFFFF);
+	io->settle();
 	CHECK_EQ(io->nwatch, 1);
 	CHECK(same(TEX + 128, 32));
 	gx_be_clipper.sync();
@@ -596,6 +696,7 @@ static int t_fake_v(u32 ver)
 	st_default();
 	map(TF_RGBA8, 32, 32, CPY);
 	rect(400, 300, 600, 500, 0.05f * 0xFFFFFF);
+	io->settle();
 	CHECK_EQ(io->nwatch, 0);
 	gx_be_clipper.sync();
 	CHECK(same(CPY, 4096));
@@ -788,8 +889,11 @@ static int t_fake()
 {
 	fails = 0;
 	t_kind();
-	t_fake_v(GV_VERSION_RECORDS);
-	t_fake_v(GV_VERSION_COMPACT);
+	for (bool late : { false, true })
+	{
+		t_fake_v(GV_VERSION_RECORDS, late);
+		t_fake_v(GV_VERSION_COMPACT, late);
+	}
 	const char* io0 = gc_cfg.clipper_io;
 	//(12 : one that says 2 and ends a list record w/ an error no core has)
 	for (u32 v : { 0u, 4u, 12u })
@@ -1347,12 +1451,12 @@ UNIT_TEST(gx_clipper_async, t_async);
 //the window's bytes there are the field's lines of its xfb , top and bottom . m 0 : --deinterlace off ; 1 : auto , each
 //time the whole frame ; 2 : --scanlines fields , the field w/ its place in VI_XFB's low bits ; 3 : asked from an older
 //bitstream , as 1 ; 4 : as 3 w/ --deinterlace off , as 0
-static void t_vi_m(u32 m)
+static void t_vi_m(u32 m, bool late)
 {
 	gc_config c0 = gc_cfg;
 	gc_cfg.scan_fields = m >= 2;
 	gc_cfg.no_weave = m == 0 || m == 4;
-	fk_io* io = new fk_io;
+	fk_io* io = late ? new late_io : new fk_io;
 	F = io;
 	io->board = true;
 	io->rev = 3;
@@ -1415,7 +1519,8 @@ static int t_vi()
 {
 	fails = 0;
 	for (u32 m = 0; m < 5; m++)
-		t_vi_m(m);
+		for (bool late : { false, true })
+			t_vi_m(m, late);
 	return fails;
 }
 UNIT_TEST(gx_clipper_vi, t_vi);
@@ -2002,6 +2107,73 @@ static int gx_clipper_audio_tests()
 	return fails;
 }
 UNIT_TEST(gx_clipper_audio, gx_clipper_audio_tests);
+
+//the frames posted : up to 20 of them on their way , also when the level is read next
+struct late_aud : aud_io
+{
+	std::vector<u32> way;
+	bool lazy = false;//20 always
+	u32 rnd = 1;
+	void land(size_t n)
+	{
+		for (size_t i = 0; i < n; i++)
+			aud_io::wr(CLIPPER_AUDIO_DATA, way[i]);
+		way.erase(way.begin(), way.begin() + n);
+	}
+	void wr(u32 r, u32 v) override
+	{
+		land(way.size());
+		aud_io::wr(r, v);
+	}
+	void wr_post(u32, u32 v) override
+	{
+		way.push_back(v);
+		rnd = rnd * 1664525 + 1013904223;
+		if (way.size() > 20)
+			land(way.size() - 20);
+		else if (!lazy)
+			land((rnd >> 16) % (way.size() + 1));
+	}
+};
+
+static int gx_clipper_audio_late_tests()
+{
+	fails = 0;
+	late_aud a;
+	aud_io b;
+	static s16 in[2 * 160];
+	for (u32 i = 0; i < 320; i++)
+		in[i] = (s16)(i * 97);
+	//both full , then played on : never over , the same frames in the same order
+	cb_audio_open(&b);
+	for (u32 i = 0; i < 12; i++)
+		audio_sink_push(in, 160, 48000);
+	cb_audio_open(&a);
+	for (u32 i = 0; i < 12; i++)
+		audio_sink_push(in, 160, 48000);
+	a.land(a.way.size());
+	CHECK(a.q == b.q && a.q.size() == 12 * 160);
+	for (u32 i = 0; i < 400; i++)
+	{
+		audio_sink_push(in, 160, 48000);
+		a.lvl -= a.lvl < i % 7 ? a.lvl : i % 7;
+	}
+	a.land(a.way.size());
+	CHECK(a.top <= 2048 && !a.nover);
+	//two in a row up to the top : the second doesn't see the first's last 20
+	a.lazy = true;
+	a.lvl = 1800;
+	audio_sink_push(in, 160, 48000);
+	CHECK(a.way.size() == 20);
+	audio_sink_push(in, 160, 48000);
+	a.land(a.way.size());
+	CHECK(a.top > 2000 && a.top <= 2048 && !a.nover);
+	a.lvl = 0;
+	cb_audio_close();
+	CHECK(a.way.empty() && !a.q.back());
+	return fails;
+}
+UNIT_TEST(gx_clipper_audio_late, gx_clipper_audio_late_tests);
 
 //--audio-stretch on the board : the guest at 'pct' % of the console , a second . the frames that came out
 static u64 as_us;

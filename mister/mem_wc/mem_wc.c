@@ -13,6 +13,8 @@
  *   /dev/mem_wb  mmap phys (the offset) normal write-back cached , the a9's l1 and the pl310 l2 . nothing keeps it
  *                coherent w/ the fpga or w/ a mem_wc mapping of the same bytes : MEM_WC_IOC_MAINT does , on the
  *                caller's word (clean , inv , flush a range ; a batch an ioctl)
+ *   /dev/mem_dev (abi 3) mmap the fpga's registers (the lightweight bridge , nothing else) as device memory : writes posted ,
+ *                all made , in order (mem_wc_abi.h says what they aren't ordered with)
  *   MEM_WC_IOC_ABI    the abi (MEM_WC_ABI) , also /sys/module/mem_wc/parameters/abi
  *   MEM_WC_IOC_MAINT  the ranges (user va in a /dev/mem_wb mapping of the caller , MEM_WC_MAX_LEN bytes a batch at
  *                     most) in order : l1 by va (mcr , 32 byte lines , the ctr's) then the pl310 by phys
@@ -26,7 +28,7 @@
  *                     a frame's interrupts cost no ioctl . from the owner's polly2 driver (MIT here) , a level instead of
  *                     its edge , asked for by line and only while someone does
  *
- * like /dev/mem it maps any phys : root only (the node's mode) . phys_base / phys_size limit both nodes , wb_base /
+ * like /dev/mem it maps any phys : root only (the node's mode) . phys_base / phys_size limit all nodes , wb_base /
  * wb_size /dev/mem_wb (the clipper window by default ; 0 : no cached mappings) :
  *   insmod mem_wc.ko phys_base=0x30000000 phys_size=0x06000000 wb_base=0x30000000 wb_size=0x06000000
  * build (the parameter , the .ko's "build=" modinfo) : the sources' hash , the launcher swaps a different one
@@ -167,7 +169,14 @@ static const struct vm_operations_struct wb_vm_ops = {
 	.close = wb_vm_close,
 };
 
-static int phys_map(struct vm_area_struct *vma, bool wc)
+enum phys_kind
+{
+	PHYS_WC,
+	PHYS_WB,
+	PHYS_DEV,
+};
+
+static int phys_map(struct vm_area_struct *vma, enum phys_kind kind)
 {
 	size_t size = vma->vm_end - vma->vm_start;
 	phys_addr_t offset = (phys_addr_t)vma->vm_pgoff << PAGE_SHIFT;
@@ -180,7 +189,17 @@ static int phys_map(struct vm_area_struct *vma, bool wc)
 	/* shared only : a private (cow) mapping would lose vm_pgoff (the phys the ioctls use) */
 	if (!(vma->vm_flags & VM_SHARED))
 		return -EINVAL;
-	if (wc)
+	if (kind == PHYS_DEV)
+	{
+		/* registers only : memory mapped so would be another view of somebody's normal one */
+		if (offset < MEM_WC_IRQ_LW || offset + size > (phys_addr_t)MEM_WC_IRQ_LW + MEM_WC_IRQ_LW_SPAN)
+			return -EPERM;
+		vma->vm_page_prot = pgprot_device(vma->vm_page_prot);
+		if (remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff, size, vma->vm_page_prot))
+			return -EAGAIN;
+		return 0;
+	}
+	if (kind == PHYS_WC)
 	{
 		vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
 		if (remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff, size, vma->vm_page_prot))
@@ -214,12 +233,17 @@ static int phys_map(struct vm_area_struct *vma, bool wc)
 
 static int mem_wc_mmap(struct file *file, struct vm_area_struct *vma)
 {
-	return phys_map(vma, true);
+	return phys_map(vma, PHYS_WC);
 }
 
 static int mem_wb_mmap(struct file *file, struct vm_area_struct *vma)
 {
-	return phys_map(vma, false);
+	return phys_map(vma, PHYS_WB);
+}
+
+static int mem_dev_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	return phys_map(vma, PHYS_DEV);
 }
 
 /* one range , the mmap lock held (the vma stays) ; *v the last vma , *left the batch's bytes still allowed */
@@ -616,6 +640,14 @@ static const struct file_operations mem_wb_fops = {
 	.llseek = noop_llseek,
 };
 
+static const struct file_operations mem_dev_fops = {
+	.owner = THIS_MODULE,
+	.mmap = mem_dev_mmap,
+	.unlocked_ioctl = mem_ioctl,
+	.release = mem_release,
+	.llseek = noop_llseek,
+};
+
 static struct miscdevice mem_wc_dev = {
 	.minor = MISC_DYNAMIC_MINOR,
 	.name = "mem_wc",
@@ -627,6 +659,13 @@ static struct miscdevice mem_wb_dev = {
 	.minor = MISC_DYNAMIC_MINOR,
 	.name = "mem_wb",
 	.fops = &mem_wb_fops,
+	.mode = 0600,
+};
+
+static struct miscdevice mem_dev_dev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "mem_dev",
+	.fops = &mem_dev_fops,
 	.mode = 0600,
 };
 
@@ -648,17 +687,26 @@ static int __init mem_wc_init(void)
 		misc_deregister(&mem_wc_dev);
 		return ret;
 	}
+	ret = misc_register(&mem_dev_dev);
+	if (ret)
+	{
+		pr_err("mem_wc: misc_register mem_dev failed: %d\n", ret);
+		misc_deregister(&mem_wb_dev);
+		misc_deregister(&mem_wc_dev);
+		return ret;
+	}
 	if (phys_size)
-		pr_info("mem_wc: abi %d build %s , /dev/mem_wc + /dev/mem_wb , %lu byte lines , [0x%lx, 0x%lx) , cached [0x%lx, 0x%lx)\n",
+		pr_info("mem_wc: abi %d build %s , /dev/mem_wc + /dev/mem_wb + /dev/mem_dev , %lu byte lines , [0x%lx, 0x%lx) , cached [0x%lx, 0x%lx)\n",
 		        abi, build, line, phys_base, phys_base + phys_size, wb_base, wb_base + wb_size);
 	else
-		pr_info("mem_wc: abi %d build %s , /dev/mem_wc + /dev/mem_wb , %lu byte lines , unrestricted , cached [0x%lx, 0x%lx)\n",
+		pr_info("mem_wc: abi %d build %s , /dev/mem_wc + /dev/mem_wb + /dev/mem_dev , %lu byte lines , unrestricted , cached [0x%lx, 0x%lx)\n",
 		        abi, build, line, wb_base, wb_base + wb_size);
 	return 0;
 }
 
 static void __exit mem_wc_exit(void)
 {
+	misc_deregister(&mem_dev_dev);
 	misc_deregister(&mem_wb_dev);
 	misc_deregister(&mem_wc_dev);
 }
@@ -668,4 +716,4 @@ module_exit(mem_wc_exit);
 
 MODULE_LICENSE("Dual MIT/GPL");
 MODULE_AUTHOR("skmp");
-MODULE_DESCRIPTION("/dev/mem for fpga-shared ddr: write combining, cached, cache maintenance; fpga interrupts to signals");
+MODULE_DESCRIPTION("/dev/mem for fpga-shared ddr: write combining, cached, cache maintenance; fpga registers as device memory; fpga interrupts to signals");

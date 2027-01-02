@@ -150,7 +150,7 @@ something else is only that.
    `--speed-log 5`: a speed line every 5 s, in the log and Last Run) with its output in `/tmp/nullGC/nullGC.log` (the tail and the exit
    status printed after; killed by signal N reads as 128 + N). `insmod nullGC/mem_wc.ko` first when the release has
    it and it is not loaded (a `mem_wc` of another build, mister-utils', another core's or an older nullGC's, is
-   `rmmod`ed first, a failure said: nullGC's keeps `/dev/mem_wc` as it was; `/dev/mem_wb` gets the window's range). Every child runs in its own session (stdin /dev/null): a dropped ssh reaches the
+   `rmmod`ed first, a failure said: nullGC's keeps `/dev/mem_wc` as it was; `/dev/mem_wb` gets the window's range, `/dev/mem_dev` has the FPGA's registers only). Every child runs in its own session (stdin /dev/null): a dropped ssh reaches the
    launcher only, which stops nullGC with SIGTERM.
 4. On every way out (Exit, a failed launch, an exception, SIGTERM / SIGHUP, Ctrl-C, a dropped ssh: output to the
    dead tty is dropped, never raised): nullGC stopped if it still runs, the CPU clock put back,

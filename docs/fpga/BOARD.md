@@ -507,7 +507,7 @@ Whether the silicon runs it is for the board test.
 - **Registers:** the lightweight HPS-to-FPGA bridge at **0xFF200000**: offsets 0x000-0x0FC crl_core's registers
   (COMMANDS.md 2), 0x100-0x1FC the board's (VI_CTRL, VI_XFB, VI_SIZE, VI_STRIDE, AUDIO_DATA, VI_STATUS, CLK,
   BOARD_REV = 3, CLK_KHZ0, CLK_KHZ1, VI_BAND, CAPS, HDMI_MODE, AUD_CNT, AUD_VS: RTL.md 6.14, COMMANDS.md 2; the audio DSP's: DSP.md 9); the rest of the bridge's 2 MB reads 0 and ignores writes. 32-bit accesses (bursts are taken: RTL.md
-  6.14). Map it with `/dev/mem`, `O_SYNC` (uncached).
+  6.14). Map it with `/dev/mem`, `O_SYNC` (strongly ordered), and for posted writes `/dev/mem_dev` (DE10.md 3.1.1).
 - **Memory:** crl_core masters the FPGA-to-SDRAM port 0 (128 bits, 16-byte word address: all of the HPS DDR3 is
   reachable) and addresses DDR3 physically, only through pointers the ARM gave it (COMMANDS.md 3). The layout
   `clipper-dumpload` uses (its `clipper_regs.h`) is inside **0x30000000-0x36000000**: the ring at 0x30000000, the

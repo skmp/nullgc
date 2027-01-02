@@ -10,7 +10,7 @@
 #define AUD_FIFO 2048
 #define AUD_RATE 48000
 #define AUD_HIGH 1536//32 ms : --time-rec audio stops its clock there
-#define AUD_SPARE 8//never full : a write to a full queue holds the bus
+#define AUD_SPARE 32//never full : a write to a full queue holds the bus . w/ what is on its way still (posted : the store buffers' and the bridge's , 20 or so) when the level is read
 #define AUD_LOW 288//6 ms : --audio-stretch looks every 2 ms or so
 //w/o --audio-stretch and w/ the guest on this queue's own clock (av_clock.h) : what is in it when the sound starts stays in it .
 //so it starts w/ 10 ms , of the sample the empty queue repeats anyway ; at a gap again , not more often than each second
@@ -38,6 +38,7 @@ static void aud_line()
 	n_out = n_drop = n_dry = peak = 0;
 }
 
+//(the frames are posted : the last few of a push may not be in it right after one)
 static u32 aud_level()
 {
 	return io->rd(CLIPPER_AUDIO_DATA) & 0xFFF;
@@ -64,7 +65,7 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 	if (!lvl && avc_on && !gc_cfg.audio_stretch && since >= AUD_RATE)
 	{
 		for (; lvl < AUD_LEAD; lvl++)
-			io->wr(CLIPPER_AUDIO_DATA, last);
+			io->wr_post(CLIPPER_AUDIO_DATA, last);
 		since = 0;
 	}
 	const u32 top = aud_own() ? AUD_HIGH : AUD_FIFO - AUD_SPARE;
@@ -88,7 +89,7 @@ void cb_audio_push(const s16* lr, u32 frames, u32 rate)
 			peak = a > peak ? a : peak;
 			peak = b > peak ? b : peak;
 			last = (u32)(u16)ol | (u32)(u16)or_ << 16;
-			io->wr(CLIPPER_AUDIO_DATA, last);
+			io->wr_post(CLIPPER_AUDIO_DATA, last);
 		}
 		pos -= 0x10000;
 		pl = (s16)l;
