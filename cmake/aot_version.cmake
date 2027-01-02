@@ -4,6 +4,8 @@
 #
 #gc/aot , gc/jit and gc/gx/xf : each source is in one of these lists , a new one that isn't stops the build . in doubt it goes in : too much costs
 #a new file for each game , too little a wrong one
+#(a script has no policies of its own : if(.. IN_LIST ..) is an error w/ a cmake 3 otherwise)
+cmake_minimum_required(VERSION 3.16)
 set(AOT_IN
 	aot.h aot_a32.cpp aot_a32_dec.cpp aot_a32_dec.h aot_access.cpp aot_ahead.cpp aot_alloc.cpp aot_alloc.h aot_alloc_valid.cpp aot_bits.cpp aot_build.cpp aot_ccall.cpp aot_cfg.cpp aot_cfn.def
 	aot_again.cpp aot_charge.cpp aot_comb.cpp aot_conv.cpp aot_conv.h aot_cost.cpp aot_early.cpp aot_enter.cpp aot_enter_valid.cpp aot_find.cpp
