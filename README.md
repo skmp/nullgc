@@ -129,7 +129,7 @@ build/nullGC file.dol
 - `python3 ovh/ovh.py` regenerates the decoder after `ovh/gekko_ops.txt` changes.
 - `python3 tools/iplfont/iplfont.py --fetch` regenerates the IPL ROM fonts. It needs the Pillow version pinned in `tools/iplfont/requirements.txt`; a normal build only uses the committed blobs.
 - Clone with `--recursive`, or run `git submodule update --init`. The submodules hold the prebuilt hw-tests DOLs (`hw-tests/bins`) and the homebrew test DOLs (`hw-tests/homebrew/bins`), so ctest needs no cross gcc.
-- CI (GitHub Actions) checks clang-format and that the IPL fonts regenerate byte for byte, then builds gcc, clang, i686, ppc64be and armhf with `-Werror` and runs ctest on each. ppc64be and armhf run under qemu-user. A `webgpu` job builds with `NGC_GX_WEBGPU=ON` and runs the tests on lavapipe; it fails if any of them is skipped for lack of an adapter.
+- CI (GitHub Actions) checks clang-format and that the IPL fonts regenerate byte for byte, then builds gcc, clang, i686, ppc64be and armhf with `-Werror` and runs ctest on each. ppc64be and armhf run under qemu-user. armhf is built with `NGC_AOT_RUN`, as the MiSTer package is; two more jobs build with `NGC_AOT` on a PC and on armhf and run the AOT's tests, on armhf with fewer random programs than on the PC. A `webgpu` job builds with `NGC_GX_WEBGPU=ON` and runs the tests on lavapipe; it fails if any of them is skipped for lack of an adapter.
 - The 2006 Visual Studio 2005 projects (with SDL 1.2) and the C# `nullGC_ohv` are gone. They are in the history.
 
 ## History
