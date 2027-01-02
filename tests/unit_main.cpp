@@ -1,4 +1,5 @@
-//ngc_unit runner , ngc_unit [--cpu interp|irint|jit] [name..] runs all or the named tests (on that cpu core)
+//ngc_unit runner , ngc_unit [--cpu interp|irint|jit] [--part K/N] [name..] runs all or the named tests (on that cpu core)
+//(--part : each N-th of them from the K-th on , parts 1 .. N together are all of them , each once)
 #include "unit.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
@@ -52,6 +53,19 @@ int main(int argc, char** argv)
 		argv += 2;
 	}
 
+	u32 part = 1, parts = 1;
+	if (argc >= 1 && strcmp(argv[0], "--part") == 0)
+	{
+		char end;
+		if (argc < 2 || sscanf(argv[1], "%u/%u%c", &part, &parts, &end) != 2 || part < 1 || part > parts)
+		{
+			printf("ngc_unit: --part K/N , K from 1 to N\n");
+			return 1;
+		}
+		argc -= 2;
+		argv += 2;
+	}
+
 	gc_config_init(&gc_cfg);
 	gc_set_cpu_core(core);
 	if (!gc_init())
@@ -62,9 +76,12 @@ int main(int argc, char** argv)
 	gc_reset(0x80003100);
 
 	int fails = 0, ran = 0;
+	u32 n = 0;
 	for (unit_test* t = unit_list; t; t = t->next)
 	{
 		if (!wanted(t->name, argc, argv))
+			continue;
+		if (n++ % parts != part - 1)
 			continue;
 		printf("== %s\n", t->name);
 		int f = t->fn();
