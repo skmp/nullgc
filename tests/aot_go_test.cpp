@@ -2150,10 +2150,18 @@ static void t_breaks()
 	}
 }
 //another thread : an interrupt or a stop about where a slice ends , many times
-static std::atomic<u32> th_late_, th_most_, th_lost_, th_busy_, th_slow_;
+static std::atomic<u32> th_late_, th_most_, th_lost_, th_busy_, th_slow_, th_off_;
 static u32 sl_now()
 {
 	return __atomic_load_n((u32*)&gc_ctx()->scyc, __ATOMIC_ACQUIRE);
+}
+//ns this thread didn't run since it started : somebody else had the core , or a lock
+static u64 sl_off()
+{
+	timespec w, c;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c);
+	clock_gettime(CLOCK_MONOTONIC, &w);
+	return (w.tv_sec - c.tv_sec) * 1000000000ull + w.tv_nsec - c.tv_nsec;
 }
 static void sl_wait(u32& seed)
 {
@@ -2191,14 +2199,22 @@ static void sl_thread(u32 seed, u32 irqs, u32* stop)
 			th_lost_++;
 		else
 			sl_seen((u32)((g_r32(PA(SL_LEFT) + 4) - (u32)gc_ctx()->tb_ofs) * TB_DIV), from);
-		//an_busy : C looks at the slice's end too , not at the next event (this thread may see it late : counted)
+		//an_busy : C looks at the slice's end too , not at the next event . this thread sees it late if it didn't run meanwhile (a busy machine) :
+		//that one says nothing
 		sl_wait(seed);
+		const u64 off = sl_off();
 		an_busy();
 		const u32 said = sl_now();
 		for (k = 0; !__atomic_load_n(&gc_ctx()->AN_QUIET, __ATOMIC_ACQUIRE) && k < 1u << 30 && *cpu->cpu_running; k++)
 			;
+		const bool slow = (s32)(sl_now() - said) > 2 * CPU_SLICE_RELAXED + 256;
+		if (slow && sl_off() - off > 10000)
+		{
+			th_off_++;
+			continue;
+		}
 		th_busy_++;
-		th_slow_ += (s32)(sl_now() - said) > 2 * CPU_SLICE_RELAXED + 256;
+		th_slow_ += slow;
 	}
 	//(some slices by then)
 	for (u32 i = 0; i < 8; i++)
@@ -2211,8 +2227,10 @@ static void t_others(const pgm& p, u32 irqs)
 	const char* e = getenv("NGC_SL_N");
 	const u32 runs = e ? atoi(e) : 60;
 	u32 quick = 0;
-	th_busy_ = th_slow_ = 0;
-	for (u32 i = 0; i < runs; i++)
+	th_busy_ = th_slow_ = th_off_ = 0;
+	//(more of them if this thread had no core at the right time in most)
+	u32 i = 0;
+	for (; i < runs || (irqs && th_busy_ < 20 && i < runs * 5); i++)
 	{
 		sl_begin(p, true, 1u << 30);
 		u32 stop = 0;
@@ -2222,8 +2240,8 @@ static void t_others(const pgm& p, u32 irqs)
 		quick += gc_ctx()->AN_SLICES;
 		sl_seen((u32)gc_ctx()->scyc, stop);
 	}
-	printf("  aot_slice : %s : %u stops , %u interrupts of another thread : %u lost , %u late , the longest %u cycles ; an_busy %u times , %u seen late ; %u slices by the stub\n", p.name, runs, runs * irqs, (u32)th_lost_, (u32)th_late_, (u32)th_most_, (u32)th_busy_, (u32)th_slow_, quick);
-	CHECK(!th_lost_ && !th_late_ && quick && th_slow_ * 10 <= th_busy_);
+	printf("  aot_slice : %s : %u stops , %u interrupts of another thread : %u lost , %u late , the longest %u cycles ; an_busy %u times , %u seen late (%u more while this thread didn't run) ; %u slices by the stub\n", p.name, i, i * irqs, (u32)th_lost_, (u32)th_late_, (u32)th_most_, (u32)th_busy_, (u32)th_slow_, (u32)th_off_, quick);
+	CHECK(!th_lost_ && !th_late_ && quick && th_slow_ * 20 <= th_busy_ && (!irqs || th_busy_ >= 20));
 }
 //what the gx thread got : all of it , in the end
 static bool got()
